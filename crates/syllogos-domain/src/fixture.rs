@@ -132,7 +132,7 @@ pub fn generate(shape: Shape) -> Fixture {
     let mut sequence = Sequence(0x5EED_5EED_5EED_5EED);
     let mut graph = Graph::default();
     let mut index = 0;
-    let titles: Vec<String> = (0..shape.pages).map(|page| title(page)).collect();
+    let titles: Vec<String> = (0..shape.pages).map(title).collect();
     let mut pages = Vec::with_capacity(shape.pages);
     for page_title in &titles {
         let page = sequence.id(index);
