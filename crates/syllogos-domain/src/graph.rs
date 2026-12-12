@@ -1,0 +1,308 @@
+/* ***
+ *
+ * Syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The open node model: pages and blocks are both nodes with typed properties.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::BTreeMap;
+use std::fmt;
+
+// Third Party Imports
+use serde::{Deserialize, Serialize};
+
+// Local Imports
+use crate::error::GraphError;
+use crate::links::{normalize, references};
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+#[derive(harmos_runtime::Described, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct NodeId(pub u64);
+
+/// A typed property value. The kind says how to read the canonical text.
+#[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Property {
+    pub kind: PropertyKind,
+    pub value: String,
+}
+
+/// One node of the graph. Pages are roots with a title; blocks hang under a page or another block.
+#[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Node {
+    pub kind: Kind,
+    pub title: String,
+    pub content: String,
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
+    pub collapsed: bool,
+    /// The journal day as `YYYYMMDD`, for daily journal pages.
+    pub journal: Option<u32>,
+    pub properties: BTreeMap<String, Property>,
+}
+
+/// The whole knowledge graph, as the edit history sees it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Graph {
+    pub nodes: BTreeMap<NodeId, Node>,
+}
+
+/* === Enums === */
+
+#[derive(harmos_runtime::Described, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash, Serialize)]
+pub enum Kind {
+    #[default]
+    Block,
+
+    Page,
+}
+
+#[derive(harmos_runtime::Described, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Hash, Serialize)]
+pub enum PropertyKind {
+    #[default]
+    Text,
+
+    Number,
+    Checkbox,
+    Date,
+    Node,
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "#{}", self.0)
+    }
+}
+
+impl PropertyKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Number => "number",
+            Self::Checkbox => "checkbox",
+            Self::Date => "date",
+            Self::Node => "node",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "text" => Self::Text,
+            "number" => Self::Number,
+            "checkbox" => Self::Checkbox,
+            "date" => Self::Date,
+            "node" => Self::Node,
+            _ => return None,
+        })
+    }
+}
+
+impl Node {
+    pub fn page(title: impl Into<String>, journal: Option<u32>) -> Self {
+        Self { kind: Kind::Page, title: title.into(), journal, ..Self::default() }
+    }
+
+    pub fn block(parent: NodeId, content: impl Into<String>) -> Self {
+        Self { kind: Kind::Block, content: content.into(), parent: Some(parent), ..Self::default() }
+    }
+}
+
+impl Graph {
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    pub fn require(&self, id: NodeId) -> Result<&Node, GraphError> {
+        self.nodes.get(&id).ok_or(GraphError::UnknownNode(id))
+    }
+
+    pub fn require_block(&self, id: NodeId) -> Result<&Node, GraphError> {
+        let node = self.require(id)?;
+        if node.kind == Kind::Block { Ok(node) } else { Err(GraphError::NotABlock(id)) }
+    }
+
+    pub fn require_free(&self, id: NodeId) -> Result<(), GraphError> {
+        if self.nodes.contains_key(&id) { Err(GraphError::NodeTaken(id)) } else { Ok(()) }
+    }
+
+    /// The smallest identifier above every node, for allocating new nodes.
+    pub fn next_id(&self) -> NodeId {
+        NodeId(self.nodes.keys().next_back().map_or(1, |id| id.0 + 1))
+    }
+
+    /// The page whose title matches `title`, ignoring case and surrounding space.
+    pub fn find_page(&self, title: &str) -> Option<NodeId> {
+        let key = normalize(title);
+        self.nodes.iter().find(|(_, node)| node.kind == Kind::Page && normalize(&node.title) == key).map(|(id, _)| *id)
+    }
+
+    /// Every page, journals newest first, then named pages by title.
+    pub fn pages(&self) -> Vec<NodeId> {
+        let mut pages: Vec<_> = self.nodes.iter().filter(|(_, node)| node.kind == Kind::Page).collect();
+        pages.sort_by(|(_, left), (_, right)| {
+            right.journal.cmp(&left.journal).then_with(|| normalize(&left.title).cmp(&normalize(&right.title)))
+        });
+        pages.into_iter().map(|(id, _)| *id).collect()
+    }
+
+    /// The page a node belongs to: the root of its parent chain.
+    pub fn page_of(&self, id: NodeId) -> Option<NodeId> {
+        let mut current = id;
+        let mut steps = 0;
+        while let Some(parent) = self.nodes.get(&current)?.parent {
+            current = parent;
+            steps += 1;
+            if steps > self.nodes.len() {
+                return None;
+            }
+        }
+        (self.nodes.get(&current)?.kind == Kind::Page).then_some(current)
+    }
+
+    /// Whether `ancestor` is `id` or lies on its parent chain.
+    pub fn is_within(&self, id: NodeId, ancestor: NodeId) -> bool {
+        let mut current = Some(id);
+        let mut steps = 0;
+        while let Some(node) = current {
+            if node == ancestor {
+                return true;
+            }
+            steps += 1;
+            if steps > self.nodes.len() {
+                return false;
+            }
+            current = self.nodes.get(&node).and_then(|node| node.parent);
+        }
+        false
+    }
+
+    /// `id` and every node beneath it, parents before children.
+    pub fn subtree(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(next) = stack.pop() {
+            out.push(next);
+            if let Some(node) = self.nodes.get(&next) {
+                stack.extend(node.children.iter().rev());
+            }
+        }
+        out
+    }
+
+    /// The blocks shown under `root`, depth first, with their depth; collapsed blocks hide their children.
+    pub fn visible(&self, root: NodeId) -> Vec<(NodeId, usize)> {
+        let mut out = Vec::new();
+        let Some(node) = self.nodes.get(&root) else { return out };
+        let mut stack: Vec<_> = node.children.iter().rev().map(|child| (*child, 0)).collect();
+        while let Some((id, depth)) = stack.pop() {
+            out.push((id, depth));
+            if let Some(node) = self.nodes.get(&id)
+                && !node.collapsed
+            {
+                stack.extend(node.children.iter().rev().map(|child| (*child, depth + 1)));
+            }
+        }
+        out
+    }
+
+    /// The position of `id` among its siblings, with its parent.
+    pub fn position(&self, id: NodeId) -> Option<(NodeId, usize)> {
+        let parent = self.nodes.get(&id)?.parent?;
+        let index = self.nodes.get(&parent)?.children.iter().position(|child| *child == id)?;
+        Some((parent, index))
+    }
+
+    /// The titles of the pages a node's text references.
+    pub fn outgoing(&self, id: NodeId) -> Vec<String> {
+        self.nodes.get(&id).map(|node| references(&node.content).into_iter().map(|reference| reference.title).collect()).unwrap_or_default()
+    }
+
+    /// Blocks on other pages that reference `page`, grouped by their page in page order.
+    pub fn backlinks(&self, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
+        let Some(target) = self.nodes.get(&page).filter(|node| node.kind == Kind::Page) else { return Vec::new() };
+        let key = normalize(&target.title);
+        let mut grouped: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for (id, node) in &self.nodes {
+            if node.kind != Kind::Block || !references(&node.content).iter().any(|reference| normalize(&reference.title) == key) {
+                continue;
+            }
+            if let Some(source) = self.page_of(*id).filter(|source| *source != page) {
+                grouped.entry(source).or_default().push(*id);
+            }
+        }
+        let order = self.pages();
+        let mut out: Vec<_> = grouped.into_iter().collect();
+        out.sort_by_key(|(source, _)| order.iter().position(|id| id == source));
+        for (source, blocks) in &mut out {
+            let flattened = self.subtree(*source);
+            blocks.sort_by_key(|block| flattened.iter().position(|id| id == block));
+        }
+        out
+    }
+}
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Graph {
+        let mut graph = Graph::default();
+        graph.nodes.insert(NodeId(1), Node { children: vec![NodeId(2), NodeId(4)], ..Node::page("Rust", None) });
+        graph.nodes.insert(NodeId(2), Node { children: vec![NodeId(3)], ..Node::block(NodeId(1), "ownership") });
+        graph.nodes.insert(NodeId(3), Node::block(NodeId(2), "borrowing"));
+        graph.nodes.insert(NodeId(4), Node::block(NodeId(1), "traits"));
+        graph.nodes.insert(NodeId(5), Node { children: vec![NodeId(6)], ..Node::page("Dec 12th, 2026", Some(20_261_212)) });
+        graph.nodes.insert(NodeId(6), Node::block(NodeId(5), "learned more [[rust]] today"));
+        graph
+    }
+
+    #[test]
+    fn visible_blocks_follow_outline_order_and_collapse() {
+        let mut graph = sample();
+        assert_eq!(graph.visible(NodeId(1)), vec![(NodeId(2), 0), (NodeId(3), 1), (NodeId(4), 0)]);
+
+        graph.nodes.get_mut(&NodeId(2)).unwrap().collapsed = true;
+        assert_eq!(graph.visible(NodeId(1)), vec![(NodeId(2), 0), (NodeId(4), 0)]);
+    }
+
+    #[test]
+    fn backlinks_match_titles_ignoring_case() {
+        let graph = sample();
+        assert_eq!(graph.backlinks(NodeId(1)), vec![(NodeId(5), vec![NodeId(6)])]);
+        assert_eq!(graph.page_of(NodeId(3)), Some(NodeId(1)));
+        assert_eq!(graph.find_page(" RUST "), Some(NodeId(1)));
+    }
+
+    #[test]
+    fn pages_list_journals_first() {
+        assert_eq!(sample().pages(), vec![NodeId(5), NodeId(1)]);
+    }
+}

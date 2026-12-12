@@ -1,0 +1,29 @@
+# Rust
+/target
+Cargo.lock.orig
+
+# Mise local overrides
+.mise.local.toml
+mise.local.lock
+/.mise/
+
+# Local agent context overrides
+AGENTS.local.md
+CLAUDE.local.md
+
+# IDE
+.idea/
+.vscode/*
+!.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Private Agent Artifacts
+/.stkr/state/
+/.stkr/task/
+/.stkr/specifications/
+/.stkr/generated/

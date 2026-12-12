@@ -1,0 +1,100 @@
+# ***
+#
+# Syllogos
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Workspace === #
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/syllogos-gui"]
+
+# === Workspace Package === #
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# GPUI Uses Library Features Stabilized in Rust 1.100.
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/stokker-technologies/syllogos"
+publish = false
+
+# === Workspace Dependencies === #
+
+[workspace.dependencies]
+# Local
+syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
+syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
+syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }
+
+# Library
+# Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
+harmos-runtime = { version = "=0.1.30", default-features = false }
+
+# Git
+
+# Error Handling
+thiserror = { version = "2.0.21", default-features = false }
+
+# Logging
+tracing = { version = "0.1.44", default-features = false }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
+
+# Utilities
+time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
+
+# Serialization
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
+
+# Configuration
+
+# Filesystem
+tempfile = { version = "3.27.0", default-features = false }
+
+# Parsing
+
+# Concurrency
+
+# Async
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
+
+# Networking
+
+# Storage
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
+
+# UI
+gpui-kit = { version = "=0.13.0" }
+
+# Testing
+
+# === Workspace Lints === #
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+todo = "deny"
+unimplemented = "deny"
+
+# === Lints === #
+
+# === Profiles === #
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Dependencies Build With Light Optimization So GPUI Stays Responsive in Development.
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+# === Patches === #
+
+# === Other === #
