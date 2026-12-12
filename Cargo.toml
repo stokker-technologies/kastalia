@@ -45,7 +45,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 # Utilities
 # Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
-harmos-runtime = { version = "=0.1.30", default-features = false }
+harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", branch = "claude/project-thread-2vkp24", version = "=0.1.31", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
 uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", "v7"] }
 

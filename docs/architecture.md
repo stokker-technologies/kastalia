@@ -39,8 +39,10 @@ instead of an index and never renumber their siblings; `Graph::order_at` turns a
 into a key. Deleting moves a subtree into `Graph::tombstones` instead of dropping it, and
 every query reads only live nodes.
 
-The workspace keeps the patch for each undoable edit, as Harmos does, so undo and redo
-apply the same operations to the served graph without copying it back from the history.
+The workspace calls Harmos's blocking API from the UI thread and follows its feed of
+applied transactions: after a commit, undo or redo it applies each new entry, the edit
+itself or the patch Harmos made for an undo, to the served graph, the index and SQLite.
+Undo history therefore lives only in Harmos.
 
 The workspace checks an edit before committing it, so a refused edit returns a typed
 `Error::Refused` and leaves no history entry.

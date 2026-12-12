@@ -22,7 +22,7 @@ use std::path::Path;
 
 // Third Party Imports
 use harmos_runtime::Response;
-use harmos_runtime::state::{Focus, Invertible, PrincipalId, Reversals, Transaction};
+use harmos_runtime::state::{Focus, Link, Position, PrincipalId, Reversals, Transaction};
 
 // Local Imports
 use crate::application::{Runtime, StateManager};
@@ -51,11 +51,10 @@ pub struct Workspace {
     graph: Graph,
     index: Index,
 
-    // Each undoable edit with the patch that undoes it, and each undone edit, mirroring the Harmos
-    // history: undo applies the patch and redo the edit again, as Harmos does, so the served graph
-    // follows without being copied back from the history.
-    undone: Vec<Edit>,
-    done: Vec<(Edit, Edit)>,
+    /// The last Harmos entry applied to the served graph and SQLite. Commits, undos and redos are
+    /// followed through the history's feed of applied transactions, so the workspace keeps no undo
+    /// stack of its own.
+    seen: Position,
     revision: u64,
 
     /// Set when a write to SQLite failed, so the next one compares the whole graph.
@@ -84,6 +83,7 @@ impl Workspace {
         let runtime = executor.block_on(Runtime::start(graph.clone(), ())).map_err(Error::history)?;
         let principal = PrincipalId::new(LOCAL);
         let editor = runtime.state.as_principal(principal.clone());
+        let seen = runtime.state.applied();
         Ok(Self {
             executor,
             runtime,
@@ -92,8 +92,7 @@ impl Workspace {
             store,
             index: Index::build(&graph),
             graph,
-            undone: Vec::new(),
-            done: Vec::new(),
+            seen,
             revision: 0,
             stale: false,
         })
@@ -107,8 +106,8 @@ impl Workspace {
     /// Whether the graph this workspace serves equals the one the Harmos history holds; a diagnostic
     /// for tests, since it copies the whole graph.
     pub fn is_consistent(&self) -> Result<bool> {
-        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
-        Ok(read.value == self.graph)
+        let same = self.runtime.state.state().blocking_read(|graph| *graph == self.graph).map_err(Error::history)?;
+        Ok(same.value)
     }
 
     /// The references and page titles of [`Self::graph`], for backlinks, tags and lookups.
@@ -131,11 +130,8 @@ impl Workspace {
         let edit = edit.into();
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
         edit.check(&self.graph)?;
-        let name = snake(edit.name());
-        self.executor.block_on(self.editor.commit_owned(Response::new(edit.clone()))).map_err(Error::history)?;
-        self.done.push((edit.inverse(&self.graph), edit.clone()));
-        self.undone.clear();
-        self.commit(Cause::Edit, &name, &edit)
+        self.editor.blocking_commit_owned(Response::new(edit)).map_err(Error::history)?;
+        self.follow()
     }
 
     /// Undoes the latest local edit; returns whether there was one.
@@ -143,10 +139,8 @@ impl Workspace {
         if !self.reversals()?.undoable {
             return Ok(false);
         }
-        self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        let Some((undo, edit)) = self.done.pop() else { return self.reload().map(|()| true) };
-        self.undone.push(edit);
-        self.commit(Cause::Undo, "", &undo)?;
+        self.runtime.state.blocking_undo(self.principal.clone(), Focus::all()).map_err(Error::history)?;
+        self.follow()?;
         Ok(true)
     }
 
@@ -155,15 +149,13 @@ impl Workspace {
         if !self.reversals()?.redoable {
             return Ok(false);
         }
-        self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        let Some(edit) = self.undone.pop() else { return self.reload().map(|()| true) };
-        self.done.push((edit.inverse(&self.graph), edit.clone()));
-        self.commit(Cause::Redo, "", &edit)?;
+        self.runtime.state.blocking_redo(self.principal.clone(), Focus::all()).map_err(Error::history)?;
+        self.follow()?;
         Ok(true)
     }
 
     pub fn reversals(&self) -> Result<Reversals> {
-        let at = self.executor.block_on(self.runtime.state.reversals(self.principal.clone(), Focus::all())).map_err(Error::history)?;
+        let at = self.runtime.state.blocking_reversals(self.principal.clone(), Focus::all()).map_err(Error::history)?;
         Ok(at.value)
     }
 
@@ -210,22 +202,20 @@ impl Workspace {
         Ok(page)
     }
 
-    /// Copies the whole graph back from the history and stores it; the fallback for an undo or redo
-    /// this workspace has no patch for.
-    fn reload(&mut self) -> Result<()> {
-        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
-        self.graph = read.value;
-        self.index = Index::build(&self.graph);
-        self.revision += 1;
-        self.store.sync(
-            &self.graph,
-            Context {
-                actor: LOCAL,
-                cause: Cause::Undo,
-                edit: "",
-                ops: &[],
-            },
-        )?;
+    /// Applies every transaction Harmos applied since the last one seen, in order: the edit itself
+    /// for a commit or redo, and the patch Harmos made for an undo.
+    fn follow(&mut self) -> Result<()> {
+        let entries: Vec<_> = self.runtime.state.blocking_query::<Edit>(self.seen).collect();
+        for entry in entries {
+            let entry = entry.map_err(Error::history)?;
+            let (cause, name) = match entry.metadata.link {
+                Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
+                Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
+                None => (Cause::Edit, snake(entry.value.name())),
+            };
+            self.commit(cause, &name, &entry.value)?;
+            self.seen = entry.position;
+        }
         Ok(())
     }
 

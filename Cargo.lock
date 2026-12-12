@@ -3509,9 +3509,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-domain"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acb8ae30fc6160a8eba511d8af31b499c1e4f07238d759325b1787fefa4d288"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "harmos-protocol",
  "harmos-sdk-derive",
@@ -3529,9 +3528,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-operations"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da14a1992fd160a70022f07ff6fc6b1ecc7a515690e5f4ea298aef427f248860"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "futures-core",
  "futures-util",
@@ -3556,9 +3554,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-protocol"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93b73582f4877b27ff605a157fc8e2890186b3e964916fb8542c41f253fc5fa3"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "globset",
  "prost",
@@ -3574,9 +3571,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-query"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeef0538b527be5af23d5118165e406b78a3d5bf0febbaa49d86da40836d5c6f"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -3598,9 +3594,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-runtime"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea86e2d1b69b97d5688cb395ca767229e2729d7d7ec9f346c5fe2d72aaa0471d"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "futures-core",
  "futures-util",
@@ -3633,9 +3628,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-sdk-derive"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1bfe7fe10e538fb7c9cd8ac3f6b93efee88e6018c2d852f71985e51ad1043fe"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3646,9 +3640,8 @@ dependencies = [
 
 [[package]]
 name = "harmos-storage"
-version = "0.1.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f2156e83b4a3cb193806c586eca861f686428947a68aedfe1e64f693a6eb1df"
+version = "0.1.31"
+source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
 dependencies = [
  "arrow-array",
  "arrow-data",
