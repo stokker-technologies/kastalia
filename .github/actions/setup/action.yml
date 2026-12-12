@@ -1,0 +1,41 @@
+name: Setup
+description: Install the Locked mise Tools, Linux GPUI Libraries and the Cargo Download Cache
+inputs:
+  tools:
+    description: Tools to Install, Every Locked Tool When Empty
+    required: false
+    default: ''
+outputs:
+  cargo-cache-hit:
+    description: Observed Cargo Download Cache Hit
+    value: ${{ steps.cargo.outputs.cache-hit }}
+  cargo-cache-primary-key:
+    description: Cargo Download Cache Key
+    value: ${{ steps.cargo.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+  - name: Install Linux GPUI Libraries
+    if: runner.os == 'Linux'
+    shell: bash
+    run: |-
+      sudo apt-get update -q
+      sudo apt-get install -yq --no-install-recommends \
+        libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+        libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
+  - id: cargo
+    name: Cache / Cargo Downloads
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    with:
+      path: |-
+        ${{ env.CARGO_HOME }}/registry/index
+        ${{ env.CARGO_HOME }}/registry/cache
+        ${{ env.CARGO_HOME }}/git/db
+      key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      restore-keys: cargo-${{ runner.os }}-
+  - name: Install Tools
+    uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
+    with:
+      install: true
+      install_args: ${{ inputs.tools }}
+      cache: true

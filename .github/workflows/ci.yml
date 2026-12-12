@@ -1,0 +1,86 @@
+name: CI
+run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'CI / Draft Review' || 'CI / Validation' }}
+'on':
+  push:
+    branches:
+    - dev
+  pull_request:
+    types:
+    - opened
+    - synchronize
+    - reopened
+    - ready_for_review
+  workflow_dispatch: {}
+permissions:
+  contents: read
+env:
+  MISE_LOCKED: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+jobs:
+  check:
+    name: Check / Repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - id: setup
+      uses: ./.github/actions/setup
+    - name: Check Formatting, Lint and Generated Bindings
+      run: mise run check
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: success() && github.ref == 'refs/heads/dev' && steps.setup.outputs.cargo-cache-hit != 'true'
+      with:
+        key: ${{ steps.setup.outputs.cargo-cache-primary-key }}
+        path: |-
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+          ${{ env.CARGO_HOME }}/git/db
+  test:
+    name: Test / ${{ matrix.platform }}
+    needs: [check]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - platform: Linux
+          runner: ubuntu-24.04
+        - platform: Windows
+          runner: windows-2025
+        - platform: macOS
+          runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - id: setup
+      uses: ./.github/actions/setup
+    - name: Test Every Crate
+      run: mise run test
+    - name: Build the Desktop Application
+      run: mise run build
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: success() && github.ref == 'refs/heads/dev' && steps.setup.outputs.cargo-cache-hit != 'true'
+      with:
+        key: ${{ steps.setup.outputs.cargo-cache-primary-key }}
+        path: |-
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+          ${{ env.CARGO_HOME }}/git/db
+  required:
+    name: Check / CI / Required
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: always()
+    needs: [check, test]
+    steps:
+    - name: Require Every Job
+      env:
+        RESULTS: ${{ toJSON(needs) }}
+      run: |-
+        echo "$RESULTS"
+        if echo "$RESULTS" | grep -Eq '"result": "(failure|cancelled)"'; then exit 1; fi
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.event.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}

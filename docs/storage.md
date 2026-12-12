@@ -163,7 +163,7 @@ The parts of the format that need to evolve compatibly are protobuf, defined in
 
 These are the same types the agent and plugin API will exchange, through Harmos operations, so a
 tool that reads the log and a plugin that receives events decode the same messages. Rust bindings
-are checked in at `crates/syllogos-protocol/src/generated/`. `mise run generate` rewrites them, and
+are checked in at `crates/syllogos-protocol/src/model/v1.rs`. `mise run generate` rewrites them, and
 `mise run generate --check` fails if they drift from the proto files.
 
 ## Compatibility Rules

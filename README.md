@@ -1,5 +1,8 @@
 # Syllogos
 
+[![Release](https://img.shields.io/github/v/release/stokker-technologies/syllogos)](https://github.com/stokker-technologies/syllogos/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/stokker-technologies/syllogos/ci.yml?branch=dev&label=CI)](https://github.com/stokker-technologies/syllogos/actions/workflows/ci.yml)
+[![CI / Nightly](https://img.shields.io/github/actions/workflow/status/stokker-technologies/syllogos/nightly.yml?branch=dev&label=CI%20%2F%20Nightly)](https://github.com/stokker-technologies/syllogos/actions/workflows/nightly.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 <img src="https://stokkertechnologies.ch/logo.svg" height="256" alt="Stokker Technologies Mark">
