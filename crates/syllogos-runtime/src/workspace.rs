@@ -28,7 +28,7 @@ use harmos_runtime::state::{Focus, Link, Position, PrincipalId, Reversals, Trans
 use crate::application::{Runtime, StateManager};
 use crate::error::{Error, Result};
 use crate::journal;
-use syllogos_domain::{CreatePage, Edit, Graph, Index, NodeId};
+use syllogos_domain::{CreatePage, Edit, Graph, Index, NodeId, Op};
 use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
@@ -48,7 +48,6 @@ pub struct Workspace {
     editor: StateManager,
     principal: PrincipalId,
     store: Store,
-    graph: Graph,
     index: Index,
 
     /// The last Harmos entry applied to the served graph and SQLite. Commits, undos and redos are
@@ -79,8 +78,9 @@ impl Workspace {
 
     fn with(store: Store) -> Result<Self> {
         let graph = store.graph().clone();
+        let index = Index::build(&graph);
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("syllogos-harmos").enable_all().build()?;
-        let runtime = executor.block_on(Runtime::start(graph.clone(), ())).map_err(Error::history)?;
+        let runtime = executor.block_on(Runtime::start(graph, ())).map_err(Error::history)?;
         let principal = PrincipalId::new(LOCAL);
         let editor = runtime.state.as_principal(principal.clone());
         let seen = runtime.state.applied();
@@ -90,8 +90,7 @@ impl Workspace {
             editor,
             principal,
             store,
-            index: Index::build(&graph),
-            graph,
+            index,
             seen,
             revision: 0,
             stale: false,
@@ -103,21 +102,29 @@ impl Workspace {
         self.revision
     }
 
-    /// Whether the graph this workspace serves equals the one the Harmos history holds; a diagnostic
-    /// for tests, since it copies the whole graph.
+    /// Whether the graph Harmos holds equals the one SQLite last stored; a diagnostic for tests, since
+    /// it compares the whole graph.
     pub fn is_consistent(&self) -> Result<bool> {
-        let same = self.runtime.state.state().blocking_read(|graph| *graph == self.graph).map_err(Error::history)?;
+        let same = self.runtime.state.state().blocking_read(|graph| graph == self.store.graph()).map_err(Error::history)?;
         Ok(same.value)
     }
 
-    /// The references and page titles of [`Self::graph`], for backlinks, tags and lookups.
+    /// The references and page titles of the graph, for backlinks, tags and lookups.
     pub fn index(&self) -> &Index {
         &self.index
     }
 
-    /// The graph as of the last accepted edit.
-    pub fn graph(&self) -> &Graph {
-        &self.graph
+    /// Reads the graph as of the last accepted edit, in place in the Harmos state: nothing is copied.
+    /// The read holds the state while `read` runs, so keep it short; an edit cannot be made from
+    /// inside it, since edits take the workspace mutably.
+    pub fn read<R>(&self, read: impl FnOnce(&Graph) -> R) -> R {
+        let mut read = Some(read);
+        let mut once = |graph: &Graph| read.take().map(|read| read(graph));
+        match self.runtime.state.state().blocking_read(&mut once) {
+            Ok(at) => at.value.expect("the read runs once"),
+            // Harmos Has Stopped; SQLite's Mirror Holds the Graph as Last Stored.
+            Err(_) => once(self.store.graph()).expect("a failed read never ran"),
+        }
     }
 
     /// A fresh, stable node identifier. Edits carry it, so undo and redo keep a node's identity.
@@ -129,7 +136,7 @@ impl Workspace {
     pub fn apply(&mut self, edit: impl Into<Edit>) -> Result<()> {
         let edit = edit.into();
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
-        edit.check(&self.graph)?;
+        self.read(|graph| edit.check(graph))?;
         self.editor.blocking_commit_owned(Response::new(edit)).map_err(Error::history)?;
         self.follow()
     }
@@ -169,12 +176,14 @@ impl Workspace {
     pub fn today(&mut self) -> Result<NodeId> {
         let date = journal::today();
         let (title, day) = (journal::title(date), journal::key(date));
-        if let Some(page) = self.graph.find_page(&title) {
+        let id = self.store.graph_id();
+        let (page, block) = (NodeId::derive(id, &format!("journal/{day}")), NodeId::derive(id, &format!("journal/{day}/block")));
+        let (existing, free) =
+            self.read(|graph| (graph.find_page(&title), graph.require_free(page).is_ok() && graph.require_free(block).is_ok()));
+        if let Some(page) = existing {
             return Ok(page);
         }
-        let graph = self.store.graph_id();
-        let (page, block) = (NodeId::derive(graph, &format!("journal/{day}")), NodeId::derive(graph, &format!("journal/{day}/block")));
-        if self.graph.require_free(page).is_err() || self.graph.require_free(block).is_err() {
+        if !free {
             return self.ensure_page(&title, Some(day));
         }
         self.apply(CreatePage { page, title, journal: Some(day), block })?;
@@ -188,7 +197,7 @@ impl Workspace {
     }
 
     fn ensure_page(&mut self, title: &str, journal: Option<u32>) -> Result<NodeId> {
-        if let Some(page) = self.graph.find_page(title) {
+        if let Some(page) = self.read(|graph| graph.find_page(title)) {
             return Ok(page);
         }
         let page = self.allocate();
@@ -202,39 +211,65 @@ impl Workspace {
         Ok(page)
     }
 
-    /// Applies every transaction Harmos applied since the last one seen, in order: the edit itself
-    /// for a commit or redo, and the patch Harmos made for an undo.
+    /// Brings the index and SQLite up to the transactions Harmos applied since the last one seen: the
+    /// edit itself for a commit or redo, and the patch Harmos made for an undo. The nodes a transaction
+    /// touched are found in SQLite's mirror, which still holds the graph from before it.
     fn follow(&mut self) -> Result<()> {
-        let entries: Vec<_> = self.runtime.state.blocking_query::<Edit>(self.seen).collect();
-        for entry in entries {
-            let entry = entry.map_err(Error::history)?;
-            let (cause, name) = match entry.metadata.link {
-                Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
-                Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
-                None => (Cause::Edit, snake(entry.value.name())),
-            };
-            self.commit(cause, &name, &entry.value)?;
-            self.seen = entry.position;
-        }
-        Ok(())
-    }
-
-    /// Applies an edit Harmos accepted to the served graph, the index and SQLite, with its operations.
-    fn commit(&mut self, cause: Cause, name: &str, edit: &Edit) -> Result<()> {
-        let touched = edit.touched(&self.graph);
-        // Harmos Applied the Same Deterministic Transaction; Applying It Here Avoids Copying the Graph Back.
-        edit.commit_to(&mut self.graph)?;
+        let entries = self.runtime.state.blocking_query::<Edit>(self.seen).collect::<Result<Vec<_>, _>>().map_err(Error::history)?;
+        let Some(last) = entries.last() else { return Ok(()) };
+        self.seen = last.position;
         self.revision += 1;
-        self.index.update(&self.graph, touched.iter().copied());
-        let ops = edit.ops();
-        let context = Context {
-            actor: LOCAL,
-            cause,
-            edit: name,
-            ops: &ops,
-        };
-        let written = if self.stale { self.store.sync(&self.graph, context) } else { self.store.sync_nodes(&self.graph, touched, context) };
-        // A Failed Write Leaves SQLite Behind the Graph; the Next One Catches Up in Full.
+        let logged: Vec<(Cause, String, Vec<Op>)> = entries
+            .iter()
+            .map(|entry| {
+                let (cause, name) = match entry.metadata.link {
+                    Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
+                    Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
+                    None => (Cause::Edit, snake(entry.value.name())),
+                };
+                (cause, name, entry.value.ops())
+            })
+            .collect();
+        let touched = (!self.stale && entries.len() == 1).then(|| entries[0].value.touched(self.store.graph()));
+        let (index, store) = (&mut self.index, &mut self.store);
+        let written = self
+            .runtime
+            .state
+            .state()
+            .blocking_read(|graph| match touched {
+                Some(touched) => {
+                    index.update(graph, touched.iter().copied());
+                    let (cause, name, ops) = &logged[0];
+                    store.sync_nodes(
+                        graph,
+                        touched,
+                        Context {
+                            actor: LOCAL,
+                            cause: *cause,
+                            edit: name,
+                            ops,
+                        },
+                    )
+                }
+                // Several Transactions at Once, or a Store Behind After a Failed Write: Compare Everything.
+                None => {
+                    *index = Index::build(graph);
+                    let ops: Vec<Op> = logged.iter().flat_map(|(_, _, ops)| ops.iter().cloned()).collect();
+                    let (cause, name, _) = &logged[logged.len() - 1];
+                    store.sync(
+                        graph,
+                        Context {
+                            actor: LOCAL,
+                            cause: *cause,
+                            edit: name,
+                            ops: &ops,
+                        },
+                    )
+                }
+            })
+            .map_err(Error::history)?
+            .value;
+        // A Failed Write Leaves SQLite Behind; the Next One Catches Up in Full, So Nothing Is Replayed.
         self.stale = written.is_err();
         written?;
         Ok(())
@@ -273,7 +308,8 @@ mod tests {
         let mut workspace = Workspace::open_in_memory().unwrap();
         let today = workspace.today().unwrap();
         assert_eq!(workspace.today().unwrap(), today);
-        assert_eq!(workspace.graph().node(today).unwrap().journal, Some(journal::key(journal::today())));
+        let journal = workspace.read(|graph| graph.node(today).unwrap().journal);
+        assert_eq!(journal, Some(journal::key(journal::today())));
         workspace.close().unwrap();
     }
 }

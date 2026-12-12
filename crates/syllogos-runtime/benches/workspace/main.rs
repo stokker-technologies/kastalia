@@ -9,7 +9,8 @@
 
 // Workspace Edit, Undo and Open Measurements against SQLite over a generated graph of about 20,000
 // blocks. Each edit measures the whole path a key press takes: the check, the Harmos commit and
-// history entry, the graph refresh and the SQLite write with its change-log row.
+// history entry, the graph refresh and the SQLite write with its change-log row. Reads go through the
+// Harmos state, so a page render pays a read lock per block.
 
 /* === Modules === */
 
@@ -100,17 +101,29 @@ fn edits(criterion: &mut Criterion) {
                 MoveBlock {
                     block: second,
                     parent: page,
-                    order: workspace.graph().order_at(page, 1, Some(second)),
+                    order: workspace.read(|graph| graph.order_at(page, 1, Some(second))),
                 }
             } else {
                 MoveBlock {
                     block: second,
                     parent: first,
-                    order: workspace.graph().order_at(first, 0, Some(second)),
+                    order: workspace.read(|graph| graph.order_at(first, 0, Some(second))),
                 }
             };
             indented = !indented;
             workspace.apply(edit).expect("move");
+        })
+    });
+    // A Page Render: Its Visible Blocks in One Read, Then One Read per Block, as the Outliner Does.
+    let largest = *fixture.pages.iter().max_by_key(|page| fixture.graph.block_count(**page)).expect("a page");
+    group.bench_function("read_page", |bencher| {
+        bencher.iter(|| {
+            let visible = workspace.read(|graph| graph.visible(largest));
+            let text: usize = visible
+                .iter()
+                .map(|(block, _)| workspace.read(|graph| graph.node(*block).map_or(0, |node| node.content.len() + node.children.len())))
+                .sum();
+            black_box((visible.len(), text))
         })
     });
     group.bench_function("undo_redo", |bencher| {
@@ -133,7 +146,7 @@ fn open(criterion: &mut Criterion) {
 
 fn open_at(location: &Path) -> usize {
     let workspace = Workspace::open(location).expect("open workspace");
-    let nodes = workspace.graph().nodes.len();
+    let nodes = workspace.read(|graph| graph.nodes.len());
     workspace.close().expect("close workspace");
     nodes
 }

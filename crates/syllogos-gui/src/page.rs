@@ -96,7 +96,7 @@ impl Outliner {
         let (undoable, redoable) = self.derived.reversals(&self.workspace);
         let where_ = match self.route {
             Route::Journals => "journals".to_owned(),
-            Route::Page(page) => self.workspace.graph().node(page).map(|node| node.title.clone()).unwrap_or_default(),
+            Route::Page(page) => self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default()),
             Route::Pages => "all pages".to_owned(),
             Route::Tags => "tags".to_owned(),
             Route::Properties => "properties".to_owned(),
@@ -125,11 +125,18 @@ impl Outliner {
     /// One page in the main column.
     fn render_page(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let graph = self.workspace.graph();
-        let Some(node) = graph.node(page) else { return column().child("This page no longer exists.") };
+        let shown = self.workspace.read(|graph| {
+            let node = graph.node(page)?;
+            let properties: Vec<_> = node
+                .properties
+                .iter()
+                .filter(|(key, _)| key.as_str() != FAVORITE)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            Some((node.title.clone(), properties))
+        });
+        let Some((title, properties)) = shown else { return column().child("This page no longer exists.") };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
-        let properties: Vec<_> =
-            node.properties.iter().filter(|(key, _)| key.as_str() != FAVORITE).map(|(key, value)| (key.clone(), value.clone())).collect();
         column()
             .pt_10()
             .child(
@@ -137,14 +144,7 @@ impl Outliner {
                     .group("title")
                     .gap_3()
                     .pb_2()
-                    .child(
-                        div()
-                            .font_family(SLAB)
-                            .text_size(px(34.))
-                            .line_height(px(44.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(node.title.clone()),
-                    )
+                    .child(div().font_family(SLAB).text_size(px(34.)).line_height(px(44.)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
                         div()
                             .id("favorite")
@@ -176,35 +176,34 @@ impl Outliner {
     /// Today and earlier journal days, newest first, as one stream.
     fn render_journals(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let graph = self.workspace.graph();
-        let days: Vec<_> = self.derived.journals(&self.workspace).iter().copied().take(JOURNAL_DAYS).collect();
-        column().pt_10().children(days.into_iter().enumerate().filter_map(|(index, page)| {
-            let title = graph.node(page)?.title.clone();
-            Some(
-                v_stack()
-                    .id(("journal", key(page)))
-                    .when(index > 0, |day| day.mt_8().pt_8().border_t_1().border_color(palette.rule))
-                    .child(
-                        div()
-                            .id("title")
-                            .pb_3()
-                            .font_family(SLAB)
-                            .text_size(px(26.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .hover(|title| title.text_color(palette.link))
-                            .child(title)
-                            .on_click(self.opener(page, cx)),
-                    )
-                    .child(self.render_outline(page, cx)),
-            )
+        let journals = self.derived.journals(&self.workspace);
+        let days: Vec<(NodeId, String)> = self
+            .workspace
+            .read(|graph| journals.iter().take(JOURNAL_DAYS).filter_map(|page| Some((*page, graph.node(*page)?.title.clone()))).collect());
+        column().pt_10().children(days.into_iter().enumerate().map(|(index, (page, title))| {
+            v_stack()
+                .id(("journal", key(page)))
+                .when(index > 0, |day| day.mt_8().pt_8().border_t_1().border_color(palette.rule))
+                .child(
+                    div()
+                        .id("title")
+                        .pb_3()
+                        .font_family(SLAB)
+                        .text_size(px(26.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .hover(|title| title.text_color(palette.link))
+                        .child(title)
+                        .on_click(self.opener(page, cx)),
+                )
+                .child(self.render_outline(page, cx))
         }))
     }
 
     /// The blocks of `page`, or a prompt to add the first one.
     pub(crate) fn render_outline(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let visible = self.workspace.graph().visible(page);
+        let visible = self.workspace.read(|graph| graph.visible(page));
         if visible.is_empty() {
             return v_stack().id(("outline", key(page))).child(
                 div()
@@ -223,14 +222,20 @@ impl Outliner {
 
     /// One block: its text, or the editor while it is being edited, in the block chrome.
     pub(crate) fn render_block(&self, id: NodeId, depth: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(node) = self.workspace.graph().node(id) else { return div().into_any_element() };
-        let body = if self.editing == Some(id) {
-            self.render_editor().into_any_element()
-        } else {
-            self.render_text(id, &node.content, cx).into_any_element()
+        let editing = self.editing == Some(id);
+        // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
+        let shown = self.workspace.read(|graph| {
+            let node = graph.node(id)?;
+            let rendered = (!editing).then(|| Rendered::new(&node.content, &self.palette));
+            Some((rendered, !node.children.is_empty(), node.collapsed))
+        });
+        let Some((rendered, parent, collapsed)) = shown else { return div().into_any_element() };
+        let body = match rendered {
+            Some(rendered) => self.render_text(id, rendered, cx).into_any_element(),
+            None => self.render_editor().into_any_element(),
         };
         BlockRow::new(("block", key(id)), depth, body)
-            .when(!node.children.is_empty(), |row| row.children(node.collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
+            .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
             .into_any_element()
     }
 
@@ -251,8 +256,7 @@ impl Outliner {
     }
 
     /// A block's rendered markup; a click opens a reference or starts editing at the caret.
-    fn render_text(&self, id: NodeId, content: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let rendered = Rendered::new(content, &self.palette);
+    fn render_text(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> impl IntoElement {
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
         div().w_full().cursor_text().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT)).child(styled).on_mouse_down(
@@ -262,7 +266,7 @@ impl Outliner {
                 let hit = match layout.index_for_position(event.position) {
                     Ok(index) => rendered.hit(index),
                     Err(index) => match rendered.hit(index) {
-                        Hit::Reference(_) => Hit::Caret(this.workspace.graph().node(id).map_or(0, |node| node.content.len())),
+                        Hit::Reference(_) => Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len()))),
                         caret => caret,
                     },
                 };
@@ -315,15 +319,18 @@ impl Outliner {
 
     /// The referencing blocks of one source page, each with its open children.
     fn render_group(&self, source: NodeId, blocks: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
-        let graph = self.workspace.graph();
-        let title = graph.node(source).map(|node| node.title.clone()).unwrap_or_default();
-        let mut rows = Vec::new();
-        for &block in blocks {
-            rows.push(self.render_block(block, 0, cx));
-            if !graph.node(block).is_some_and(|node| node.collapsed) {
-                rows.extend(graph.visible(block).into_iter().map(|(child, depth)| self.render_block(child, depth + 1, cx)));
+        let (title, shown) = self.workspace.read(|graph| {
+            let title = graph.node(source).map(|node| node.title.clone()).unwrap_or_default();
+            let mut shown = Vec::new();
+            for &block in blocks {
+                shown.push((block, 0));
+                if !graph.node(block).is_some_and(|node| node.collapsed) {
+                    shown.extend(graph.visible(block).into_iter().map(|(child, depth)| (child, depth + 1)));
+                }
             }
-        }
+            (title, shown)
+        });
+        let rows: Vec<_> = shown.into_iter().map(|(block, depth)| self.render_block(block, depth, cx)).collect();
         Card::new(("group", key(source)), title).on_title(self.opener(source, cx)).children(rows).into_any_element()
     }
 
@@ -341,9 +348,10 @@ impl Outliner {
     /// Pages opened side by side; the page open in the main column is left out.
     pub(crate) fn render_right(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let graph = self.workspace.graph();
-        let shown: Vec<_> =
-            self.right.iter().copied().filter(|page| self.route != Route::Page(*page) && graph.node(*page).is_some()).collect();
+        let shown: Vec<(NodeId, String)> = self.workspace.read(|graph| {
+            let open = self.right.iter().copied().filter(|page| self.route != Route::Page(*page));
+            open.filter_map(|page| Some((page, graph.node(page)?.title.clone()))).collect()
+        });
         v_stack()
             .id("right")
             .w(px(RIGHT_WIDTH))
@@ -373,8 +381,7 @@ impl Outliner {
                             div().text_size(px(13.)).text_color(palette.faint).child("Shift-click a page or a reference to open it here."),
                         )
                     })
-                    .children(shown.into_iter().map(|page| {
-                        let title = graph.node(page).map(|node| node.title.clone()).unwrap_or_default();
+                    .children(shown.into_iter().map(|(page, title)| {
                         Card::new(("aside", key(page)), title)
                             .page()
                             .on_title(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))

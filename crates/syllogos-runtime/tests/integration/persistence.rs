@@ -50,7 +50,7 @@ fn edits_undo_redo_and_persist_across_reopen() {
 
     let mut workspace = Workspace::open(&path).unwrap();
     let page = workspace.page("Rust").unwrap();
-    let first = workspace.graph().node(page).unwrap().children[0];
+    let first = workspace.read(|graph| graph.node(page).unwrap().children[0]);
     workspace
         .apply(EditBlock {
             block: first,
@@ -62,7 +62,7 @@ fn edits_undo_redo_and_persist_across_reopen() {
         .apply(InsertBlock {
             block: second,
             parent: page,
-            order: workspace.graph().order_at(page, 1, None),
+            order: workspace.read(|graph| graph.order_at(page, 1, None)),
             content: "borrowing".into(),
         })
         .unwrap();
@@ -72,20 +72,20 @@ fn edits_undo_redo_and_persist_across_reopen() {
         .apply(MoveBlock {
             block: second,
             parent: first,
-            order: workspace.graph().order_at(first, 0, Some(second)),
+            order: workspace.read(|graph| graph.order_at(first, 0, Some(second))),
         })
         .unwrap();
-    assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 1)]);
+    assert_eq!(workspace.read(|graph| graph.visible(page)), vec![(first, 0), (second, 1)]);
     assert!(workspace.undo().unwrap());
-    assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 0)]);
+    assert_eq!(workspace.read(|graph| graph.visible(page)), vec![(first, 0), (second, 0)]);
     assert!(workspace.redo().unwrap());
-    assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 1)]);
+    assert_eq!(workspace.read(|graph| graph.visible(page)), vec![(first, 0), (second, 1)]);
 
     // Refusals Leave the Graph Untouched
     let refused = workspace.apply(MoveBlock {
         block: first,
         parent: second,
-        order: workspace.graph().order_at(second, 0, Some(first)),
+        order: workspace.read(|graph| graph.order_at(second, 0, Some(first))),
     });
     assert!(matches!(refused, Err(Error::Refused(_))));
 
@@ -98,10 +98,10 @@ fn edits_undo_redo_and_persist_across_reopen() {
     assert!(format!("{:?}", log[5].op).contains("Place"), "undo logs a forward place");
 
     // Reopen: the Graph Persists, the Undo History Belongs to the Closed Session
-    let expected = workspace.graph().clone();
+    let expected = workspace.read(syllogos_domain::Graph::clone);
     workspace.close().unwrap();
     let reopened = Workspace::open(&path).unwrap();
-    assert_eq!(reopened.graph(), &expected);
+    assert!(reopened.read(|graph| *graph == expected));
     assert!(!reopened.reversals().unwrap().undoable);
     reopened.close().unwrap();
 }

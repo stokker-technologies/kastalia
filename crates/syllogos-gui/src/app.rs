@@ -406,14 +406,14 @@ impl Outliner {
 
     fn text_changed(&self, cx: &App) -> bool {
         let Some(block) = self.editing else { return false };
-        let content = self.workspace.graph().node(block).map(|node| node.content.as_str()).unwrap_or_default();
-        self.editor.read(cx).value().as_ref() != content
+        let value = self.editor.read(cx).value();
+        self.workspace.read(|graph| graph.node(block).map(|node| node.content.as_str()).unwrap_or_default() != value.as_ref())
     }
 
     /// Stores the editor's text into the block it edits, when it changed.
     pub(crate) fn commit_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.editing else { return };
-        if !self.text_changed(cx) || self.workspace.graph().node(block).is_none() {
+        if !self.text_changed(cx) || self.workspace.read(|graph| graph.node(block).is_none()) {
             return;
         }
         let content = self.editor.read(cx).value().to_string();
@@ -426,7 +426,7 @@ impl Outliner {
         if self.editing != Some(block) {
             self.commit_text(window, cx);
         }
-        let Some(content) = self.workspace.graph().node(block).map(|node| node.content.clone()) else { return };
+        let Some(content) = self.workspace.read(|graph| graph.node(block).map(|node| node.content.clone())) else { return };
         let mut offset = match caret {
             Caret::Start => 0,
             Caret::End => content.len(),
@@ -450,7 +450,7 @@ impl Outliner {
         self.commit_text(window, cx);
         self.editing = None;
         if let Route::Page(page) = route {
-            let title = self.workspace.graph().node(page).map(|node| node.title.clone());
+            let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
             if let Some(title) = title {
                 self.settings.visit(&self.graph_name, &title);
                 self.save_settings();
@@ -527,15 +527,16 @@ impl Outliner {
     pub(crate) fn create_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.finder.read(cx).value().trim().to_owned();
         let title = if typed.is_empty() {
-            let graph = self.workspace.graph();
-            (1..).map(|index| format!("Untitled {index}")).find(|title| graph.find_page(title).is_none()).unwrap_or_default()
+            self.workspace.read(|graph| {
+                (1..).map(|index| format!("Untitled {index}")).find(|title| graph.find_page(title).is_none()).unwrap_or_default()
+            })
         } else {
             typed
         };
         self.finder.update(cx, |finder, cx| finder.set_value("", window, cx));
         self.open_title(&title, false, window, cx);
         if let Route::Page(page) = self.route
-            && let Some(&first) = self.workspace.graph().node(page).and_then(|node| node.children.first())
+            && let Some(first) = self.workspace.read(|graph| graph.node(page).and_then(|node| node.children.first().copied()))
         {
             self.edit(first, Caret::End, window, cx);
         }
@@ -591,17 +592,17 @@ impl Outliner {
     /// Enter: keeps the text before the caret and moves the rest into a new block below.
     fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.editing else { return };
-        let Some((parent, index)) = self.workspace.graph().position(block) else { return };
+        let Some((parent, index)) = self.workspace.read(|graph| graph.position(block)) else { return };
         let (value, cursor) = {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
         };
         let (head, tail) = value.split_at(cursor);
         // A Block With Open Children Takes the New Block as Its First Child, as Outliners Do.
-        let open_children = self.workspace.graph().node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed);
+        let open_children = self.workspace.read(|graph| graph.node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed));
         let (parent, index) = if open_children { (block, 0) } else { (parent, index + 1) };
         let next = self.workspace.allocate();
-        let order = self.workspace.graph().order_at(parent, index, None);
+        let order = self.workspace.read(|graph| graph.order_at(parent, index, None));
         let result = self.workspace.apply(SplitBlock {
             block,
             head: head.to_owned(),
@@ -617,11 +618,13 @@ impl Outliner {
 
     /// Tab: makes the block the last child of its previous sibling.
     fn indent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let graph = self.workspace.graph();
-        let Some((parent, index)) = graph.position(block) else { return };
-        let Some(previous) = index.checked_sub(1).and_then(|index| graph.node(parent)?.children.get(index).copied()) else { return };
-        let (len, collapsed) = graph.node(previous).map(|node| (node.children.len(), node.collapsed)).unwrap_or_default();
-        let order = graph.order_at(previous, len, Some(block));
+        let target = self.workspace.read(|graph| {
+            let (parent, index) = graph.position(block)?;
+            let previous = graph.node(parent)?.children.get(index.checked_sub(1)?).copied()?;
+            let (len, collapsed) = graph.node(previous).map(|node| (node.children.len(), node.collapsed)).unwrap_or_default();
+            Some((previous, collapsed, graph.order_at(previous, len, Some(block))))
+        });
+        let Some((previous, collapsed, order)) = target else { return };
         self.restructure(block, window, cx, |workspace| match collapsed {
             true => workspace.apply(NestBlock { block, parent: previous, order }),
             false => workspace.apply(MoveBlock { block, parent: previous, order }),
@@ -630,41 +633,44 @@ impl Outliner {
 
     /// Shift+Tab: moves the block out to follow its parent.
     fn outdent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let graph = self.workspace.graph();
-        let Some((parent, _)) = graph.position(block) else { return };
-        let Some((grandparent, index)) = graph.position(parent) else { return };
-        if graph.node(parent).is_none_or(|node| node.kind == Kind::Page) {
-            return;
-        }
-        let order = graph.order_at(grandparent, index + 1, Some(block));
+        let target = self.workspace.read(|graph| {
+            let (parent, _) = graph.position(block)?;
+            let (grandparent, index) = graph.position(parent)?;
+            if graph.node(parent).is_none_or(|node| node.kind == Kind::Page) {
+                return None;
+            }
+            Some((grandparent, graph.order_at(grandparent, index + 1, Some(block))))
+        });
+        let Some((grandparent, order)) = target else { return };
         self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent: grandparent, order }));
     }
 
     /// Alt+Shift+Up/Down: swaps the block with a sibling.
     fn reorder(&mut self, block: NodeId, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let graph = self.workspace.graph();
-        let Some((parent, index)) = graph.position(block) else { return };
-        let len = graph.node(parent).map_or(0, |node| node.children.len());
-        let Some(target) = index.checked_add_signed(delta).filter(|target| *target < len) else { return };
-        let order = graph.order_at(parent, target, Some(block));
+        let target = self.workspace.read(|graph| {
+            let (parent, index) = graph.position(block)?;
+            let len = graph.node(parent).map_or(0, |node| node.children.len());
+            let target = index.checked_add_signed(delta).filter(|target| *target < len)?;
+            Some((parent, graph.order_at(parent, target, Some(block))))
+        });
+        let Some((parent, order)) = target else { return };
         self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent, order }));
     }
 
     /// The blocks visible on the page that holds `block`, in outline order.
     fn neighbours(&self, block: NodeId) -> Vec<(NodeId, usize)> {
-        let graph = self.workspace.graph();
-        graph.page_of(block).map(|page| graph.visible(page)).unwrap_or_default()
+        self.workspace.read(|graph| graph.page_of(block).map(|page| graph.visible(page)).unwrap_or_default())
     }
 
     /// Backspace at the start: appends the block's text to the block above and removes it.
     fn merge_up(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.workspace.graph().node(block).is_none_or(|node| !node.children.is_empty()) {
+        if self.workspace.read(|graph| graph.node(block).is_none_or(|node| !node.children.is_empty())) {
             return false;
         }
         let visible = self.neighbours(block);
         let Some(position) = visible.iter().position(|(id, _)| *id == block) else { return false };
         let Some(&(previous, _)) = position.checked_sub(1).and_then(|position| visible.get(position)) else { return false };
-        let head = self.workspace.graph().node(previous).map(|node| node.content.clone()).unwrap_or_default();
+        let head = self.workspace.read(|graph| graph.node(previous).map(|node| node.content.clone()).unwrap_or_default());
         let tail = self.editor.read(cx).value().to_string();
         let caret = head.len();
         let result = self.workspace.apply(MergeBlock {
@@ -697,15 +703,15 @@ impl Outliner {
         let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
         self.report(result);
         self.layout = None;
-        self.editing = self.editing.filter(|block| self.workspace.graph().node(*block).is_some());
+        self.editing = self.editing.filter(|block| self.workspace.read(|graph| graph.node(*block).is_some()));
         if let Some(block) = self.editing {
             let caret = self.editor.read(cx).cursor();
             self.edit(block, Caret::At(caret), window, cx);
         }
-        let graph = self.workspace.graph();
-        self.right.retain(|page| graph.node(*page).is_some());
+        let workspace = &self.workspace;
+        self.right.retain(|page| workspace.read(|graph| graph.node(*page).is_some()));
         if let Route::Page(page) = self.route
-            && self.workspace.graph().node(page).is_none()
+            && self.workspace.read(|graph| graph.node(page).is_none())
         {
             self.open_today(window, cx);
         }
@@ -724,7 +730,7 @@ impl Outliner {
     }
 
     pub(crate) fn toggle(&mut self, block: NodeId, cx: &mut Context<Self>) {
-        let collapsed = self.workspace.graph().node(block).is_some_and(|node| node.collapsed);
+        let collapsed = self.workspace.read(|graph| graph.node(block).is_some_and(|node| node.collapsed));
         let result = self.workspace.apply(SetCollapsed { block, collapsed: !collapsed });
         self.report(result);
         cx.notify();
@@ -733,9 +739,9 @@ impl Outliner {
     /// Adds an empty block at the end of `page` and edits it.
     pub(crate) fn append_block(&mut self, page: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
-        let index = self.workspace.graph().node(page).map_or(0, |page| page.children.len());
+        let index = self.workspace.read(|graph| graph.node(page).map_or(0, |page| page.children.len()));
         let block = self.workspace.allocate();
-        let order = self.workspace.graph().order_at(page, index, None);
+        let order = self.workspace.read(|graph| graph.order_at(page, index, None));
         let result = self.workspace.apply(InsertBlock {
             block,
             parent: page,
@@ -762,7 +768,7 @@ impl Render for Outliner {
             window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
         }
         if self.route == Route::Graph && self.layout.is_none() {
-            self.layout = Some(crate::views::GraphLayout::compute(self.workspace.graph()));
+            self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
         }
         div()
             .flex()
@@ -881,7 +887,7 @@ mod tests {
         let (today, first) = outliner.update(cx, |this, _| {
             assert_eq!(this.route, Route::Journals, "the journals open first");
             let today = this.workspace.today().unwrap();
-            (today, this.workspace.graph().node(today).unwrap().children[0])
+            (today, this.workspace.read(|graph| graph.node(today).unwrap().children[0]))
         });
 
         // Click the Empty Journal Block, Type Markup, Split and Indent
@@ -894,7 +900,7 @@ mod tests {
         act(window, cx, |window, cx| window.press("tab", cx));
         act(window, cx, |window, cx| window.press("escape", cx));
         let second = outliner.read_with(cx, |this, _| {
-            let graph = this.workspace.graph();
+            let graph = this.workspace.read(syllogos_domain::Graph::clone);
             assert_eq!(this.editing, None, "escape stops editing");
             assert_eq!(graph.node(first).unwrap().content, "Learn *Rust* with [[Ownership]]");
             let second = graph.node(first).unwrap().children[0];
@@ -906,14 +912,14 @@ mod tests {
         // Undo Takes Back the Indent, Then the Text of the New Block
         act(window, cx, |window, cx| window.press("ctrl-z", cx));
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.workspace.graph().visible(today), vec![(first, 0), (second, 0)], "undo outdents");
+            assert_eq!(this.workspace.read(|graph| graph.visible(today)), vec![(first, 0), (second, 0)], "undo outdents");
         });
 
         // Then the New Block's Text, Then the Whole Split in One Step
         act(window, cx, |window, cx| window.press("ctrl-z", cx));
         act(window, cx, |window, cx| window.press("ctrl-z", cx));
         outliner.read_with(cx, |this, _| {
-            let graph = this.workspace.graph();
+            let graph = this.workspace.read(syllogos_domain::Graph::clone);
             assert!(graph.node(second).is_none(), "one undo removes the block enter made");
             assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
         });

@@ -57,7 +57,7 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
     let path = directory.path().join("graph.db");
     let mut workspace = Workspace::open(&path).unwrap();
     let page = workspace.page("Outline").unwrap();
-    let first = workspace.graph().node(page).unwrap().children[0];
+    let first = workspace.read(|graph| graph.node(page).unwrap().children[0]);
     let second = workspace.allocate();
     let third = workspace.allocate();
     workspace
@@ -70,7 +70,7 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         .apply(InsertBlock {
             block: second,
             parent: page,
-            order: workspace.graph().order_at(page, 1, None),
+            order: workspace.read(|graph| graph.order_at(page, 1, None)),
             content: "two".into(),
         })
         .unwrap();
@@ -78,7 +78,7 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         .apply(InsertBlock {
             block: third,
             parent: page,
-            order: workspace.graph().order_at(page, 2, None),
+            order: workspace.read(|graph| graph.order_at(page, 2, None)),
             content: "three".into(),
         })
         .unwrap();
@@ -86,21 +86,21 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         .apply(MoveBlock {
             block: third,
             parent: second,
-            order: workspace.graph().order_at(second, 0, Some(third)),
+            order: workspace.read(|graph| graph.order_at(second, 0, Some(third))),
         })
         .unwrap();
     workspace
         .apply(MoveBlock {
             block: second,
             parent: first,
-            order: workspace.graph().order_at(first, 0, Some(second)),
+            order: workspace.read(|graph| graph.order_at(first, 0, Some(second))),
         })
         .unwrap();
     workspace.apply(SetCollapsed { block: first, collapsed: true }).unwrap();
     assert!(workspace.is_consistent().unwrap());
 
     workspace.apply(DeleteBlock { block: second }).unwrap();
-    assert!(workspace.graph().node(third).is_none(), "delete removes the subtree");
+    assert!(workspace.read(|graph| graph.node(third).is_none()), "delete removes the subtree");
     for _ in 0..3 {
         assert!(workspace.undo().unwrap());
         assert!(workspace.is_consistent().unwrap(), "undo keeps the served graph in step");
@@ -116,10 +116,10 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
     assert!(!workspace.redo().unwrap(), "a new edit clears redo");
     assert!(workspace.is_consistent().unwrap());
 
-    let served = workspace.graph().clone();
+    let served = workspace.read(syllogos_domain::Graph::clone);
     workspace.close().unwrap();
     let reopened = Workspace::open(&path).unwrap();
-    assert_eq!(reopened.graph(), &served, "SQLite holds exactly the served graph");
+    assert!(reopened.read(|graph| *graph == served), "SQLite holds exactly the served graph");
 }
 
 #[test]
@@ -130,14 +130,14 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
     let page = workspace.page("Random").unwrap();
     let mut state = 0x5EED_u64;
     for step in 0..400_u32 {
-        let blocks: Vec<NodeId> = workspace.graph().subtree(page).into_iter().skip(1).collect();
+        let blocks: Vec<NodeId> = workspace.read(|graph| graph.subtree(page).into_iter().skip(1).collect());
         let pick = |state: &mut u64, from: &[NodeId]| from[next(state) % from.len()];
         let result = match next(&mut state) % 10 {
             0 | 1 => {
                 let parent = if blocks.is_empty() { page } else { pick(&mut state, &blocks) };
-                let len = workspace.graph().node(parent).unwrap().children.len();
+                let len = workspace.read(|graph| graph.node(parent).unwrap().children.len());
                 let block = workspace.allocate();
-                let order = workspace.graph().order_at(parent, next(&mut state) % (len + 1), None);
+                let order = workspace.read(|graph| graph.order_at(parent, next(&mut state) % (len + 1), None));
                 workspace
                     .apply(InsertBlock {
                         block,
@@ -153,11 +153,12 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
             }
             3 if !blocks.is_empty() => {
                 let block = pick(&mut state, &blocks);
-                let mut parents: Vec<NodeId> = blocks.iter().copied().filter(|other| !workspace.graph().is_within(*other, block)).collect();
+                let mut parents: Vec<NodeId> =
+                    blocks.iter().copied().filter(|other| !workspace.read(|graph| graph.is_within(*other, block))).collect();
                 parents.push(page);
                 let parent = pick(&mut state, &parents);
-                let len = workspace.graph().node(parent).unwrap().children.len();
-                let order = workspace.graph().order_at(parent, next(&mut state) % (len + 1), Some(block));
+                let len = workspace.read(|graph| graph.node(parent).unwrap().children.len());
+                let order = workspace.read(|graph| graph.order_at(parent, next(&mut state) % (len + 1), Some(block)));
                 workspace.apply(MoveBlock { block, parent, order }).map(|()| true)
             }
             4 if blocks.len() > 2 => workspace.apply(DeleteBlock { block: pick(&mut state, &blocks) }).map(|()| true),
@@ -172,9 +173,9 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
             }
             6 if !blocks.is_empty() => {
                 let block = pick(&mut state, &blocks);
-                let (parent, index) = workspace.graph().position(block).unwrap();
+                let (parent, index) = workspace.read(|graph| graph.position(block).unwrap());
                 let next = workspace.allocate();
-                let order = workspace.graph().order_at(parent, index + 1, None);
+                let order = workspace.read(|graph| graph.order_at(parent, index + 1, None));
                 let split = SplitBlock {
                     block,
                     head: format!("head {step}"),
@@ -188,7 +189,7 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
             7 if blocks.len() > 1 => {
                 let block = pick(&mut state, &blocks);
                 let into = pick(&mut state, &blocks);
-                let refused = into == block || !workspace.graph().node(block).unwrap().children.is_empty();
+                let refused = into == block || !workspace.read(|graph| graph.node(block).unwrap().children.is_empty());
                 match workspace.apply(MergeBlock {
                     block,
                     into,
@@ -207,8 +208,8 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
         }
     }
     assert!(workspace.is_consistent().unwrap());
-    let served = workspace.graph().clone();
+    let served = workspace.read(syllogos_domain::Graph::clone);
     workspace.close().unwrap();
     let reopened = Workspace::open(&path).unwrap();
-    assert_eq!(reopened.graph(), &served, "SQLite holds exactly the served graph");
+    assert!(reopened.read(|graph| *graph == served), "SQLite holds exactly the served graph");
 }

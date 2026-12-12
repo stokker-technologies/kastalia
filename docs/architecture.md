@@ -39,10 +39,12 @@ instead of an index and never renumber their siblings; `Graph::order_at` turns a
 into a key. Deleting moves a subtree into `Graph::tombstones` instead of dropping it, and
 every query reads only live nodes.
 
-The workspace calls Harmos's blocking API from the UI thread and follows its feed of
-applied transactions: after a commit, undo or redo it applies each new entry, the edit
-itself or the patch Harmos made for an undo, to the served graph, the index and SQLite.
-Undo history therefore lives only in Harmos.
+The workspace calls Harmos's blocking API from the UI thread. The graph lives in the Harmos
+state, and `Workspace::read` reads it in place, so undo history and the graph both live only
+in Harmos. After a commit, undo or redo the workspace follows Harmos's feed of applied
+transactions, the edit itself or the patch Harmos made for an undo, to bring the index and
+SQLite up to date. Reads hold the state while they run, so they stay short, and an edit
+cannot start inside one because edits take the workspace mutably.
 
 The workspace checks an edit before committing it, so a refused edit returns a typed
 `Error::Refused` and leaves no history entry.
@@ -70,7 +72,9 @@ import report counts them instead. The reader refuses schema majors it was not w
 ## Storage
 
 After each accepted commit, undo or redo, the workspace writes the nodes it touched to
-SQLite. The store keeps a mirror of what it last wrote and rewrites only the changed node,
+SQLite. The store keeps a mirror of the graph it last stored, children included, which stands
+for the graph before the next transaction when the workspace works out what it touched. It
+rewrites only the changed node,
 property and reference rows, keeps tombstones as rows, and appends one protobuf `Op` per
 operation to the change log, numbered by device and counter and stamped with a hybrid
 logical clock.

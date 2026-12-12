@@ -40,7 +40,8 @@ use syllogos_protocol::model::v1 as proto;
 
 /* === Structs === */
 
-/// The SQLite graph store. It mirrors what it last wrote, so a sync writes only the difference.
+/// The SQLite graph store. It mirrors the graph it last stored, children included, so a sync writes
+/// only the difference and the mirror can stand for the graph before the next change.
 pub struct Store {
     connection: Connection,
     mirror: Graph,
@@ -183,11 +184,16 @@ impl Store {
                 }
                 None => {}
                 Some((node, deleted)) => {
-                    if stored.is_some_and(|stored| same_row(stored, (node, deleted))) {
+                    let unchanged = stored.is_some_and(|stored| same_row(stored, (node, deleted)));
+                    if unchanged && stored.is_some_and(|(stored, _)| stored.children == node.children) {
                         continue;
                     }
-                    let root = deleted.then(|| deleted_with(graph, id));
-                    write(&transaction, graph, id, node, root, at)?;
+                    // Children Are No Column, but the Mirror Keeps Them, So It Stays a Faithful Graph.
+                    if !unchanged {
+                        let root = deleted.then(|| deleted_with(graph, id));
+                        write(&transaction, graph, id, node, root, at)?;
+                        changed += 1;
+                    }
                     let (insert, remove) = if deleted {
                         (&mut self.mirror.tombstones, &mut self.mirror.nodes)
                     } else {
@@ -195,7 +201,6 @@ impl Store {
                     };
                     remove.remove(&id);
                     insert.insert(id, node.clone());
-                    changed += 1;
                 }
             }
         }

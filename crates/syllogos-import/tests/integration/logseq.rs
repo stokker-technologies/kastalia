@@ -130,7 +130,7 @@ fn imports_pages_outlines_and_properties_once() {
     assert_eq!((report.created, report.blocks), (3, 4), "{report:?}");
     assert_eq!(report.skipped.get("headings"), Some(&1));
 
-    let graph = workspace.graph();
+    let graph = workspace.read(syllogos_domain::Graph::clone);
     let rust = graph.find_page("Rust").unwrap();
     let blocks: Vec<&str> = graph.node(rust).unwrap().children.iter().map(|id| graph.node(*id).unwrap().content.as_str()).collect();
     assert_eq!(blocks, ["first, edited", "*Ownership* and [[Borrowing]]"], "the tail's title wins and views are left out");

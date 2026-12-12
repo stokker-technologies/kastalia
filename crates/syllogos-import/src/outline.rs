@@ -171,49 +171,9 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
     };
     let graph_id = workspace.store().graph_id();
     for page in &outline.pages {
-        let edit = {
-            let graph = workspace.graph();
-            let derived = match page.journal {
-                Some(day) => NodeId::derive(graph_id, &format!("journal/{day}")),
-                None => NodeId::derive(graph_id, &format!("{origin}/{}", page.source)),
-            };
-            let (target, create) = if graph.node(derived).is_some() {
-                (derived, None)
-            } else if let Some(existing) = graph.find_page(&page.title) {
-                (existing, None)
-            } else if graph.tombstone(derived).is_some() {
-                report.unchanged += page.blocks.iter().map(count).sum::<usize>();
-                continue;
-            } else {
-                let new = NewPage {
-                    title: page.title.clone(),
-                    journal: page.journal,
-                };
-                (derived, Some(new))
-            };
-            let mut plan = Plan {
-                graph,
-                graph_id,
-                origin,
-                blocks: Vec::new(),
-                last: HashMap::new(),
-                unchanged: 0,
-            };
-            for block in &page.blocks {
-                plan.add(target, block);
-            }
-            report.unchanged += plan.unchanged;
-            if create.is_none() && plan.blocks.is_empty() {
-                continue;
-            }
-            let properties = if create.is_some() { page.properties.clone() } else { Vec::new() };
-            ImportPage {
-                page: target,
-                create,
-                properties,
-                blocks: plan.blocks,
-            }
-        };
+        let (edit, unchanged) = workspace.read(|graph| plan(graph, graph_id, origin, page));
+        report.unchanged += unchanged;
+        let Some(edit) = edit else { continue };
         let (created, blocks) = (edit.create.is_some(), edit.blocks.len());
         match workspace.apply(edit) {
             Ok(()) => {
@@ -231,6 +191,51 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
 }
 
 /* === Private Functions === */
+
+/// The edit that imports `page`, if anything of it is new, and how many of its blocks are already here.
+fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page) -> (Option<ImportPage>, usize) {
+    let derived = match page.journal {
+        Some(day) => NodeId::derive(graph_id, &format!("journal/{day}")),
+        None => NodeId::derive(graph_id, &format!("{origin}/{}", page.source)),
+    };
+    let (target, create) = if graph.node(derived).is_some() {
+        (derived, None)
+    } else if let Some(existing) = graph.find_page(&page.title) {
+        (existing, None)
+    } else if graph.tombstone(derived).is_some() {
+        return (None, page.blocks.iter().map(count).sum());
+    } else {
+        let new = NewPage {
+            title: page.title.clone(),
+            journal: page.journal,
+        };
+        (derived, Some(new))
+    };
+    let mut plan = Plan {
+        graph,
+        graph_id,
+        origin,
+        blocks: Vec::new(),
+        last: HashMap::new(),
+        unchanged: 0,
+    };
+    for block in &page.blocks {
+        plan.add(target, block);
+    }
+    if create.is_none() && plan.blocks.is_empty() {
+        return (None, plan.unchanged);
+    }
+    let properties = if create.is_some() { page.properties.clone() } else { Vec::new() };
+    (
+        Some(ImportPage {
+            page: target,
+            create,
+            properties,
+            blocks: plan.blocks,
+        }),
+        plan.unchanged,
+    )
+}
 
 /// A block and its descendants.
 fn count(block: &Block) -> usize {

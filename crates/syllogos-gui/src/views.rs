@@ -31,6 +31,11 @@ use crate::theme::{MONO, Palette, SLAB};
 use syllogos_domain::markup::normalize;
 use syllogos_domain::{Graph, NodeId};
 
+/* === Type Aliases === */
+
+/// One node's value for a property, with the page it is on and that page's title.
+type PropertyUse = (NodeId, Option<(NodeId, String)>, String);
+
 /* === Constants === */
 
 /// Pair interactions the graph layout may spend, and its round limits.
@@ -200,13 +205,17 @@ impl Outliner {
 
     pub(crate) fn render_properties(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let graph = self.workspace.graph();
-        let mut keys: BTreeMap<String, Vec<(NodeId, String)>> = BTreeMap::new();
-        for (id, node) in &graph.nodes {
-            for (name, property) in &node.properties {
-                keys.entry(name.clone()).or_default().push((*id, property.value.clone()));
+        let keys = self.workspace.read(|graph| {
+            // Each Use With the Page It Is On, Which the Row Links To.
+            let mut keys: BTreeMap<String, Vec<PropertyUse>> = BTreeMap::new();
+            for (id, node) in &graph.nodes {
+                let page = graph.page_of(*id).and_then(|page| Some((page, graph.node(page)?.title.clone())));
+                for (name, property) in &node.properties {
+                    keys.entry(name.clone()).or_default().push((*id, page.clone(), property.value.clone()));
+                }
             }
-        }
+            keys
+        });
         column()
             .pt_10()
             .child(heading("Properties", &format!("{} keys", keys.len())))
@@ -221,9 +230,8 @@ impl Outliner {
                             .child(div().font_family(MONO).text_size(px(13.)).child(name.clone()))
                             .child(numeral(uses.len(), &palette)),
                     )
-                    .children(uses.into_iter().filter_map(|(id, value)| {
-                        let page = graph.page_of(id)?;
-                        let title = graph.node(page)?.title.clone();
+                    .children(uses.into_iter().filter_map(|(id, page, value)| {
+                        let (page, title) = page?;
                         Some(
                             h_stack()
                                 .id(SharedString::from(format!("use-{name}-{id}")))

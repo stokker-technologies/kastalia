@@ -223,7 +223,7 @@ impl Outliner {
     fn page_row(
         &self, kind: &'static str, page: NodeId, glyph: &'static str, color: Option<Hsla>, cx: &mut Context<Self>,
     ) -> Option<NavRow> {
-        let title = self.workspace.graph().node(page)?.title.clone();
+        let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()))?;
         Some(NavRow::new((kind, key(page)), title).icon(glyph, color).active(self.route == Route::Page(page)).on_click(cx.listener(
             move |this, event: &ClickEvent, window, cx| {
                 if event.modifiers().shift {

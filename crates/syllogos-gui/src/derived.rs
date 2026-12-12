@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 // Local Imports
 
-use syllogos_domain::NodeId;
+use syllogos_domain::{Graph, NodeId};
 use syllogos_runtime::Workspace;
 
 /* === Constants === */
@@ -76,12 +76,12 @@ struct Cache {
 impl Derived {
     /// Journal pages, newest first.
     pub fn journals(&self, workspace: &Workspace) -> Rc<Vec<NodeId>> {
-        self.with(workspace, |cache| cache.journals.get_or_insert_with(|| Rc::new(workspace.graph().journals())).clone())
+        self.with(workspace, |cache| cache.journals.get_or_insert_with(|| Rc::new(workspace.read(Graph::journals))).clone())
     }
 
     /// Pages starred as favorites, by title.
     pub fn favorites(&self, workspace: &Workspace) -> Rc<Vec<NodeId>> {
-        self.with(workspace, |cache| cache.favorites.get_or_insert_with(|| Rc::new(workspace.graph().favorites())).clone())
+        self.with(workspace, |cache| cache.favorites.get_or_insert_with(|| Rc::new(workspace.read(Graph::favorites))).clone())
     }
 
     /// Every tag with its use count.
@@ -95,21 +95,22 @@ impl Derived {
             cache
                 .pages
                 .get_or_insert_with(|| {
-                    let graph = workspace.graph();
-                    let mut rows: Vec<_> = graph
-                        .pages()
-                        .into_iter()
-                        .filter_map(|id| {
-                            let node = graph.node(id)?;
-                            Some(PageRow {
-                                id,
-                                title: node.title.clone(),
-                                journal: node.journal.is_some(),
-                                blocks: graph.block_count(id),
-                                references: workspace.index().reference_count(id),
+                    let mut rows: Vec<_> = workspace.read(|graph| {
+                        graph
+                            .pages()
+                            .into_iter()
+                            .filter_map(|id| {
+                                let node = graph.node(id)?;
+                                Some(PageRow {
+                                    id,
+                                    title: node.title.clone(),
+                                    journal: node.journal.is_some(),
+                                    blocks: graph.block_count(id),
+                                    references: workspace.index().reference_count(id),
+                                })
                             })
-                        })
-                        .collect();
+                            .collect()
+                    });
                     rows.sort_by_key(|row| (row.journal, row.title.to_lowercase()));
                     Rc::new(rows)
                 })
@@ -129,14 +130,14 @@ impl Derived {
     /// Blocks on other pages that reference `page`.
     pub fn linked(&self, workspace: &Workspace, page: NodeId) -> Groups {
         self.with(workspace, |cache| {
-            cache.linked.entry(page).or_insert_with(|| Rc::new(workspace.index().backlinks(workspace.graph(), page))).clone()
+            cache.linked.entry(page).or_insert_with(|| Rc::new(workspace.read(|graph| workspace.index().backlinks(graph, page)))).clone()
         })
     }
 
     /// Blocks on other pages that mention `page`'s title without referencing it.
     pub fn unlinked(&self, workspace: &Workspace, page: NodeId) -> Groups {
         self.with(workspace, |cache| {
-            cache.unlinked.entry(page).or_insert_with(|| Rc::new(workspace.index().unlinked(workspace.graph(), page))).clone()
+            cache.unlinked.entry(page).or_insert_with(|| Rc::new(workspace.read(|graph| workspace.index().unlinked(graph, page)))).clone()
         })
     }
 
