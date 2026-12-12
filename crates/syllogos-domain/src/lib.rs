@@ -14,7 +14,7 @@
 pub mod edits;
 pub mod error;
 pub mod graph;
-pub mod links;
+pub mod markup;
 
 /* === Re-Exports === */
 

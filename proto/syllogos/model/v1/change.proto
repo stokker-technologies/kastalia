@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package syllogos.model.v1;
+
+// One committed change to the graph: an edit, an undo or a redo, with every
+// node it wrote or deleted. Readers fetch the nodes' current rows to see the
+// new values, so the log stays small and independent of the edit model.
+message Change {
+  // Who made the change, such as "local" for the desktop user.
+  string principal = 1;
+  // Why the change happened.
+  Cause cause = 2;
+  // The edit's name in snake case, such as "insert_block", for an edit cause.
+  string edit = 3;
+  // The nodes the change touched, in the order it wrote them.
+  repeated NodeChange nodes = 4;
+}
+
+// One node written or deleted by a change.
+message NodeChange {
+  // The node's UUID, in its canonical hyphenated form.
+  string id = 1;
+  // Whether the node now exists.
+  Operation operation = 2;
+  // Whether the node is a page or a block.
+  NodeKind kind = 3;
+}
+
+// Why a change was committed.
+enum Cause {
+  // A writer that predates every known cause.
+  CAUSE_UNSPECIFIED = 0;
+  // A new edit.
+  CAUSE_EDIT = 1;
+  // An undo of an earlier edit.
+  CAUSE_UNDO = 2;
+  // A redo of an undone edit.
+  CAUSE_REDO = 3;
+}
+
+// What happened to a node.
+enum Operation {
+  // A writer that predates every known operation.
+  OPERATION_UNSPECIFIED = 0;
+  // The node was created or its row changed.
+  OPERATION_UPSERT = 1;
+  // The node and its properties and references were removed.
+  OPERATION_DELETE = 2;
+}
+
+// The two kinds of node.
+enum NodeKind {
+  // A writer that predates every known kind.
+  NODE_KIND_UNSPECIFIED = 0;
+  // A page: a titled root.
+  NODE_KIND_PAGE = 1;
+  // A block: outline text beneath a page or another block.
+  NODE_KIND_BLOCK = 2;
+}

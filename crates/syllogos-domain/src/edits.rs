@@ -49,6 +49,13 @@ macro_rules! edits {
         )*
 
         impl Edit {
+            /// The edit's type name, such as `InsertBlock`.
+            pub fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(_) => stringify!($variant),)*
+                }
+            }
+
             /// The nodes this edit changes when applied to `graph`.
             pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
                 match self {

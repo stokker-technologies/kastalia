@@ -29,6 +29,7 @@ publish = false
 [workspace.dependencies]
 # Local
 syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
+syllogos-protocol = { path = "crates/syllogos-protocol", version = "=0.1.0" }
 syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
 syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }
 
@@ -42,11 +43,13 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
+uuid = { version = "1.28.0", default-features = false, features = ["std", "v7"] }
 # Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
 harmos-runtime = { version = "=0.1.30", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
 
 # Serialization
+prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 
 # Configuration
@@ -55,6 +58,8 @@ serde = { version = "1.0.229", default-features = false, features = ["derive", "
 tempfile = { version = "3.27.0", default-features = false }
 
 # Parsing
+prost-build = { version = "0.14.4", default-features = false }
+protoc-bin-vendored = { version = "3.3.0", default-features = false }
 
 # Concurrency
 

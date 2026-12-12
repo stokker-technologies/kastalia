@@ -18,7 +18,7 @@ pub mod store;
 /* === Re-Exports === */
 
 pub use error::{Error, Result};
-pub use store::Store;
+pub use store::{Cause, ChangeRecord, Context, Store};
 
 /* === Imports === */
 

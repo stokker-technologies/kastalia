@@ -79,6 +79,12 @@ fn edits_undo_redo_and_persist_across_reopen() {
     let refused = workspace.apply(MoveBlock { block: first, parent: second, index: 0 });
     assert!(matches!(refused, Err(Error::Refused(_))));
 
+    // Every Commit, Undo and Redo Lands in the Change Log
+    let log = workspace.store().changes_since(0).unwrap();
+    let causes: Vec<i32> = log.iter().map(|record| record.change.cause).collect();
+    assert_eq!(causes.len(), 6);
+    assert_eq!(log[2].change.edit, "insert_block");
+
     // Reopen: the Graph Persists, the Undo History Belongs to the Closed Session
     let expected = workspace.graph().clone();
     workspace.close().unwrap();

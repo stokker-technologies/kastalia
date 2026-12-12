@@ -1,0 +1,46 @@
+# ***
+#
+# Syllogos
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "syllogos-protocol"
+description = "Protobuf messages for the parts of the Syllogos format that evolve: typed property values and the change log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Dependencies === #
+
+[dependencies]
+# Serialization
+prost = { workspace = true }
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+# Parsing
+prost-build = { workspace = true }
+protoc-bin-vendored = { workspace = true }
+
+# Filesystem
+tempfile = { workspace = true }
+
+# === Example Targets === #
+
+[[example]]
+name = "generate"
+path = "examples/generate.rs"
+
+# === Lints === #
+
+[lints]
+workspace = true

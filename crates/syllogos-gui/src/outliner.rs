@@ -27,7 +27,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
-use syllogos_domain::links::{ReferenceKind, Segment, segments};
+use syllogos_domain::markup::{InlineKind, parse};
 use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, Kind, MoveBlock, NodeId, SetCollapsed};
 use syllogos_runtime::{Result, Workspace};
 
@@ -472,7 +472,7 @@ impl Outliner {
             .child(v_flex().id("pages").flex_1().overflow_y_scroll().children(pages.map(|(id, title, journal)| {
                 let active = id == self.page;
                 div()
-                    .id(("page", id.0))
+                    .id(("page", key(id)))
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -490,17 +490,13 @@ impl Outliner {
         if content.is_empty() {
             return div().min_h(px(22.)).w_full();
         }
-        h_flex().flex_wrap().w_full().min_h(px(22.)).children(segments(content).into_iter().enumerate().map(
-            |(index, segment)| match segment {
-                Segment::Text(text) => div().child(text.to_owned()).into_any_element(),
-                Segment::Reference(title, kind) => {
-                    let label = match kind {
-                        ReferenceKind::Link => title.to_owned(),
-                        ReferenceKind::Tag => format!("#{title}"),
-                    };
-                    let title = title.to_owned();
+        h_flex().flex_wrap().w_full().min_h(px(22.)).children(parse(content).into_iter().enumerate().map(
+            |(index, inline)| match inline.kind {
+                InlineKind::Plain => div().child(inline.text).into_any_element(),
+                InlineKind::Reference { title, kind: _ } => {
+                    let label = inline.text;
                     div()
-                        .id(SharedString::from(format!("ref-{}-{index}", id.0)))
+                        .id(SharedString::from(format!("ref-{id}-{index}")))
                         .test_support()
                         .text_color(theme.link)
                         .cursor_pointer()
@@ -538,7 +534,7 @@ impl Outliner {
                 .into_any_element()
         };
         h_flex()
-            .id(("block", id.0))
+            .id(("block", key(id)))
             .test_support()
             .items_start()
             .gap_2()
@@ -546,7 +542,7 @@ impl Outliner {
             .py(px(2.))
             .child(
                 div()
-                    .id(("bullet", id.0))
+                    .id(("bullet", key(id)))
                     .w(px(14.))
                     .flex_shrink_0()
                     .text_color(theme.muted_foreground)
@@ -578,7 +574,7 @@ impl Outliner {
                     .bg(theme.muted)
                     .child(
                         div()
-                            .id(("backlink-page", source.0))
+                            .id(("backlink-page", key(source)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.link)
                             .cursor_pointer()
@@ -717,6 +713,11 @@ fn colors(cx: &App) -> ThemeColor {
     *cx.theme().deref()
 }
 
+/// A 64-bit element key for a node; GPUI element ids take `u64`.
+fn key(id: NodeId) -> u64 {
+    (id.0 as u64) ^ ((id.0 >> 64) as u64)
+}
+
 fn harmos_reversals() -> syllogos_runtime::Reversals {
     syllogos_runtime::Reversals { undoable: false, redoable: false }
 }
@@ -726,7 +727,7 @@ fn harmos_reversals() -> syllogos_runtime::Reversals {
 #[cfg(test)]
 mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
-    use super::{Outliner, Workspace};
+    use super::{Outliner, Workspace, key};
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, SharedString, TestAppContext, Window, WindowHandle, px, size};
@@ -757,7 +758,7 @@ mod tests {
         let (today, first) = outliner.read_with(cx, |this, _| (this.page, this.workspace.graph().node(this.page).unwrap().children[0]));
 
         // Type a Block With a Link, Split It and Indent the New Block
-        act(window, cx, |window, cx| window.click(("block", first.0), cx));
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
         outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(first), "click starts editing"));
         act(window, cx, |window, cx| window.input("Learn [[Rust]]", cx));
         outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "Learn [[Rust]]", "typed text"));
@@ -776,7 +777,7 @@ mod tests {
         });
 
         // Follow the Link: the Page Is Created and Lists the Journal Block as a Backlink
-        act(window, cx, |window, cx| window.click(SharedString::from(format!("ref-{}-1", first.0)), cx));
+        act(window, cx, |window, cx| window.click(SharedString::from(format!("ref-{first}-1")), cx));
         outliner.read_with(cx, |this, _| {
             let graph = this.workspace.graph();
             assert_eq!(graph.node(this.page).unwrap().title, "Rust");

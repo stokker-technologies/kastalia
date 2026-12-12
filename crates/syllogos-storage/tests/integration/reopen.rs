@@ -21,7 +21,7 @@
 
 // Local Imports
 use syllogos_domain::{CreatePage, Edit, EditBlock, Graph, InsertBlock, MoveBlock, NodeId, Property, PropertyKind, SetProperty};
-use syllogos_storage::Store;
+use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
 
@@ -120,7 +120,16 @@ fn reopened_database_equals_the_synced_graph() {
     let graph = outline();
 
     let mut store = Store::open(&path).unwrap();
-    store.sync(&graph).unwrap();
+    store
+        .sync(
+            &graph,
+            Context {
+                principal: "test",
+                cause: Cause::Edit,
+                edit: "outline",
+            },
+        )
+        .unwrap();
     drop(store);
 
     let reopened = Store::open(&path).unwrap();

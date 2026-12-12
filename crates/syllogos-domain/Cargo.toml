@@ -36,6 +36,7 @@ thiserror = { workspace = true, default-features = true }
 
 # Utilities
 harmos-runtime = { workspace = true }
+uuid = { workspace = true }
 
 # Serialization
 serde = { workspace = true }

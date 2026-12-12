@@ -28,7 +28,7 @@ use crate::application::{Runtime, StateManager};
 use crate::error::{Error, Result};
 use crate::journal;
 use syllogos_domain::{CreatePage, Edit, Graph, NodeId};
-use syllogos_storage::Store;
+use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
 
@@ -48,7 +48,6 @@ pub struct Workspace {
     principal: PrincipalId,
     store: Store,
     graph: Graph,
-    next: NodeId,
 }
 
 /* === Enums === */
@@ -73,7 +72,6 @@ impl Workspace {
         let runtime = executor.block_on(Runtime::start(graph.clone(), ())).map_err(Error::history)?;
         let principal = PrincipalId::new(LOCAL);
         let editor = runtime.state.as_principal(principal.clone());
-        let next = graph.next_id();
         Ok(Self {
             executor,
             runtime,
@@ -81,7 +79,6 @@ impl Workspace {
             principal,
             store,
             graph,
-            next,
         })
     }
 
@@ -90,11 +87,9 @@ impl Workspace {
         &self.graph
     }
 
-    /// A fresh node identifier, unique even across edits not yet applied.
+    /// A fresh, stable node identifier. Edits carry it, so undo and redo keep a node's identity.
     pub fn allocate(&mut self) -> NodeId {
-        let id = self.next.max(self.graph.next_id());
-        self.next = NodeId(id.0 + 1);
-        id
+        NodeId::generate()
     }
 
     /// Applies an edit through the Harmos history and stores the result.
@@ -102,8 +97,9 @@ impl Workspace {
         let edit = edit.into();
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
         edit.check(&self.graph)?;
+        let name = snake(edit.name());
         self.executor.block_on(self.editor.commit_owned(Response::new(edit))).map_err(Error::history)?;
-        self.refresh()
+        self.refresh(Cause::Edit, &name)
     }
 
     /// Undoes the latest local edit; returns whether there was one.
@@ -112,7 +108,7 @@ impl Workspace {
             return Ok(false);
         }
         self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        self.refresh().map(|()| true)
+        self.refresh(Cause::Undo, "").map(|()| true)
     }
 
     /// Redoes the latest undone local edit; returns whether there was one.
@@ -121,7 +117,7 @@ impl Workspace {
             return Ok(false);
         }
         self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        self.refresh().map(|()| true)
+        self.refresh(Cause::Redo, "").map(|()| true)
     }
 
     pub fn reversals(&self) -> Result<Reversals> {
@@ -161,17 +157,34 @@ impl Workspace {
         Ok(page)
     }
 
-    fn refresh(&mut self) -> Result<()> {
+    fn refresh(&mut self, cause: Cause, edit: &str) -> Result<()> {
         let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
         self.graph = read.value;
-        self.store.sync(&self.graph)?;
+        self.store.sync(&self.graph, Context { principal: LOCAL, cause, edit })?;
         Ok(())
+    }
+
+    /// The store, for reads such as the change log.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 }
 
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// `InsertBlock` as `insert_block`, the change log's edit name.
+fn snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, c) in name.char_indices() {
+        if c.is_uppercase() && index > 0 {
+            out.push('_');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
 
 /* === Tests === */
 

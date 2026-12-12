@@ -27,6 +27,7 @@ publish.workspace = true
 [dependencies]
 # Local
 syllogos-domain = { workspace = true }
+syllogos-protocol = { workspace = true }
 
 # Git
 
@@ -38,6 +39,7 @@ thiserror = { workspace = true, default-features = true }
 # Utilities
 
 # Serialization
+prost = { workspace = true }
 
 # Configuration
 

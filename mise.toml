@@ -40,6 +40,11 @@ run = [{ task = "format --check" }, { task = "lint" }, "stkr project check"]
 description = "Build the Desktop Application"
 run = "cargo build --locked -p syllogos-gui"
 
+[tasks.generate]
+description = "Generate Checked-In Protocol Bindings"
+usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"'
+run = "cargo run --locked -q -p syllogos-protocol --example generate{% if usage.check %} -- --check{% endif %}"
+
 [tasks.test]
 description = "Test Every Crate"
 run = "cargo nextest run --locked --workspace"
