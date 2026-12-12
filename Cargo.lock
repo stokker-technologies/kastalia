@@ -3510,7 +3510,7 @@ dependencies = [
 [[package]]
 name = "harmos-domain"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "harmos-protocol",
  "harmos-sdk-derive",
@@ -3529,7 +3529,7 @@ dependencies = [
 [[package]]
 name = "harmos-operations"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "futures-core",
  "futures-util",
@@ -3555,7 +3555,7 @@ dependencies = [
 [[package]]
 name = "harmos-protocol"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "globset",
  "prost",
@@ -3572,7 +3572,7 @@ dependencies = [
 [[package]]
 name = "harmos-query"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -3595,7 +3595,7 @@ dependencies = [
 [[package]]
 name = "harmos-runtime"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "futures-core",
  "futures-util",
@@ -3629,7 +3629,7 @@ dependencies = [
 [[package]]
 name = "harmos-sdk-derive"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3641,7 +3641,7 @@ dependencies = [
 [[package]]
 name = "harmos-storage"
 version = "0.1.31"
-source = "git+https://github.com/stokker-technologies/harmos?branch=claude%2Fproject-thread-2vkp24#d94c76364a6b6628748cf9ce244bd0de1c6abe8f"
+source = "git+https://github.com/stokker-technologies/harmos?rev=84aa07c7a9d2c77eadc72c4f469ac1a809af6a15#84aa07c7a9d2c77eadc72c4f469ac1a809af6a15"
 dependencies = [
  "arrow-array",
  "arrow-data",
