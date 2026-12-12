@@ -11,6 +11,7 @@
 
 /* === Modules === */
 
+mod incremental;
 mod persistence;
 
 /* === Re-Exports === */

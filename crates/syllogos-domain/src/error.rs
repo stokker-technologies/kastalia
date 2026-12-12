@@ -43,14 +43,23 @@ pub enum Error {
     #[error("node {0} is not a block")]
     NotABlock(NodeId),
 
+    #[error("node {0} is not a page")]
+    NotAPage(NodeId),
+
+    #[error("block {0} cannot be merged: it has children or is the target")]
+    NotMergeable(NodeId),
+
     #[error("a page named {0:?} already exists")]
     TitleTaken(String),
 
     #[error("a page needs a title")]
     EmptyTitle,
 
-    #[error("position {index} is outside the {len} children of node {parent}")]
-    InvalidIndex { parent: NodeId, index: u32, len: usize },
+    #[error("{key:?} is not an order key, for node {node}")]
+    InvalidOrder { node: NodeId, key: String },
+
+    #[error("node {0} is not deleted")]
+    NotDeleted(NodeId),
 
     #[error("node {block} cannot move under its own descendant {parent}")]
     Cycle { block: NodeId, parent: NodeId },

@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 
 // Local Imports
 use crate::error::Error;
-use crate::links::{normalize, references};
+use crate::markup::{self, normalize, references};
+use crate::order;
 
 /* === Constants === */
 
@@ -36,7 +37,9 @@ use crate::links::{normalize, references};
 
 #[derive(harmos_runtime::Described, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
-pub struct NodeId(pub u64);
+/// A node's stable identity: a UUIDv7, so identifiers sort by creation time and never repeat,
+/// across sessions and across graphs.
+pub struct NodeId(pub u128);
 
 /// A typed property value. The kind says how to read the canonical text.
 #[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -52,7 +55,13 @@ pub struct Node {
     pub title: String,
     pub content: String,
     pub parent: Option<NodeId>,
+
+    /// The fractional key that orders the node among its siblings; see [`crate::order`].
+    pub order: String,
+
+    /// Live children, sorted by order key and then by id.
     pub children: Vec<NodeId>,
+
     pub collapsed: bool,
 
     /// The journal day as `YYYYMMDD`, for daily journal pages.
@@ -64,7 +73,12 @@ pub struct Node {
 /// The whole knowledge graph, as the edit history sees it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Graph {
+    /// Live nodes; every query reads only these.
     pub nodes: BTreeMap<NodeId, Node>,
+
+    /// Deleted nodes, kept so an undelete or a later change from another device still finds them.
+    /// A deleted subtree keeps its shape; only its root leaves its parent's children.
+    pub tombstones: BTreeMap<NodeId, Node>,
 }
 
 /* === Enums === */
@@ -92,9 +106,37 @@ pub enum PropertyKind {
 
 /* === Implementations === */
 
+impl NodeId {
+    /// A new UUIDv7 identifier from the current time and fresh randomness.
+    pub fn generate() -> Self {
+        Self(uuid::Uuid::now_v7().as_u128())
+    }
+
+    /// A name-based UUIDv5 identifier, the same on every device for the same scope and name, such as
+    /// a journal day's page in one graph.
+    pub fn derive(scope: NodeId, name: &str) -> Self {
+        Self(uuid::Uuid::new_v5(&uuid::Uuid::from_u128(scope.0), name.as_bytes()).as_u128())
+    }
+
+    /// Parses the canonical hyphenated UUID form, as stored in SQLite.
+    pub fn parse(text: &str) -> Option<Self> {
+        uuid::Uuid::try_parse(text).ok().map(|id| Self(id.as_u128()))
+    }
+
+    /// The creation time a UUIDv7 carries, in Unix milliseconds; zero for other identifiers.
+    pub fn created_ms(self) -> i64 {
+        let id = uuid::Uuid::from_u128(self.0);
+        if id.get_version_num() != 7 {
+            return 0;
+        }
+        i64::try_from(self.0 >> 80).unwrap_or(0)
+    }
+}
+
+/// The canonical lowercase hyphenated UUID form.
 impl fmt::Display for NodeId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "#{}", self.0)
+        uuid::Uuid::from_u128(self.0).hyphenated().fmt(formatter)
     }
 }
 
@@ -155,13 +197,58 @@ impl Graph {
         if node.kind == Kind::Block { Ok(node) } else { Err(Error::NotABlock(id)) }
     }
 
+    /// Fails when `id` names a live or a deleted node, since ids are never reused.
     pub fn require_free(&self, id: NodeId) -> Result<(), Error> {
+        if self.nodes.contains_key(&id) || self.tombstones.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
+    }
+
+    /// Fails when `id` names a live node. A tombstone's id may be created again, which is how a redo
+    /// brings back a node its undo deleted.
+    pub fn require_absent(&self, id: NodeId) -> Result<(), Error> {
         if self.nodes.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
     }
 
-    /// The smallest identifier above every node, for allocating new nodes.
-    pub fn next_id(&self) -> NodeId {
-        NodeId(self.nodes.keys().next_back().map_or(1, |id| id.0 + 1))
+    /// A deleted node, as it was when deleted.
+    pub fn tombstone(&self, id: NodeId) -> Option<&Node> {
+        self.tombstones.get(&id)
+    }
+
+    /// The order key that puts a node at `index` among `parent`'s children, counted without `moving`
+    /// when it is already one of them.
+    pub fn order_at(&self, parent: NodeId, index: usize, moving: Option<NodeId>) -> String {
+        let siblings: Vec<&str> = self
+            .nodes
+            .get(&parent)
+            .map(|node| {
+                node.children
+                    .iter()
+                    .filter(|child| Some(**child) != moving)
+                    .filter_map(|child| self.nodes.get(child).map(|child| child.order.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let before = index.checked_sub(1).and_then(|before| siblings.get(before).copied());
+        order::between(before, siblings.get(index).copied())
+    }
+
+    /// Puts `id` among `parent`'s children at the place its order key and id give it.
+    pub(crate) fn attach(&mut self, parent: NodeId, id: NodeId) {
+        let Some(order) = self.nodes.get(&id).map(|node| node.order.as_str()) else { return };
+        let place = self.nodes.get(&parent).map(|node| {
+            node.children
+                .partition_point(|child| self.nodes.get(child).is_some_and(|sibling| (sibling.order.as_str(), *child) < (order, id)))
+        });
+        if let (Some(place), Some(node)) = (place, self.nodes.get_mut(&parent)) {
+            node.children.insert(place, id);
+        }
+    }
+
+    /// Takes `id` out of its parent's children.
+    pub(crate) fn detach(&mut self, id: NodeId) {
+        let parent = self.nodes.get(&id).and_then(|node| node.parent);
+        if let Some(parent) = parent.and_then(|parent| self.nodes.get_mut(&parent)) {
+            parent.children.retain(|child| *child != id);
+        }
     }
 
     /// The page whose title matches `title`, ignoring case and surrounding space.
@@ -275,9 +362,94 @@ impl Graph {
     }
 }
 
+impl Graph {
+    /// Blocks on other pages that mention `page`'s title as plain words without referencing it.
+    pub fn unlinked(&self, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
+        let Some(target) = self.nodes.get(&page).filter(|node| node.kind == Kind::Page) else { return Vec::new() };
+        let key = normalize(&target.title);
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let mut grouped: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for (id, node) in &self.nodes {
+            if node.kind != Kind::Block || references(&node.content).iter().any(|reference| normalize(&reference.title) == key) {
+                continue;
+            }
+            if !mentions(&normalize(&markup::plain(&node.content)), &key) {
+                continue;
+            }
+            if let Some(source) = self.page_of(*id).filter(|source| *source != page) {
+                grouped.entry(source).or_default().push(*id);
+            }
+        }
+        let order = self.pages();
+        let mut out: Vec<_> = grouped.into_iter().collect();
+        out.sort_by_key(|(source, _)| order.iter().position(|id| id == source));
+        out
+    }
+
+    /// Every tag used in block text, by normalized name, with its display title and use count.
+    pub fn tags(&self) -> Vec<(String, usize)> {
+        let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for node in self.nodes.values() {
+            for reference in references(&node.content) {
+                if reference.kind == markup::ReferenceKind::Tag {
+                    counts.entry(normalize(&reference.title)).or_insert_with(|| (reference.title.clone(), 0)).1 += 1;
+                }
+            }
+        }
+        counts.into_values().collect()
+    }
+
+    /// Journal pages, newest first.
+    pub fn journals(&self) -> Vec<NodeId> {
+        self.pages().into_iter().filter(|id| self.nodes.get(id).is_some_and(|node| node.journal.is_some())).collect()
+    }
+
+    /// Pages marked with a true `favorite` property, by title.
+    pub fn favorites(&self) -> Vec<NodeId> {
+        self.pages()
+            .into_iter()
+            .filter(|id| self.nodes.get(id).and_then(|node| node.properties.get(FAVORITE)).is_some_and(|property| property.value == "true"))
+            .collect()
+    }
+
+    /// Every block beneath a page, at any depth.
+    pub fn block_count(&self, page: NodeId) -> usize {
+        self.subtree(page).len().saturating_sub(1)
+    }
+
+    /// Links between pages: each page paired with every page its blocks reference, existing or not.
+    pub fn page_links(&self) -> Vec<(NodeId, String)> {
+        let mut out = Vec::new();
+        for (id, node) in &self.nodes {
+            if node.kind != Kind::Block {
+                continue;
+            }
+            let Some(source) = self.page_of(*id) else { continue };
+            for reference in references(&node.content) {
+                out.push((source, reference.title));
+            }
+        }
+        out
+    }
+}
+
 /* === Public Functions === */
 
+/// The page property that pins a page to the sidebar's Favorites.
+pub const FAVORITE: &str = "favorite";
+
 /* === Private Functions === */
+
+/// Whether `haystack` holds `needle` with word boundaries on both sides.
+pub(crate) fn mentions(haystack: &str, needle: &str) -> bool {
+    haystack.match_indices(needle).any(|(start, _)| {
+        let before = haystack[..start].chars().next_back();
+        let after = haystack[start + needle.len()..].chars().next();
+        before.is_none_or(|c| !c.is_alphanumeric()) && after.is_none_or(|c| !c.is_alphanumeric())
+    })
+}
 
 /* === Tests === */
 
@@ -329,6 +501,14 @@ mod tests {
         assert_eq!(graph.backlinks(NodeId(1)), vec![(NodeId(5), vec![NodeId(6)])]);
         assert_eq!(graph.page_of(NodeId(3)), Some(NodeId(1)));
         assert_eq!(graph.find_page(" RUST "), Some(NodeId(1)));
+    }
+
+    #[test]
+    fn unlinked_references_find_plain_mentions_only() {
+        let mut graph = sample();
+        graph.nodes.insert(NodeId(7), Node::block(NodeId(5), "Rust is fast, rusty is not"));
+        graph.nodes.get_mut(&NodeId(5)).unwrap().children.push(NodeId(7));
+        assert_eq!(graph.unlinked(NodeId(1)), vec![(NodeId(5), vec![NodeId(7)])]);
     }
 
     #[test]

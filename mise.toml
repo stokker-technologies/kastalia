@@ -7,11 +7,23 @@ lockfile = true
 
 [tools]
 # Languages and Runtimes
-rust = { version = "1.100.0", profile = "minimal" }
+go = "1.27.3"
+python = "3.15.0"
+rust = { version = "1.100.0", components = "clippy,rustfmt", profile = "minimal" }
 
 # Rust Toolchain
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.150"
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
+"github:bnjbvr/cargo-machete" = "0.9.2"
+
+# Formatting and Linting
+"aqua:bufbuild/buf" = "1.75.0"
+"aqua:koalaman/shellcheck" = "0.11.0"
+"go:github.com/rhysd/actionlint/cmd/actionlint" = "v1.7.13-0.20260417151945-fd33e9f582a0"
+taplo = "0.10.0"
+
+# Release and Signing
+git-cliff = "2.14.2"
 
 # === Environment === #
 
@@ -24,27 +36,75 @@ rust = { version = "1.100.0", profile = "minimal" }
 # === Entry Points === #
 
 [tasks.format]
-description = "Format Rust"
+description = "Format Rust and Protocol Buffers"
 usage = 'flag "--check"'
-run = "cargo fmt --all{% if usage.check %} --check{% endif %}"
+run = [
+  "cargo fmt --all{% if usage.check %} --check{% endif %}",
+  "buf format {% if usage.check %}--diff --exit-code{% else %}--write{% endif %}",
+]
 
 [tasks.lint]
-description = "Lint Rust"
-run = "cargo clippy --locked --workspace --all-targets -- -D warnings"
+description = "Lint Rust, Protocol Buffers and Workflows"
+run = [
+  "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "buf lint",
+  "actionlint",
+]
 
 [tasks.check]
-description = "Check Formatting, Lint and Conventions"
-run = [{ task = "format --check" }, { task = "lint" }, "stkr project check"]
+description = "Check Formatting, Lint, Generated Bindings and Unused Dependencies"
+run = [
+  { task = "format --check" },
+  { task = "lint" },
+  { task = "generate --check" },
+  "cargo-machete --skip-target-dir",
+]
 
 [tasks.build]
 description = "Build the Desktop Application"
 run = "cargo build --locked -p syllogos-gui"
+
+[tasks.package]
+description = "Build the Release Application and Archive It"
+usage = 'flag "--archive <name>" help="Archive File Name; .zip or .tar.gz" default="syllogos.tar.gz"'
+run = "python tools/scripts/package.py --archive {{usage.archive}}"
+
+[tasks.bench]
+description = "Measure the Benchmarks Against the Dev Baseline"
+usage = """
+flag "--select <filter>" help="Only Benchmarks Matching the Filter"
+flag "--quick" help="Take Fewer Samples"
+flag "--refresh-baseline" help="Save the Run as the Baseline When Nothing Regressed"
+"""
+run = "python tools/scripts/bench.py{% if usage.select %} --select {{usage.select}}{% endif %}{% if usage.quick %} --quick{% endif %}{% if usage.refresh_baseline %} --refresh-baseline{% endif %}"
+
+[tasks.generate]
+description = "Generate Checked-In Protocol Bindings"
+usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"'
+run = "cargo run --locked -q -p syllogos-protocol --example generate{% if usage.check %} -- --check{% endif %}"
 
 [tasks.test]
 description = "Test Every Crate"
 run = "cargo nextest run --locked --workspace"
 
 # === Internal Steps === #
+
+[tasks."check:conventions"]
+hide = true
+description = "Check Company Project Policy, Skeletons and Conventions"
+run = "stkr project check"
+
+[tasks.changelog]
+hide = true
+description = "Write CHANGELOG.md From the Conventional Commits"
+usage = 'flag "--bump" help="Include Unreleased Commits Under the Next Version"'
+run = "git-cliff --config tools/config/cliff.toml{% if usage.bump %} --bump{% endif %} --output CHANGELOG.md"
+
+[tasks."release:notes"]
+hide = true
+description = "Print the Latest Release's Notes"
+usage = 'flag "--output <path>" help="Write the Notes to a File"'
+run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
 
 [tasks.run]
 hide = true

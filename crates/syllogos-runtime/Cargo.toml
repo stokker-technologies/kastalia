@@ -18,6 +18,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[package.metadata.cargo-machete]
+# Enabled Only for Its Features; See the macOS Target Dependencies.
+ignored = ["notify"]
+
 # === Package Targets === #
 
 # === Features === #
@@ -30,15 +34,14 @@ syllogos-domain = { workspace = true }
 syllogos-storage = { workspace = true }
 
 # Git
+harmos-runtime = { workspace = true }
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
 
 # Logging
-tracing = { workspace = true }
 
 # Utilities
-harmos-runtime = { workspace = true }
 time = { workspace = true }
 
 # Serialization
@@ -68,6 +71,8 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 # Local
+syllogos-domain = { workspace = true, features = ["fixtures"] }
+syllogos-storage = { workspace = true }
 
 # Git
 
@@ -97,8 +102,43 @@ tempfile = { workspace = true, default-features = true }
 # UI
 
 # Testing
+criterion = { workspace = true }
 
 # === Target Dependencies === #
+
+# harmos-storage Turns Off notify's Default Features, Which Leaves Its macOS Backend Without Its
+# Dependencies; Turning the Backend Back On Here Lets macOS Build Until Harmos Fixes It.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Local
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+notify = { workspace = true, features = ["macos_fsevent"] }
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
 
 # === Test Targets === #
 
@@ -108,7 +148,16 @@ path = "tests/integration/main.rs"
 
 # === Bench Targets === #
 
+[[bench]]
+name = "workspace"
+path = "benches/workspace/main.rs"
+harness = false
+
 # === Example Targets === #
+
+[[example]]
+name = "fixture"
+path = "examples/fixture.rs"
 
 # === Workspace Lints === #
 

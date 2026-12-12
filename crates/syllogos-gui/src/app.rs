@@ -1,0 +1,921 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The outliner window's state and commands. One shared text area edits the focused block wherever it
+// is shown: a page, the journals stream or the right sidebar. Every graph change is an edit through
+// the workspace; everything else here is view state.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+// Third Party Imports
+use gpui_kit::component::input::{self, InputEvent, InputState, TextareaState};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+// Local Imports
+use crate::derived::Derived;
+use crate::settings::{self, Choice, Settings};
+use crate::theme::{self, Named, Palette};
+use syllogos_domain::graph::FAVORITE;
+use syllogos_domain::{
+    EditBlock, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty, SplitBlock,
+};
+use syllogos_runtime::{Result, Workspace};
+
+/* === Constants === */
+
+/// A press answered later than this is logged as slow: three frames at 60 Hz, since the frame that
+/// answers a press waits for the display's refresh twice, before rendering and before showing.
+const SLOW_RESPONSE: Duration = Duration::from_millis(50);
+
+/// Key context of the outliner window.
+pub const OUTLINER: &str = "Outliner";
+
+/// Bindings that override the text area's own while it edits a block. A binding naming the input
+/// inside the block editor matches as deep as the input's own bindings and, registered later, wins.
+const BLOCK_INPUT: &str = "BlockEditor > Input";
+
+/// How many journal days the journals stream shows.
+pub const JOURNAL_DAYS: usize = 30;
+
+/* === Macros === */
+
+gpui_kit::actions!(
+    syllogos,
+    [IndentBlock, OutdentBlock, MoveBlockUp, MoveBlockDown, PreviousBlock, NextBlock, BackspaceBlock, StopEditing, UndoEdit, RedoEdit]
+);
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+pub struct Outliner {
+    pub(crate) workspace: Workspace,
+    pub(crate) graph_name: String,
+    pub(crate) data_dir: PathBuf,
+    // Where settings and themes live; `None` keeps them in memory only.
+    pub(crate) config_dir: Option<PathBuf>,
+    pub(crate) settings: Settings,
+    pub(crate) themes: Vec<Named>,
+    pub(crate) palette: Palette,
+    pub(crate) route: Route,
+    pub(crate) editing: Option<NodeId>,
+    pub(crate) editor: Entity<TextareaState>,
+    pub(crate) finder: Entity<InputState>,
+    pub(crate) new_graph: Entity<InputState>,
+    pub(crate) new_property: Entity<InputState>,
+    pub(crate) focus: FocusHandle,
+    pub(crate) status: Option<SharedString>,
+    pub(crate) right: Vec<NodeId>,
+    pub(crate) linked_open: bool,
+    pub(crate) unlinked_open: bool,
+    pub(crate) graph_menu: bool,
+    pub(crate) layout: Option<crate::views::GraphLayout>,
+    pub(crate) derived: Derived,
+
+    /// When the latest press arrived, so the frame that answers it can log the response time.
+    pressed: Option<Instant>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/* === Enums === */
+
+/// What the main column shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Journals,
+    Page(NodeId),
+    Pages,
+    Tags,
+    Properties,
+    Flashcards,
+    Graph,
+}
+
+/// Where the caret lands when a block starts editing.
+#[derive(Clone, Copy)]
+pub enum Caret {
+    Start,
+    End,
+    At(usize),
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Outliner {
+    pub fn new(
+        mut workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Self {
+        let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
+        let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
+        let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
+        let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property, as key: value"));
+        let subscriptions = vec![
+            cx.subscribe_in(&editor, window, Self::on_editor),
+            cx.subscribe_in(&finder, window, Self::on_finder),
+            cx.subscribe_in(&new_graph, window, Self::on_new_graph),
+            cx.subscribe_in(&new_property, window, Self::on_new_property),
+            cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+        ];
+        let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
+        let settings = config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml"))).unwrap_or_default();
+        let (themes, problems) =
+            config_dir.as_ref().map_or_else(|| (theme::builtin(), Vec::new()), |dir| theme::discover(&dir.join("themes")));
+        let status = status.or_else(|| problems.first().map(|problem| SharedString::from(format!("Theme skipped: {problem}"))));
+        let focus = cx.focus_handle();
+        window.on_window_should_close(cx, {
+            let this = cx.entity().downgrade();
+            move |window, cx| {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |this, cx| this.commit_text(window, cx));
+                }
+                true
+            }
+        });
+        let mut this = Self {
+            workspace,
+            graph_name,
+            data_dir: settings::data_dir(),
+            config_dir,
+            settings,
+            themes,
+            palette: Palette::light(),
+            route: Route::Journals,
+            editing: None,
+            editor,
+            finder,
+            new_graph,
+            new_property,
+            focus,
+            status,
+            right: Vec::new(),
+            linked_open: true,
+            unlinked_open: false,
+            graph_menu: false,
+            layout: None,
+            derived: Derived::default(),
+            pressed: None,
+            _subscriptions: subscriptions,
+        };
+        this.apply_theme(window, cx);
+        this
+    }
+
+    /* --- Theme and Settings --- */
+
+    /// The palette the settings and the system appearance call for.
+    fn chosen_palette(&self, window: &Window) -> Palette {
+        if let Choice::Named(name) = &self.settings.theme
+            && let Some(theme) = self.themes.iter().find(|theme| &theme.name == name)
+        {
+            return theme.palette;
+        }
+        match window.appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Palette::dark(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Palette::light(),
+        }
+    }
+
+    pub(crate) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = self.chosen_palette(window);
+        theme::install(&self.palette, cx);
+        cx.notify();
+    }
+
+    /// Cycles System, then each theme by name.
+    pub(crate) fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let names: Vec<_> = self.themes.iter().map(|theme| theme.name.clone()).collect();
+        self.settings.theme = match &self.settings.theme {
+            Choice::System => names.first().cloned().map_or(Choice::System, Choice::Named),
+            Choice::Named(current) => match names.iter().position(|name| name == current) {
+                Some(index) if index + 1 < names.len() => Choice::Named(names[index + 1].clone()),
+                _ => Choice::System,
+            },
+        };
+        self.save_settings();
+        self.apply_theme(window, cx);
+    }
+
+    pub(crate) fn theme_label(&self) -> String {
+        match &self.settings.theme {
+            Choice::System => format!("System, {}", if self.palette.dark { "dark" } else { "light" }),
+            Choice::Named(name) => name.clone(),
+        }
+    }
+
+    pub(crate) fn save_settings(&self) {
+        let Some(dir) = &self.config_dir else { return };
+        if let Err(error) = std::fs::create_dir_all(dir) {
+            tracing::warn!(%error, "cannot create the config directory");
+        }
+        self.settings.save(&dir.join("settings.toml"));
+    }
+
+    pub(crate) fn toggle_hidden(&mut self, entry: &str, cx: &mut Context<Self>) {
+        if !self.settings.hidden.remove(entry) {
+            self.settings.hidden.insert(entry.to_owned());
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_right(&mut self, cx: &mut Context<Self>) {
+        self.settings.right_sidebar = !self.settings.right_sidebar;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /* --- Events --- */
+
+    fn on_editor(&mut self, _: &Entity<TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::PressEnter { shift: false, secondary: false } => self.split(window, cx),
+            InputEvent::Blur => {
+                self.commit_text(window, cx);
+                self.editing = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn on_finder(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let InputEvent::PressEnter { .. } = event {
+            let title = self.finder.read(cx).value().trim().to_owned();
+            if title.is_empty() {
+                return;
+            }
+            self.finder.update(cx, |finder, cx| finder.set_value("", window, cx));
+            self.open_title(&title, false, window, cx);
+        }
+    }
+
+    fn on_new_graph(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let InputEvent::PressEnter { .. } = event {
+            let typed = self.new_graph.read(cx).value().to_string();
+            let name: String = typed.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')).collect();
+            if name.trim().is_empty() {
+                return;
+            }
+            self.new_graph.update(cx, |input, cx| input.set_value("", window, cx));
+            self.switch_graph(name.trim(), window, cx);
+        }
+    }
+
+    fn on_new_property(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let InputEvent::PressEnter { .. } = event else { return };
+        let Route::Page(page) = self.route else { return };
+        let text = self.new_property.read(cx).value().to_string();
+        let Some((key, value)) = text.split_once(':') else {
+            self.status = Some("Write a property as key: value".into());
+            cx.notify();
+            return;
+        };
+        let (key, value) = (key.trim().to_lowercase(), value.trim().to_owned());
+        if key.is_empty() {
+            return;
+        }
+        let kind = infer_kind(&value);
+        let value = (!value.is_empty()).then_some(Property { kind, value });
+        let result = self.workspace.apply(SetProperty { node: page, key, value });
+        if self.report(result).is_some() {
+            self.new_property.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_indent(&mut self, _: &IndentBlock, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(block) = self.editing {
+            self.indent(block, window, cx);
+        }
+    }
+
+    fn on_outdent(&mut self, _: &OutdentBlock, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(block) = self.editing {
+            self.outdent(block, window, cx);
+        }
+    }
+
+    fn on_move_up(&mut self, _: &MoveBlockUp, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(block) = self.editing {
+            self.reorder(block, -1, window, cx);
+        }
+    }
+
+    fn on_move_down(&mut self, _: &MoveBlockDown, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(block) = self.editing {
+            self.reorder(block, 1, window, cx);
+        }
+    }
+
+    /// Up moves within a multi-line block first, then to the block above.
+    fn on_previous(&mut self, _: &PreviousBlock, window: &mut Window, cx: &mut Context<Self>) {
+        let first_line = {
+            let editor = self.editor.read(cx);
+            let value = editor.value();
+            !value[..editor.cursor().min(value.len())].contains('\n')
+        };
+        match self.editing {
+            Some(block) if first_line => self.step(block, -1, Caret::End, window, cx),
+            _ => window.dispatch_action(Box::new(input::MoveUp), cx),
+        }
+    }
+
+    /// Down moves within a multi-line block first, then to the block below.
+    fn on_next(&mut self, _: &NextBlock, window: &mut Window, cx: &mut Context<Self>) {
+        let last_line = {
+            let editor = self.editor.read(cx);
+            let value = editor.value();
+            !value[editor.cursor().min(value.len())..].contains('\n')
+        };
+        match self.editing {
+            Some(block) if last_line => self.step(block, 1, Caret::Start, window, cx),
+            _ => window.dispatch_action(Box::new(input::MoveDown), cx),
+        }
+    }
+
+    /// Backspace at the very start merges into the block above; anywhere else it edits text as usual.
+    fn on_backspace(&mut self, _: &BackspaceBlock, window: &mut Window, cx: &mut Context<Self>) {
+        let at_start = {
+            let editor = self.editor.read(cx);
+            editor.cursor() == 0 && editor.selected_range().is_empty()
+        };
+        let merged = match self.editing {
+            Some(block) if at_start => self.merge_up(block, window, cx),
+            _ => false,
+        };
+        if !merged {
+            window.dispatch_action(Box::new(input::Backspace), cx);
+        }
+    }
+
+    fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        self.editing = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Undo reverts unsaved typing first, then the Harmos history of committed edits.
+    fn on_undo(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_changed(cx) {
+            window.dispatch_action(Box::new(input::Undo), cx);
+        } else {
+            self.history(true, window, cx);
+        }
+    }
+
+    fn on_redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text_changed(cx) {
+            window.dispatch_action(Box::new(input::Redo), cx);
+        } else {
+            self.history(false, window, cx);
+        }
+    }
+
+    /* --- Commands --- */
+
+    pub(crate) fn report<T>(&mut self, result: Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => {
+                self.status = None;
+                Some(value)
+            }
+            Err(error) => {
+                self.status = Some(error.to_string().into());
+                None
+            }
+        }
+    }
+
+    fn text_changed(&self, cx: &App) -> bool {
+        let Some(block) = self.editing else { return false };
+        let content = self.workspace.graph().node(block).map(|node| node.content.as_str()).unwrap_or_default();
+        self.editor.read(cx).value().as_ref() != content
+    }
+
+    /// Stores the editor's text into the block it edits, when it changed.
+    pub(crate) fn commit_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.editing else { return };
+        if !self.text_changed(cx) || self.workspace.graph().node(block).is_none() {
+            return;
+        }
+        let content = self.editor.read(cx).value().to_string();
+        let result = self.workspace.apply(EditBlock { block, content });
+        self.report(result);
+        self.layout = None;
+    }
+
+    pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing != Some(block) {
+            self.commit_text(window, cx);
+        }
+        let Some(content) = self.workspace.graph().node(block).map(|node| node.content.clone()) else { return };
+        let mut offset = match caret {
+            Caret::Start => 0,
+            Caret::End => content.len(),
+            Caret::At(offset) => offset.min(content.len()),
+        };
+        while !content.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        self.editing = Some(block);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_value(content, window, cx);
+            editor.set_selected_range(offset..offset, cx);
+        });
+        // Focus After the Mouse Event Settles, Once the Text Area Is Rendered in the Block's Place.
+        let editor = self.editor.clone();
+        window.defer(cx, move |window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx)));
+        cx.notify();
+    }
+
+    pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        self.editing = None;
+        if let Route::Page(page) = route {
+            let title = self.workspace.graph().node(page).map(|node| node.title.clone());
+            if let Some(title) = title {
+                self.settings.visit(&self.graph_name, &title);
+                self.save_settings();
+            }
+            if self.route != route {
+                self.unlinked_open = false;
+            }
+        }
+        self.route = route;
+        self.graph_menu = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open(&mut self, page: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Page(page), window, cx);
+    }
+
+    /// Opens the page titled `title`, creating it when missing; `aside` opens it in the right sidebar.
+    pub(crate) fn open_title(&mut self, title: &str, aside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let result = self.workspace.page(title);
+        if let Some(page) = self.report(result) {
+            self.layout = None;
+            if aside {
+                self.open_aside(page, cx);
+            } else {
+                self.open(page, window, cx);
+            }
+        }
+    }
+
+    pub(crate) fn open_aside(&mut self, page: NodeId, cx: &mut Context<Self>) {
+        self.right.retain(|open| *open != page);
+        self.right.insert(0, page);
+        self.settings.right_sidebar = true;
+        cx.notify();
+    }
+
+    pub(crate) fn open_today(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let result = self.workspace.today();
+        if self.report(result).is_some() {
+            self.navigate(Route::Journals, window, cx);
+        }
+    }
+
+    /// Creates a page from the search text, or an untitled one, opens it and edits its first block.
+    /// Asks for a Logseq DB graph, its folder or `db.sqlite`, imports it and says what came over.
+    pub(crate) fn import_logseq(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Import Logseq graph".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            let Some(path) = paths.pop() else { return };
+            this.update(cx, |this, cx| {
+                let result = syllogos_import::import_logseq(&mut this.workspace, &path);
+                this.status = Some(match result {
+                    Ok(report) => report.summary().into(),
+                    Err(error) => format!("Import failed: {error}").into(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn create_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.finder.read(cx).value().trim().to_owned();
+        let title = if typed.is_empty() {
+            let graph = self.workspace.graph();
+            (1..).map(|index| format!("Untitled {index}")).find(|title| graph.find_page(title).is_none()).unwrap_or_default()
+        } else {
+            typed
+        };
+        self.finder.update(cx, |finder, cx| finder.set_value("", window, cx));
+        self.open_title(&title, false, window, cx);
+        if let Route::Page(page) = self.route
+            && let Some(&first) = self.workspace.graph().node(page).and_then(|node| node.children.first())
+        {
+            self.edit(first, Caret::End, window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_favorite(&mut self, page: NodeId, cx: &mut Context<Self>) {
+        let favorite = self.derived.favorites(&self.workspace).contains(&page);
+        let value = (!favorite).then(|| Property {
+            kind: PropertyKind::Checkbox,
+            value: "true".into(),
+        });
+        let result = self.workspace.apply(SetProperty { node: page, key: FAVORITE.into(), value });
+        self.report(result);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_property(&mut self, node: NodeId, key: String, cx: &mut Context<Self>) {
+        let result = self.workspace.apply(SetProperty { node, key, value: None });
+        self.report(result);
+        cx.notify();
+    }
+
+    /// Opens the graph named `name` in the data directory, creating it when missing.
+    pub(crate) fn switch_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let path = self.data_dir.join(format!("{name}.db"));
+        if let Err(error) = std::fs::create_dir_all(&self.data_dir) {
+            self.status = Some(format!("Cannot create {}: {error}", self.data_dir.display()).into());
+            cx.notify();
+            return;
+        }
+        let Some(mut workspace) = self.report(Workspace::open(&path)) else {
+            cx.notify();
+            return;
+        };
+        if let Err(error) = workspace.today() {
+            self.status = Some(error.to_string().into());
+        }
+        let previous = std::mem::replace(&mut self.workspace, workspace);
+        if let Err(error) = previous.close() {
+            tracing::warn!(%error, "closing the previous graph");
+        }
+        self.graph_name = name.to_owned();
+        self.settings.graph = Some(name.to_owned());
+        self.save_settings();
+        self.right.clear();
+        self.layout = None;
+        self.derived = Derived::default();
+        self.editing = None;
+        self.navigate(Route::Journals, window, cx);
+    }
+
+    /// Enter: keeps the text before the caret and moves the rest into a new block below.
+    fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.editing else { return };
+        let Some((parent, index)) = self.workspace.graph().position(block) else { return };
+        let (value, cursor) = {
+            let editor = self.editor.read(cx);
+            (editor.value().to_string(), editor.cursor().min(editor.value().len()))
+        };
+        let (head, tail) = value.split_at(cursor);
+        // A Block With Open Children Takes the New Block as Its First Child, as Outliners Do.
+        let open_children = self.workspace.graph().node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed);
+        let (parent, index) = if open_children { (block, 0) } else { (parent, index + 1) };
+        let next = self.workspace.allocate();
+        let order = self.workspace.graph().order_at(parent, index, None);
+        let result = self.workspace.apply(SplitBlock {
+            block,
+            head: head.to_owned(),
+            next,
+            parent,
+            order,
+            tail: tail.to_owned(),
+        });
+        if self.report(result).is_some() {
+            self.edit(next, Caret::Start, window, cx);
+        }
+    }
+
+    /// Tab: makes the block the last child of its previous sibling.
+    fn indent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.workspace.graph();
+        let Some((parent, index)) = graph.position(block) else { return };
+        let Some(previous) = index.checked_sub(1).and_then(|index| graph.node(parent)?.children.get(index).copied()) else { return };
+        let (len, collapsed) = graph.node(previous).map(|node| (node.children.len(), node.collapsed)).unwrap_or_default();
+        let order = graph.order_at(previous, len, Some(block));
+        self.restructure(block, window, cx, |workspace| match collapsed {
+            true => workspace.apply(NestBlock { block, parent: previous, order }),
+            false => workspace.apply(MoveBlock { block, parent: previous, order }),
+        });
+    }
+
+    /// Shift+Tab: moves the block out to follow its parent.
+    fn outdent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.workspace.graph();
+        let Some((parent, _)) = graph.position(block) else { return };
+        let Some((grandparent, index)) = graph.position(parent) else { return };
+        if graph.node(parent).is_none_or(|node| node.kind == Kind::Page) {
+            return;
+        }
+        let order = graph.order_at(grandparent, index + 1, Some(block));
+        self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent: grandparent, order }));
+    }
+
+    /// Alt+Shift+Up/Down: swaps the block with a sibling.
+    fn reorder(&mut self, block: NodeId, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.workspace.graph();
+        let Some((parent, index)) = graph.position(block) else { return };
+        let len = graph.node(parent).map_or(0, |node| node.children.len());
+        let Some(target) = index.checked_add_signed(delta).filter(|target| *target < len) else { return };
+        let order = graph.order_at(parent, target, Some(block));
+        self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent, order }));
+    }
+
+    /// The blocks visible on the page that holds `block`, in outline order.
+    fn neighbours(&self, block: NodeId) -> Vec<(NodeId, usize)> {
+        let graph = self.workspace.graph();
+        graph.page_of(block).map(|page| graph.visible(page)).unwrap_or_default()
+    }
+
+    /// Backspace at the start: appends the block's text to the block above and removes it.
+    fn merge_up(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.workspace.graph().node(block).is_none_or(|node| !node.children.is_empty()) {
+            return false;
+        }
+        let visible = self.neighbours(block);
+        let Some(position) = visible.iter().position(|(id, _)| *id == block) else { return false };
+        let Some(&(previous, _)) = position.checked_sub(1).and_then(|position| visible.get(position)) else { return false };
+        let head = self.workspace.graph().node(previous).map(|node| node.content.clone()).unwrap_or_default();
+        let tail = self.editor.read(cx).value().to_string();
+        let caret = head.len();
+        let result = self.workspace.apply(MergeBlock {
+            block,
+            into: previous,
+            content: format!("{head}{tail}"),
+        });
+        self.editing = None;
+        if self.report(result).is_some() {
+            self.edit(previous, Caret::At(caret), window, cx);
+        }
+        true
+    }
+
+    /// Up/Down: moves editing to the neighbouring visible block on the same page.
+    fn step(&mut self, block: NodeId, delta: isize, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.neighbours(block);
+        let target = visible
+            .iter()
+            .position(|(id, _)| *id == block)
+            .and_then(|position| position.checked_add_signed(delta))
+            .and_then(|position| visible.get(position));
+        if let Some(&(target, _)) = target {
+            self.edit(target, caret, window, cx);
+        }
+    }
+
+    pub(crate) fn history(&mut self, undo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
+        self.report(result);
+        self.layout = None;
+        self.editing = self.editing.filter(|block| self.workspace.graph().node(*block).is_some());
+        if let Some(block) = self.editing {
+            let caret = self.editor.read(cx).cursor();
+            self.edit(block, Caret::At(caret), window, cx);
+        }
+        let graph = self.workspace.graph();
+        self.right.retain(|page| graph.node(*page).is_some());
+        if let Route::Page(page) = self.route
+            && self.workspace.graph().node(page).is_none()
+        {
+            self.open_today(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Commits pending text, runs a structural change and keeps editing the same block and caret.
+    fn restructure(
+        &mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>, change: impl FnOnce(&mut Workspace) -> Result<()>,
+    ) {
+        let caret = self.editor.read(cx).cursor();
+        self.commit_text(window, cx);
+        let result = change(&mut self.workspace);
+        self.report(result);
+        self.edit(block, Caret::At(caret), window, cx);
+    }
+
+    pub(crate) fn toggle(&mut self, block: NodeId, cx: &mut Context<Self>) {
+        let collapsed = self.workspace.graph().node(block).is_some_and(|node| node.collapsed);
+        let result = self.workspace.apply(SetCollapsed { block, collapsed: !collapsed });
+        self.report(result);
+        cx.notify();
+    }
+
+    /// Adds an empty block at the end of `page` and edits it.
+    pub(crate) fn append_block(&mut self, page: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let index = self.workspace.graph().node(page).map_or(0, |page| page.children.len());
+        let block = self.workspace.allocate();
+        let order = self.workspace.graph().order_at(page, index, None);
+        let result = self.workspace.apply(InsertBlock {
+            block,
+            parent: page,
+            order,
+            content: String::new(),
+        });
+        if self.report(result).is_some() {
+            self.edit(block, Caret::Start, window, cx);
+        }
+    }
+}
+
+impl Focusable for Outliner {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Outliner {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        if let Some(pressed) = self.pressed.take() {
+            let render = pressed.elapsed();
+            window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
+        }
+        if self.route == Route::Graph && self.layout.is_none() {
+            self.layout = Some(crate::views::GraphLayout::compute(self.workspace.graph()));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
+            .capture_key_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
+            .key_context(OUTLINER)
+            .on_action(cx.listener(Self::on_indent))
+            .on_action(cx.listener(Self::on_outdent))
+            .on_action(cx.listener(Self::on_move_up))
+            .on_action(cx.listener(Self::on_move_down))
+            .on_action(cx.listener(Self::on_previous))
+            .on_action(cx.listener(Self::on_next))
+            .on_action(cx.listener(Self::on_backspace))
+            .on_action(cx.listener(Self::on_stop))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
+            .bg(palette.ground)
+            .text_color(palette.ink)
+            .font_family(theme::SANS)
+            .child(self.render_sidebar(cx))
+            .child(self.render_main(cx))
+            .when(self.settings.right_sidebar, |root| root.child(self.render_right(cx)))
+    }
+}
+
+/* === Public Functions === */
+
+/// Registers the outliner's key bindings; call after the component library's own.
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", IndentBlock, Some(BLOCK_INPUT)),
+        KeyBinding::new("shift-tab", OutdentBlock, Some(BLOCK_INPUT)),
+        KeyBinding::new("alt-shift-up", MoveBlockUp, Some(BLOCK_INPUT)),
+        KeyBinding::new("alt-shift-down", MoveBlockDown, Some(BLOCK_INPUT)),
+        KeyBinding::new("up", PreviousBlock, Some(BLOCK_INPUT)),
+        KeyBinding::new("down", NextBlock, Some(BLOCK_INPUT)),
+        KeyBinding::new("backspace", BackspaceBlock, Some(BLOCK_INPUT)),
+        KeyBinding::new("escape", StopEditing, Some(BLOCK_INPUT)),
+        KeyBinding::new("ctrl-z", UndoEdit, Some(BLOCK_INPUT)),
+        KeyBinding::new("ctrl-shift-z", RedoEdit, Some(BLOCK_INPUT)),
+        KeyBinding::new("ctrl-y", RedoEdit, Some(BLOCK_INPUT)),
+        KeyBinding::new("ctrl-z", UndoEdit, Some(OUTLINER)),
+        KeyBinding::new("ctrl-shift-z", RedoEdit, Some(OUTLINER)),
+        KeyBinding::new("ctrl-y", RedoEdit, Some(OUTLINER)),
+    ]);
+}
+
+/// A 64-bit element key for a node; GPUI element ids take `u64`.
+pub fn key(id: NodeId) -> u64 {
+    (id.0 as u64) ^ ((id.0 >> 64) as u64)
+}
+
+/* === Private Functions === */
+
+/// Logs how long a press took to start rendering and to reach the screen, as a warning when slow.
+fn report_response(render: Duration, elapsed: Duration) {
+    let ms = elapsed.as_secs_f64() * 1000.;
+    let render_ms = render.as_secs_f64() * 1000.;
+    if elapsed > SLOW_RESPONSE {
+        tracing::warn!(ms, render_ms, "slow response to input");
+    } else {
+        tracing::debug!(ms, render_ms, "response to input");
+    }
+}
+
+/// The property kind a typed value reads as.
+fn infer_kind(value: &str) -> PropertyKind {
+    let bytes = value.as_bytes();
+    if matches!(value, "true" | "false") {
+        PropertyKind::Checkbox
+    } else if value.parse::<f64>().is_ok() {
+        PropertyKind::Number
+    } else if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
+        PropertyKind::Date
+    } else {
+        PropertyKind::Text
+    }
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
+    use super::{Outliner, Route, Workspace, key};
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
+
+    fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::bind(cx);
+        });
+        let mut content = None;
+        let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+            let workspace = Workspace::open_in_memory().unwrap();
+            let view = cx.new(|cx| Outliner::new(workspace, "test".into(), None, window, cx));
+            content = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        (window, content.unwrap())
+    }
+
+    fn act(window: WindowHandle<Root>, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App)) {
+        cx.update_window(window.into(), |_, window, cx| action(window, cx)).unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn typing_splitting_indenting_and_undo(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (today, first) = outliner.update(cx, |this, _| {
+            assert_eq!(this.route, Route::Journals, "the journals open first");
+            let today = this.workspace.today().unwrap();
+            (today, this.workspace.graph().node(today).unwrap().children[0])
+        });
+
+        // Click the Empty Journal Block, Type Markup, Split and Indent
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(first), "a click starts editing"));
+        act(window, cx, |window, cx| window.input("Learn *Rust* with [[Ownership]]", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| assert_ne!(this.editing, Some(first), "enter edits a new block: {:?}", this.status));
+        act(window, cx, |window, cx| window.input("borrowing #rust", cx));
+        act(window, cx, |window, cx| window.press("tab", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        let second = outliner.read_with(cx, |this, _| {
+            let graph = this.workspace.graph();
+            assert_eq!(this.editing, None, "escape stops editing");
+            assert_eq!(graph.node(first).unwrap().content, "Learn *Rust* with [[Ownership]]");
+            let second = graph.node(first).unwrap().children[0];
+            assert_eq!(graph.node(second).unwrap().content, "borrowing #rust");
+            assert_eq!(graph.visible(today), vec![(first, 0), (second, 1)]);
+            second
+        });
+
+        // Undo Takes Back the Indent, Then the Text of the New Block
+        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.graph().visible(today), vec![(first, 0), (second, 0)], "undo outdents");
+        });
+
+        // Then the New Block's Text, Then the Whole Split in One Step
+        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        outliner.read_with(cx, |this, _| {
+            let graph = this.workspace.graph();
+            assert!(graph.node(second).is_none(), "one undo removes the block enter made");
+            assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
+        });
+    }
+}

@@ -13,14 +13,23 @@
 
 pub mod edits;
 pub mod error;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixture;
 pub mod graph;
-pub mod links;
+pub mod index;
+pub mod markup;
+pub mod order;
 
 /* === Re-Exports === */
 
-pub use edits::{CreatePage, DeleteBlock, Edit, EditBlock, InsertBlock, MoveBlock, Restore, SetCollapsed, SetProperty, Slot, catalog};
+pub use edits::{
+    CreateNode, CreatePage, DeleteBlock, DeleteNode, Edit, EditBlock, Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock,
+    NestBlock, NewPage, Op, Patch, PlaceNode, SetCollapsed, SetFold, SetProperty, SetText, SetTitle, SetValue, SplitBlock, UndeleteNode,
+    catalog, invert,
+};
 pub use error::Error;
 pub use graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+pub use index::Index;
 
 /* === Imports === */
 

@@ -1,0 +1,76 @@
+name: Release
+'on':
+  push:
+    tags:
+    - v*
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Tag to Rebuild
+        required: true
+permissions:
+  contents: read
+env:
+  MISE_LOCKED: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+  TAG: ${{ inputs.tag || github.ref_name }}
+jobs:
+  build:
+    name: Build / ${{ matrix.platform }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+        - platform: Linux
+          runner: ubuntu-24.04
+          archive: syllogos-linux-x86_64.tar.gz
+        - platform: Windows
+          runner: windows-2025
+          archive: syllogos-windows-x86_64.zip
+        - platform: macOS
+          runner: macos-15
+          archive: syllogos-macos-arm64.tar.gz
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TAG }}
+    - uses: ./.github/actions/setup
+    - name: Test Every Crate
+      run: mise run test
+    - name: Package the Release Application
+      run: mise run package -- --archive ${{ matrix.archive }}
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ matrix.archive }}
+        path: target/package/${{ matrix.archive }}
+        if-no-files-found: error
+  publish:
+    name: Publish / GitHub Release
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TAG }}
+        fetch-depth: 0
+    - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
+      with:
+        install: true
+        install_args: git-cliff
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: target/package
+        merge-multiple: true
+    - name: Draft the Release With Its Notes and Archives
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        mise run release:notes -- --output target/package/NOTES.md
+        gh release create "$TAG" --draft --verify-tag --title "Syllogos $TAG" --notes-file target/package/NOTES.md target/package/syllogos-*

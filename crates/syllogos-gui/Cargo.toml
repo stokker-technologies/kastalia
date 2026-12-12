@@ -31,6 +31,7 @@ path = "src/main.rs"
 [dependencies]
 # Local
 syllogos-domain = { workspace = true }
+syllogos-import = { workspace = true }
 syllogos-runtime = { workspace = true }
 
 # Git
@@ -45,8 +46,11 @@ tracing-subscriber = { workspace = true }
 # Utilities
 
 # Serialization
+serde = { workspace = true }
 
 # Configuration
+serde_json = { workspace = true }
+toml = { workspace = true }
 
 # Filesystem
 

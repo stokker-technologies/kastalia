@@ -22,12 +22,17 @@ publish.workspace = true
 
 # === Features === #
 
+[features]
+# Deterministic Generated Graphs for Benchmarks and Tests.
+fixtures = []
+
 # === Dependencies === #
 
 [dependencies]
 # Local
 
 # Git
+harmos-runtime = { workspace = true }
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
@@ -35,7 +40,7 @@ thiserror = { workspace = true, default-features = true }
 # Logging
 
 # Utilities
-harmos-runtime = { workspace = true }
+uuid = { workspace = true }
 
 # Serialization
 serde = { workspace = true }
@@ -62,11 +67,49 @@ serde = { workspace = true }
 
 # === Dev Dependencies === #
 
+[dev-dependencies]
+# Local
+syllogos-domain = { path = ".", features = ["fixtures"] }
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+criterion = { workspace = true }
+
 # === Target Dependencies === #
 
 # === Test Targets === #
 
 # === Bench Targets === #
+
+[[bench]]
+name = "graph"
+path = "benches/graph/main.rs"
+harness = false
 
 # === Example Targets === #
 

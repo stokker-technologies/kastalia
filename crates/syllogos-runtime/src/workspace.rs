@@ -7,8 +7,9 @@
  * ***
  */
 
-// One open graph. Harmos owns the edit history and undo; SQLite receives each accepted change.
-// The workspace blocks on its own Tokio executor so a synchronous UI thread can drive it directly.
+// One open graph. Harmos owns the edit history and undo; SQLite receives each accepted change and
+// its field-level operations. The workspace blocks on its own Tokio executor so a synchronous UI
+// thread can drive it directly.
 
 /* === Modules === */
 
@@ -21,14 +22,14 @@ use std::path::Path;
 
 // Third Party Imports
 use harmos_runtime::Response;
-use harmos_runtime::state::{Focus, PrincipalId, Reversals, Transaction};
+use harmos_runtime::state::{Focus, Link, Position, PrincipalId, Reversals, Transaction};
 
 // Local Imports
 use crate::application::{Runtime, StateManager};
 use crate::error::{Error, Result};
 use crate::journal;
-use syllogos_domain::{CreatePage, Edit, Graph, NodeId};
-use syllogos_storage::Store;
+use syllogos_domain::{CreatePage, Edit, Graph, Index, NodeId};
+use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
 
@@ -48,7 +49,16 @@ pub struct Workspace {
     principal: PrincipalId,
     store: Store,
     graph: Graph,
-    next: NodeId,
+    index: Index,
+
+    /// The last Harmos entry applied to the served graph and SQLite. Commits, undos and redos are
+    /// followed through the history's feed of applied transactions, so the workspace keeps no undo
+    /// stack of its own.
+    seen: Position,
+    revision: u64,
+
+    /// Set when a write to SQLite failed, so the next one compares the whole graph.
+    stale: bool,
 }
 
 /* === Enums === */
@@ -73,16 +83,36 @@ impl Workspace {
         let runtime = executor.block_on(Runtime::start(graph.clone(), ())).map_err(Error::history)?;
         let principal = PrincipalId::new(LOCAL);
         let editor = runtime.state.as_principal(principal.clone());
-        let next = graph.next_id();
+        let seen = runtime.state.applied();
         Ok(Self {
             executor,
             runtime,
             editor,
             principal,
             store,
+            index: Index::build(&graph),
             graph,
-            next,
+            seen,
+            revision: 0,
+            stale: false,
         })
+    }
+
+    /// Counts accepted changes, so views can cache what they derive from the graph.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether the graph this workspace serves equals the one the Harmos history holds; a diagnostic
+    /// for tests, since it copies the whole graph.
+    pub fn is_consistent(&self) -> Result<bool> {
+        let same = self.runtime.state.state().blocking_read(|graph| *graph == self.graph).map_err(Error::history)?;
+        Ok(same.value)
+    }
+
+    /// The references and page titles of [`Self::graph`], for backlinks, tags and lookups.
+    pub fn index(&self) -> &Index {
+        &self.index
     }
 
     /// The graph as of the last accepted edit.
@@ -90,11 +120,9 @@ impl Workspace {
         &self.graph
     }
 
-    /// A fresh node identifier, unique even across edits not yet applied.
+    /// A fresh, stable node identifier. Edits carry it, so undo and redo keep a node's identity.
     pub fn allocate(&mut self) -> NodeId {
-        let id = self.next.max(self.graph.next_id());
-        self.next = NodeId(id.0 + 1);
-        id
+        NodeId::generate()
     }
 
     /// Applies an edit through the Harmos history and stores the result.
@@ -102,8 +130,8 @@ impl Workspace {
         let edit = edit.into();
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
         edit.check(&self.graph)?;
-        self.executor.block_on(self.editor.commit_owned(Response::new(edit))).map_err(Error::history)?;
-        self.refresh()
+        self.editor.blocking_commit_owned(Response::new(edit)).map_err(Error::history)?;
+        self.follow()
     }
 
     /// Undoes the latest local edit; returns whether there was one.
@@ -111,8 +139,9 @@ impl Workspace {
         if !self.reversals()?.undoable {
             return Ok(false);
         }
-        self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        self.refresh().map(|()| true)
+        self.runtime.state.blocking_undo(self.principal.clone(), Focus::all()).map_err(Error::history)?;
+        self.follow()?;
+        Ok(true)
     }
 
     /// Redoes the latest undone local edit; returns whether there was one.
@@ -120,12 +149,13 @@ impl Workspace {
         if !self.reversals()?.redoable {
             return Ok(false);
         }
-        self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        self.refresh().map(|()| true)
+        self.runtime.state.blocking_redo(self.principal.clone(), Focus::all()).map_err(Error::history)?;
+        self.follow()?;
+        Ok(true)
     }
 
     pub fn reversals(&self) -> Result<Reversals> {
-        let at = self.executor.block_on(self.runtime.state.reversals(self.principal.clone(), Focus::all())).map_err(Error::history)?;
+        let at = self.runtime.state.blocking_reversals(self.principal.clone(), Focus::all()).map_err(Error::history)?;
         Ok(at.value)
     }
 
@@ -134,10 +164,21 @@ impl Workspace {
         self.ensure_page(title, None)
     }
 
-    /// Today's journal page, created when missing.
+    /// Today's journal page, created when missing. Its ids derive from the graph and the day, so two
+    /// devices that each open the day offline create the same page.
     pub fn today(&mut self) -> Result<NodeId> {
         let date = journal::today();
-        self.ensure_page(&journal::title(date), Some(journal::key(date)))
+        let (title, day) = (journal::title(date), journal::key(date));
+        if let Some(page) = self.graph.find_page(&title) {
+            return Ok(page);
+        }
+        let graph = self.store.graph_id();
+        let (page, block) = (NodeId::derive(graph, &format!("journal/{day}")), NodeId::derive(graph, &format!("journal/{day}/block")));
+        if self.graph.require_free(page).is_err() || self.graph.require_free(block).is_err() {
+            return self.ensure_page(&title, Some(day));
+        }
+        self.apply(CreatePage { page, title, journal: Some(day), block })?;
+        Ok(page)
     }
 
     /// Stops the Harmos runtime after its pending work settles.
@@ -161,17 +202,65 @@ impl Workspace {
         Ok(page)
     }
 
-    fn refresh(&mut self) -> Result<()> {
-        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
-        self.graph = read.value;
-        self.store.sync(&self.graph)?;
+    /// Applies every transaction Harmos applied since the last one seen, in order: the edit itself
+    /// for a commit or redo, and the patch Harmos made for an undo.
+    fn follow(&mut self) -> Result<()> {
+        let entries: Vec<_> = self.runtime.state.blocking_query::<Edit>(self.seen).collect();
+        for entry in entries {
+            let entry = entry.map_err(Error::history)?;
+            let (cause, name) = match entry.metadata.link {
+                Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
+                Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
+                None => (Cause::Edit, snake(entry.value.name())),
+            };
+            self.commit(cause, &name, &entry.value)?;
+            self.seen = entry.position;
+        }
         Ok(())
+    }
+
+    /// Applies an edit Harmos accepted to the served graph, the index and SQLite, with its operations.
+    fn commit(&mut self, cause: Cause, name: &str, edit: &Edit) -> Result<()> {
+        let touched = edit.touched(&self.graph);
+        // Harmos Applied the Same Deterministic Transaction; Applying It Here Avoids Copying the Graph Back.
+        edit.commit_to(&mut self.graph)?;
+        self.revision += 1;
+        self.index.update(&self.graph, touched.iter().copied());
+        let ops = edit.ops();
+        let context = Context {
+            actor: LOCAL,
+            cause,
+            edit: name,
+            ops: &ops,
+        };
+        let written = if self.stale { self.store.sync(&self.graph, context) } else { self.store.sync_nodes(&self.graph, touched, context) };
+        // A Failed Write Leaves SQLite Behind the Graph; the Next One Catches Up in Full.
+        self.stale = written.is_err();
+        written?;
+        Ok(())
+    }
+
+    /// The store, for reads such as the change log.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 }
 
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// `InsertBlock` as `insert_block`, the change log's edit name.
+fn snake(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, c) in name.char_indices() {
+        if c.is_uppercase() && index > 0 {
+            out.push('_');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
 
 /* === Tests === */
 

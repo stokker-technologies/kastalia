@@ -1,0 +1,276 @@
+# Storage Format
+
+A Syllogos graph is one SQLite file. The schema is plain, documented and versioned, so agents,
+scripts and other tools can read a graph directly, including while the app has it open. This
+document is the contract for those readers. The source of truth is
+`crates/syllogos-storage/src/schema.rs`.
+
+Syllogos does not store its graph as an opaque key-value log, as Datascript-based outliners do.
+Every page, block, property and reference is a row you can query with ordinary SQL.
+
+## Opening a Graph
+
+- The app opens the database in **WAL mode** (`PRAGMA journal_mode = WAL`). Readers never block the
+  writer, and a reader only ever sees whole committed transactions. Every app change, including undo
+  and redo, is one transaction.
+- Readers should open the file read-only, for example `sqlite3 -readonly graph.db` or
+  `file:graph.db?mode=ro` as a URI. They should also set a busy timeout.
+- `PRAGMA application_id` is `0x53594C4C` ("SYLL").
+- `meta.schema_version` holds the schema version as text. `PRAGMA user_version` holds the same
+  number. A reader should refuse a version newer than the one it understands.
+
+Only the app writes. Tools that want to change a graph go through the app's edit API, which records
+each change in the undo history. Writing rows behind the app's back is not supported: the app's
+in-memory mirror would overwrite those rows.
+
+## Identifiers
+
+Every node has a **UUIDv7**, stored as canonical lowercase hyphenated text, such as
+`019b1f2e-7c4a-7d10-9a3b-6f0c2d4e8a11`. IDs are minted when a node is created and never change or
+get reused, and undo and redo bring back the same ID. A UUIDv7 starts with its creation time in Unix
+milliseconds, so sorting by ID sorts by creation time.
+
+A journal page created from version 3 on is the exception: its ID, and the ID of its first block,
+is a **UUIDv5** of the graph ID and the day (`journal/20261212` and `journal/20261212/block`). Two
+devices that each open the same day offline then create the same page instead of two. Journal
+pages created before version 3 keep their UUIDv7. Imported pages and blocks are UUIDv5s too, of the
+graph ID, the source tool and the source's own ID (`logseq/<uuid>`), so importing again finds what
+an earlier import brought in.
+
+The graph and the device that writes it have IDs too, in `meta`. Every operation in the change log
+is identified by `(device, counter)`, so it is unique across devices and a retried push could be
+recognized.
+
+## Tables
+
+All times are Unix milliseconds (UTC).
+
+### `meta`
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `key` | TEXT PK | See below |
+| `value` | TEXT | The value |
+
+| Key | Value |
+| --- | --- |
+| `schema_version` | The schema version |
+| `application` | `syllogos` |
+| `graph_id` | The graph's UUIDv7, minted once and the same on every device that holds the graph |
+| `device_id` | This device's UUIDv7, the first half of every operation ID it writes |
+| `counter` | The last operation counter this device used |
+| `hlc` | The last hybrid logical clock value this device stamped |
+
+### `nodes`
+
+Every page and block has one row here, live or deleted. Deleting a node does not remove its rows:
+it sets `deleted_at` and keeps the page or block row and the properties, so an undo, or later an
+operation from another device, still has something to resolve against. Only the references of a
+deleted block are removed, since they are derived. Readers filter `deleted_at IS NULL`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT PK | UUIDv7 |
+| `kind` | TEXT | `page` or `block` |
+| `created_at` | INTEGER | Taken from the UUIDv7; for a derived UUIDv5, the time the node was first written |
+| `updated_at` | INTEGER | Last write of any of the node's rows |
+| `deleted_at` | INTEGER NULL | When the node was deleted; `NULL` while live |
+| `deleted_with` | TEXT NULL | The root of the deletion that took the node, which is the node itself or a deleted ancestor |
+
+### `pages`
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT PK | The node |
+| `title` | TEXT | The title as written |
+| `name` | TEXT | The title trimmed and lowercased; references match on it |
+| `journal_day` | INTEGER NULL | `YYYYMMDD` for a daily journal page |
+
+Titles are unique by `name` within a graph.
+
+### `blocks`
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT PK | The node |
+| `page` | TEXT | The page at the root of its parent chain |
+| `parent` | TEXT | The parent page or block |
+| `order_key` | TEXT | Fractional order key among its siblings |
+| `content` | TEXT | Block text with inline markup (see below) |
+| `collapsed` | INTEGER | 1 when its children are folded |
+
+The outline of a page is the tree of `parent` links, with siblings ordered by `order_key` and then
+by `id`. An order key is a base-62 fraction (digits `0-9A-Za-z`, never ending in `0`) that compares
+as a plain string, so a block can be put between two others without renumbering its siblings, and
+two devices that insert at once never rewrite each other's rows. Equal keys are possible after a
+concurrent insert, which is why `id` breaks ties.
+
+`page` is kept current for every descendant when a block moves to another page. A deleted block
+keeps the `page` it had when deleted.
+
+### `properties`
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `node` | TEXT | The page or block |
+| `key` | TEXT | Property name, such as `favorite` |
+| `member` | TEXT | One member of a multi-valued property, such as a tag's ID; empty for a single value |
+| `type` | TEXT NULL | `text`, `number`, `checkbox`, `date` or `node` |
+| `value_text` | TEXT NULL | A readable projection: `3`, `true`, `2026-12-12`, a UUID |
+| `value` | BLOB NULL | `syllogos.model.v1.PropertyValue`, protobuf |
+
+The primary key is `(node, key, member)`. A removed property or member keeps its row with `type`,
+`value_text` and `value` set to `NULL`, as a tombstone; readers filter `value IS NOT NULL`. A
+multi-valued property has one row per member, so two devices that each add a different member both
+keep theirs. The app's domain model names a member as `key/member`.
+
+**`value` is authoritative.** `type` and `value_text` are projections that the app writes in the
+same row, for SQL queries such as `WHERE key = 'status' AND value_text = 'done'`. A reader that
+meets a `PropertyValue` variant it doesn't know should fall back to `value_text`.
+
+The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar.
+
+### `refs`
+
+References are derived from block text on every write, so they never disagree with `content`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `source` | TEXT | The block whose text holds the reference |
+| `position` | INTEGER | Order within the block |
+| `target_name` | TEXT | The referenced title, normalized like `pages.name` |
+| `kind` | TEXT | `link` for `[[Page]]`, `tag` for `#tag` or `#[[Multi Word]]` |
+
+A reference can name a page that does not exist yet. Join on `pages.name` to resolve it:
+
+```sql
+SELECT p.title, b.content
+FROM refs r JOIN blocks b ON b.id = r.source JOIN pages p ON p.id = b.page
+WHERE r.target_name = 'rust';
+```
+
+### `changes`
+
+The append-only operation log. Each committed edit, undo or redo adds one row per field-level
+operation, inside the same transaction as the rows it changed. Undo is not a snapshot restore: it
+logs the forward operations that put back only the fields the edit changed, such as a `place` back
+under the old parent or a `text` with the old content.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `seq` | INTEGER PK | Local order; strictly increasing, never reused |
+| `device` | TEXT | The writing device's ID |
+| `counter` | INTEGER | The device's operation counter; `(device, counter)` is unique |
+| `hlc` | INTEGER | Hybrid logical clock: milliseconds in the high bits, a counter in the low 16 bits; never goes back on one device |
+| `at` | INTEGER | Commit time |
+| `actor` | TEXT | Who made the change: `local` for the desktop user, later `agent:<name>` |
+| `cause` | TEXT | `edit`, `undo` or `redo` |
+| `edit` | TEXT | The edit name, such as `insert_block`, for an `edit` cause |
+| `batch` | INTEGER | The `counter` of the first operation of the same commit |
+| `node` | TEXT | The node the operation is about |
+| `op` | TEXT | `create`, `place`, `text`, `title`, `fold`, `value`, `delete` or `undelete` |
+| `payload` | BLOB | `syllogos.model.v1.Op`, protobuf, with the operation's new values |
+| `server_seq` | INTEGER NULL | The sync server's sequence number, once sync exists; `NULL` until then |
+
+To follow a graph live, remember the last `seq` you processed and poll
+`SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `batch`
+came from one commit. The `refs` table and other derived indexes are never logged.
+
+The version 2 log, which listed touched nodes per commit, is kept unchanged as `legacy_changes`.
+
+### `sync_state`
+
+Key-value state for sync (the server URL, the last server sequence, the outbox cursor). It is empty
+until sync exists.
+
+## Inline Markup
+
+Block text uses Typst-style markup:
+
+| Markup | Meaning |
+| --- | --- |
+| `*strong*` | Strong |
+| `_emph_` | Emphasis, only at word boundaries, so `snake_case` stays literal |
+| `` `raw` `` | Raw text; nothing inside is markup or a reference |
+| `$math$` | Math, shown in a math style; nothing inside is markup or a reference |
+| `[[Page]]` | Link to a page |
+| `#tag`, `#[[Multi Word]]` | Tag, a reference to the page of that name |
+| `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\\` | The literal character |
+
+**Why `#` is a tag and not Typst code.** In Typst, `#` enters code mode, as in `#let` or
+`#link(...)`. Syllogos block text is notes, not a Typst document. Tags are the main way an outliner
+files those notes, and they are typed far more often than code would be. So `#` followed by a word is
+a tag, and Typst code mode isn't supported. A `#` inside a word (`issue#42`), inside raw or math, or
+escaped as `\#` is literal. If Syllogos later evaluates a subset of Typst, it will use a syntax that
+can't collide with existing tags.
+
+## Protobuf Messages
+
+The parts of the format that need to evolve compatibly are protobuf, defined in
+`proto/syllogos/model/v1/`:
+
+- `property.proto`: `PropertyValue` and `Date`.
+- `op.proto`: `Op`, one field-level operation, and its variants.
+- `change.proto`: `Change`, `NodeChange` and their enums, for the version 2 log in `legacy_changes`;
+  `NodeKind` is shared.
+
+These are the same types the agent and plugin API will exchange, through Harmos operations, so a
+tool that reads the log and a plugin that receives events decode the same messages. Rust bindings
+are checked in at `crates/syllogos-protocol/src/model/v1.rs`. `mise run generate` rewrites them, and
+`mise run generate --check` fails if they drift from the proto files.
+
+## Compatibility Rules
+
+Within a schema version, the app only adds:
+
+1. **Tables and columns may be added** with a default, and indexes may be added. Readers must
+   select columns by name and ignore unknown tables and columns.
+2. **Existing columns keep their name, type and meaning.** Nothing is renamed or repurposed in place.
+3. **Enumerated text values may grow.** For example, a new `kind`, `type` or `cause` may appear.
+   Readers must skip rows with values they don't know instead of failing.
+4. **Protobuf follows wire and JSON compatibility** (`buf breaking` with `WIRE_JSON`). Field numbers
+   and names are never changed or reused, and removed fields are `reserved`. New fields and new
+   `oneof` variants are added with new numbers. Enums keep `*_UNSPECIFIED = 0` and only gain values.
+   Readers keep unknown fields and treat an unknown `oneof` variant as absent.
+5. **The change log is append-only.** `seq` never goes backwards and rows are never rewritten.
+
+Anything else, such as dropping a column or changing what a value means, needs a new schema
+version:
+
+- The app migrates forward in place, in one transaction, through every step in order. Each step is
+  in `schema.rs` and is never edited once released.
+- `schema_version` and `user_version` move together, after the migration commits.
+- An app refuses to open a graph whose version is newer than it knows, so an old build never
+  damages a newer graph.
+- Each version's migration and any change to these rules are recorded here.
+
+## History
+
+| Version | Change |
+| --- | --- |
+| 1 | Integer IDs, one `nodes` table, untyped property text. |
+| 2 | UUIDv7 IDs; `pages`, `blocks`, typed protobuf properties, ordered `refs`, `changes` log, `meta`, WAL. Migrating re-keys every node with a fresh UUIDv7, in the old ID order. |
+| 3 | Ready for sync: graph and device IDs in `meta`; `blocks.order_key` replaces `position`; `nodes.deleted_at` and `deleted_with` tombstones; `properties.member` with nullable values as tombstones; an operation log with `(device, counter)`, `hlc`, `actor`, `batch`, `Op` payloads and `server_seq`; empty `sync_state`. Migrating spreads order keys over each parent's children in their old order, keeps the old log as `legacy_changes`, and mints the graph and device IDs. |
+
+## Sync Readiness
+
+Version 3 applies phase 0 of [the sync design](sync.md). It differs from that design in these ways,
+which the design should take on:
+
+- **Device ID in the graph file.** `device_id` is stored in `meta`, as the design says. A copied
+  database file therefore carries the same device ID. Before sync ships, the device ID should move to
+  per-installation app state, with `meta` keeping only the graph ID.
+- **Operation set.** The log has `create`, `place`, `text`, `title`, `fold`, `value`, `delete` and
+  `undelete`. There is no `SetJournal`, because the journal day is set only at creation.
+- **Create over a tombstone.** Creating a node whose ID is a tombstone replaces the tombstone. That is
+  how a redo brings back a block its undo deleted, since the history re-applies the original edit.
+- **Tombstone shape.** A deleted subtree keeps its shape: only its root leaves its parent's children,
+  and `deleted_with` records the root, so an `undelete` brings back exactly what one delete took.
+- **Undo.** The history still undoes locally through Harmos, with an inverse that is now a patch of
+  forward operations rather than a node snapshot. Undo history stays per device and per session.
+- **Multi-valued properties.** Only the storage shape exists (`member`, nullable values). No
+  property is multi-valued in the app yet.
+- **Journal IDs.** Only journal pages created from version 3 on derive their ID. Existing journal
+  pages keep their UUIDv7 rather than being re-keyed, since every reference, property and log entry
+  points at them.
+- **Files.** File tombstones wait for the `files` table.
