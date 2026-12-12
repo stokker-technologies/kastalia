@@ -1,0 +1,59 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Imports graphs from other outliners into a Syllogos workspace, one checked edit per page.
+
+/* === Modules === */
+
+pub mod error;
+pub mod logseq;
+pub mod markup;
+pub mod outline;
+pub mod transit;
+
+/* === Re-Exports === */
+
+pub use error::{Error, Result};
+pub use outline::{Outline, Report, apply};
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::Path;
+
+// Third Party Imports
+
+// Local Imports
+use syllogos_runtime::Workspace;
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+/// Imports the Logseq DB graph at `path`, its `db.sqlite` or its folder, into `workspace`.
+pub fn import_logseq(workspace: &mut Workspace, path: &Path) -> Result<Report> {
+    let outline = logseq::database::read(path)?;
+    apply(workspace, logseq::ORIGIN, &outline)
+}
+
+/* === Private Functions === */
+
+/* === Tests === */

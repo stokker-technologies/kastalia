@@ -90,9 +90,13 @@ edits! {
     InsertBlock,
     EditBlock,
     MoveBlock,
+    NestBlock,
+    SplitBlock,
+    MergeBlock,
     DeleteBlock,
     SetCollapsed,
     SetProperty,
+    ImportPage,
     Patch,
 }
 
@@ -134,6 +138,35 @@ pub struct MoveBlock {
     pub order: String,
 }
 
+/// Moves a block under another block and unfolds that block, so the moved block stays in view; what
+/// indenting under a folded sibling does, as one step.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct NestBlock {
+    pub block: NodeId,
+    pub parent: NodeId,
+    pub order: String,
+}
+
+/// Splits a block at the caret as one step: the block keeps `head`, and a new block `next` with `tail`
+/// goes under `parent` at `order`.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SplitBlock {
+    pub block: NodeId,
+    pub head: String,
+    pub next: NodeId,
+    pub parent: NodeId,
+    pub order: String,
+    pub tail: String,
+}
+
+/// Joins a childless block into another as one step: `into` takes `content` and `block` is deleted.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct MergeBlock {
+    pub block: NodeId,
+    pub into: NodeId,
+    pub content: String,
+}
+
 /// Deletes a block and everything beneath it, leaving tombstones.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteBlock {
@@ -153,6 +186,42 @@ pub struct SetProperty {
     pub node: NodeId,
     pub key: String,
     pub value: Option<Property>,
+}
+
+/// Imports one page and its outline as a single edit, so an import is checked like any other edit and
+/// undoes a page at a time. The page is created when `create` is given; otherwise the blocks are added
+/// to the live page `page`. Blocks are listed parents first.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ImportPage {
+    pub page: NodeId,
+    pub create: Option<NewPage>,
+    pub properties: Vec<Entry>,
+    pub blocks: Vec<ImportedBlock>,
+}
+
+/// The title and journal day of a page an import creates.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct NewPage {
+    pub title: String,
+    pub journal: Option<u32>,
+}
+
+/// One imported block, placed under the page or a block listed before it.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ImportedBlock {
+    pub id: NodeId,
+    pub parent: NodeId,
+    pub order: String,
+    pub content: String,
+    pub collapsed: bool,
+    pub properties: Vec<Entry>,
+}
+
+/// One property of an imported page or block.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Entry {
+    pub key: String,
+    pub value: Property,
 }
 
 /// Applies operations as they are; the inverse of every edit, and what undo and redo commit.
@@ -378,6 +447,79 @@ impl Lower for MoveBlock {
     }
 }
 
+impl NestBlock {
+    fn movement(&self) -> MoveBlock {
+        MoveBlock {
+            block: self.block,
+            parent: self.parent,
+            order: self.order.clone(),
+        }
+    }
+}
+
+impl Lower for NestBlock {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require_block(self.parent)?;
+        self.movement().check(graph)
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops = vec![Op::Fold(SetFold { node: self.parent, collapsed: false })];
+        ops.extend(self.movement().ops());
+        ops
+    }
+}
+
+impl SplitBlock {
+    fn parts(&self) -> (EditBlock, InsertBlock) {
+        let head = EditBlock {
+            block: self.block,
+            content: self.head.clone(),
+        };
+        let tail = InsertBlock {
+            block: self.next,
+            parent: self.parent,
+            order: self.order.clone(),
+            content: self.tail.clone(),
+        };
+        (head, tail)
+    }
+}
+
+impl Lower for SplitBlock {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let (head, tail) = self.parts();
+        head.check(graph)?;
+        tail.check(graph)
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let (head, tail) = self.parts();
+        [head.ops(), tail.ops()].concat()
+    }
+}
+
+impl Lower for MergeBlock {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require_block(self.into)?;
+        let node = graph.require_block(self.block)?;
+        if self.block == self.into || !node.children.is_empty() {
+            return Err(Error::NotMergeable(self.block));
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        vec![
+            Op::Text(SetText {
+                node: self.into,
+                text: self.content.clone(),
+            }),
+            Op::Delete(DeleteNode { node: self.block }),
+        ]
+    }
+}
+
 impl Lower for DeleteBlock {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
@@ -412,6 +554,78 @@ impl Lower for SetProperty {
             key: self.key.clone(),
             value: self.value.clone(),
         })]
+    }
+}
+
+impl Lower for ImportPage {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        match &self.create {
+            Some(page) => {
+                graph.require_absent(self.page)?;
+                if page.title.trim().is_empty() {
+                    return Err(Error::EmptyTitle);
+                }
+                if graph.find_page(&page.title).is_some() {
+                    return Err(Error::TitleTaken(page.title.clone()));
+                }
+            }
+            None => {
+                if graph.require(self.page)?.kind != Kind::Page {
+                    return Err(Error::NotAPage(self.page));
+                }
+            }
+        }
+        let mut placed = std::collections::HashSet::from([self.page]);
+        for block in &self.blocks {
+            graph.require_absent(block.id)?;
+            if !placed.contains(&block.parent) {
+                return Err(Error::UnknownNode(block.parent));
+            }
+            check_order(block.id, &block.order)?;
+            if !placed.insert(block.id) {
+                return Err(Error::NodeTaken(block.id));
+            }
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let value = |node: NodeId, entry: &Entry| {
+            Op::Value(SetValue {
+                node,
+                key: entry.key.clone(),
+                value: Some(entry.value.clone()),
+            })
+        };
+        let mut ops = Vec::new();
+        if let Some(page) = &self.create {
+            ops.push(Op::Create(CreateNode {
+                id: self.page,
+                kind: Kind::Page,
+                parent: None,
+                order: String::new(),
+                title: page.title.trim().to_owned(),
+                content: String::new(),
+                journal: page.journal,
+            }));
+        }
+        ops.extend(self.properties.iter().map(|entry| value(self.page, entry)));
+        for block in &self.blocks {
+            ops.push(Op::Create(CreateNode {
+                id: block.id,
+                kind: Kind::Block,
+                parent: Some(block.parent),
+                order: block.order.clone(),
+                title: String::new(),
+                content: block.content.clone(),
+                journal: None,
+            }));
+            if block.collapsed {
+                ops.push(Op::Fold(SetFold { node: block.id, collapsed: true }));
+            }
+            ops.extend(block.properties.iter().map(|entry| value(block.id, entry)));
+        }
+        ops
     }
 }
 
@@ -817,5 +1031,42 @@ mod tests {
             content: String::new(),
         };
         assert!(matches!(Edit::from(unordered).check(&graph), Err(Error::InvalidOrder { .. })));
+    }
+
+    #[test]
+    fn an_import_creates_a_page_with_its_outline_and_undoes_in_one_step() {
+        let mut graph = page();
+        let before = graph.clone();
+        let keys = order::spread(2);
+        let block = |id: u128, parent: u128, order: &str, content: &str| ImportedBlock {
+            id: NodeId(id),
+            parent: NodeId(parent),
+            order: order.to_owned(),
+            content: content.to_owned(),
+            collapsed: id == 11,
+            properties: vec![Entry {
+                key: "source".into(),
+                value: Property {
+                    kind: crate::graph::PropertyKind::Text,
+                    value: "logseq".into(),
+                },
+            }],
+        };
+        let import = ImportPage {
+            page: NodeId(10),
+            create: Some(NewPage { title: "Imported".into(), journal: None }),
+            properties: Vec::new(),
+            blocks: vec![block(11, 10, &keys[0], "parent"), block(12, 11, &keys[0], "child"), block(13, 10, &keys[1], "sibling")],
+        };
+        let undo = commit(&mut graph, import.clone());
+        assert_eq!(graph.visible(NodeId(10)), vec![(NodeId(11), 0), (NodeId(13), 0)], "the folded block hides its child");
+        assert_eq!(graph.node(NodeId(12)).unwrap().properties["source"].value, "logseq");
+        commit(&mut graph, undo);
+        assert_eq!(graph.nodes.len(), before.nodes.len(), "undo removes the whole page");
+        assert!(graph.find_page("Imported").is_none());
+
+        let mut orphan = import;
+        orphan.blocks[1].parent = NodeId(99);
+        assert_eq!(Edit::from(orphan).check(&page()), Err(Error::UnknownNode(NodeId(99))));
     }
 }

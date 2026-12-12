@@ -29,6 +29,7 @@ publish = false
 [workspace.dependencies]
 # Local
 syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
+syllogos-import = { path = "crates/syllogos-import", version = "=0.1.0" }
 syllogos-protocol = { path = "crates/syllogos-protocol", version = "=0.1.0" }
 syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
 syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }

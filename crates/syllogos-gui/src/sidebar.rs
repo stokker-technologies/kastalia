@@ -259,6 +259,11 @@ impl Outliner {
                     .on_click(cx.listener(|this, _, window, cx| this.create_page(window, cx))),
             )
             .child(
+                NavRow::new("import", "Import Logseq graph")
+                    .icon("import", Some(palette.muted))
+                    .on_click(cx.listener(|this, _, window, cx| this.import_logseq(window, cx))),
+            )
+            .child(
                 NavRow::new("theme", self.theme_label())
                     .icon("sun-moon", Some(palette.muted))
                     .trailing(div().font_family(MONO).text_xs().text_color(palette.faint).child("theme"))

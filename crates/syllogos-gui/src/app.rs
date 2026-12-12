@@ -31,7 +31,9 @@ use crate::derived::Derived;
 use crate::settings::{self, Choice, Settings};
 use crate::theme::{self, Named, Palette};
 use syllogos_domain::graph::FAVORITE;
-use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, Kind, MoveBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty};
+use syllogos_domain::{
+    EditBlock, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty, SplitBlock,
+};
 use syllogos_runtime::{Result, Workspace};
 
 /* === Constants === */
@@ -497,6 +499,31 @@ impl Outliner {
     }
 
     /// Creates a page from the search text, or an untitled one, opens it and edits its first block.
+    /// Asks for a Logseq DB graph, its folder or `db.sqlite`, imports it and says what came over.
+    pub(crate) fn import_logseq(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Import Logseq graph".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = paths.await else { return };
+            let Some(path) = paths.pop() else { return };
+            this.update(cx, |this, cx| {
+                let result = syllogos_import::import_logseq(&mut this.workspace, &path);
+                this.status = Some(match result {
+                    Ok(report) => report.summary().into(),
+                    Err(error) => format!("Import failed: {error}").into(),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn create_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.finder.read(cx).value().trim().to_owned();
         let title = if typed.is_empty() {
@@ -569,21 +596,19 @@ impl Outliner {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
         };
-        let (before, after) = value.split_at(cursor);
-        let result = self.workspace.apply(EditBlock { block, content: before.to_owned() });
-        if self.report(result).is_none() {
-            return;
-        }
+        let (head, tail) = value.split_at(cursor);
         // A Block With Open Children Takes the New Block as Its First Child, as Outliners Do.
         let open_children = self.workspace.graph().node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed);
         let (parent, index) = if open_children { (block, 0) } else { (parent, index + 1) };
         let next = self.workspace.allocate();
         let order = self.workspace.graph().order_at(parent, index, None);
-        let result = self.workspace.apply(InsertBlock {
-            block: next,
+        let result = self.workspace.apply(SplitBlock {
+            block,
+            head: head.to_owned(),
+            next,
             parent,
             order,
-            content: after.to_owned(),
+            tail: tail.to_owned(),
         });
         if self.report(result).is_some() {
             self.edit(next, Caret::Start, window, cx);
@@ -597,11 +622,9 @@ impl Outliner {
         let Some(previous) = index.checked_sub(1).and_then(|index| graph.node(parent)?.children.get(index).copied()) else { return };
         let (len, collapsed) = graph.node(previous).map(|node| (node.children.len(), node.collapsed)).unwrap_or_default();
         let order = graph.order_at(previous, len, Some(block));
-        self.restructure(block, window, cx, |workspace| {
-            if collapsed {
-                workspace.apply(SetCollapsed { block: previous, collapsed: false })?;
-            }
-            workspace.apply(MoveBlock { block, parent: previous, order })
+        self.restructure(block, window, cx, |workspace| match collapsed {
+            true => workspace.apply(NestBlock { block, parent: previous, order }),
+            false => workspace.apply(MoveBlock { block, parent: previous, order }),
         });
     }
 
@@ -644,13 +667,11 @@ impl Outliner {
         let head = self.workspace.graph().node(previous).map(|node| node.content.clone()).unwrap_or_default();
         let tail = self.editor.read(cx).value().to_string();
         let caret = head.len();
-        let result = self
-            .workspace
-            .apply(EditBlock {
-                block: previous,
-                content: format!("{head}{tail}"),
-            })
-            .and_then(|()| self.workspace.apply(DeleteBlock { block }));
+        let result = self.workspace.apply(MergeBlock {
+            block,
+            into: previous,
+            content: format!("{head}{tail}"),
+        });
         self.editing = None;
         if self.report(result).is_some() {
             self.edit(previous, Caret::At(caret), window, cx);
@@ -886,6 +907,15 @@ mod tests {
         act(window, cx, |window, cx| window.press("ctrl-z", cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.graph().visible(today), vec![(first, 0), (second, 0)], "undo outdents");
+        });
+
+        // Then the New Block's Text, Then the Whole Split in One Step
+        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        outliner.read_with(cx, |this, _| {
+            let graph = this.workspace.graph();
+            assert!(graph.node(second).is_none(), "one undo removes the block enter made");
+            assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
         });
     }
 }

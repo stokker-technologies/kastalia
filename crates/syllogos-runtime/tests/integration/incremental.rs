@@ -20,7 +20,7 @@
 // Third Party Imports
 
 // Local Imports
-use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, MoveBlock, NodeId, SetCollapsed};
+use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, MergeBlock, MoveBlock, NodeId, SetCollapsed, SplitBlock};
 use syllogos_runtime::Workspace;
 
 /* === Constants === */
@@ -132,7 +132,7 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
     for step in 0..400_u32 {
         let blocks: Vec<NodeId> = workspace.graph().subtree(page).into_iter().skip(1).collect();
         let pick = |state: &mut u64, from: &[NodeId]| from[next(state) % from.len()];
-        let result = match next(&mut state) % 8 {
+        let result = match next(&mut state) % 10 {
             0 | 1 => {
                 let parent = if blocks.is_empty() { page } else { pick(&mut state, &blocks) };
                 let len = workspace.graph().node(parent).unwrap().children.len();
@@ -170,7 +170,35 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
                     })
                     .map(|()| true)
             }
-            6 => workspace.undo(),
+            6 if !blocks.is_empty() => {
+                let block = pick(&mut state, &blocks);
+                let (parent, index) = workspace.graph().position(block).unwrap();
+                let next = workspace.allocate();
+                let order = workspace.graph().order_at(parent, index + 1, None);
+                let split = SplitBlock {
+                    block,
+                    head: format!("head {step}"),
+                    next,
+                    parent,
+                    order,
+                    tail: format!("tail {step}"),
+                };
+                workspace.apply(split).map(|()| true)
+            }
+            7 if blocks.len() > 1 => {
+                let block = pick(&mut state, &blocks);
+                let into = pick(&mut state, &blocks);
+                let refused = into == block || !workspace.graph().node(block).unwrap().children.is_empty();
+                match workspace.apply(MergeBlock {
+                    block,
+                    into,
+                    content: format!("merged {step}"),
+                }) {
+                    Err(syllogos_runtime::Error::Refused(_)) if refused => Ok(false),
+                    other => other.map(|()| true),
+                }
+            }
+            8 => workspace.undo(),
             _ => workspace.redo(),
         };
         result.unwrap();

@@ -23,8 +23,9 @@ pub mod order;
 /* === Re-Exports === */
 
 pub use edits::{
-    CreateNode, CreatePage, DeleteBlock, DeleteNode, Edit, EditBlock, InsertBlock, MoveBlock, Op, Patch, PlaceNode, SetCollapsed, SetFold,
-    SetProperty, SetText, SetTitle, SetValue, UndeleteNode, catalog, invert,
+    CreateNode, CreatePage, DeleteBlock, DeleteNode, Edit, EditBlock, Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock,
+    NestBlock, NewPage, Op, Patch, PlaceNode, SetCollapsed, SetFold, SetProperty, SetText, SetTitle, SetValue, SplitBlock, UndeleteNode,
+    catalog, invert,
 };
 pub use error::Error;
 pub use graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};

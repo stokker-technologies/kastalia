@@ -31,6 +31,7 @@ path = "src/main.rs"
 [dependencies]
 # Local
 syllogos-domain = { workspace = true }
+syllogos-import = { workspace = true }
 syllogos-runtime = { workspace = true }
 
 # Git

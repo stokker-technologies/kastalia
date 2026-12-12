@@ -33,7 +33,9 @@ milliseconds, so sorting by ID sorts by creation time.
 A journal page created from version 3 on is the exception: its ID, and the ID of its first block,
 is a **UUIDv5** of the graph ID and the day (`journal/20261212` and `journal/20261212/block`). Two
 devices that each open the same day offline then create the same page instead of two. Journal
-pages created before version 3 keep their UUIDv7.
+pages created before version 3 keep their UUIDv7. Imported pages and blocks are UUIDv5s too, of the
+graph ID, the source tool and the source's own ID (`logseq/<uuid>`), so importing again finds what
+an earlier import brought in.
 
 The graph and the device that writes it have IDs too, in `meta`. Every operation in the change log
 is identified by `(device, counter)`, so it is unique across devices and a retried push could be
@@ -70,7 +72,7 @@ deleted block are removed, since they are derived. Readers filter `deleted_at IS
 | --- | --- | --- |
 | `id` | TEXT PK | UUIDv7 |
 | `kind` | TEXT | `page` or `block` |
-| `created_at` | INTEGER | Taken from the UUIDv7 |
+| `created_at` | INTEGER | Taken from the UUIDv7; for a derived UUIDv5, the time the node was first written |
 | `updated_at` | INTEGER | Last write of any of the node's rows |
 | `deleted_at` | INTEGER NULL | When the node was deleted; `NULL` while live |
 | `deleted_with` | TEXT NULL | The root of the deletion that took the node, which is the node itself or a deleted ancestor |

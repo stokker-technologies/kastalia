@@ -1,6 +1,6 @@
 # Architecture
 
-Syllogos is five crates with dependencies pointing down the list.
+Syllogos is six crates with dependencies pointing down the list.
 
 | Crate | Owns |
 | --- | --- |
@@ -8,6 +8,7 @@ Syllogos is five crates with dependencies pointing down the list.
 | `syllogos-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store |
+| `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
 
 ## Graph
@@ -43,6 +44,26 @@ apply the same operations to the served graph without copying it back from the h
 
 The workspace checks an edit before committing it, so a refused edit returns a typed
 `Error::Refused` and leaves no history entry.
+
+Edits that people experience as one action are one edit, so one undo takes them back:
+`SplitBlock` for Enter, `MergeBlock` for Backspace at the start of a block, `NestBlock` for
+Tab under a folded sibling, and `ImportPage` for each imported page.
+
+## Import
+
+An importer reads another tool's graph into an `Outline` of pages and nested blocks, then
+`outline::apply` turns each page into one checked `ImportPage` edit. Imported ids derive
+from the graph id, the source tool and the source id, and journal days use the id the
+workspace gives that day, so importing the same graph again adds only what is new and an
+open journal day gains the imported blocks. A block deleted here after an import is not
+brought back.
+
+The Logseq reader opens `db.sqlite` read-only and walks Datascript's entity index from its
+root record, then applies the datoms added since the tree was written, so only current
+values come over. Text is converted from Markdown to Syllogos markup, `[[uuid]]` references
+become `[[Title]]`, favorites stay favorites, and hidden pages and view blocks are left out.
+Headings, queries, icons, assets and numbered lists have no Syllogos equivalent yet; the
+import report counts them instead. The reader refuses schema majors it was not written for.
 
 ## Storage
 
