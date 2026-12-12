@@ -46,7 +46,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
 harmos-runtime = { version = "=0.1.30", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
-uuid = { version = "1.28.0", default-features = false, features = ["std", "v7"] }
+uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", "v7"] }
 
 # Serialization
 prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
@@ -57,6 +57,7 @@ serde_json = { version = "1.0", default-features = false, features = ["std"] }
 toml = { version = "1.1.2", default-features = false, features = ["parse", "serde", "display"] }
 
 # Filesystem
+notify = { version = "8.2.1", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 
 # Parsing

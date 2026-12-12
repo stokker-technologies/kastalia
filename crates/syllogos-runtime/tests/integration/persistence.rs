@@ -62,13 +62,19 @@ fn edits_undo_redo_and_persist_across_reopen() {
         .apply(InsertBlock {
             block: second,
             parent: page,
-            index: 1,
+            order: workspace.graph().order_at(page, 1, None),
             content: "borrowing".into(),
         })
         .unwrap();
 
     // Indent, Then Undo and Redo It
-    workspace.apply(MoveBlock { block: second, parent: first, index: 0 }).unwrap();
+    workspace
+        .apply(MoveBlock {
+            block: second,
+            parent: first,
+            order: workspace.graph().order_at(first, 0, Some(second)),
+        })
+        .unwrap();
     assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 1)]);
     assert!(workspace.undo().unwrap());
     assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 0)]);
@@ -76,14 +82,20 @@ fn edits_undo_redo_and_persist_across_reopen() {
     assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 1)]);
 
     // Refusals Leave the Graph Untouched
-    let refused = workspace.apply(MoveBlock { block: first, parent: second, index: 0 });
+    let refused = workspace.apply(MoveBlock {
+        block: first,
+        parent: second,
+        order: workspace.graph().order_at(second, 0, Some(first)),
+    });
     assert!(matches!(refused, Err(Error::Refused(_))));
 
     // Every Commit, Undo and Redo Lands in the Change Log
     let log = workspace.store().changes_since(0).unwrap();
-    let causes: Vec<i32> = log.iter().map(|record| record.change.cause).collect();
-    assert_eq!(causes.len(), 6);
-    assert_eq!(log[2].change.edit, "insert_block");
+    let causes: Vec<&str> = log.iter().map(|record| record.cause.as_str()).collect();
+    assert_eq!(causes, ["edit", "edit", "edit", "edit", "edit", "undo", "redo"]);
+    assert_eq!(log[3].edit, "insert_block");
+    assert_eq!(log[0].batch, log[1].batch, "a page and its first block are one commit");
+    assert!(format!("{:?}", log[5].op).contains("Place"), "undo logs a forward place");
 
     // Reopen: the Graph Persists, the Undo History Belongs to the Closed Session
     let expected = workspace.graph().clone();

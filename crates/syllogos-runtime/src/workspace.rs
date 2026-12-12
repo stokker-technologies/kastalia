@@ -7,8 +7,9 @@
  * ***
  */
 
-// One open graph. Harmos owns the edit history and undo; SQLite receives each accepted change.
-// The workspace blocks on its own Tokio executor so a synchronous UI thread can drive it directly.
+// One open graph. Harmos owns the edit history and undo; SQLite receives each accepted change and
+// its field-level operations. The workspace blocks on its own Tokio executor so a synchronous UI
+// thread can drive it directly.
 
 /* === Modules === */
 
@@ -21,7 +22,7 @@ use std::path::Path;
 
 // Third Party Imports
 use harmos_runtime::Response;
-use harmos_runtime::state::{Focus, PrincipalId, Reversals, Transaction};
+use harmos_runtime::state::{Focus, Invertible, PrincipalId, Reversals, Transaction};
 
 // Local Imports
 use crate::application::{Runtime, StateManager};
@@ -50,11 +51,15 @@ pub struct Workspace {
     graph: Graph,
     index: Index,
 
-    // The nodes each undoable and redoable edit touched, mirroring the Harmos history, so undo and
-    // redo read and store only those nodes.
-    undone: Vec<Vec<NodeId>>,
-    done: Vec<Vec<NodeId>>,
+    // Each undoable edit with the patch that undoes it, and each undone edit, mirroring the Harmos
+    // history: undo applies the patch and redo the edit again, as Harmos does, so the served graph
+    // follows without being copied back from the history.
+    undone: Vec<Edit>,
+    done: Vec<(Edit, Edit)>,
     revision: u64,
+
+    /// Set when a write to SQLite failed, so the next one compares the whole graph.
+    stale: bool,
 }
 
 /* === Enums === */
@@ -90,6 +95,7 @@ impl Workspace {
             undone: Vec::new(),
             done: Vec::new(),
             revision: 0,
+            stale: false,
         })
     }
 
@@ -126,13 +132,10 @@ impl Workspace {
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
         edit.check(&self.graph)?;
         let name = snake(edit.name());
-        let touched = edit.touched(&self.graph);
         self.executor.block_on(self.editor.commit_owned(Response::new(edit.clone()))).map_err(Error::history)?;
-        // Harmos Applied the Same Deterministic Transaction; Applying It Here Avoids Copying the Graph Back.
-        edit.commit_to(&mut self.graph)?;
-        self.done.push(touched.clone());
+        self.done.push((edit.inverse(&self.graph), edit.clone()));
         self.undone.clear();
-        self.persist(Cause::Edit, &name, touched)
+        self.commit(Cause::Edit, &name, &edit)
     }
 
     /// Undoes the latest local edit; returns whether there was one.
@@ -141,9 +144,9 @@ impl Workspace {
             return Ok(false);
         }
         self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        let touched = self.done.pop();
-        self.reload(Cause::Undo, touched.clone())?;
-        self.undone.extend(touched);
+        let Some((undo, edit)) = self.done.pop() else { return self.reload().map(|()| true) };
+        self.undone.push(edit);
+        self.commit(Cause::Undo, "", &undo)?;
         Ok(true)
     }
 
@@ -153,9 +156,9 @@ impl Workspace {
             return Ok(false);
         }
         self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        let touched = self.undone.pop();
-        self.reload(Cause::Redo, touched.clone())?;
-        self.done.extend(touched);
+        let Some(edit) = self.undone.pop() else { return self.reload().map(|()| true) };
+        self.done.push((edit.inverse(&self.graph), edit.clone()));
+        self.commit(Cause::Redo, "", &edit)?;
         Ok(true)
     }
 
@@ -169,10 +172,21 @@ impl Workspace {
         self.ensure_page(title, None)
     }
 
-    /// Today's journal page, created when missing.
+    /// Today's journal page, created when missing. Its ids derive from the graph and the day, so two
+    /// devices that each open the day offline create the same page.
     pub fn today(&mut self) -> Result<NodeId> {
         let date = journal::today();
-        self.ensure_page(&journal::title(date), Some(journal::key(date)))
+        let (title, day) = (journal::title(date), journal::key(date));
+        if let Some(page) = self.graph.find_page(&title) {
+            return Ok(page);
+        }
+        let graph = self.store.graph_id();
+        let (page, block) = (NodeId::derive(graph, &format!("journal/{day}")), NodeId::derive(graph, &format!("journal/{day}/block")));
+        if self.graph.require_free(page).is_err() || self.graph.require_free(block).is_err() {
+            return self.ensure_page(&title, Some(day));
+        }
+        self.apply(CreatePage { page, title, journal: Some(day), block })?;
+        Ok(page)
     }
 
     /// Stops the Harmos runtime after its pending work settles.
@@ -196,40 +210,43 @@ impl Workspace {
         Ok(page)
     }
 
-    /// Copies the nodes an undo or redo touched back from Harmos and stores them; with no record of
-    /// them, the whole graph.
-    fn reload(&mut self, cause: Cause, touched: Option<Vec<NodeId>>) -> Result<()> {
-        let Some(touched) = touched else {
-            let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
-            self.graph = read.value;
-            self.index = Index::build(&self.graph);
-            self.revision += 1;
-            self.store.sync(&self.graph, Context { principal: LOCAL, cause, edit: "" })?;
-            return Ok(());
-        };
-        let ids = touched.clone();
-        let read = self
-            .executor
-            .block_on(
-                self.runtime
-                    .state
-                    .state()
-                    .read(move |graph: &Graph| ids.iter().map(|id| (*id, graph.nodes.get(id).cloned())).collect::<Vec<_>>()),
-            )
-            .map_err(Error::history)?;
-        for (id, node) in read.value {
-            match node {
-                Some(node) => self.graph.nodes.insert(id, node),
-                None => self.graph.nodes.remove(&id),
-            };
-        }
-        self.persist(cause, "", touched)
+    /// Copies the whole graph back from the history and stores it; the fallback for an undo or redo
+    /// this workspace has no patch for.
+    fn reload(&mut self) -> Result<()> {
+        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
+        self.graph = read.value;
+        self.index = Index::build(&self.graph);
+        self.revision += 1;
+        self.store.sync(
+            &self.graph,
+            Context {
+                actor: LOCAL,
+                cause: Cause::Undo,
+                edit: "",
+                ops: &[],
+            },
+        )?;
+        Ok(())
     }
 
-    fn persist(&mut self, cause: Cause, edit: &str, touched: Vec<NodeId>) -> Result<()> {
+    /// Applies an edit Harmos accepted to the served graph, the index and SQLite, with its operations.
+    fn commit(&mut self, cause: Cause, name: &str, edit: &Edit) -> Result<()> {
+        let touched = edit.touched(&self.graph);
+        // Harmos Applied the Same Deterministic Transaction; Applying It Here Avoids Copying the Graph Back.
+        edit.commit_to(&mut self.graph)?;
         self.revision += 1;
         self.index.update(&self.graph, touched.iter().copied());
-        self.store.sync_nodes(&self.graph, touched, Context { principal: LOCAL, cause, edit })?;
+        let ops = edit.ops();
+        let context = Context {
+            actor: LOCAL,
+            cause,
+            edit: name,
+            ops: &ops,
+        };
+        let written = if self.stale { self.store.sync(&self.graph, context) } else { self.store.sync_nodes(&self.graph, touched, context) };
+        // A Failed Write Leaves SQLite Behind the Graph; the Next One Catches Up in Full.
+        self.stale = written.is_err();
+        written?;
         Ok(())
     }
 

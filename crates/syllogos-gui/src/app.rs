@@ -576,12 +576,13 @@ impl Outliner {
         }
         // A Block With Open Children Takes the New Block as Its First Child, as Outliners Do.
         let open_children = self.workspace.graph().node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed);
-        let (parent, index) = if open_children { (block, 0) } else { (parent, index as u32 + 1) };
+        let (parent, index) = if open_children { (block, 0) } else { (parent, index + 1) };
         let next = self.workspace.allocate();
+        let order = self.workspace.graph().order_at(parent, index, None);
         let result = self.workspace.apply(InsertBlock {
             block: next,
             parent,
-            index,
+            order,
             content: after.to_owned(),
         });
         if self.report(result).is_some() {
@@ -595,15 +596,12 @@ impl Outliner {
         let Some((parent, index)) = graph.position(block) else { return };
         let Some(previous) = index.checked_sub(1).and_then(|index| graph.node(parent)?.children.get(index).copied()) else { return };
         let (len, collapsed) = graph.node(previous).map(|node| (node.children.len(), node.collapsed)).unwrap_or_default();
+        let order = graph.order_at(previous, len, Some(block));
         self.restructure(block, window, cx, |workspace| {
             if collapsed {
                 workspace.apply(SetCollapsed { block: previous, collapsed: false })?;
             }
-            workspace.apply(MoveBlock {
-                block,
-                parent: previous,
-                index: len as u32,
-            })
+            workspace.apply(MoveBlock { block, parent: previous, order })
         });
     }
 
@@ -615,13 +613,8 @@ impl Outliner {
         if graph.node(parent).is_none_or(|node| node.kind == Kind::Page) {
             return;
         }
-        self.restructure(block, window, cx, |workspace| {
-            workspace.apply(MoveBlock {
-                block,
-                parent: grandparent,
-                index: index as u32 + 1,
-            })
-        });
+        let order = graph.order_at(grandparent, index + 1, Some(block));
+        self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent: grandparent, order }));
     }
 
     /// Alt+Shift+Up/Down: swaps the block with a sibling.
@@ -630,7 +623,8 @@ impl Outliner {
         let Some((parent, index)) = graph.position(block) else { return };
         let len = graph.node(parent).map_or(0, |node| node.children.len());
         let Some(target) = index.checked_add_signed(delta).filter(|target| *target < len) else { return };
-        self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent, index: target as u32 }));
+        let order = graph.order_at(parent, target, Some(block));
+        self.restructure(block, window, cx, |workspace| workspace.apply(MoveBlock { block, parent, order }));
     }
 
     /// The blocks visible on the page that holds `block`, in outline order.
@@ -720,10 +714,11 @@ impl Outliner {
         self.commit_text(window, cx);
         let index = self.workspace.graph().node(page).map_or(0, |page| page.children.len());
         let block = self.workspace.allocate();
+        let order = self.workspace.graph().order_at(page, index, None);
         let result = self.workspace.apply(InsertBlock {
             block,
             parent: page,
-            index: index as u32,
+            order,
             content: String::new(),
         });
         if self.report(result).is_some() {

@@ -59,7 +59,8 @@ fn database(shape: Shape) -> (TempDir, Fixture) {
     let fixture = fixture::generate(shape);
     let mut store = Store::open(path(&directory)).expect("open store");
     let context = Context {
-        principal: "fixture",
+        actor: "fixture",
+        ops: &[],
         cause: Cause::Edit,
         edit: "generate",
     };
@@ -96,9 +97,17 @@ fn edits(criterion: &mut Criterion) {
     group.bench_function("indent_outdent", |bencher| {
         bencher.iter(|| {
             let edit = if indented {
-                MoveBlock { block: second, parent: page, index: 1 }
+                MoveBlock {
+                    block: second,
+                    parent: page,
+                    order: workspace.graph().order_at(page, 1, Some(second)),
+                }
             } else {
-                MoveBlock { block: second, parent: first, index: 0 }
+                MoveBlock {
+                    block: second,
+                    parent: first,
+                    order: workspace.graph().order_at(first, 0, Some(second)),
+                }
             };
             indented = !indented;
             workspace.apply(edit).expect("move");

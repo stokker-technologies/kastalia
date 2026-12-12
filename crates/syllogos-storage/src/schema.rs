@@ -20,17 +20,19 @@
 use std::collections::BTreeMap;
 
 // Third Party Imports
-use rusqlite::{Connection, Transaction};
+use prost::Message;
+use rusqlite::{Connection, Transaction, params};
 
 // Local Imports
 use crate::error::{Error, Result};
-use crate::store;
-use syllogos_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+use crate::store::{decode_property, encode_property};
+use syllogos_domain::markup::{ReferenceKind, normalize, references};
+use syllogos_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, order};
 
 /* === Constants === */
 
 /// The schema version this build writes. Readers check `meta.schema_version` against it.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// `PRAGMA application_id`: "SYLL" in ASCII, so file tools can recognize a Syllogos graph.
 pub const APPLICATION_ID: i32 = 0x5359_4C4C;
@@ -130,6 +132,65 @@ const V2: &str = r"
     );
 ";
 
+/// Version 3, the sync-ready shape: order keys instead of positions, tombstones instead of row
+/// deletes, one property row per member with null tombstones, a field-level operation log, and the
+/// empty sync state. Version 2's log is kept as `legacy_changes`.
+const V3: &str = r"
+    ALTER TABLE nodes ADD COLUMN deleted_at INTEGER;
+    ALTER TABLE nodes ADD COLUMN deleted_with TEXT;
+    CREATE INDEX nodes_deleted ON nodes (deleted_at) WHERE deleted_at IS NOT NULL;
+
+    CREATE TABLE blocks_v3 (
+        id TEXT PRIMARY KEY REFERENCES nodes (id) ON DELETE CASCADE,
+        page TEXT,
+        parent TEXT NOT NULL,
+        order_key TEXT NOT NULL,
+        content TEXT NOT NULL,
+        collapsed INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID;
+
+    CREATE TABLE properties_v3 (
+        node TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        member TEXT NOT NULL DEFAULT '',
+        type TEXT,
+        value_text TEXT,
+        value BLOB,
+        PRIMARY KEY (node, key, member)
+    ) WITHOUT ROWID;
+    INSERT INTO properties_v3 (node, key, member, type, value_text, value)
+        SELECT node, key, '', type, value_text, value FROM properties;
+    DROP INDEX properties_key;
+    DROP TABLE properties;
+    ALTER TABLE properties_v3 RENAME TO properties;
+    CREATE INDEX properties_key ON properties (key, value_text) WHERE value IS NOT NULL;
+
+    ALTER TABLE changes RENAME TO legacy_changes;
+    CREATE TABLE changes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        device TEXT NOT NULL,
+        counter INTEGER NOT NULL,
+        hlc INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        cause TEXT NOT NULL,
+        edit TEXT NOT NULL,
+        batch INTEGER NOT NULL,
+        node TEXT NOT NULL,
+        op TEXT NOT NULL,
+        payload BLOB NOT NULL,
+        server_seq INTEGER,
+        UNIQUE (device, counter)
+    );
+    CREATE INDEX changes_node ON changes (node);
+    CREATE INDEX changes_unsent ON changes (seq) WHERE server_seq IS NULL;
+
+    CREATE TABLE sync_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
+";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -159,7 +220,7 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
     if found > VERSION {
         return Err(Error::UnsupportedVersion { found, supported: VERSION });
     }
-    let migrations: [Migration; 2] = [|transaction| Ok(transaction.execute_batch(V1)?), to_v2];
+    let migrations: [Migration; 3] = [|transaction| Ok(transaction.execute_batch(V1)?), to_v2, to_v3];
     let transaction = connection.transaction()?;
     for (index, migration) in migrations.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {
         migration(&transaction)?;
@@ -171,6 +232,11 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1), ('application', 'syllogos')
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         [VERSION.to_string()],
+    )?;
+    // The Graph and This Device Get Ids Once; Every Operation Carries Them.
+    transaction.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('graph_id', ?1), ('device_id', ?2), ('counter', '0'), ('hlc', '0')",
+        params![NodeId::generate().to_string(), NodeId::generate().to_string()],
     )?;
     transaction.commit()?;
     Ok(())
@@ -188,7 +254,92 @@ fn to_v2(transaction: &Transaction<'_>) -> Result<()> {
     transaction.execute_batch(V2)?;
     for (id, node) in &graph.nodes {
         let position = graph.position(*id).map_or(0, |(_, index)| index);
-        store::write(transaction, &graph, *id, node, position)?;
+        write_v2(transaction, &graph, *id, node, position)?;
+    }
+    Ok(())
+}
+
+/// Moves a version 2 graph to version 3: integer positions become spread order keys per parent,
+/// and the rest is reshaped in SQL.
+fn to_v3(transaction: &Transaction<'_>) -> Result<()> {
+    let mut siblings: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    let mut statement = transaction.prepare("SELECT id, parent, position FROM blocks")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        siblings.entry(row.get(1)?).or_default().push((row.get(2)?, row.get(0)?));
+    }
+    drop(rows);
+    drop(statement);
+    transaction.execute_batch(V3)?;
+    for children in siblings.values_mut() {
+        children.sort();
+        for ((_, id), key) in children.iter().zip(order::spread(children.len())) {
+            transaction.execute(
+                "INSERT INTO blocks_v3 (id, page, parent, order_key, content, collapsed)
+                 SELECT id, page, parent, ?2, content, collapsed FROM blocks WHERE id = ?1",
+                params![id, key],
+            )?;
+        }
+    }
+    transaction.execute_batch(
+        "DROP INDEX blocks_parent; DROP INDEX blocks_page; DROP TABLE blocks;
+         ALTER TABLE blocks_v3 RENAME TO blocks;
+         CREATE INDEX blocks_parent ON blocks (parent, order_key, id);
+         CREATE INDEX blocks_page ON blocks (page);",
+    )?;
+    Ok(())
+}
+
+/// The version 2 node writer, frozen so version 1 databases still migrate through version 2.
+fn write_v2(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, position: usize) -> Result<()> {
+    let key = id.to_string();
+    let created = match id.created_ms() {
+        0 => crate::store::now(),
+        ms => ms,
+    };
+    let kind = match node.kind {
+        Kind::Page => "page",
+        Kind::Block => "block",
+    };
+    transaction.execute("INSERT INTO nodes (id, kind, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![key, kind, created])?;
+    match node.kind {
+        Kind::Page => {
+            transaction.execute(
+                "INSERT INTO pages (id, title, name, journal_day) VALUES (?1, ?2, ?3, ?4)",
+                params![key, node.title, normalize(&node.title), node.journal],
+            )?;
+        }
+        Kind::Block => {
+            transaction.execute(
+                "INSERT INTO blocks (id, page, parent, position, content, collapsed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    key,
+                    graph.page_of(id).map(|page| page.to_string()),
+                    node.parent.map(|parent| parent.to_string()).unwrap_or_default(),
+                    i64::try_from(position).unwrap_or(i64::MAX),
+                    node.content,
+                    node.collapsed
+                ],
+            )?;
+        }
+    }
+    for (name, property) in &node.properties {
+        let value = encode_property(property);
+        let stored = decode_property(&value).unwrap_or_else(|| property.clone());
+        transaction.execute(
+            "INSERT INTO properties (node, key, type, value_text, value) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![key, name, stored.kind.as_str(), stored.value, value.encode_to_vec()],
+        )?;
+    }
+    for (index, reference) in references(&node.content).into_iter().enumerate() {
+        let kind = match reference.kind {
+            ReferenceKind::Link => "link",
+            ReferenceKind::Tag => "tag",
+        };
+        transaction.execute(
+            "INSERT INTO refs (source, position, target_name, kind) VALUES (?1, ?2, ?3, ?4)",
+            params![key, i64::try_from(index).unwrap_or(i64::MAX), normalize(&reference.title), kind],
+        )?;
     }
     Ok(())
 }
@@ -276,9 +427,9 @@ mod tests {
         migrate(&mut connection).unwrap();
 
         let version: String = connection.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, "2");
+        assert_eq!(version, "3");
         let contents: Vec<String> = connection
-            .prepare("SELECT content FROM blocks ORDER BY position")
+            .prepare("SELECT content FROM blocks ORDER BY order_key, id")
             .unwrap()
             .query_map([], |row| row.get(0))
             .unwrap()
@@ -291,5 +442,9 @@ mod tests {
         assert_eq!(rating, "3");
         let id: String = connection.query_row("SELECT id FROM pages", [], |row| row.get(0)).unwrap();
         assert!(NodeId::parse(&id).is_some());
+        let legacy: i64 = connection.query_row("SELECT count(*) FROM legacy_changes", [], |row| row.get(0)).unwrap();
+        assert_eq!(legacy, 0);
+        let graph: String = connection.query_row("SELECT value FROM meta WHERE key = 'graph_id'", [], |row| row.get(0)).unwrap();
+        assert!(NodeId::parse(&graph).is_some());
     }
 }

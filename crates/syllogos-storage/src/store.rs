@@ -8,7 +8,7 @@
  */
 
 // Loads the graph from SQLite and writes back only the nodes that changed since the last write, with
-// one change-log row per sync in the same transaction.
+// one change-log row per field-level operation in the same transaction.
 
 /* === Modules === */
 
@@ -29,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::error::{Error, Result};
 use crate::schema;
 use syllogos_domain::markup::{ReferenceKind, normalize, references};
-use syllogos_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+use syllogos_domain::{Graph, Kind, Node, NodeId, Op, Property, PropertyKind};
 use syllogos_protocol::model::v1 as proto;
 
 /* === Constants === */
@@ -44,16 +44,24 @@ use syllogos_protocol::model::v1 as proto;
 pub struct Store {
     connection: Connection,
     mirror: Graph,
+    graph_id: NodeId,
+    device: NodeId,
+    counter: i64,
+    hlc: i64,
 }
 
-/// Who made a change and why, for the change log.
+/// Who made a change, why, and the operations it performed, for the change log.
 #[derive(Clone, Copy, Debug)]
 pub struct Context<'a> {
-    pub principal: &'a str,
+    /// `local` for the desktop user, or `agent:<name>` for an agent.
+    pub actor: &'a str,
     pub cause: Cause,
 
     /// The edit's snake-case name for an edit cause, or empty.
     pub edit: &'a str,
+
+    /// The field-level operations, logged one row each.
+    pub ops: &'a [Op],
 }
 
 /// One row of the change log, decoded.
@@ -61,7 +69,17 @@ pub struct Context<'a> {
 pub struct ChangeRecord {
     pub seq: i64,
     pub at: i64,
-    pub change: proto::Change,
+    pub device: NodeId,
+    pub counter: i64,
+    pub hlc: i64,
+    pub actor: String,
+    pub cause: String,
+    pub edit: String,
+
+    /// The counter of the first operation of the same commit.
+    pub batch: i64,
+
+    pub op: proto::Op,
 }
 
 /* === Enums === */
@@ -85,14 +103,6 @@ impl Cause {
             Self::Redo => "redo",
         }
     }
-
-    const fn proto(self) -> proto::Cause {
-        match self {
-            Self::Edit => proto::Cause::Edit,
-            Self::Undo => proto::Cause::Undo,
-            Self::Redo => proto::Cause::Redo,
-        }
-    }
 }
 
 impl Store {
@@ -107,7 +117,20 @@ impl Store {
 
     fn with(mut connection: Connection) -> Result<Self> {
         schema::migrate(&mut connection)?;
-        let mut store = Self { connection, mirror: Graph::default() };
+        let meta =
+            |key: &str| -> Result<String> { Ok(connection.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))?) };
+        let graph_id = parse_id(&meta("graph_id")?)?;
+        let device = parse_id(&meta("device_id")?)?;
+        let counter = meta("counter")?.parse().unwrap_or(0);
+        let hlc = meta("hlc")?.parse().unwrap_or(0);
+        let mut store = Self {
+            connection,
+            mirror: Graph::default(),
+            graph_id,
+            device,
+            counter,
+            hlc,
+        };
         store.mirror = store.read()?;
         Ok(store)
     }
@@ -117,89 +140,97 @@ impl Store {
         &self.mirror
     }
 
-    /// Writes every node that differs from the stored graph, and one change-log row naming them, in
-    /// one SQLite transaction; returns how many nodes changed.
-    pub fn sync(&mut self, graph: &Graph, context: Context<'_>) -> Result<usize> {
-        let stored = positions(&self.mirror);
-        let current = positions(graph);
-        let transaction = self.connection.transaction()?;
-        let mut nodes = Vec::new();
-        for id in stored.keys().filter(|id| !current.contains_key(id)) {
-            transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.to_string()])?;
-            nodes.push(node_change(*id, self.mirror.node(*id), proto::Operation::Delete));
-        }
-        for (id, position) in &current {
-            let node = &graph.nodes[id];
-            if stored.get(id) == Some(position) && self.mirror.node(*id) == Some(node) {
-                continue;
-            }
-            write(&transaction, graph, *id, node, *position)?;
-            nodes.push(node_change(*id, Some(node), proto::Operation::Upsert));
-        }
-        let changed = nodes.len();
-        if changed > 0 {
-            log(&transaction, context, nodes)?;
-        }
-        transaction.commit()?;
-        self.mirror = graph.clone();
-        Ok(changed)
+    /// The graph's id, the same on every device that holds it.
+    pub fn graph_id(&self) -> NodeId {
+        self.graph_id
     }
 
-    /// Like [`Self::sync`], but compares only `ids` and their children, so an edit costs what it
-    /// touched rather than the whole graph. `ids` must name every node the change created, changed or
-    /// removed, and every parent whose children moved.
+    /// This device's id, the first half of every operation id it writes.
+    pub fn device_id(&self) -> NodeId {
+        self.device
+    }
+
+    /// Writes every node that differs from the stored graph, and the context's operations to the
+    /// change log, in one SQLite transaction; returns how many nodes changed.
+    pub fn sync(&mut self, graph: &Graph, context: Context<'_>) -> Result<usize> {
+        let ids: BTreeSet<NodeId> =
+            [&self.mirror, graph].iter().flat_map(|graph| graph.nodes.keys().chain(graph.tombstones.keys())).copied().collect();
+        self.sync_nodes(graph, ids, context)
+    }
+
+    /// Like [`Self::sync`], but compares only `ids`, so an edit costs what it touched rather than the
+    /// whole graph. `ids` must name every node the change created, changed, deleted or undeleted.
     pub fn sync_nodes(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>, context: Context<'_>) -> Result<usize> {
-        let mut affected = BTreeSet::new();
-        for id in ids {
-            affected.insert(id);
-            for source in [&self.mirror, graph] {
-                if let Some(node) = source.node(id) {
-                    affected.extend(node.children.iter().copied());
-                }
-            }
-        }
+        let at = now();
+        let ids: BTreeSet<NodeId> = ids.into_iter().collect();
+        // A Block That Moved to Another Page Takes Its Descendants Along.
+        let moved: Vec<NodeId> = ids
+            .iter()
+            .copied()
+            .filter(|id| graph.node(*id).is_some_and(|node| node.kind == Kind::Block) && graph.page_of(*id) != self.mirror.page_of(*id))
+            .collect();
         let transaction = self.connection.transaction()?;
-        let mut nodes = Vec::new();
-        for id in affected {
-            let current = graph.node(id);
-            let stored = self.mirror.node(id);
+        let mut changed = 0;
+        for id in ids {
+            let current = graph.node(id).map(|node| (node, false)).or_else(|| graph.tombstone(id).map(|node| (node, true)));
+            let stored = self.mirror.node(id).map(|node| (node, false)).or_else(|| self.mirror.tombstone(id).map(|node| (node, true)));
             match current {
                 None if stored.is_some() => {
                     transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.to_string()])?;
-                    nodes.push(node_change(id, stored, proto::Operation::Delete));
                     self.mirror.nodes.remove(&id);
+                    self.mirror.tombstones.remove(&id);
+                    changed += 1;
                 }
                 None => {}
-                Some(node) => {
-                    let position = position_of(graph, id, node);
-                    if stored == Some(node) && stored.map(|stored| position_of(&self.mirror, id, stored)) == Some(position) {
+                Some((node, deleted)) => {
+                    if stored.is_some_and(|stored| same_row(stored, (node, deleted))) {
                         continue;
                     }
-                    write(&transaction, graph, id, node, position)?;
-                    nodes.push(node_change(id, Some(node), proto::Operation::Upsert));
-                    self.mirror.nodes.insert(id, node.clone());
+                    let root = deleted.then(|| deleted_with(graph, id));
+                    write(&transaction, graph, id, node, root, at)?;
+                    let (insert, remove) = if deleted {
+                        (&mut self.mirror.tombstones, &mut self.mirror.nodes)
+                    } else {
+                        (&mut self.mirror.nodes, &mut self.mirror.tombstones)
+                    };
+                    remove.remove(&id);
+                    insert.insert(id, node.clone());
+                    changed += 1;
                 }
             }
         }
-        let changed = nodes.len();
-        if changed > 0 {
-            log(&transaction, context, nodes)?;
+        for block in moved {
+            let page = graph.page_of(block).map(|page| page.to_string());
+            for descendant in graph.subtree(block).into_iter().skip(1) {
+                transaction.execute("UPDATE blocks SET page = ?2 WHERE id = ?1", params![descendant.to_string(), page])?;
+            }
         }
+        let (counter, hlc) = log(&transaction, self.device, (self.counter, self.hlc), context, at)?;
         transaction.commit()?;
+        (self.counter, self.hlc) = (counter, hlc);
         Ok(changed)
     }
 
     /// Change-log rows after `seq`, oldest first; pass 0 for the whole log.
     pub fn changes_since(&self, seq: i64) -> Result<Vec<ChangeRecord>> {
-        let mut statement = self.connection.prepare("SELECT seq, at, payload FROM changes WHERE seq > ?1 ORDER BY seq")?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT seq, at, device, counter, hlc, actor, cause, edit, batch, payload FROM changes WHERE seq > ?1 ORDER BY seq")?;
         let mut rows = statement.query([seq])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
-            let payload: Vec<u8> = row.get(2)?;
+            let payload: Vec<u8> = row.get(9)?;
             out.push(ChangeRecord {
                 seq: row.get(0)?,
                 at: row.get(1)?,
-                change: syllogos_protocol::decode(&payload)?,
+                device: parse_id(&row.get::<_, String>(2)?)?,
+                counter: row.get(3)?,
+                hlc: row.get(4)?,
+                actor: row.get(5)?,
+                cause: row.get(6)?,
+                edit: row.get(7)?,
+                batch: row.get(8)?,
+                op: syllogos_protocol::decode(&payload)?,
             });
         }
         Ok(out)
@@ -207,57 +238,94 @@ impl Store {
 
     fn read(&self) -> Result<Graph> {
         let mut graph = Graph::default();
-        let mut statement = self.connection.prepare("SELECT id, title, journal_day FROM pages")?;
+        let mut deleted_with: BTreeMap<NodeId, Option<String>> = BTreeMap::new();
+        let mut statement = self.connection.prepare(
+            "SELECT pages.id, title, journal_day, deleted_at IS NOT NULL, deleted_with FROM pages JOIN nodes ON nodes.id = pages.id",
+        )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let id = parse_id(&row.get::<_, String>(0)?)?;
-            graph.nodes.insert(id, Node::page(row.get::<_, String>(1)?, row.get(2)?));
+            let node = Node::page(row.get::<_, String>(1)?, row.get(2)?);
+            if row.get(3)? {
+                deleted_with.insert(id, row.get(4)?);
+                graph.tombstones.insert(id, node);
+            } else {
+                graph.nodes.insert(id, node);
+            }
         }
 
         let mut ordered = Vec::new();
-        let mut statement = self.connection.prepare("SELECT id, parent, position, content, collapsed FROM blocks")?;
+        let mut statement = self.connection.prepare(
+            "SELECT blocks.id, parent, order_key, content, collapsed, deleted_at IS NOT NULL, deleted_with
+             FROM blocks JOIN nodes ON nodes.id = blocks.id",
+        )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let id = parse_id(&row.get::<_, String>(0)?)?;
             let parent = parse_id(&row.get::<_, String>(1)?)?;
             let node = Node {
+                order: row.get(2)?,
                 collapsed: row.get(4)?,
                 ..Node::block(parent, row.get::<_, String>(3)?)
             };
-            ordered.push((row.get::<_, i64>(2)?, id));
-            graph.nodes.insert(id, node);
+            ordered.push((node.order.clone(), id));
+            if row.get(5)? {
+                deleted_with.insert(id, row.get(6)?);
+                graph.tombstones.insert(id, node);
+            } else {
+                graph.nodes.insert(id, node);
+            }
         }
         ordered.sort();
         for (_, id) in ordered {
-            let parent = graph.nodes.get(&id).and_then(|node| node.parent);
-            if let Some(parent) = parent.and_then(|parent| graph.nodes.get_mut(&parent)) {
+            let parent = graph.nodes.get(&id).or_else(|| graph.tombstones.get(&id)).and_then(|node| node.parent);
+            let Some(parent) = parent else { continue };
+            // A Live Block Hangs Under Its Live Parent; a Tombstone Only Under the Parent Deleted With It.
+            let attach = match deleted_with.get(&id) {
+                None => graph.nodes.contains_key(&parent),
+                Some(root) => {
+                    root.as_deref() != Some(id.to_string().as_str()) && deleted_with.get(&parent).is_some_and(|parent| parent == root)
+                }
+            };
+            if !attach {
+                continue;
+            }
+            if let Some(parent) = graph.nodes.get_mut(&parent).or_else(|| graph.tombstones.get_mut(&parent)) {
                 parent.children.push(id);
             }
         }
 
-        let mut statement = self.connection.prepare("SELECT node, key, value FROM properties")?;
+        let mut statement = self.connection.prepare("SELECT node, key, member, value FROM properties WHERE value IS NOT NULL")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let id = parse_id(&row.get::<_, String>(0)?)?;
-            let value: Vec<u8> = row.get(2)?;
+            let value: Vec<u8> = row.get(3)?;
             let property = decode_property(&syllogos_protocol::decode(&value)?);
-            if let (Some(node), Some(property)) = (graph.nodes.get_mut(&id), property) {
-                node.properties.insert(row.get(1)?, property);
+            let key = property_key(&row.get::<_, String>(1)?, &row.get::<_, String>(2)?);
+            if let (Some(node), Some(property)) = (graph.nodes.get_mut(&id).or_else(|| graph.tombstones.get_mut(&id)), property) {
+                node.properties.insert(key, property);
             }
         }
         Ok(graph)
     }
 
-    /// The node ids of blocks referencing `title`, read from the stored reference index.
+    /// The node ids of live blocks referencing `title`, read from the stored reference index.
     pub fn referencing(&self, title: &str) -> Result<Vec<NodeId>> {
         let mut statement = self.connection.prepare("SELECT DISTINCT source FROM refs WHERE target_name = ?1 ORDER BY source")?;
         let ids = statement.query_map([normalize(title)], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         ids.iter().map(|id| parse_id(id)).collect()
     }
 
-    /// The stored title of a page, for checks that read SQLite directly.
+    /// The stored title of a live page, for checks that read SQLite directly.
     pub fn title(&self, id: NodeId) -> Result<Option<String>> {
-        Ok(self.connection.query_row("SELECT title FROM pages WHERE id = ?1", [id.to_string()], |row| row.get(0)).optional()?)
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT title FROM pages JOIN nodes ON nodes.id = pages.id WHERE pages.id = ?1 AND deleted_at IS NULL",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 }
 
@@ -291,47 +359,119 @@ pub fn decode_property(value: &proto::PropertyValue) -> Option<Property> {
     Some(Property { kind, value })
 }
 
+/// Encodes a domain operation as the change log's protobuf payload.
+pub fn encode_op(op: &Op) -> proto::Op {
+    use proto::op::Op as Variant;
+    let id = |id: NodeId| id.to_string();
+    let variant = match op {
+        Op::Create(op) => Variant::Create(proto::CreateNode {
+            id: id(op.id),
+            kind: node_kind(op.kind) as i32,
+            parent: op.parent.map(id).unwrap_or_default(),
+            order: op.order.clone(),
+            title: op.title.clone(),
+            content: op.content.clone(),
+            journal: op.journal.unwrap_or_default(),
+        }),
+        Op::Place(op) => Variant::Place(proto::PlaceNode {
+            node: id(op.node),
+            parent: id(op.parent),
+            order: op.order.clone(),
+        }),
+        Op::Text(op) => Variant::Text(proto::SetText { node: id(op.node), text: op.text.clone() }),
+        Op::Title(op) => Variant::Title(proto::SetTitle {
+            node: id(op.node),
+            title: op.title.clone(),
+        }),
+        Op::Fold(op) => Variant::Fold(proto::SetFold {
+            node: id(op.node),
+            collapsed: op.collapsed,
+        }),
+        Op::Value(op) => Variant::Value(proto::SetValue {
+            node: id(op.node),
+            key: op.key.clone(),
+            value: op.value.as_ref().map(encode_property),
+        }),
+        Op::Delete(op) => Variant::Delete(proto::DeleteNode { node: id(op.node) }),
+        Op::Undelete(op) => Variant::Undelete(proto::UndeleteNode { node: id(op.node) }),
+    };
+    proto::Op { op: Some(variant) }
+}
+
 /* === Private Functions === */
 
-/// Each node's position among its siblings.
-/// Appends one change-log row naming `nodes`.
-fn log(transaction: &Transaction<'_>, context: Context<'_>, nodes: Vec<proto::NodeChange>) -> Result<()> {
-    let change = proto::Change {
-        principal: context.principal.to_owned(),
-        cause: context.cause.proto() as i32,
-        edit: context.edit.to_owned(),
-        nodes,
-    };
-    transaction.execute(
-        "INSERT INTO changes (at, principal, cause, edit, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![now(), context.principal, context.cause.as_str(), context.edit, change.encode_to_vec()],
-    )?;
-    Ok(())
-}
-
-/// A node's index among its parent's children, or 0 for a page.
-fn position_of(graph: &Graph, id: NodeId, node: &Node) -> usize {
-    node.parent.and_then(|parent| graph.node(parent)).and_then(|parent| parent.children.iter().position(|child| *child == id)).unwrap_or(0)
-}
-
-fn positions(graph: &Graph) -> BTreeMap<NodeId, usize> {
-    let mut out: BTreeMap<NodeId, usize> = graph.nodes.keys().map(|id| (*id, 0)).collect();
-    for node in graph.nodes.values() {
-        for (index, child) in node.children.iter().enumerate() {
-            if let Some(position) = out.get_mut(child) {
-                *position = index;
-            }
-        }
+/// Appends one change-log row per operation, numbering them with this device's counter and
+/// stamping them with the hybrid logical clock, and stores both in `meta`; returns the new
+/// counter and clock.
+fn log(transaction: &Transaction<'_>, device: NodeId, clock: (i64, i64), context: Context<'_>, at: i64) -> Result<(i64, i64)> {
+    let (mut counter, mut hlc) = clock;
+    if context.ops.is_empty() {
+        return Ok(clock);
     }
-    out
+    let device = device.to_string();
+    let batch = counter + 1;
+    for op in context.ops {
+        counter += 1;
+        // The Clock's High Bits Are Milliseconds and Its Low 16 Bits Count Within One; It Never Goes Back.
+        hlc = (at << 16).max(hlc + 1);
+        transaction.execute(
+            "INSERT INTO changes (device, counter, hlc, at, actor, cause, edit, batch, node, op, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                device,
+                counter,
+                hlc,
+                at,
+                context.actor,
+                context.cause.as_str(),
+                context.edit,
+                batch,
+                op.node().to_string(),
+                op.name(),
+                encode_op(op).encode_to_vec()
+            ],
+        )?;
+    }
+    transaction.execute(
+        "UPDATE meta SET value = CASE key WHEN 'counter' THEN ?1 ELSE ?2 END WHERE key IN ('counter', 'hlc')",
+        params![counter.to_string(), hlc.to_string()],
+    )?;
+    Ok((counter, hlc))
 }
 
-/// Writes one node's rows: the node, its page or block row, its properties and its references.
-pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, position: usize) -> Result<()> {
+/// Whether two versions of a node store the same rows; children are not stored, order keys are.
+fn same_row(stored: (&Node, bool), current: (&Node, bool)) -> bool {
+    let (left, left_deleted) = stored;
+    let (right, right_deleted) = current;
+    left_deleted == right_deleted
+        && left.kind == right.kind
+        && left.title == right.title
+        && left.content == right.content
+        && left.parent == right.parent
+        && left.order == right.order
+        && left.collapsed == right.collapsed
+        && left.journal == right.journal
+        && left.properties == right.properties
+}
+
+/// The root of the deletion a tombstone belongs to: the highest tombstoned ancestor that still
+/// lists it among its children.
+fn deleted_with(graph: &Graph, id: NodeId) -> NodeId {
+    let mut root = id;
+    while let Some(parent) = graph.tombstone(root).and_then(|node| node.parent)
+        && graph.tombstone(parent).is_some_and(|node| node.children.contains(&root))
+    {
+        root = parent;
+    }
+    root
+}
+
+/// Writes one node's rows: the node, its page or block row, its properties and its references. A
+/// tombstone keeps its rows, marked deleted with the root of its deletion, and loses its references.
+pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, deleted: Option<NodeId>, at: i64) -> Result<()> {
     let key = id.to_string();
-    let now = now();
     let created = match id.created_ms() {
-        0 => now,
+        0 => at,
         ms => ms,
     };
     let kind = match node.kind {
@@ -339,9 +479,11 @@ pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, no
         Kind::Block => "block",
     };
     transaction.execute(
-        "INSERT INTO nodes (id, kind, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, updated_at = excluded.updated_at",
-        params![key, kind, created, now],
+        "INSERT INTO nodes (id, kind, created_at, updated_at, deleted_at, deleted_with) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, updated_at = excluded.updated_at,
+         deleted_at = CASE WHEN excluded.deleted_at IS NULL THEN NULL ELSE coalesce(nodes.deleted_at, excluded.deleted_at) END,
+         deleted_with = excluded.deleted_with",
+        params![key, kind, created, at, deleted.map(|_| at), deleted.map(|root| root.to_string())],
     )?;
     match node.kind {
         Kind::Page => {
@@ -355,30 +497,37 @@ pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, no
         Kind::Block => {
             transaction.execute("DELETE FROM pages WHERE id = ?1", [&key])?;
             transaction.execute(
-                "INSERT INTO blocks (id, page, parent, position, content, collapsed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (id) DO UPDATE SET page = excluded.page, parent = excluded.parent, position = excluded.position,
-                 content = excluded.content, collapsed = excluded.collapsed",
+                "INSERT INTO blocks (id, page, parent, order_key, content, collapsed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (id) DO UPDATE SET page = coalesce(excluded.page, blocks.page), parent = excluded.parent,
+                 order_key = excluded.order_key, content = excluded.content, collapsed = excluded.collapsed",
                 params![
                     key,
                     graph.page_of(id).map(|page| page.to_string()),
                     node.parent.map(|parent| parent.to_string()).unwrap_or_default(),
-                    i64::try_from(position).unwrap_or(i64::MAX),
+                    node.order,
                     node.content,
                     node.collapsed
                 ],
             )?;
         }
     }
-    transaction.execute("DELETE FROM properties WHERE node = ?1", [&key])?;
+    // Removed Properties Stay as Null Tombstones, So a Later Change Still Has a Row to Resolve Against.
+    transaction
+        .execute("UPDATE properties SET type = NULL, value_text = NULL, value = NULL WHERE node = ?1 AND value IS NOT NULL", [&key])?;
     for (name, property) in &node.properties {
         let value = encode_property(property);
         let stored = decode_property(&value).unwrap_or_else(|| property.clone());
+        let (name, member) = name.split_once('/').unwrap_or((name, ""));
         transaction.execute(
-            "INSERT INTO properties (node, key, type, value_text, value) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![key, name, stored.kind.as_str(), stored.value, value.encode_to_vec()],
+            "INSERT INTO properties (node, key, member, type, value_text, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (node, key, member) DO UPDATE SET type = excluded.type, value_text = excluded.value_text, value = excluded.value",
+            params![key, name, member, stored.kind.as_str(), stored.value, value.encode_to_vec()],
         )?;
     }
     transaction.execute("DELETE FROM refs WHERE source = ?1", [&key])?;
+    if deleted.is_some() {
+        return Ok(());
+    }
     for (index, reference) in references(&node.content).into_iter().enumerate() {
         let kind = match reference.kind {
             ReferenceKind::Link => "link",
@@ -392,16 +541,16 @@ pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, no
     Ok(())
 }
 
-fn node_change(id: NodeId, node: Option<&Node>, operation: proto::Operation) -> proto::NodeChange {
-    let kind = match node.map(|node| node.kind) {
-        Some(Kind::Page) => proto::NodeKind::Page,
-        Some(Kind::Block) => proto::NodeKind::Block,
-        None => proto::NodeKind::Unspecified,
-    };
-    proto::NodeChange {
-        id: id.to_string(),
-        operation: operation as i32,
-        kind: kind as i32,
+/// The domain key of a stored property row: the key, or `key/member` for one member of a
+/// multi-valued property.
+fn property_key(key: &str, member: &str) -> String {
+    if member.is_empty() { key.to_owned() } else { format!("{key}/{member}") }
+}
+
+const fn node_kind(kind: Kind) -> proto::NodeKind {
+    match kind {
+        Kind::Page => proto::NodeKind::Page,
+        Kind::Block => proto::NodeKind::Block,
     }
 }
 
@@ -421,7 +570,7 @@ fn parse_id(text: &str) -> Result<NodeId> {
     })
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }
 
@@ -432,14 +581,20 @@ mod tests {
     use super::*;
     use syllogos_domain::{CreatePage, DeleteBlock, Edit, EditBlock, InsertBlock, MoveBlock, SetProperty};
 
-    const EDIT: Context<'static> = Context {
-        principal: "local",
-        cause: Cause::Edit,
-        edit: "test",
-    };
+    /// Applies an edit and returns its operations, for the log.
+    fn apply(graph: &mut Graph, edit: impl Into<Edit>) -> Vec<Op> {
+        let edit = edit.into();
+        edit.commit_to(graph).unwrap();
+        edit.ops()
+    }
 
-    fn apply(graph: &mut Graph, edit: impl Into<Edit>) {
-        edit.into().commit_to(graph).unwrap();
+    fn context(ops: &[Op]) -> Context<'_> {
+        Context {
+            actor: "local",
+            cause: Cause::Edit,
+            edit: "test",
+            ops,
+        }
     }
 
     fn outline() -> (Graph, [NodeId; 5]) {
@@ -462,21 +617,23 @@ mod tests {
                 content: "ownership".into(),
             },
         );
+        let order = graph.order_at(rust, 1, None);
         apply(
             &mut graph,
             InsertBlock {
                 block: borrowing,
                 parent: rust,
-                index: 1,
+                order,
                 content: "borrowing".into(),
             },
         );
+        let order = graph.order_at(ownership, 0, None);
         apply(
             &mut graph,
             MoveBlock {
                 block: borrowing,
                 parent: ownership,
-                index: 0,
+                order,
             },
         );
         apply(
@@ -507,33 +664,73 @@ mod tests {
                 value: Some(property),
             },
         );
+        apply(
+            &mut graph,
+            SetProperty {
+                node: rust,
+                key: "tags/learning".into(),
+                value: Some(Property::default()),
+            },
+        );
         (graph, ids)
     }
 
     #[test]
-    fn sync_writes_only_changed_rows_and_logs_each_change() {
+    fn sync_writes_changed_rows_keeps_tombstones_and_logs_each_operation() {
         let mut store = Store::open_in_memory().unwrap();
-        let (mut graph, [_, ownership, borrowing, ..]) = outline();
-        assert_eq!(store.sync(&graph, EDIT).unwrap(), 5);
+        let (mut graph, [rust, ownership, borrowing, ..]) = outline();
+        assert_eq!(store.sync(&graph, context(&[])).unwrap(), 5);
 
-        apply(
+        let ops = apply(
             &mut graph,
             EditBlock {
                 block: borrowing,
                 content: "lifetimes".into(),
             },
         );
-        assert_eq!(store.sync(&graph, EDIT).unwrap(), 1);
+        assert_eq!(store.sync(&graph, context(&ops)).unwrap(), 1);
 
-        apply(&mut graph, DeleteBlock { block: ownership });
-        assert_eq!(store.sync(&graph, EDIT).unwrap(), 3);
+        let ops = apply(&mut graph, DeleteBlock { block: ownership });
+        store.sync(&graph, context(&ops)).unwrap();
+        let ops = apply(
+            &mut graph,
+            SetProperty {
+                node: rust,
+                key: "rating".into(),
+                value: None,
+            },
+        );
+        store.sync(&graph, context(&ops)).unwrap();
         assert_eq!(store.read().unwrap(), graph);
+        assert!(graph.tombstone(borrowing).is_some());
+
+        let tombstones: i64 =
+            store.connection.query_row("SELECT count(*) FROM nodes WHERE deleted_at IS NOT NULL", [], |row| row.get(0)).unwrap();
+        assert_eq!(tombstones, 2);
+        let removed: i64 = store.connection.query_row("SELECT count(*) FROM properties WHERE value IS NULL", [], |row| row.get(0)).unwrap();
+        assert_eq!(removed, 1);
+        let member: String = store.connection.query_row("SELECT member FROM properties WHERE key = 'tags'", [], |row| row.get(0)).unwrap();
+        assert_eq!(member, "learning");
 
         let log = store.changes_since(0).unwrap();
         assert_eq!(log.len(), 3);
-        let last = &log[2].change;
-        assert!(last.nodes.iter().any(|node| node.id == ownership.to_string() && node.operation == proto::Operation::Delete as i32));
+        assert_eq!(log.iter().map(|record| record.counter).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert!(log.windows(2).all(|pair| pair[0].hlc < pair[1].hlc));
+        assert!(matches!(log[1].op.op, Some(proto::op::Op::Delete(_))));
         assert_eq!(store.changes_since(log[1].seq).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn counters_and_ids_survive_a_reopen() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (graph, _) = outline();
+        let ops = [Op::Text(syllogos_domain::SetText {
+            node: NodeId::generate(),
+            text: String::new(),
+        })];
+        store.sync(&graph, context(&ops)).unwrap();
+        assert_eq!(store.counter, 1);
+        assert_ne!(store.graph_id(), store.device_id());
     }
 
     #[test]

@@ -52,7 +52,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = fixture::generate(shape);
     let mut store = Store::open(&path)?;
     let context = Context {
-        principal: "fixture",
+        actor: "fixture",
+        ops: &[],
         cause: Cause::Edit,
         edit: "generate",
     };

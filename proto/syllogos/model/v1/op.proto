@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Op
+//
+// One field-level operation of the change log: the unit sync will exchange.
+
+syntax = "proto3";
+
+package syllogos.model.v1;
+
+// === Imports === //
+
+import "syllogos/model/v1/change.proto";
+import "syllogos/model/v1/property.proto";
+
+// === Options === //
+
+option csharp_namespace = "Syllogos.Model.V1";
+
+// === Services === //
+
+// === Requests and Responses === //
+
+// === Resources === //
+
+// One field-level change to one node: the payload of a `changes` row. The
+// row's columns carry the envelope (device, counter, hybrid logical clock and
+// actor), so a reader can order and deduplicate operations without decoding
+// them. Node ids are UUIDs in their canonical hyphenated form.
+message Op {
+  // The operation; exactly one is set.
+  oneof op {
+    // A node was created, live.
+    CreateNode create = 1;
+    // A block moved under a parent with an order key.
+    PlaceNode place = 2;
+    // A block's text was replaced.
+    SetText text = 3;
+    // A page's title was replaced.
+    SetTitle title = 4;
+    // A block was folded or unfolded.
+    SetFold fold = 5;
+    // A property was set or removed.
+    SetValue value = 6;
+    // A node and its live subtree were tombstoned.
+    DeleteNode delete = 7;
+    // A tombstoned node and the subtree deleted with it came back.
+    UndeleteNode undelete = 8;
+  }
+}
+
+// Creates one node.
+message CreateNode {
+  // The new node's id.
+  string id = 1;
+  // Whether the node is a page or a block.
+  NodeKind kind = 2;
+  // The parent's id for a block; empty for a page.
+  string parent = 3;
+  // The block's order key among its siblings; empty for a page.
+  string order = 4;
+  // The page's title; empty for a block.
+  string title = 5;
+  // The block's text; empty for a page.
+  string content = 6;
+  // The journal day as YYYYMMDD for a journal page, or 0.
+  uint32 journal = 7;
+}
+
+// Puts a block under a parent with an order key.
+message PlaceNode {
+  // The block.
+  string node = 1;
+  // The new parent.
+  string parent = 2;
+  // The order key among the new siblings.
+  string order = 3;
+}
+
+// Replaces a block's text.
+message SetText {
+  // The block.
+  string node = 1;
+  // The new text.
+  string text = 2;
+}
+
+// Replaces a page's title.
+message SetTitle {
+  // The page.
+  string node = 1;
+  // The new title.
+  string title = 2;
+}
+
+// Folds or unfolds a block.
+message SetFold {
+  // The block.
+  string node = 1;
+  // Whether its children are hidden.
+  bool collapsed = 2;
+}
+
+// Sets one property key, or removes it when no value is given.
+message SetValue {
+  // The node.
+  string node = 1;
+  // The property key; a multi-valued property names one member as key/member.
+  string key = 2;
+  // The new value, or none for a removal.
+  optional PropertyValue value = 3;
+}
+
+// Tombstones a node and its live subtree.
+message DeleteNode {
+  // The node.
+  string node = 1;
+}
+
+// Brings back a tombstoned node and the subtree deleted with it.
+message UndeleteNode {
+  // The node.
+  string node = 1;
+}
+
+// === Enums === //

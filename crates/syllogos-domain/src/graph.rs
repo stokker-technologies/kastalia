@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 // Local Imports
 use crate::error::Error;
 use crate::markup::{self, normalize, references};
+use crate::order;
 
 /* === Constants === */
 
@@ -54,7 +55,13 @@ pub struct Node {
     pub title: String,
     pub content: String,
     pub parent: Option<NodeId>,
+
+    /// The fractional key that orders the node among its siblings; see [`crate::order`].
+    pub order: String,
+
+    /// Live children, sorted by order key and then by id.
     pub children: Vec<NodeId>,
+
     pub collapsed: bool,
 
     /// The journal day as `YYYYMMDD`, for daily journal pages.
@@ -66,7 +73,12 @@ pub struct Node {
 /// The whole knowledge graph, as the edit history sees it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Graph {
+    /// Live nodes; every query reads only these.
     pub nodes: BTreeMap<NodeId, Node>,
+
+    /// Deleted nodes, kept so an undelete or a later change from another device still finds them.
+    /// A deleted subtree keeps its shape; only its root leaves its parent's children.
+    pub tombstones: BTreeMap<NodeId, Node>,
 }
 
 /* === Enums === */
@@ -98,6 +110,12 @@ impl NodeId {
     /// A new UUIDv7 identifier from the current time and fresh randomness.
     pub fn generate() -> Self {
         Self(uuid::Uuid::now_v7().as_u128())
+    }
+
+    /// A name-based UUIDv5 identifier, the same on every device for the same scope and name, such as
+    /// a journal day's page in one graph.
+    pub fn derive(scope: NodeId, name: &str) -> Self {
+        Self(uuid::Uuid::new_v5(&uuid::Uuid::from_u128(scope.0), name.as_bytes()).as_u128())
     }
 
     /// Parses the canonical hyphenated UUID form, as stored in SQLite.
@@ -179,8 +197,58 @@ impl Graph {
         if node.kind == Kind::Block { Ok(node) } else { Err(Error::NotABlock(id)) }
     }
 
+    /// Fails when `id` names a live or a deleted node, since ids are never reused.
     pub fn require_free(&self, id: NodeId) -> Result<(), Error> {
+        if self.nodes.contains_key(&id) || self.tombstones.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
+    }
+
+    /// Fails when `id` names a live node. A tombstone's id may be created again, which is how a redo
+    /// brings back a node its undo deleted.
+    pub fn require_absent(&self, id: NodeId) -> Result<(), Error> {
         if self.nodes.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
+    }
+
+    /// A deleted node, as it was when deleted.
+    pub fn tombstone(&self, id: NodeId) -> Option<&Node> {
+        self.tombstones.get(&id)
+    }
+
+    /// The order key that puts a node at `index` among `parent`'s children, counted without `moving`
+    /// when it is already one of them.
+    pub fn order_at(&self, parent: NodeId, index: usize, moving: Option<NodeId>) -> String {
+        let siblings: Vec<&str> = self
+            .nodes
+            .get(&parent)
+            .map(|node| {
+                node.children
+                    .iter()
+                    .filter(|child| Some(**child) != moving)
+                    .filter_map(|child| self.nodes.get(child).map(|child| child.order.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let before = index.checked_sub(1).and_then(|before| siblings.get(before).copied());
+        order::between(before, siblings.get(index).copied())
+    }
+
+    /// Puts `id` among `parent`'s children at the place its order key and id give it.
+    pub(crate) fn attach(&mut self, parent: NodeId, id: NodeId) {
+        let Some(order) = self.nodes.get(&id).map(|node| node.order.as_str()) else { return };
+        let place = self.nodes.get(&parent).map(|node| {
+            node.children
+                .partition_point(|child| self.nodes.get(child).is_some_and(|sibling| (sibling.order.as_str(), *child) < (order, id)))
+        });
+        if let (Some(place), Some(node)) = (place, self.nodes.get_mut(&parent)) {
+            node.children.insert(place, id);
+        }
+    }
+
+    /// Takes `id` out of its parent's children.
+    pub(crate) fn detach(&mut self, id: NodeId) {
+        let parent = self.nodes.get(&id).and_then(|node| node.parent);
+        if let Some(parent) = parent.and_then(|parent| self.nodes.get_mut(&parent)) {
+            parent.children.retain(|child| *child != id);
+        }
     }
 
     /// The page whose title matches `title`, ignoring case and surrounding space.

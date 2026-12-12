@@ -190,3 +190,145 @@ pub struct Date {
     #[prost(uint32, tag = "3")]
     pub day: u32,
 }
+// === Services === //
+
+// === Requests and Responses === //
+
+// === Resources === //
+
+/// One field-level change to one node: the payload of a `changes` row. The
+/// row's columns carry the envelope (device, counter, hybrid logical clock and
+/// actor), so a reader can order and deduplicate operations without decoding
+/// them. Node ids are UUIDs in their canonical hyphenated form.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Op {
+    /// The operation; exactly one is set.
+    #[prost(oneof = "op::Op", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
+    pub op: ::core::option::Option<op::Op>,
+}
+/// Nested message and enum types in `Op`.
+pub mod op {
+    /// The operation; exactly one is set.
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Op {
+        /// A node was created, live.
+        #[prost(message, tag = "1")]
+        Create(super::CreateNode),
+        /// A block moved under a parent with an order key.
+        #[prost(message, tag = "2")]
+        Place(super::PlaceNode),
+        /// A block's text was replaced.
+        #[prost(message, tag = "3")]
+        Text(super::SetText),
+        /// A page's title was replaced.
+        #[prost(message, tag = "4")]
+        Title(super::SetTitle),
+        /// A block was folded or unfolded.
+        #[prost(message, tag = "5")]
+        Fold(super::SetFold),
+        /// A property was set or removed.
+        #[prost(message, tag = "6")]
+        Value(super::SetValue),
+        /// A node and its live subtree were tombstoned.
+        #[prost(message, tag = "7")]
+        Delete(super::DeleteNode),
+        /// A tombstoned node and the subtree deleted with it came back.
+        #[prost(message, tag = "8")]
+        Undelete(super::UndeleteNode),
+    }
+}
+/// Creates one node.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateNode {
+    /// The new node's id.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// Whether the node is a page or a block.
+    #[prost(enumeration = "NodeKind", tag = "2")]
+    pub kind: i32,
+    /// The parent's id for a block; empty for a page.
+    #[prost(string, tag = "3")]
+    pub parent: ::prost::alloc::string::String,
+    /// The block's order key among its siblings; empty for a page.
+    #[prost(string, tag = "4")]
+    pub order: ::prost::alloc::string::String,
+    /// The page's title; empty for a block.
+    #[prost(string, tag = "5")]
+    pub title: ::prost::alloc::string::String,
+    /// The block's text; empty for a page.
+    #[prost(string, tag = "6")]
+    pub content: ::prost::alloc::string::String,
+    /// The journal day as YYYYMMDD for a journal page, or 0.
+    #[prost(uint32, tag = "7")]
+    pub journal: u32,
+}
+/// Puts a block under a parent with an order key.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PlaceNode {
+    /// The block.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// The new parent.
+    #[prost(string, tag = "2")]
+    pub parent: ::prost::alloc::string::String,
+    /// The order key among the new siblings.
+    #[prost(string, tag = "3")]
+    pub order: ::prost::alloc::string::String,
+}
+/// Replaces a block's text.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetText {
+    /// The block.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// The new text.
+    #[prost(string, tag = "2")]
+    pub text: ::prost::alloc::string::String,
+}
+/// Replaces a page's title.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTitle {
+    /// The page.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// The new title.
+    #[prost(string, tag = "2")]
+    pub title: ::prost::alloc::string::String,
+}
+/// Folds or unfolds a block.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetFold {
+    /// The block.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// Whether its children are hidden.
+    #[prost(bool, tag = "2")]
+    pub collapsed: bool,
+}
+/// Sets one property key, or removes it when no value is given.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetValue {
+    /// The node.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// The property key; a multi-valued property names one member as key/member.
+    #[prost(string, tag = "2")]
+    pub key: ::prost::alloc::string::String,
+    /// The new value, or none for a removal.
+    #[prost(message, optional, tag = "3")]
+    pub value: ::core::option::Option<PropertyValue>,
+}
+/// Tombstones a node and its live subtree.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteNode {
+    /// The node.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+}
+/// Brings back a tombstoned node and the subtree deleted with it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UndeleteNode {
+    /// The node.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+}

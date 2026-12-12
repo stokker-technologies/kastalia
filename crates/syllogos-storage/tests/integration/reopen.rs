@@ -63,21 +63,23 @@ fn outline() -> Graph {
             content: "ownership".into(),
         },
     );
+    let order = graph.order_at(NodeId(1), 1, None);
     apply(
         &mut graph,
         InsertBlock {
             block: NodeId(3),
             parent: NodeId(1),
-            index: 1,
+            order,
             content: "borrowing".into(),
         },
     );
+    let order = graph.order_at(NodeId(2), 0, None);
     apply(
         &mut graph,
         MoveBlock {
             block: NodeId(3),
             parent: NodeId(2),
-            index: 0,
+            order,
         },
     );
     apply(
@@ -124,9 +126,10 @@ fn reopened_database_equals_the_synced_graph() {
         .sync(
             &graph,
             Context {
-                principal: "test",
+                actor: "test",
                 cause: Cause::Edit,
                 edit: "outline",
+                ops: &[],
             },
         )
         .unwrap();

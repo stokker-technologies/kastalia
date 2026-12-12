@@ -7,8 +7,9 @@
  * ***
  */
 
-// Every change to the graph is one of these Harmos transactions. Each captures the nodes it touches,
-// so its inverse is a `Restore` of their previous values and Harmos can undo and redo any edit.
+// Every change to the graph is one of these Harmos transactions. Each lowers to field-level
+// operations, so its inverse is a `Patch` of forward operations that put back only what it changed,
+// which is what the change log records and what sync will exchange.
 
 /* === Modules === */
 
@@ -17,6 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashMap;
 
 // Third Party Imports
 use harmos_runtime::state::{CatalogCodec, Invertible, StateCatalog, Transaction, TransactionEntry};
@@ -24,7 +26,8 @@ use serde::{Deserialize, Serialize};
 
 // Local Imports
 use crate::error::Error;
-use crate::graph::{Graph, Node, NodeId, Property};
+use crate::graph::{Graph, Kind, Node, NodeId, Property};
+use crate::order;
 
 /* === Constants === */
 
@@ -34,7 +37,7 @@ use crate::graph::{Graph, Node, NodeId, Property};
 macro_rules! edits {
     ($($variant:ident),* $(,)?) => {
         /// Any edit to the graph, as Harmos records it. Harmos pairs a transaction with an inverse that
-        /// names it back, so the whole sum is one cataloged transaction whose inverse is a `Restore` edit.
+        /// names it back, so the whole sum is one cataloged transaction whose inverse is a `Patch`.
         #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
         pub enum Edit {
             $($variant($variant),)*
@@ -56,10 +59,10 @@ macro_rules! edits {
                 }
             }
 
-            /// The nodes this edit changes when applied to `graph`.
-            pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
+            /// The field-level operations this edit performs, in order.
+            pub fn ops(&self) -> Vec<Op> {
                 match self {
-                    $(Self::$variant(value) => value.touched(graph),)*
+                    $(Self::$variant(value) => value.ops(),)*
                 }
             }
         }
@@ -74,8 +77,8 @@ macro_rules! edits {
             }
 
             fn apply(&self, graph: &mut Graph) {
-                match self {
-                    $(Self::$variant(value) => value.apply(graph),)*
+                for op in self.ops() {
+                    op.apply(graph);
                 }
             }
         }
@@ -90,7 +93,7 @@ edits! {
     DeleteBlock,
     SetCollapsed,
     SetProperty,
-    Restore,
+    Patch,
 }
 
 /* === Type Aliases === */
@@ -106,12 +109,12 @@ pub struct CreatePage {
     pub block: NodeId,
 }
 
-/// Inserts a block under `parent` at `index` among its children.
+/// Inserts a block under `parent` at the place its order key gives it.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct InsertBlock {
     pub block: NodeId,
     pub parent: NodeId,
-    pub index: u32,
+    pub order: String,
     pub content: String,
 }
 
@@ -122,16 +125,16 @@ pub struct EditBlock {
     pub content: String,
 }
 
-/// Moves a block with its children to `index` under `parent`; indent, outdent and reorder are moves.
-/// The index counts the new parent's children with the block already removed.
+/// Moves a block with its children under `parent` with a new order key; indent, outdent and
+/// reorder are moves.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct MoveBlock {
     pub block: NodeId,
     pub parent: NodeId,
-    pub index: u32,
+    pub order: String,
 }
 
-/// Deletes a block and everything beneath it.
+/// Deletes a block and everything beneath it, leaving tombstones.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteBlock {
     pub block: NodeId,
@@ -152,25 +155,91 @@ pub struct SetProperty {
     pub value: Option<Property>,
 }
 
-/// Puts nodes back to captured values; absent values delete the node. The inverse of every edit.
+/// Applies operations as they are; the inverse of every edit, and what undo and redo commit.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub struct Restore {
-    pub nodes: Vec<Slot>,
+pub struct Patch {
+    pub ops: Vec<Op>,
+}
+
+/// Creates one node, live, replacing a tombstone with the same id.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CreateNode {
+    pub id: NodeId,
+    pub kind: Kind,
+    pub parent: Option<NodeId>,
+    pub order: String,
+    pub title: String,
+    pub content: String,
+    pub journal: Option<u32>,
+}
+
+/// Puts a node under `parent` with an order key.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PlaceNode {
+    pub node: NodeId,
+    pub parent: NodeId,
+    pub order: String,
 }
 
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub struct Slot {
-    pub id: NodeId,
-    pub node: Option<Node>,
+pub struct SetText {
+    pub node: NodeId,
+    pub text: String,
+}
+
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SetTitle {
+    pub node: NodeId,
+    pub title: String,
+}
+
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SetFold {
+    pub node: NodeId,
+    pub collapsed: bool,
+}
+
+/// Sets one property key; `None` is a tombstone.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SetValue {
+    pub node: NodeId,
+    pub key: String,
+    pub value: Option<Property>,
+}
+
+/// Tombstones a node and its live subtree.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeleteNode {
+    pub node: NodeId,
+}
+
+/// Brings a tombstoned node and the subtree deleted with it back.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct UndeleteNode {
+    pub node: NodeId,
 }
 
 /* === Enums === */
 
+/// One field-level operation: the unit the change log stores and sync will exchange.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Op {
+    Create(CreateNode),
+    Place(PlaceNode),
+    Text(SetText),
+    Title(SetTitle),
+    Fold(SetFold),
+    Value(SetValue),
+    Delete(DeleteNode),
+    Undelete(UndeleteNode),
+}
+
 /* === Traits === */
 
-/// The nodes an edit changes, so its inverse can restore them.
-trait Touches {
-    fn touched(&self, before: &Graph) -> Vec<NodeId>;
+/// What an edit checks and how it lowers to operations.
+trait Lower {
+    fn check(&self, graph: &Graph) -> Result<(), Error>;
+    fn ops(&self) -> Vec<Op>;
 }
 
 /* === Implementations === */
@@ -184,13 +253,26 @@ impl Edit {
         self.apply(graph);
         Ok(())
     }
+
+    /// The nodes this edit changes when applied to `graph`, live or tombstoned.
+    pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
+        let mut ids = Vec::new();
+        for op in self.ops() {
+            for id in op.touched(graph) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
 }
 
 impl Invertible<Graph> for Edit {
     type Inverse = Self;
 
     fn inverse(&self, before: &Graph) -> Self {
-        Self::Restore(Restore::capture(before, self.touched(before)))
+        Self::Patch(Patch { ops: invert(&self.ops(), before) })
     }
 }
 
@@ -204,24 +286,10 @@ impl CatalogCodec for Edit {
     }
 }
 
-impl Restore {
-    pub fn capture(graph: &Graph, ids: impl IntoIterator<Item = NodeId>) -> Self {
-        let mut nodes: Vec<Slot> = Vec::new();
-        for id in ids {
-            if !nodes.iter().any(|slot| slot.id == id) {
-                nodes.push(Slot { id, node: graph.nodes.get(&id).cloned() });
-            }
-        }
-        Self { nodes }
-    }
-}
-
-impl Transaction<Graph> for CreatePage {
-    type Error = Error;
-
+impl Lower for CreatePage {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
-        graph.require_free(self.page)?;
-        graph.require_free(self.block)?;
+        graph.require_absent(self.page)?;
+        graph.require_absent(self.block)?;
         if self.page == self.block {
             return Err(Error::NodeTaken(self.block));
         }
@@ -234,182 +302,263 @@ impl Transaction<Graph> for CreatePage {
         }
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        let page = Node {
-            children: vec![self.block],
-            ..Node::page(self.title.trim(), self.journal)
-        };
-        graph.nodes.insert(self.page, page);
-        graph.nodes.insert(self.block, Node::block(self.page, ""));
+    fn ops(&self) -> Vec<Op> {
+        vec![
+            Op::Create(CreateNode {
+                id: self.page,
+                kind: Kind::Page,
+                parent: None,
+                order: String::new(),
+                title: self.title.trim().to_owned(),
+                content: String::new(),
+                journal: self.journal,
+            }),
+            Op::Create(CreateNode {
+                id: self.block,
+                kind: Kind::Block,
+                parent: Some(self.page),
+                order: order::between(None, None),
+                title: String::new(),
+                content: String::new(),
+                journal: None,
+            }),
+        ]
     }
 }
 
-impl Touches for CreatePage {
-    fn touched(&self, _: &Graph) -> Vec<NodeId> {
-        vec![self.page, self.block]
-    }
-}
-
-impl Transaction<Graph> for InsertBlock {
-    type Error = Error;
-
+impl Lower for InsertBlock {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
-        graph.require_free(self.block)?;
-        let parent = graph.require(self.parent)?;
-        check_index(self.parent, self.index, parent.children.len())
+        graph.require_absent(self.block)?;
+        graph.require(self.parent)?;
+        check_order(self.block, &self.order)
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        graph.nodes.insert(self.block, Node::block(self.parent, self.content.clone()));
-        if let Some(parent) = graph.nodes.get_mut(&self.parent) {
-            parent.children.insert(self.index as usize, self.block);
-        }
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Create(CreateNode {
+            id: self.block,
+            kind: Kind::Block,
+            parent: Some(self.parent),
+            order: self.order.clone(),
+            title: String::new(),
+            content: self.content.clone(),
+            journal: None,
+        })]
     }
 }
 
-impl Touches for InsertBlock {
-    fn touched(&self, _: &Graph) -> Vec<NodeId> {
-        vec![self.block, self.parent]
-    }
-}
-
-impl Transaction<Graph> for EditBlock {
-    type Error = Error;
-
+impl Lower for EditBlock {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        if let Some(block) = graph.nodes.get_mut(&self.block) {
-            block.content.clone_from(&self.content);
-        }
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Text(SetText {
+            node: self.block,
+            text: self.content.clone(),
+        })]
     }
 }
 
-impl Touches for EditBlock {
-    fn touched(&self, _: &Graph) -> Vec<NodeId> {
-        vec![self.block]
-    }
-}
-
-impl Transaction<Graph> for MoveBlock {
-    type Error = Error;
-
+impl Lower for MoveBlock {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
-        let block = graph.require_block(self.block)?;
-        let parent = graph.require(self.parent)?;
+        graph.require_block(self.block)?;
+        graph.require(self.parent)?;
         if graph.is_within(self.parent, self.block) {
             return Err(Error::Cycle { block: self.block, parent: self.parent });
         }
-        let len = parent.children.len() - usize::from(block.parent == Some(self.parent));
-        check_index(self.parent, self.index, len)
+        check_order(self.block, &self.order)
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        detach(graph, self.block);
-        if let Some(block) = graph.nodes.get_mut(&self.block) {
-            block.parent = Some(self.parent);
-        }
-        if let Some(parent) = graph.nodes.get_mut(&self.parent) {
-            parent.children.insert(self.index as usize, self.block);
-        }
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Place(PlaceNode {
+            node: self.block,
+            parent: self.parent,
+            order: self.order.clone(),
+        })]
     }
 }
 
-impl Touches for MoveBlock {
-    fn touched(&self, graph: &Graph) -> Vec<NodeId> {
-        let old = graph.node(self.block).and_then(|block| block.parent);
-        [Some(self.block), old, Some(self.parent)].into_iter().flatten().collect()
-    }
-}
-
-impl Transaction<Graph> for DeleteBlock {
-    type Error = Error;
-
+impl Lower for DeleteBlock {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        detach(graph, self.block);
-        for id in graph.subtree(self.block) {
-            graph.nodes.remove(&id);
-        }
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Delete(DeleteNode { node: self.block })]
     }
 }
 
-impl Touches for DeleteBlock {
-    fn touched(&self, graph: &Graph) -> Vec<NodeId> {
-        let mut ids = graph.subtree(self.block);
-        ids.extend(graph.node(self.block).and_then(|block| block.parent));
-        ids
-    }
-}
-
-impl Transaction<Graph> for SetCollapsed {
-    type Error = Error;
-
+impl Lower for SetCollapsed {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        if let Some(block) = graph.nodes.get_mut(&self.block) {
-            block.collapsed = self.collapsed;
-        }
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Fold(SetFold {
+            node: self.block,
+            collapsed: self.collapsed,
+        })]
     }
 }
 
-impl Touches for SetCollapsed {
-    fn touched(&self, _: &Graph) -> Vec<NodeId> {
-        vec![self.block]
-    }
-}
-
-impl Transaction<Graph> for SetProperty {
-    type Error = Error;
-
+impl Lower for SetProperty {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require(self.node).map(|_| ())
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        if let Some(node) = graph.nodes.get_mut(&self.node) {
-            match &self.value {
-                Some(value) => node.properties.insert(self.key.clone(), value.clone()),
-                None => node.properties.remove(&self.key),
-            };
-        }
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Value(SetValue {
+            node: self.node,
+            key: self.key.clone(),
+            value: self.value.clone(),
+        })]
     }
 }
 
-impl Touches for SetProperty {
-    fn touched(&self, _: &Graph) -> Vec<NodeId> {
-        vec![self.node]
-    }
-}
-
-impl Transaction<Graph> for Restore {
-    type Error = Error;
-
+impl Lower for Patch {
+    /// A patch is made by inverting an accepted edit, so it applies to the graph it was made for.
     fn check(&self, _: &Graph) -> Result<(), Error> {
         Ok(())
     }
 
-    fn apply(&self, graph: &mut Graph) {
-        for slot in &self.nodes {
-            match &slot.node {
-                Some(node) => graph.nodes.insert(slot.id, node.clone()),
-                None => graph.nodes.remove(&slot.id),
-            };
-        }
+    fn ops(&self) -> Vec<Op> {
+        self.ops.clone()
     }
 }
 
-impl Touches for Restore {
-    fn touched(&self, _: &Graph) -> Vec<NodeId> {
-        self.nodes.iter().map(|slot| slot.id).collect()
+impl Op {
+    /// The node the operation is about.
+    pub fn node(&self) -> NodeId {
+        match self {
+            Self::Create(op) => op.id,
+            Self::Place(op) => op.node,
+            Self::Text(op) => op.node,
+            Self::Title(op) => op.node,
+            Self::Fold(op) => op.node,
+            Self::Value(op) => op.node,
+            Self::Delete(op) => op.node,
+            Self::Undelete(op) => op.node,
+        }
+    }
+
+    /// The operation's name in snake case, as the change log stores it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "create",
+            Self::Place(_) => "place",
+            Self::Text(_) => "text",
+            Self::Title(_) => "title",
+            Self::Fold(_) => "fold",
+            Self::Value(_) => "value",
+            Self::Delete(_) => "delete",
+            Self::Undelete(_) => "undelete",
+        }
+    }
+
+    /// Applies the operation, skipping one that no longer fits, such as a place under a missing node.
+    pub fn apply(&self, graph: &mut Graph) {
+        match self {
+            Self::Create(op) => {
+                if graph.require_absent(op.id).is_err() {
+                    return;
+                }
+                // Creating a Tombstoned Id Again Replaces the Tombstone, as a Redo After an Undo Does.
+                graph.tombstones.remove(&op.id);
+                let node = Node {
+                    kind: op.kind,
+                    title: op.title.clone(),
+                    content: op.content.clone(),
+                    parent: op.parent,
+                    order: op.order.clone(),
+                    journal: op.journal,
+                    ..Node::default()
+                };
+                graph.nodes.insert(op.id, node);
+                if let Some(parent) = op.parent {
+                    graph.attach(parent, op.id);
+                }
+            }
+            Self::Place(op) => {
+                if !graph.nodes.contains_key(&op.parent) || graph.is_within(op.parent, op.node) {
+                    return;
+                }
+                graph.detach(op.node);
+                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                    node.parent = Some(op.parent);
+                    node.order.clone_from(&op.order);
+                    graph.attach(op.parent, op.node);
+                }
+            }
+            Self::Text(op) => {
+                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                    node.content.clone_from(&op.text);
+                }
+            }
+            Self::Title(op) => {
+                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                    node.title.clone_from(&op.title);
+                }
+            }
+            Self::Fold(op) => {
+                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                    node.collapsed = op.collapsed;
+                }
+            }
+            Self::Value(op) => {
+                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                    match &op.value {
+                        Some(value) => node.properties.insert(op.key.clone(), value.clone()),
+                        None => node.properties.remove(&op.key),
+                    };
+                }
+            }
+            Self::Delete(op) => {
+                if !graph.nodes.contains_key(&op.node) {
+                    return;
+                }
+                graph.detach(op.node);
+                for id in graph.subtree(op.node) {
+                    if let Some(node) = graph.nodes.remove(&id) {
+                        graph.tombstones.insert(id, node);
+                    }
+                }
+            }
+            Self::Undelete(op) => {
+                let parent = graph.tombstones.get(&op.node).map(|node| node.parent);
+                let Some(parent) = parent else { return };
+                if parent.is_some_and(|parent| !graph.nodes.contains_key(&parent)) {
+                    return;
+                }
+                let mut stack = vec![op.node];
+                while let Some(id) = stack.pop() {
+                    if let Some(node) = graph.tombstones.remove(&id) {
+                        stack.extend(node.children.iter().copied());
+                        graph.nodes.insert(id, node);
+                    }
+                }
+                if let Some(parent) = parent {
+                    graph.attach(parent, op.node);
+                }
+            }
+        }
+    }
+
+    /// The nodes this operation changes in `graph`, live or tombstoned.
+    pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
+        let parent_of = |id: NodeId| graph.node(id).or_else(|| graph.tombstone(id)).and_then(|node| node.parent);
+        let mut ids = match self {
+            Self::Create(op) => vec![op.id],
+            Self::Place(op) => vec![op.node, op.parent],
+            Self::Delete(op) => graph.subtree(op.node),
+            Self::Undelete(op) => tombstoned_subtree(graph, op.node),
+            _ => vec![self.node()],
+        };
+        let parent = match self {
+            Self::Create(op) => op.parent,
+            _ => parent_of(self.node()),
+        };
+        ids.extend(parent);
+        ids
     }
 }
 
@@ -418,6 +567,58 @@ impl Touches for Restore {
 /// The Harmos state catalog: one reversible transaction carrying any edit.
 pub fn catalog() -> StateCatalog<Graph, Edit> {
     StateCatalog::new().transaction(Edit::ENTRY, wrap, project)
+}
+
+/// The operations that undo `ops` applied to `before`, in the order to apply them.
+pub fn invert(ops: &[Op], before: &Graph) -> Vec<Op> {
+    // Later Operations May Change What Earlier Ones Wrote; Track the Fields They Leave Behind.
+    let mut changed: HashMap<NodeId, Node> = HashMap::new();
+    let mut inverse = Vec::with_capacity(ops.len());
+    for op in ops {
+        let node = changed.get(&op.node()).or_else(|| before.node(op.node())).cloned();
+        let undo = match (op, node) {
+            (Op::Create(op), _) => Op::Delete(DeleteNode { node: op.id }),
+            (Op::Delete(op), _) => Op::Undelete(UndeleteNode { node: op.node }),
+            (Op::Undelete(op), _) => Op::Delete(DeleteNode { node: op.node }),
+            (Op::Place(op), Some(node)) => Op::Place(PlaceNode {
+                node: op.node,
+                parent: node.parent.unwrap_or(op.parent),
+                order: node.order.clone(),
+            }),
+            (Op::Text(op), Some(node)) => Op::Text(SetText {
+                node: op.node,
+                text: node.content.clone(),
+            }),
+            (Op::Title(op), Some(node)) => Op::Title(SetTitle { node: op.node, title: node.title.clone() }),
+            (Op::Fold(op), Some(node)) => Op::Fold(SetFold { node: op.node, collapsed: node.collapsed }),
+            (Op::Value(op), Some(node)) => Op::Value(SetValue {
+                node: op.node,
+                key: op.key.clone(),
+                value: node.properties.get(&op.key).cloned(),
+            }),
+            // A Field Change on a Node That Does Not Exist Changes Nothing, So Nothing Undoes It.
+            (_, None) => continue,
+        };
+        inverse.push(undo);
+        let mut node = changed.get(&op.node()).or_else(|| before.node(op.node())).cloned().unwrap_or_default();
+        match op {
+            Op::Place(op) => {
+                node.parent = Some(op.parent);
+                node.order.clone_from(&op.order);
+            }
+            Op::Text(op) => node.content.clone_from(&op.text),
+            Op::Title(op) => node.title.clone_from(&op.title),
+            Op::Fold(op) => node.collapsed = op.collapsed,
+            Op::Value(op) => match &op.value {
+                Some(value) => drop(node.properties.insert(op.key.clone(), value.clone())),
+                None => drop(node.properties.remove(&op.key)),
+            },
+            _ => {}
+        }
+        changed.insert(op.node(), node);
+    }
+    inverse.reverse();
+    inverse
 }
 
 /* === Private Functions === */
@@ -430,15 +631,21 @@ fn project(edit: &Edit) -> Option<&Edit> {
     Some(edit)
 }
 
-fn check_index(parent: NodeId, index: u32, len: usize) -> Result<(), Error> {
-    if index as usize <= len { Ok(()) } else { Err(Error::InvalidIndex { parent, index, len }) }
+fn check_order(node: NodeId, key: &str) -> Result<(), Error> {
+    if order::is_valid(key) { Ok(()) } else { Err(Error::InvalidOrder { node, key: key.to_owned() }) }
 }
 
-fn detach(graph: &mut Graph, id: NodeId) {
-    let parent = graph.nodes.get(&id).and_then(|node| node.parent);
-    if let Some(parent) = parent.and_then(|parent| graph.nodes.get_mut(&parent)) {
-        parent.children.retain(|child| *child != id);
+/// A tombstoned node and the nodes deleted with it.
+fn tombstoned_subtree(graph: &Graph, id: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack = vec![id];
+    while let Some(next) = stack.pop() {
+        if let Some(node) = graph.tombstone(next) {
+            out.push(next);
+            stack.extend(node.children.iter().copied());
+        }
     }
+    out
 }
 
 /* === Tests === */
@@ -447,12 +654,17 @@ fn detach(graph: &mut Graph, id: NodeId) {
 mod tests {
     use super::*;
 
-    fn commit(graph: &mut Graph, edit: impl Into<Edit>) -> Restore {
+    /// Checks and applies an edit and returns the edit that undoes it.
+    fn commit(graph: &mut Graph, edit: impl Into<Edit>) -> Edit {
         let edit = edit.into();
         edit.check(graph).unwrap();
-        let undo = Restore::capture(graph, edit.touched(graph));
+        let undo = edit.inverse(graph);
         edit.apply(graph);
         undo
+    }
+
+    fn after(graph: &Graph, parent: NodeId) -> String {
+        graph.order_at(parent, graph.node(parent).unwrap().children.len(), None)
     }
 
     fn page() -> Graph {
@@ -466,12 +678,13 @@ mod tests {
                 block: NodeId(2),
             },
         );
+        let order = after(&graph, NodeId(1));
         commit(
             &mut graph,
             InsertBlock {
                 block: NodeId(3),
                 parent: NodeId(1),
-                index: 1,
+                order,
                 content: "second".into(),
             },
         );
@@ -483,75 +696,112 @@ mod tests {
         let mut graph = page();
         let before = graph.clone();
 
+        let order = graph.order_at(NodeId(2), 0, None);
         let undo = commit(
             &mut graph,
             MoveBlock {
                 block: NodeId(3),
                 parent: NodeId(2),
-                index: 0,
+                order,
             },
         );
         assert_eq!(graph.visible(NodeId(1)), vec![(NodeId(2), 0), (NodeId(3), 1)]);
 
-        commit(&mut graph, undo);
+        let redo = commit(&mut graph, undo);
         assert_eq!(graph, before);
+        commit(&mut graph, redo);
+        assert_eq!(graph.visible(NodeId(1)), vec![(NodeId(2), 0), (NodeId(3), 1)]);
     }
 
     #[test]
-    fn delete_removes_the_subtree_and_undo_brings_it_back() {
+    fn delete_leaves_tombstones_and_undo_brings_the_subtree_back() {
         let mut graph = page();
+        let order = graph.order_at(NodeId(2), 0, None);
         commit(
             &mut graph,
             MoveBlock {
                 block: NodeId(3),
                 parent: NodeId(2),
-                index: 0,
+                order,
             },
         );
         let before = graph.clone();
 
         let undo = commit(&mut graph, DeleteBlock { block: NodeId(2) });
         assert!(graph.node(NodeId(3)).is_none());
+        assert!(graph.tombstone(NodeId(3)).is_some());
         assert!(graph.node(NodeId(1)).unwrap().children.is_empty());
+        assert_eq!(graph.require_free(NodeId(3)), Err(Error::NodeTaken(NodeId(3))));
 
         commit(&mut graph, undo);
         assert_eq!(graph, before);
     }
 
     #[test]
-    fn moves_refuse_cycles_and_reorders_within_a_parent() {
+    fn moves_refuse_cycles_and_reorder_by_key() {
         let mut graph = page();
+        let order = graph.order_at(NodeId(2), 0, None);
         commit(
             &mut graph,
             MoveBlock {
                 block: NodeId(3),
                 parent: NodeId(2),
-                index: 0,
+                order,
             },
         );
+        let order = graph.order_at(NodeId(3), 0, None);
         assert_eq!(
             Edit::from(MoveBlock {
                 block: NodeId(2),
                 parent: NodeId(3),
-                index: 0
+                order
             })
             .check(&graph),
             Err(Error::Cycle { block: NodeId(2), parent: NodeId(3) })
         );
 
+        let order = graph.order_at(NodeId(1), 0, None);
         commit(
             &mut graph,
             MoveBlock {
                 block: NodeId(3),
                 parent: NodeId(1),
-                index: 0,
+                order,
             },
         );
         assert_eq!(graph.node(NodeId(1)).unwrap().children, vec![NodeId(3), NodeId(2)]);
     }
 
     #[test]
-    fn page_titles_are_unique() {
+    fn an_undo_patch_reverts_only_the_fields_the_edit_changed() {
+        let mut graph = page();
+        let undo = commit(
+            &mut graph,
+            EditBlock {
+                block: NodeId(3),
+                content: "changed".into(),
+            },
+        );
+        assert_eq!(
+            undo,
+            Edit::Patch(Patch {
+                ops: vec![Op::Text(SetText { node: NodeId(3), text: "second".into() })]
+            })
+        );
+        let undo = commit(
+            &mut graph,
+            CreatePage {
+                page: NodeId(7),
+                title: "Rust".into(),
+                journal: None,
+                block: NodeId(8),
+            },
+        );
+        assert_eq!(undo.ops(), vec![Op::Delete(DeleteNode { node: NodeId(8) }), Op::Delete(DeleteNode { node: NodeId(7) })]);
+    }
+
+    #[test]
+    fn page_titles_are_unique_and_keys_are_checked() {
         let graph = page();
         let duplicate = CreatePage {
             page: NodeId(9),
@@ -560,5 +810,12 @@ mod tests {
             block: NodeId(10),
         };
         assert_eq!(Edit::from(duplicate).check(&graph), Err(Error::TitleTaken("inbox".into())));
+        let unordered = InsertBlock {
+            block: NodeId(9),
+            parent: NodeId(1),
+            order: "a0".into(),
+            content: String::new(),
+        };
+        assert!(matches!(Edit::from(unordered).check(&graph), Err(Error::InvalidOrder { .. })));
     }
 }

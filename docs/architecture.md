@@ -28,17 +28,29 @@ hash. [Storage](storage.md#inline-markup) explains the choice.
 
 Every change is one `Edit` variant, such as `InsertBlock` or `MoveBlock`. Harmos checks
 and applies it as a transaction on its managed `Graph` state and records it in history.
-Its inverse is `Edit::Restore`, which captures the touched nodes before the change, so
-undo and redo are exact.
+Each edit lowers to field-level operations (`Op`: create, place, text, title, fold, value,
+delete, undelete), and applying an edit applies its operations. Its inverse is
+`Edit::Patch`, the operations that put back only the fields the edit changed, so undo and
+redo are exact and are themselves forward operations, as sync will need.
+
+Siblings are ordered by fractional order keys (`order::between`), so edits carry a key
+instead of an index and never renumber their siblings; `Graph::order_at` turns a position
+into a key. Deleting moves a subtree into `Graph::tombstones` instead of dropping it, and
+every query reads only live nodes.
+
+The workspace keeps the patch for each undoable edit, as Harmos does, so undo and redo
+apply the same operations to the served graph without copying it back from the history.
 
 The workspace checks an edit before committing it, so a refused edit returns a typed
 `Error::Refused` and leaves no history entry.
 
 ## Storage
 
-After each accepted commit, undo or redo, the workspace syncs the new graph to SQLite.
-The store keeps a mirror of what it last wrote and rewrites only the changed node,
-property and reference rows, and appends one protobuf `Change` to the change log.
+After each accepted commit, undo or redo, the workspace writes the nodes it touched to
+SQLite. The store keeps a mirror of what it last wrote and rewrites only the changed node,
+property and reference rows, keeps tombstones as rows, and appends one protobuf `Op` per
+operation to the change log, numbered by device and counter and stamped with a hybrid
+logical clock.
 Opening a database migrates it to the current schema, then reads the graph back into
 Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 

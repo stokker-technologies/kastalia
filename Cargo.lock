@@ -4977,6 +4977,8 @@ dependencies = [
  "log",
  "mio",
  "notify-types",
+ "objc2-core-foundation",
+ "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
 ]
@@ -7597,6 +7599,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "harmos-runtime",
+ "notify 8.2.2",
  "syllogos-domain",
  "syllogos-storage",
  "tempfile",

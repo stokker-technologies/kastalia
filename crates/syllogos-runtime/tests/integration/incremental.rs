@@ -20,7 +20,7 @@
 // Third Party Imports
 
 // Local Imports
-use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, MoveBlock, SetCollapsed};
+use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, MoveBlock, NodeId, SetCollapsed};
 use syllogos_runtime::Workspace;
 
 /* === Constants === */
@@ -40,6 +40,14 @@ use syllogos_runtime::Workspace;
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// A deterministic xorshift sequence, so a failing history replays exactly.
+fn next(state: &mut u64) -> usize {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state % 1_000_003) as usize
+}
 
 /* === Tests === */
 
@@ -62,7 +70,7 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         .apply(InsertBlock {
             block: second,
             parent: page,
-            index: 1,
+            order: workspace.graph().order_at(page, 1, None),
             content: "two".into(),
         })
         .unwrap();
@@ -70,12 +78,24 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         .apply(InsertBlock {
             block: third,
             parent: page,
-            index: 2,
+            order: workspace.graph().order_at(page, 2, None),
             content: "three".into(),
         })
         .unwrap();
-    workspace.apply(MoveBlock { block: third, parent: second, index: 0 }).unwrap();
-    workspace.apply(MoveBlock { block: second, parent: first, index: 0 }).unwrap();
+    workspace
+        .apply(MoveBlock {
+            block: third,
+            parent: second,
+            order: workspace.graph().order_at(second, 0, Some(third)),
+        })
+        .unwrap();
+    workspace
+        .apply(MoveBlock {
+            block: second,
+            parent: first,
+            order: workspace.graph().order_at(first, 0, Some(second)),
+        })
+        .unwrap();
     workspace.apply(SetCollapsed { block: first, collapsed: true }).unwrap();
     assert!(workspace.is_consistent().unwrap());
 
@@ -96,6 +116,69 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
     assert!(!workspace.redo().unwrap(), "a new edit clears redo");
     assert!(workspace.is_consistent().unwrap());
 
+    let served = workspace.graph().clone();
+    workspace.close().unwrap();
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.graph(), &served, "SQLite holds exactly the served graph");
+}
+
+#[test]
+fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Random").unwrap();
+    let mut state = 0x5EED_u64;
+    for step in 0..400_u32 {
+        let blocks: Vec<NodeId> = workspace.graph().subtree(page).into_iter().skip(1).collect();
+        let pick = |state: &mut u64, from: &[NodeId]| from[next(state) % from.len()];
+        let result = match next(&mut state) % 8 {
+            0 | 1 => {
+                let parent = if blocks.is_empty() { page } else { pick(&mut state, &blocks) };
+                let len = workspace.graph().node(parent).unwrap().children.len();
+                let block = workspace.allocate();
+                let order = workspace.graph().order_at(parent, next(&mut state) % (len + 1), None);
+                workspace
+                    .apply(InsertBlock {
+                        block,
+                        parent,
+                        order,
+                        content: format!("block {step}"),
+                    })
+                    .map(|()| true)
+            }
+            2 if !blocks.is_empty() => {
+                let block = pick(&mut state, &blocks);
+                workspace.apply(EditBlock { block, content: format!("edit {step}") }).map(|()| true)
+            }
+            3 if !blocks.is_empty() => {
+                let block = pick(&mut state, &blocks);
+                let mut parents: Vec<NodeId> = blocks.iter().copied().filter(|other| !workspace.graph().is_within(*other, block)).collect();
+                parents.push(page);
+                let parent = pick(&mut state, &parents);
+                let len = workspace.graph().node(parent).unwrap().children.len();
+                let order = workspace.graph().order_at(parent, next(&mut state) % (len + 1), Some(block));
+                workspace.apply(MoveBlock { block, parent, order }).map(|()| true)
+            }
+            4 if blocks.len() > 2 => workspace.apply(DeleteBlock { block: pick(&mut state, &blocks) }).map(|()| true),
+            5 if !blocks.is_empty() => {
+                let block = pick(&mut state, &blocks);
+                workspace
+                    .apply(SetCollapsed {
+                        block,
+                        collapsed: next(&mut state).is_multiple_of(2),
+                    })
+                    .map(|()| true)
+            }
+            6 => workspace.undo(),
+            _ => workspace.redo(),
+        };
+        result.unwrap();
+        if step.is_multiple_of(25) {
+            assert!(workspace.is_consistent().unwrap(), "step {step}: the served graph matches the history");
+        }
+    }
+    assert!(workspace.is_consistent().unwrap());
     let served = workspace.graph().clone();
     workspace.close().unwrap();
     let reopened = Workspace::open(&path).unwrap();

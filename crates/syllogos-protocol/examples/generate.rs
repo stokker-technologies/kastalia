@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 /* === Constants === */
 
-const FILES: [&str; 2] = ["syllogos/model/v1/change.proto", "syllogos/model/v1/property.proto"];
+const FILES: [&str; 3] = ["syllogos/model/v1/change.proto", "syllogos/model/v1/op.proto", "syllogos/model/v1/property.proto"];
 const OUTPUT: &str = "syllogos.model.v1.rs";
 
 /* === Macros === */

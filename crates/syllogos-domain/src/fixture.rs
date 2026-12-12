@@ -151,7 +151,8 @@ pub fn generate(shape: Shape) -> Fixture {
             let block = sequence.id(index);
             index += 1;
             let text = content(&mut sequence, &titles);
-            graph.nodes.insert(block, Node::block(parent, text));
+            let order = graph.order_at(parent, graph.nodes[&parent].children.len(), None);
+            graph.nodes.insert(block, Node { order, ..Node::block(parent, text) });
             graph.nodes.get_mut(&parent).expect("parent exists").children.push(block);
             chain.push(block);
         }
