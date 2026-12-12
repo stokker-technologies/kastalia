@@ -26,6 +26,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
+use crate::derived::Derived;
 use crate::settings::{self, Choice, Settings};
 use crate::theme::{self, Named, Palette};
 use syllogos_domain::graph::FAVORITE;
@@ -77,6 +78,7 @@ pub struct Outliner {
     pub(crate) unlinked_open: bool,
     pub(crate) graph_menu: bool,
     pub(crate) layout: Option<crate::views::GraphLayout>,
+    pub(crate) derived: Derived,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -157,6 +159,7 @@ impl Outliner {
             unlinked_open: false,
             graph_menu: false,
             layout: None,
+            derived: Derived::default(),
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
@@ -503,7 +506,7 @@ impl Outliner {
     }
 
     pub(crate) fn toggle_favorite(&mut self, page: NodeId, cx: &mut Context<Self>) {
-        let favorite = self.workspace.graph().favorites().contains(&page);
+        let favorite = self.derived.favorites(&self.workspace).contains(&page);
         let value = (!favorite).then(|| Property {
             kind: PropertyKind::Checkbox,
             value: "true".into(),
@@ -544,6 +547,7 @@ impl Outliner {
         self.save_settings();
         self.right.clear();
         self.layout = None;
+        self.derived = Derived::default();
         self.editing = None;
         self.navigate(Route::Journals, window, cx);
     }

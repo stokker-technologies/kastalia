@@ -132,7 +132,14 @@ enum Base {
 
 /* === Implementations === */
 
+impl Global for Palette {}
+
 impl Palette {
+    /// The active palette, which [`install`] sets.
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_else(Self::light)
+    }
+
     /// Carbon on paper.
     pub fn light() -> Self {
         Self {
@@ -213,6 +220,7 @@ pub fn install(palette: &Palette, cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     let palette = *palette;
+    cx.set_global(palette);
     Theme::update(cx, move |theme| {
         theme.font_family = SANS.into();
         theme.mono_font_family = MONO.into();

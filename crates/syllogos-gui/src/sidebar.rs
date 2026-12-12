@@ -26,8 +26,10 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route, key};
+use crate::components::{NavRow, Section, h_stack, icon, label, v_stack};
 use crate::settings;
-use crate::theme::{MONO, Palette, SLAB};
+use crate::theme::{MONO, SLAB};
+use syllogos_domain::NodeId;
 
 /* === Constants === */
 
@@ -141,9 +143,9 @@ impl Outliner {
                         .children(graphs.into_iter().map(|name| {
                             let current = name == self.graph_name;
                             let target = name.clone();
-                            row(SharedString::from(format!("graph-{name}")), &palette, current)
-                                .child(icon("database", palette.faint, 14.))
-                                .child(div().flex_1().child(name))
+                            NavRow::new(SharedString::from(format!("graph-{name}")), name)
+                                .icon("database", Some(palette.faint))
+                                .active(current)
                                 .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&target, window, cx)))
                         }))
                         .child(div().pt_1().child(Input::new(&self.new_graph).small())),
@@ -152,111 +154,85 @@ impl Outliner {
     }
 
     fn render_navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
         let hidden = self.settings.hidden.len();
         let showing_hidden = self.settings.hidden.contains("*");
-        v_stack()
-            .gap_0p5()
-            .child(section("Navigations", &palette))
-            .children(NAVIGATION.iter().filter(|(name, ..)| showing_hidden || !self.settings.hidden.contains(*name)).map(
-                |(name, title, glyph, route)| {
-                    let name = *name;
-                    let route = *route;
-                    let active = self.route == route;
-                    let is_hidden = self.settings.hidden.contains(name);
-                    row(SharedString::from(format!("nav-{name}")), &palette, active)
-                        .group("nav")
-                        .when(is_hidden, |row| row.opacity(0.5))
-                        .child(icon(glyph, if active { palette.accent } else { palette.muted }, 16.))
-                        .child(div().flex_1().child(*title))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("hide-{name}")))
-                                .opacity(0.)
-                                .group_hover("nav", |style| style.opacity(1.))
-                                .child(icon(if is_hidden { "eye" } else { "eye-off" }, palette.faint, 14.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_hidden(name, cx);
-                                })),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if route == Route::Journals {
-                                this.open_today(window, cx);
-                            } else {
-                                this.navigate(route, window, cx);
-                            }
-                        }))
-                },
-            ))
-            .when(hidden > usize::from(showing_hidden), |stack| {
-                let count = hidden - usize::from(showing_hidden);
-                stack.child(
-                    div()
-                        .id("show-hidden")
-                        .px_2()
-                        .pt_1()
-                        .text_xs()
-                        .text_color(palette.faint)
-                        .cursor_pointer()
-                        .hover(|text| text.text_color(palette.ink))
-                        .child(if showing_hidden { "Done".to_owned() } else { format!("Show {count} hidden") })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden("*", cx))),
-                )
-            })
+        let rows = NAVIGATION.iter().filter(|(name, ..)| showing_hidden || !self.settings.hidden.contains(*name)).map(
+            |&(name, title, glyph, route)| {
+                let is_hidden = self.settings.hidden.contains(name);
+                NavRow::new(SharedString::from(format!("nav-{name}")), title)
+                    .icon(glyph, None)
+                    .active(self.route == route)
+                    .dimmed(is_hidden)
+                    .trailing(self.hide_toggle(name, is_hidden, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if route == Route::Journals {
+                            this.open_today(window, cx);
+                        } else {
+                            this.navigate(route, window, cx);
+                        }
+                    }))
+            },
+        );
+        let count = hidden - usize::from(showing_hidden);
+        Section::new("Navigations").rows(rows).when(count > 0 || showing_hidden, |section| {
+            section.footer(
+                div()
+                    .id("show-hidden")
+                    .px_2()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(self.palette.faint)
+                    .cursor_pointer()
+                    .hover(|text| text.text_color(self.palette.ink))
+                    .child(if showing_hidden { "Done".to_owned() } else { format!("Show {count} hidden") })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden("*", cx))),
+            )
+        })
+    }
+
+    /// The eye button that hides or shows a navigation entry, visible on hover of its row.
+    fn hide_toggle(&self, name: &'static str, is_hidden: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(SharedString::from(format!("hide-{name}")))
+            .opacity(0.)
+            .group_hover("nav", |style| style.opacity(1.))
+            .child(icon(if is_hidden { "eye" } else { "eye-off" }, self.palette.faint, 14.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_hidden(name, cx);
+            }))
     }
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let graph = self.workspace.graph();
-        let favorites = graph.favorites();
-        v_stack()
-            .gap_0p5()
-            .child(section("Favorites", &palette))
-            .when(favorites.is_empty(), |stack| stack.child(hint("Star a page to pin it here.", &palette)))
-            .children(favorites.into_iter().filter_map(|page| {
-                let title = graph.node(page)?.title.clone();
-                let active = self.route == Route::Page(page);
-                Some(
-                    row(("favorite", key(page)), &palette, active)
-                        .child(icon("star", palette.bronze, 14.))
-                        .child(div().flex_1().truncate().child(title))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            if event.modifiers().shift {
-                                this.open_aside(page, cx);
-                            } else {
-                                this.open(page, window, cx);
-                            }
-                        })),
-                )
-            }))
+        let favorites = self.derived.favorites(&self.workspace);
+        let rows: Vec<_> =
+            favorites.iter().filter_map(|&page| self.page_row("favorite", page, "star", Some(self.palette.bronze), cx)).collect();
+        Section::new("Favorites").hint("Star a page to pin it here.").rows(rows)
     }
 
     fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let graph = self.workspace.graph();
+        let index = self.workspace.index();
         let recent: Vec<_> =
-            self.settings.recent.get(&self.graph_name).into_iter().flatten().filter_map(|title| graph.find_page(title)).collect();
-        v_stack()
-            .gap_0p5()
-            .child(section("Recent", &palette))
-            .when(recent.is_empty(), |stack| stack.child(hint("Pages you open appear here.", &palette)))
-            .children(recent.into_iter().filter_map(|page| {
-                let title = graph.node(page)?.title.clone();
-                let active = self.route == Route::Page(page);
-                Some(
-                    row(("recent", key(page)), &palette, active)
-                        .child(icon("clock", palette.faint, 14.))
-                        .child(div().flex_1().truncate().child(title))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            if event.modifiers().shift {
-                                this.open_aside(page, cx);
-                            } else {
-                                this.open(page, window, cx);
-                            }
-                        })),
-                )
-            }))
+            self.settings.recent.get(&self.graph_name).into_iter().flatten().filter_map(|title| index.find_page(title)).collect();
+        let rows: Vec<_> =
+            recent.into_iter().filter_map(|page| self.page_row("recent", page, "clock", Some(self.palette.faint), cx)).collect();
+        Section::new("Recent").hint("Pages you open appear here.").rows(rows)
+    }
+
+    /// A row that opens `page`, or opens it beside the main column on shift-click.
+    fn page_row(
+        &self, kind: &'static str, page: NodeId, glyph: &'static str, color: Option<Hsla>, cx: &mut Context<Self>,
+    ) -> Option<NavRow> {
+        let title = self.workspace.graph().node(page)?.title.clone();
+        Some(NavRow::new((kind, key(page)), title).icon(glyph, color).active(self.route == Route::Page(page)).on_click(cx.listener(
+            move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers().shift {
+                    this.open_aside(page, cx);
+                } else {
+                    this.open(page, window, cx);
+                }
+            },
+        )))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -283,10 +259,9 @@ impl Outliner {
                     .on_click(cx.listener(|this, _, window, cx| this.create_page(window, cx))),
             )
             .child(
-                row("theme", &palette, false)
-                    .child(icon("sun-moon", palette.muted, 14.))
-                    .child(div().flex_1().text_sm().child(self.theme_label()))
-                    .child(div().font_family(MONO).text_xs().text_color(palette.faint).child("theme"))
+                NavRow::new("theme", self.theme_label())
+                    .icon("sun-moon", Some(palette.muted))
+                    .trailing(div().font_family(MONO).text_xs().text_color(palette.faint).child("theme"))
                     .on_click(cx.listener(|this, _, window, cx| this.cycle_theme(window, cx))),
             )
     }
@@ -294,47 +269,6 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// A Lucide icon from the bundled assets, tinted.
-pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
-    svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_shrink_0().text_color(color)
-}
-
-/// A clickable sidebar or list row, highlighted when active.
-pub fn row(id: impl Into<ElementId>, palette: &Palette, active: bool) -> Stateful<Div> {
-    let palette = *palette;
-    h_stack()
-        .id(id)
-        .gap_2()
-        .px_2()
-        .h(px(30.))
-        .rounded(px(2.))
-        .cursor_pointer()
-        .text_size(px(13.5))
-        .when(active, |row| row.bg(palette.plate).font_weight(FontWeight::MEDIUM))
-        .hover(move |row| row.bg(palette.plate))
-}
-
-/// A small mono caption in the technical-label register.
-pub fn label(text: &str, palette: &Palette) -> Div {
-    div().font_family(MONO).text_size(px(10.5)).text_color(palette.faint).child(text.to_uppercase())
-}
-
-pub fn h_stack() -> Div {
-    div().flex().flex_row().items_center()
-}
-
-pub fn v_stack() -> Div {
-    div().flex().flex_col()
-}
-
 /* === Private Functions === */
-
-fn section(title: &str, palette: &Palette) -> Div {
-    div().px_2().pb_1().child(label(title, palette))
-}
-
-fn hint(text: &str, palette: &Palette) -> Div {
-    div().px_2().text_size(px(13.)).text_color(palette.faint).child(text.to_owned())
-}
 
 /* === Tests === */

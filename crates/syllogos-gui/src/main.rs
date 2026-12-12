@@ -9,9 +9,14 @@
 
 // The Syllogos desktop outliner.
 
+// A Windows GUI app, so no console window opens beside it; logs go to a file instead.
+#![windows_subsystem = "windows"]
+
 /* === Modules === */
 
 mod app;
+mod components;
+mod derived;
 mod error;
 mod page;
 mod settings;
@@ -65,12 +70,13 @@ fn open(path: PathBuf) -> Result<Workspace, Error> {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    logging();
     let path = database();
     let graph_name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph").to_owned();
     let workspace = match open(path) {
         Ok(workspace) => workspace,
         Err(error) => {
+            tracing::error!(%error, "cannot open the graph");
             eprintln!("syllogos: {error}");
             return ExitCode::FAILURE;
         }
@@ -96,6 +102,17 @@ fn main() -> ExitCode {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
     ExitCode::SUCCESS
+}
+
+/// Logs to `syllogos.log` in the data directory, since the app has no console window, or to standard
+/// error when the file cannot be created.
+fn logging() {
+    let directory = settings::data_dir();
+    let file = std::fs::create_dir_all(&directory).and_then(|()| std::fs::File::create(directory.join("syllogos.log")));
+    match file {
+        Ok(file) => tracing_subscriber::fmt().with_ansi(false).with_writer(std::sync::Mutex::new(file)).init(),
+        Err(_) => tracing_subscriber::fmt().with_writer(std::io::stderr).init(),
+    }
 }
 
 /// The graph database: the first argument, `SYLLOGOS_DB`, the graph last opened, or `graph.db`, in the

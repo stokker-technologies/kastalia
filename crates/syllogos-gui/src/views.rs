@@ -17,7 +17,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 // Third Party Imports
 use gpui_kit::prelude::FluentBuilder;
@@ -25,13 +25,18 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, key};
+use crate::components::{Chip, h_stack, icon, label, v_stack};
 use crate::page::column;
-use crate::sidebar::{h_stack, icon, label, v_stack};
 use crate::theme::{MONO, Palette, SLAB};
 use syllogos_domain::markup::normalize;
 use syllogos_domain::{Graph, NodeId};
 
 /* === Constants === */
+
+/// Pair interactions the graph layout may spend, and its round limits.
+const PAIR_BUDGET: f32 = 2_400_000.;
+const MIN_ROUNDS: f32 = 12.;
+const MAX_ROUNDS: f32 = 240.;
 
 const GRAPH_WIDTH: f32 = 860.;
 const GRAPH_HEIGHT: f32 = 620.;
@@ -61,11 +66,12 @@ impl GraphLayout {
         let pages = graph.pages();
         let index: BTreeMap<String, usize> =
             pages.iter().enumerate().filter_map(|(position, id)| graph.node(*id).map(|node| (normalize(&node.title), position))).collect();
+        let positions_of: HashMap<NodeId, usize> = pages.iter().enumerate().map(|(position, id)| (*id, position)).collect();
         let mut edges: Vec<(usize, usize)> = graph
             .page_links()
             .into_iter()
             .filter_map(|(source, title)| {
-                let from = pages.iter().position(|page| *page == source)?;
+                let from = *positions_of.get(&source)?;
                 let to = *index.get(&normalize(&title))?;
                 (from != to).then_some((from.min(to), from.max(to)))
             })
@@ -83,8 +89,11 @@ impl GraphLayout {
                 point(width / 2. + radius * angle.cos(), height / 2. + radius * angle.sin())
             })
             .collect();
+        // Repulsion Is Quadratic, So Large Graphs Get Fewer Rounds Within the Same Pair Budget.
+        let rounds = (PAIR_BUDGET / (count * count)).clamp(MIN_ROUNDS, MAX_ROUNDS) as usize;
+        let cooling = 0.01_f32.powf(1. / rounds as f32);
         let mut temperature = width / 8.;
-        for _ in 0..240 {
+        for _ in 0..rounds {
             let mut shift = vec![point(0f32, 0f32); positions.len()];
             for a in 0..positions.len() {
                 for b in (a + 1)..positions.len() {
@@ -113,7 +122,7 @@ impl GraphLayout {
                 position.x = (position.x + shift.x / length * step).clamp(0., width);
                 position.y = (position.y + shift.y / length * step).clamp(0., height);
             }
-            temperature *= 0.97;
+            temperature *= cooling;
         }
 
         let mut degree = vec![0usize; pages.len()];
@@ -137,13 +146,7 @@ impl GraphLayout {
 impl Outliner {
     pub(crate) fn render_all_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let graph = self.workspace.graph();
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for (_, title) in graph.page_links() {
-            *counts.entry(normalize(&title)).or_default() += 1;
-        }
-        let mut pages: Vec<_> = graph.pages().into_iter().filter_map(|id| graph.node(id).map(|node| (id, node))).collect();
-        pages.sort_by_key(|(_, node)| (node.journal.is_some(), normalize(&node.title)));
+        let pages = self.derived.pages(&self.workspace);
         column()
             .pt_10()
             .child(heading("All pages", &format!("{} pages", pages.len())))
@@ -157,8 +160,8 @@ impl Outliner {
                     .child(div().w(px(90.)).child(label("blocks", &palette)))
                     .child(div().w(px(90.)).child(label("references", &palette))),
             )
-            .children(pages.into_iter().map(|(id, node)| {
-                let references = counts.get(&normalize(&node.title)).copied().unwrap_or_default();
+            .children(pages.iter().map(|page| {
+                let id = page.id;
                 h_stack()
                     .id(("page-row", key(id)))
                     .px_2()
@@ -171,45 +174,27 @@ impl Outliner {
                         h_stack()
                             .flex_1()
                             .gap_2()
-                            .child(icon(if node.journal.is_some() { "calendar-days" } else { "file-text" }, palette.faint, 14.))
-                            .child(node.title.clone()),
+                            .child(icon(if page.journal { "calendar-days" } else { "file-text" }, palette.faint, 14.))
+                            .child(page.title.clone()),
                     )
-                    .child(numeral(graph.block_count(id), &palette))
-                    .child(numeral(references, &palette))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.modifiers().shift {
-                            this.open_aside(id, cx);
-                        } else {
-                            this.open(id, window, cx);
-                        }
-                    }))
+                    .child(numeral(page.blocks, &palette))
+                    .child(numeral(page.references, &palette))
+                    .on_click(self.opener(id, cx))
             }))
     }
 
     pub(crate) fn render_tags(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let tags = self.workspace.graph().tags();
+        let tags = self.derived.tags(&self.workspace);
         column()
             .pt_10()
             .child(heading("Tags", &format!("{} tags", tags.len())))
             .when(tags.is_empty(), |page| page.child(empty("Write #tag in a block to file it under a tag.", &palette)))
-            .child(div().flex().flex_row().flex_wrap().gap_2().children(tags.into_iter().map(|(title, count)| {
+            .child(div().flex().flex_row().flex_wrap().gap_2().children(tags.iter().map(|(title, count)| {
                 let target = title.clone();
-                h_stack()
-                    .id(SharedString::from(format!("tag-{title}")))
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .rounded(px(2.))
-                    .border_1()
-                    .border_color(palette.rule)
-                    .cursor_pointer()
-                    .hover(|tag| tag.bg(palette.plate))
-                    .child(div().text_color(palette.bronze).child(format!("#{title}")))
-                    .child(div().font_family(MONO).text_xs().text_color(palette.faint).child(count.to_string()))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.open_title(&target, event.modifiers().shift, window, cx)
-                    }))
+                Chip::new(SharedString::from(format!("tag-{title}")), format!("#{title}"), *count).on_click(
+                    cx.listener(move |this, event: &ClickEvent, window, cx| this.open_title(&target, event.modifiers().shift, window, cx)),
+                )
             })))
     }
 
