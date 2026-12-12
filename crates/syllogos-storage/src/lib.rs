@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -17,7 +17,7 @@ pub mod store;
 
 /* === Re-Exports === */
 
-pub use error::{Result, StorageError};
+pub use error::{Error, Result};
 pub use store::Store;
 
 /* === Imports === */

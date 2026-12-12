@@ -5,6 +5,14 @@ lockfile = true
 
 # === Tools === #
 
+[tools]
+# Languages and Runtimes
+rust = { version = "1.100.0", profile = "minimal" }
+
+# Rust Toolchain
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.150"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
+
 # === Environment === #
 
 [env]
@@ -16,36 +24,32 @@ lockfile = true
 # === Entry Points === #
 
 [tasks.format]
-description = "Format Every Language"
-run = "uv run --locked --project tools/python python -m syllogos_tools.tasks.run format"
+description = "Format Rust"
+usage = 'flag "--check"'
+run = "cargo fmt --all{% if usage.check %} --check{% endif %}"
+
+[tasks.lint]
+description = "Lint Rust"
+run = "cargo clippy --locked --workspace --all-targets -- -D warnings"
 
 [tasks.check]
-description = "Check Every Language and Conventions"
-run = "uv run --locked --project tools/python python -m syllogos_tools.tasks.run check"
+description = "Check Formatting, Lint and Conventions"
+run = [{ task = "format --check" }, { task = "lint" }, "stkr project check"]
+
+[tasks.build]
+description = "Build the Desktop Application"
+run = "cargo build --locked -p syllogos-gui"
+
+[tasks.test]
+description = "Test Every Crate"
+run = "cargo nextest run --locked --workspace"
 
 # === Internal Steps === #
 
-[tasks."check:all"]
+[tasks.run]
 hide = true
-description = "Check Every Language and Conventions"
-run = [{ task = "check:repository" }]
-
-[tasks."check:repository"]
-hide = true
-description = "Check Repository Configuration and Conventions"
-run = [{ task = "format:toml --check" }]
-
-[tasks."format:all"]
-hide = true
-description = "Format Every Language"
-usage = 'flag "--check"'
-run = [{ tasks = ["format:toml {% if usage.check %}--check{% endif %}"] }]
-
-[tasks."format:toml"]
-hide = true
-description = "Format TOML"
-usage = 'flag "--check"'
-run = "uv run --locked --project tools/python python -m syllogos_tools.format.toml{% if usage.check %} --check{% endif %}"
+description = "Run the Desktop Application"
+run = "cargo run --locked -p syllogos-gui --"
 
 [tasks.housekeeping]
 hide = true
@@ -56,8 +60,3 @@ run = "stkr project housekeeping"
 hide = true
 description = "Report Available Dependency and Tool Updates Without Changing Anything"
 run = "mise outdated"
-
-[tasks."housekeeping:stats"]
-hide = true
-description = "Count Source Lines"
-run = "scc"

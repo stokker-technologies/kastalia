@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -33,7 +33,7 @@ use crate::graph::NodeId;
 /* === Enums === */
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum GraphError {
+pub enum Error {
     #[error("node {0} does not exist")]
     UnknownNode(NodeId),
 

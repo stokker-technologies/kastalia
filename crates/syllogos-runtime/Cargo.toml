@@ -29,8 +29,7 @@ publish.workspace = true
 syllogos-domain = { workspace = true }
 syllogos-storage = { workspace = true }
 
-# Library
-harmos-runtime = { workspace = true }
+# Git
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
@@ -39,21 +38,73 @@ thiserror = { workspace = true, default-features = true }
 tracing = { workspace = true }
 
 # Utilities
+harmos-runtime = { workspace = true }
 time = { workspace = true }
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
 
 # Async
 tokio = { workspace = true }
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
 
 # === Build Dependencies === #
 
 # === Dev Dependencies === #
 
 [dev-dependencies]
+# Local
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
 tempfile = { workspace = true, default-features = true }
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
 
 # === Target Dependencies === #
 
 # === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 # === Bench Targets === #
 

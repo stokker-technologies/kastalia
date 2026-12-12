@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -23,7 +23,7 @@ use harmos_runtime::state::{CatalogCodec, Invertible, StateCatalog, Transaction,
 use serde::{Deserialize, Serialize};
 
 // Local Imports
-use crate::error::GraphError;
+use crate::error::Error;
 use crate::graph::{Graph, Node, NodeId, Property};
 
 /* === Constants === */
@@ -58,9 +58,9 @@ macro_rules! edits {
         }
 
         impl Transaction<Graph> for Edit {
-            type Error = GraphError;
+            type Error = Error;
 
-            fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+            fn check(&self, graph: &Graph) -> Result<(), Error> {
                 match self {
                     $(Self::$variant(value) => value.check(graph),)*
                 }
@@ -172,7 +172,7 @@ impl Edit {
     pub const ENTRY: TransactionEntry<Graph, Self> = TransactionEntry::new("graph.edit").reversible::<Self>();
 
     /// Checks and applies this edit outside Harmos, for tools and tests that hold the graph directly.
-    pub fn commit_to(&self, graph: &mut Graph) -> Result<(), GraphError> {
+    pub fn commit_to(&self, graph: &mut Graph) -> Result<(), Error> {
         self.check(graph)?;
         self.apply(graph);
         Ok(())
@@ -210,25 +210,28 @@ impl Restore {
 }
 
 impl Transaction<Graph> for CreatePage {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_free(self.page)?;
         graph.require_free(self.block)?;
         if self.page == self.block {
-            return Err(GraphError::NodeTaken(self.block));
+            return Err(Error::NodeTaken(self.block));
         }
         if self.title.trim().is_empty() {
-            return Err(GraphError::EmptyTitle);
+            return Err(Error::EmptyTitle);
         }
         match graph.find_page(&self.title) {
-            Some(_) => Err(GraphError::TitleTaken(self.title.clone())),
+            Some(_) => Err(Error::TitleTaken(self.title.clone())),
             None => Ok(()),
         }
     }
 
     fn apply(&self, graph: &mut Graph) {
-        let page = Node { children: vec![self.block], ..Node::page(self.title.trim(), self.journal) };
+        let page = Node {
+            children: vec![self.block],
+            ..Node::page(self.title.trim(), self.journal)
+        };
         graph.nodes.insert(self.page, page);
         graph.nodes.insert(self.block, Node::block(self.page, ""));
     }
@@ -241,9 +244,9 @@ impl Touches for CreatePage {
 }
 
 impl Transaction<Graph> for InsertBlock {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_free(self.block)?;
         let parent = graph.require(self.parent)?;
         check_index(self.parent, self.index, parent.children.len())
@@ -264,9 +267,9 @@ impl Touches for InsertBlock {
 }
 
 impl Transaction<Graph> for EditBlock {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
     }
 
@@ -284,13 +287,13 @@ impl Touches for EditBlock {
 }
 
 impl Transaction<Graph> for MoveBlock {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         let block = graph.require_block(self.block)?;
         let parent = graph.require(self.parent)?;
         if graph.is_within(self.parent, self.block) {
-            return Err(GraphError::Cycle { block: self.block, parent: self.parent });
+            return Err(Error::Cycle { block: self.block, parent: self.parent });
         }
         let len = parent.children.len() - usize::from(block.parent == Some(self.parent));
         check_index(self.parent, self.index, len)
@@ -315,9 +318,9 @@ impl Touches for MoveBlock {
 }
 
 impl Transaction<Graph> for DeleteBlock {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
     }
 
@@ -338,9 +341,9 @@ impl Touches for DeleteBlock {
 }
 
 impl Transaction<Graph> for SetCollapsed {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
     }
 
@@ -358,9 +361,9 @@ impl Touches for SetCollapsed {
 }
 
 impl Transaction<Graph> for SetProperty {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, graph: &Graph) -> Result<(), GraphError> {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require(self.node).map(|_| ())
     }
 
@@ -381,9 +384,9 @@ impl Touches for SetProperty {
 }
 
 impl Transaction<Graph> for Restore {
-    type Error = GraphError;
+    type Error = Error;
 
-    fn check(&self, _: &Graph) -> Result<(), GraphError> {
+    fn check(&self, _: &Graph) -> Result<(), Error> {
         Ok(())
     }
 
@@ -420,8 +423,8 @@ fn project(edit: &Edit) -> Option<&Edit> {
     Some(edit)
 }
 
-fn check_index(parent: NodeId, index: u32, len: usize) -> Result<(), GraphError> {
-    if index as usize <= len { Ok(()) } else { Err(GraphError::InvalidIndex { parent, index, len }) }
+fn check_index(parent: NodeId, index: u32, len: usize) -> Result<(), Error> {
+    if index as usize <= len { Ok(()) } else { Err(Error::InvalidIndex { parent, index, len }) }
 }
 
 fn detach(graph: &mut Graph, id: NodeId) {
@@ -447,8 +450,24 @@ mod tests {
 
     fn page() -> Graph {
         let mut graph = Graph::default();
-        commit(&mut graph, CreatePage { page: NodeId(1), title: "Inbox".into(), journal: None, block: NodeId(2) });
-        commit(&mut graph, InsertBlock { block: NodeId(3), parent: NodeId(1), index: 1, content: "second".into() });
+        commit(
+            &mut graph,
+            CreatePage {
+                page: NodeId(1),
+                title: "Inbox".into(),
+                journal: None,
+                block: NodeId(2),
+            },
+        );
+        commit(
+            &mut graph,
+            InsertBlock {
+                block: NodeId(3),
+                parent: NodeId(1),
+                index: 1,
+                content: "second".into(),
+            },
+        );
         graph
     }
 
@@ -457,7 +476,14 @@ mod tests {
         let mut graph = page();
         let before = graph.clone();
 
-        let undo = commit(&mut graph, MoveBlock { block: NodeId(3), parent: NodeId(2), index: 0 });
+        let undo = commit(
+            &mut graph,
+            MoveBlock {
+                block: NodeId(3),
+                parent: NodeId(2),
+                index: 0,
+            },
+        );
         assert_eq!(graph.visible(NodeId(1)), vec![(NodeId(2), 0), (NodeId(3), 1)]);
 
         commit(&mut graph, undo);
@@ -467,7 +493,14 @@ mod tests {
     #[test]
     fn delete_removes_the_subtree_and_undo_brings_it_back() {
         let mut graph = page();
-        commit(&mut graph, MoveBlock { block: NodeId(3), parent: NodeId(2), index: 0 });
+        commit(
+            &mut graph,
+            MoveBlock {
+                block: NodeId(3),
+                parent: NodeId(2),
+                index: 0,
+            },
+        );
         let before = graph.clone();
 
         let undo = commit(&mut graph, DeleteBlock { block: NodeId(2) });
@@ -481,17 +514,44 @@ mod tests {
     #[test]
     fn moves_refuse_cycles_and_reorders_within_a_parent() {
         let mut graph = page();
-        commit(&mut graph, MoveBlock { block: NodeId(3), parent: NodeId(2), index: 0 });
-        assert_eq!(Edit::from(MoveBlock { block: NodeId(2), parent: NodeId(3), index: 0 }).check(&graph), Err(GraphError::Cycle { block: NodeId(2), parent: NodeId(3) }));
+        commit(
+            &mut graph,
+            MoveBlock {
+                block: NodeId(3),
+                parent: NodeId(2),
+                index: 0,
+            },
+        );
+        assert_eq!(
+            Edit::from(MoveBlock {
+                block: NodeId(2),
+                parent: NodeId(3),
+                index: 0
+            })
+            .check(&graph),
+            Err(Error::Cycle { block: NodeId(2), parent: NodeId(3) })
+        );
 
-        commit(&mut graph, MoveBlock { block: NodeId(3), parent: NodeId(1), index: 0 });
+        commit(
+            &mut graph,
+            MoveBlock {
+                block: NodeId(3),
+                parent: NodeId(1),
+                index: 0,
+            },
+        );
         assert_eq!(graph.node(NodeId(1)).unwrap().children, vec![NodeId(3), NodeId(2)]);
     }
 
     #[test]
     fn page_titles_are_unique() {
         let graph = page();
-        let duplicate = CreatePage { page: NodeId(9), title: "inbox".into(), journal: None, block: NodeId(10) };
-        assert_eq!(Edit::from(duplicate).check(&graph), Err(GraphError::TitleTaken("inbox".into())));
+        let duplicate = CreatePage {
+            page: NodeId(9),
+            title: "inbox".into(),
+            journal: None,
+            block: NodeId(10),
+        };
+        assert_eq!(Edit::from(duplicate).check(&graph), Err(Error::TitleTaken("inbox".into())));
     }
 }

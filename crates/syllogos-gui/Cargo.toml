@@ -33,16 +33,73 @@ path = "src/main.rs"
 syllogos-domain = { workspace = true }
 syllogos-runtime = { workspace = true }
 
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
 # Logging
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
 # UI
 gpui-kit = { workspace = true }
+
+# Testing
 
 # === Build Dependencies === #
 
 # === Dev Dependencies === #
+
+[dev-dependencies]
+# Local
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+# Testing
 
 # === Target Dependencies === #
 

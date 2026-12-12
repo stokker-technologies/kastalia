@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -35,10 +35,14 @@ use std::ops::Range;
 pub struct Reference {
     /// The referenced page title, as written.
     pub title: String,
+
     /// The byte range of the whole reference, brackets and hash included.
     pub span: Range<usize>,
+
     pub kind: ReferenceKind,
 }
+
+/* === Enums === */
 
 /// A run of block text: plain, or a reference to a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +50,6 @@ pub enum Segment<'a> {
     Text(&'a str),
     Reference(&'a str, ReferenceKind),
 }
-
-/* === Enums === */
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReferenceKind {
@@ -84,7 +86,9 @@ pub fn references(text: &str) -> Vec<Reference> {
         } else if let Some(inner) = rest.strip_prefix('#')
             && starts_word(text, cursor)
         {
-            let end = inner.find(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']')).unwrap_or(inner.len());
+            let end = inner
+                .find(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']'))
+                .unwrap_or(inner.len());
             if end > 0 {
                 push(&mut found, &inner[..end], cursor..cursor + end + 1, ReferenceKind::Tag);
                 cursor += end + 1;
@@ -106,7 +110,9 @@ pub fn segments(text: &str) -> Vec<Segment<'_>> {
         }
         let inner = match reference.kind {
             ReferenceKind::Link => &text[reference.span.start + 2..reference.span.end - 2],
-            ReferenceKind::Tag if text[reference.span.start..].starts_with("#[[") => &text[reference.span.start + 3..reference.span.end - 2],
+            ReferenceKind::Tag if text[reference.span.start..].starts_with("#[[") => {
+                &text[reference.span.start + 3..reference.span.end - 2]
+            }
             ReferenceKind::Tag => &text[reference.span.start + 1..reference.span.end],
         };
         out.push(Segment::Reference(inner.trim(), reference.kind));

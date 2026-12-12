@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,8 +20,6 @@
 // Third Party Imports
 
 // Local Imports
-use syllogos_domain::GraphError;
-use syllogos_storage::StorageError;
 
 /* === Constants === */
 
@@ -29,19 +27,19 @@ use syllogos_storage::StorageError;
 
 /* === Type Aliases === */
 
-pub type Result<T, E = WorkspaceError> = std::result::Result<T, E>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /* === Structs === */
 
 /* === Enums === */
 
 #[derive(Debug, thiserror::Error)]
-pub enum WorkspaceError {
+pub enum Error {
     #[error(transparent)]
-    Storage(#[from] StorageError),
+    Storage(#[from] syllogos_storage::Error),
 
     #[error("edit refused: {0}")]
-    Refused(#[from] GraphError),
+    Refused(#[from] syllogos_domain::Error),
 
     #[error("edit history: {0}")]
     History(String),
@@ -54,7 +52,7 @@ pub enum WorkspaceError {
 
 /* === Implementations === */
 
-impl WorkspaceError {
+impl Error {
     pub(crate) fn history(error: impl std::fmt::Display) -> Self {
         Self::History(error.to_string())
     }

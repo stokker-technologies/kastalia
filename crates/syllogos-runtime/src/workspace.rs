@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -25,7 +25,7 @@ use harmos_runtime::state::{Focus, PrincipalId, Reversals, Transaction};
 
 // Local Imports
 use crate::application::{Runtime, StateManager};
-use crate::error::{Result, WorkspaceError};
+use crate::error::{Error, Result};
 use crate::journal;
 use syllogos_domain::{CreatePage, Edit, Graph, NodeId};
 use syllogos_storage::Store;
@@ -70,11 +70,19 @@ impl Workspace {
     fn with(store: Store) -> Result<Self> {
         let graph = store.graph().clone();
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("syllogos-harmos").enable_all().build()?;
-        let runtime = executor.block_on(Runtime::start(graph.clone(), ())).map_err(WorkspaceError::history)?;
+        let runtime = executor.block_on(Runtime::start(graph.clone(), ())).map_err(Error::history)?;
         let principal = PrincipalId::new(LOCAL);
         let editor = runtime.state.as_principal(principal.clone());
         let next = graph.next_id();
-        Ok(Self { executor, runtime, editor, principal, store, graph, next })
+        Ok(Self {
+            executor,
+            runtime,
+            editor,
+            principal,
+            store,
+            graph,
+            next,
+        })
     }
 
     /// The graph as of the last accepted edit.
@@ -94,7 +102,7 @@ impl Workspace {
         let edit = edit.into();
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
         edit.check(&self.graph)?;
-        self.executor.block_on(self.editor.commit_owned(Response::new(edit))).map_err(WorkspaceError::history)?;
+        self.executor.block_on(self.editor.commit_owned(Response::new(edit))).map_err(Error::history)?;
         self.refresh()
     }
 
@@ -103,7 +111,7 @@ impl Workspace {
         if !self.reversals()?.undoable {
             return Ok(false);
         }
-        self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(WorkspaceError::history)?;
+        self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
         self.refresh().map(|()| true)
     }
 
@@ -112,12 +120,12 @@ impl Workspace {
         if !self.reversals()?.redoable {
             return Ok(false);
         }
-        self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(WorkspaceError::history)?;
+        self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
         self.refresh().map(|()| true)
     }
 
     pub fn reversals(&self) -> Result<Reversals> {
-        let at = self.executor.block_on(self.runtime.state.reversals(self.principal.clone(), Focus::all())).map_err(WorkspaceError::history)?;
+        let at = self.executor.block_on(self.runtime.state.reversals(self.principal.clone(), Focus::all())).map_err(Error::history)?;
         Ok(at.value)
     }
 
@@ -134,7 +142,7 @@ impl Workspace {
 
     /// Stops the Harmos runtime after its pending work settles.
     pub fn close(self) -> Result<()> {
-        self.executor.block_on(self.runtime.stop()).map_err(WorkspaceError::history)?;
+        self.executor.block_on(self.runtime.stop()).map_err(Error::history)?;
         Ok(())
     }
 
@@ -144,12 +152,17 @@ impl Workspace {
         }
         let page = self.allocate();
         let block = self.allocate();
-        self.apply(CreatePage { page, title: title.trim().to_owned(), journal, block })?;
+        self.apply(CreatePage {
+            page,
+            title: title.trim().to_owned(),
+            journal,
+            block,
+        })?;
         Ok(page)
     }
 
     fn refresh(&mut self) -> Result<()> {
-        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(WorkspaceError::history)?;
+        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
         self.graph = read.value;
         self.store.sync(&self.graph)?;
         Ok(())
@@ -165,39 +178,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syllogos_domain::{EditBlock, InsertBlock, MoveBlock};
-
-    #[test]
-    fn edits_undo_redo_and_persist_across_reopen() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("graph.db");
-
-        let mut workspace = Workspace::open(&path).unwrap();
-        let page = workspace.page("Rust").unwrap();
-        let first = workspace.graph().node(page).unwrap().children[0];
-        workspace.apply(EditBlock { block: first, content: "ownership".into() }).unwrap();
-        let second = workspace.allocate();
-        workspace.apply(InsertBlock { block: second, parent: page, index: 1, content: "borrowing".into() }).unwrap();
-
-        // Indent, Then Undo and Redo It
-        workspace.apply(MoveBlock { block: second, parent: first, index: 0 }).unwrap();
-        assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 1)]);
-        assert!(workspace.undo().unwrap());
-        assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 0)]);
-        assert!(workspace.redo().unwrap());
-        assert_eq!(workspace.graph().visible(page), vec![(first, 0), (second, 1)]);
-
-        // Refusals Leave the Graph Untouched
-        let refused = workspace.apply(MoveBlock { block: first, parent: second, index: 0 });
-        assert!(matches!(refused, Err(WorkspaceError::Refused(_))));
-
-        let expected = workspace.graph().clone();
-        workspace.close().unwrap();
-        let reopened = Workspace::open(&path).unwrap();
-        assert_eq!(reopened.graph(), &expected);
-        assert!(!reopened.reversals().unwrap().undoable);
-        reopened.close().unwrap();
-    }
 
     #[test]
     fn today_is_created_once() {

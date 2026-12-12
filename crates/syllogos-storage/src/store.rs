@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -23,9 +23,9 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 // Local Imports
-use crate::error::{Result, StorageError};
+use crate::error::{Error, Result};
 use crate::schema;
-use syllogos_domain::links::{normalize, references, ReferenceKind};
+use syllogos_domain::links::{ReferenceKind, normalize, references};
 use syllogos_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind};
 
 /* === Constants === */
@@ -109,7 +109,7 @@ impl Store {
             let kind = match kind.as_str() {
                 "page" => Kind::Page,
                 "block" => Kind::Block,
-                _ => return Err(StorageError::Corrupt { id, field: "kind", value: kind }),
+                _ => return Err(Error::Corrupt { id, field: "kind", value: kind }),
             };
             let node = Node {
                 kind,
@@ -129,7 +129,11 @@ impl Store {
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let kind: String = row.get(2)?;
-            let kind = PropertyKind::parse(&kind).ok_or(StorageError::Corrupt { id, field: "property kind", value: kind.clone() })?;
+            let kind = PropertyKind::parse(&kind).ok_or(Error::Corrupt {
+                id,
+                field: "property kind",
+                value: kind.clone(),
+            })?;
             if let Some(node) = graph.nodes.get_mut(&from_sql(id)) {
                 node.properties.insert(row.get(1)?, Property { kind, value: row.get(3)? });
             }
@@ -189,7 +193,10 @@ fn write(transaction: &rusqlite::Transaction<'_>, id: NodeId, (node, position): 
     )?;
     transaction.execute("DELETE FROM properties WHERE node = ?1", [key])?;
     for (name, property) in &node.properties {
-        transaction.execute("INSERT INTO properties (node, key, kind, value) VALUES (?1, ?2, ?3, ?4)", params![key, name, property.kind.as_str(), property.value])?;
+        transaction.execute(
+            "INSERT INTO properties (node, key, kind, value) VALUES (?1, ?2, ?3, ?4)",
+            params![key, name, property.kind.as_str(), property.value],
+        )?;
     }
     transaction.execute("DELETE FROM refs WHERE source = ?1", [key])?;
     for reference in references(&node.content) {
@@ -197,7 +204,8 @@ fn write(transaction: &rusqlite::Transaction<'_>, id: NodeId, (node, position): 
             ReferenceKind::Link => "link",
             ReferenceKind::Tag => "tag",
         };
-        transaction.execute("INSERT INTO refs (source, target, kind) VALUES (?1, ?2, ?3)", params![key, normalize(&reference.title), kind])?;
+        transaction
+            .execute("INSERT INTO refs (source, target, kind) VALUES (?1, ?2, ?3)", params![key, normalize(&reference.title), kind])?;
     }
     Ok(())
 }
@@ -220,36 +228,73 @@ mod tests {
     use syllogos_domain::{CreatePage, DeleteBlock, Edit, EditBlock, InsertBlock, MoveBlock, SetProperty};
 
     fn apply(graph: &mut Graph, edit: impl Into<Edit>) {
-        Edit::from(edit.into()).commit_to(graph).unwrap();
+        edit.into().commit_to(graph).unwrap();
     }
 
     fn outline() -> Graph {
         let mut graph = Graph::default();
-        apply(&mut graph, CreatePage { page: NodeId(1), title: "Rust".into(), journal: None, block: NodeId(2) });
-        apply(&mut graph, EditBlock { block: NodeId(2), content: "ownership".into() });
-        apply(&mut graph, InsertBlock { block: NodeId(3), parent: NodeId(1), index: 1, content: "borrowing".into() });
-        apply(&mut graph, MoveBlock { block: NodeId(3), parent: NodeId(2), index: 0 });
-        apply(&mut graph, CreatePage { page: NodeId(4), title: "Dec 12th, 2026".into(), journal: Some(20_261_212), block: NodeId(5) });
-        apply(&mut graph, EditBlock { block: NodeId(5), content: "read about [[Rust]] and #gpui".into() });
-        let property = Property { kind: PropertyKind::Number, value: "3".into() };
-        apply(&mut graph, SetProperty { node: NodeId(1), key: "rating".into(), value: Some(property) });
+        apply(
+            &mut graph,
+            CreatePage {
+                page: NodeId(1),
+                title: "Rust".into(),
+                journal: None,
+                block: NodeId(2),
+            },
+        );
+        apply(
+            &mut graph,
+            EditBlock {
+                block: NodeId(2),
+                content: "ownership".into(),
+            },
+        );
+        apply(
+            &mut graph,
+            InsertBlock {
+                block: NodeId(3),
+                parent: NodeId(1),
+                index: 1,
+                content: "borrowing".into(),
+            },
+        );
+        apply(
+            &mut graph,
+            MoveBlock {
+                block: NodeId(3),
+                parent: NodeId(2),
+                index: 0,
+            },
+        );
+        apply(
+            &mut graph,
+            CreatePage {
+                page: NodeId(4),
+                title: "Dec 12th, 2026".into(),
+                journal: Some(20_261_212),
+                block: NodeId(5),
+            },
+        );
+        apply(
+            &mut graph,
+            EditBlock {
+                block: NodeId(5),
+                content: "read about [[Rust]] and #gpui".into(),
+            },
+        );
+        let property = Property {
+            kind: PropertyKind::Number,
+            value: "3".into(),
+        };
+        apply(
+            &mut graph,
+            SetProperty {
+                node: NodeId(1),
+                key: "rating".into(),
+                value: Some(property),
+            },
+        );
         graph
-    }
-
-    #[test]
-    fn reopened_database_equals_the_synced_graph() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("graph.db");
-        let graph = outline();
-
-        let mut store = Store::open(&path).unwrap();
-        store.sync(&graph).unwrap();
-        drop(store);
-
-        let reopened = Store::open(&path).unwrap();
-        assert_eq!(reopened.graph(), &graph);
-        assert_eq!(reopened.referencing("rust").unwrap(), vec![NodeId(5)]);
-        assert_eq!(reopened.referencing("GPUI").unwrap(), vec![NodeId(5)]);
     }
 
     #[test]
@@ -258,7 +303,13 @@ mod tests {
         let mut graph = outline();
         assert_eq!(store.sync(&graph).unwrap(), 5);
 
-        apply(&mut graph, EditBlock { block: NodeId(3), content: "lifetimes".into() });
+        apply(
+            &mut graph,
+            EditBlock {
+                block: NodeId(3),
+                content: "lifetimes".into(),
+            },
+        );
         assert_eq!(store.sync(&graph).unwrap(), 1);
 
         apply(&mut graph, DeleteBlock { block: NodeId(2) });

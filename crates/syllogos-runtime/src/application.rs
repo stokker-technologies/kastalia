@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -31,7 +31,6 @@ use syllogos_domain::{Edit, Graph, catalog};
 /* === Type Aliases === */
 
 pub type Runtime = harmos_runtime::Runtime<Syllogos>;
-
 pub type StateManager = harmos_runtime::state::StateManager<Syllogos>;
 
 /* === Structs === */

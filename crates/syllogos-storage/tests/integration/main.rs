@@ -7,10 +7,11 @@
  * ***
  */
 
-
-// x
+// Integration tests for the SQLite store against real database files.
 
 /* === Modules === */
+
+mod reopen;
 
 /* === Re-Exports === */
 
@@ -21,7 +22,6 @@
 // Third Party Imports
 
 // Local Imports
-
 
 /* === Constants === */
 

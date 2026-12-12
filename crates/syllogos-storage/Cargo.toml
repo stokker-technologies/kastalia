@@ -28,22 +28,79 @@ publish.workspace = true
 # Local
 syllogos-domain = { workspace = true }
 
+# Git
+
 # Error Handling
 thiserror = { workspace = true, default-features = true }
 
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
 # Storage
 rusqlite = { workspace = true }
+
+# UI
+
+# Testing
 
 # === Build Dependencies === #
 
 # === Dev Dependencies === #
 
 [dev-dependencies]
+# Local
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
 tempfile = { workspace = true, default-features = true }
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
 
 # === Target Dependencies === #
 
 # === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
 
 # === Bench Targets === #
 

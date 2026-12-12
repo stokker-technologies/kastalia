@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -19,7 +19,7 @@ pub mod links;
 /* === Re-Exports === */
 
 pub use edits::{CreatePage, DeleteBlock, Edit, EditBlock, InsertBlock, MoveBlock, Restore, SetCollapsed, SetProperty, Slot, catalog};
-pub use error::GraphError;
+pub use error::Error;
 pub use graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
 
 /* === Imports === */

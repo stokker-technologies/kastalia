@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -18,7 +18,8 @@ pub mod workspace;
 
 /* === Re-Exports === */
 
-pub use error::{Result, WorkspaceError};
+pub use error::{Error, Result};
+pub use harmos_runtime::state::Reversals;
 pub use workspace::Workspace;
 
 /* === Imports === */

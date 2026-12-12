@@ -32,10 +32,6 @@ syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
 syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
 syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }
 
-# Library
-# Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
-harmos-runtime = { version = "=0.1.30", default-features = false }
-
 # Git
 
 # Error Handling
@@ -46,6 +42,8 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
+# Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
+harmos-runtime = { version = "=0.1.30", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
 
 # Serialization
@@ -79,7 +77,7 @@ gpui-kit = { version = "=0.13.0" }
 unsafe_code = "warn"
 
 [workspace.lints.clippy]
-all = "warn"
+all = { level = "warn", priority = -1 }
 todo = "deny"
 unimplemented = "deny"
 

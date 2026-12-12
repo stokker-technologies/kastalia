@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -22,12 +22,11 @@
 use rusqlite::Connection;
 
 // Local Imports
-use crate::error::{Result, StorageError};
+use crate::error::{Error, Result};
 
 /* === Constants === */
 
 pub const VERSION: i64 = 1;
-
 const MIGRATIONS: [&str; 1] = [r"
     CREATE TABLE nodes (
         id INTEGER PRIMARY KEY,
@@ -79,7 +78,7 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found > VERSION {
-        return Err(StorageError::UnsupportedVersion { found, supported: VERSION });
+        return Err(Error::UnsupportedVersion { found, supported: VERSION });
     }
     let transaction = connection.transaction()?;
     for (index, migration) in MIGRATIONS.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {

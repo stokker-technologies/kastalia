@@ -1,6 +1,6 @@
 /* ***
  *
- * Syllogos
+ * syllogos
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -23,7 +23,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 // Local Imports
-use crate::error::GraphError;
+use crate::error::Error;
 use crate::links::{normalize, references};
 
 /* === Constants === */
@@ -54,8 +54,10 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
     pub collapsed: bool,
+
     /// The journal day as `YYYYMMDD`, for daily journal pages.
     pub journal: Option<u32>,
+
     pub properties: BTreeMap<String, Property>,
 }
 
@@ -121,11 +123,21 @@ impl PropertyKind {
 
 impl Node {
     pub fn page(title: impl Into<String>, journal: Option<u32>) -> Self {
-        Self { kind: Kind::Page, title: title.into(), journal, ..Self::default() }
+        Self {
+            kind: Kind::Page,
+            title: title.into(),
+            journal,
+            ..Self::default()
+        }
     }
 
     pub fn block(parent: NodeId, content: impl Into<String>) -> Self {
-        Self { kind: Kind::Block, content: content.into(), parent: Some(parent), ..Self::default() }
+        Self {
+            kind: Kind::Block,
+            content: content.into(),
+            parent: Some(parent),
+            ..Self::default()
+        }
     }
 }
 
@@ -134,17 +146,17 @@ impl Graph {
         self.nodes.get(&id)
     }
 
-    pub fn require(&self, id: NodeId) -> Result<&Node, GraphError> {
-        self.nodes.get(&id).ok_or(GraphError::UnknownNode(id))
+    pub fn require(&self, id: NodeId) -> Result<&Node, Error> {
+        self.nodes.get(&id).ok_or(Error::UnknownNode(id))
     }
 
-    pub fn require_block(&self, id: NodeId) -> Result<&Node, GraphError> {
+    pub fn require_block(&self, id: NodeId) -> Result<&Node, Error> {
         let node = self.require(id)?;
-        if node.kind == Kind::Block { Ok(node) } else { Err(GraphError::NotABlock(id)) }
+        if node.kind == Kind::Block { Ok(node) } else { Err(Error::NotABlock(id)) }
     }
 
-    pub fn require_free(&self, id: NodeId) -> Result<(), GraphError> {
-        if self.nodes.contains_key(&id) { Err(GraphError::NodeTaken(id)) } else { Ok(()) }
+    pub fn require_free(&self, id: NodeId) -> Result<(), Error> {
+        if self.nodes.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
     }
 
     /// The smallest identifier above every node, for allocating new nodes.
@@ -275,11 +287,29 @@ mod tests {
 
     fn sample() -> Graph {
         let mut graph = Graph::default();
-        graph.nodes.insert(NodeId(1), Node { children: vec![NodeId(2), NodeId(4)], ..Node::page("Rust", None) });
-        graph.nodes.insert(NodeId(2), Node { children: vec![NodeId(3)], ..Node::block(NodeId(1), "ownership") });
+        graph.nodes.insert(
+            NodeId(1),
+            Node {
+                children: vec![NodeId(2), NodeId(4)],
+                ..Node::page("Rust", None)
+            },
+        );
+        graph.nodes.insert(
+            NodeId(2),
+            Node {
+                children: vec![NodeId(3)],
+                ..Node::block(NodeId(1), "ownership")
+            },
+        );
         graph.nodes.insert(NodeId(3), Node::block(NodeId(2), "borrowing"));
         graph.nodes.insert(NodeId(4), Node::block(NodeId(1), "traits"));
-        graph.nodes.insert(NodeId(5), Node { children: vec![NodeId(6)], ..Node::page("Dec 12th, 2026", Some(20_261_212)) });
+        graph.nodes.insert(
+            NodeId(5),
+            Node {
+                children: vec![NodeId(6)],
+                ..Node::page("Dec 12th, 2026", Some(20_261_212))
+            },
+        );
         graph.nodes.insert(NodeId(6), Node::block(NodeId(5), "learned more [[rust]] today"));
         graph
     }
