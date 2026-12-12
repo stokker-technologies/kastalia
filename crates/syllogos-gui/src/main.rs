@@ -11,8 +11,14 @@
 
 /* === Modules === */
 
+mod app;
 mod error;
-mod outliner;
+mod page;
+mod settings;
+mod sidebar;
+mod text;
+mod theme;
+mod views;
 
 /* === Re-Exports === */
 
@@ -26,8 +32,9 @@ use std::process::ExitCode;
 use gpui_kit::*;
 
 // Local Imports
+use crate::app::Outliner;
 use crate::error::Error;
-use crate::outliner::Outliner;
+use crate::settings::Settings;
 use syllogos_runtime::Workspace;
 
 /* === Constants === */
@@ -59,7 +66,9 @@ fn open(path: PathBuf) -> Result<Workspace, Error> {
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
-    let workspace = match open(database()) {
+    let path = database();
+    let graph_name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph").to_owned();
+    let workspace = match open(path) {
         Ok(workspace) => workspace,
         Err(error) => {
             eprintln!("syllogos: {error}");
@@ -67,10 +76,11 @@ fn main() -> ExitCode {
         }
     };
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
-        outliner::bind(cx);
-        let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
+        theme::load_fonts(cx);
+        app::bind(cx);
+        let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -79,23 +89,23 @@ fn main() -> ExitCode {
             }),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Outliner::new(workspace, window, cx))).detach();
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| Outliner::new(workspace, graph_name, Some(settings::config_dir()), window, cx))
+        })
+        .detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
     ExitCode::SUCCESS
 }
 
-/// The graph database: the first argument, `SYLLOGOS_DB`, or `graph.db` in the platform data directory.
+/// The graph database: the first argument, `SYLLOGOS_DB`, the graph last opened, or `graph.db`, in the
+/// platform data directory.
 fn database() -> PathBuf {
     if let Some(path) = std::env::args_os().nth(1).or_else(|| std::env::var_os("SYLLOGOS_DB")) {
         return PathBuf::from(path);
     }
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Syllogos").join("graph.db")
+    let last = Settings::load(&settings::config_dir().join("settings.toml")).graph.unwrap_or_else(|| "graph".to_owned());
+    settings::data_dir().join(format!("{last}.db"))
 }
 
 /* === Tests === */

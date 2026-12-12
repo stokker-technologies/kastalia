@@ -7568,9 +7568,13 @@ name = "syllogos-gui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "serde",
+ "serde_json",
  "syllogos-domain",
  "syllogos-runtime",
+ "tempfile",
  "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]

@@ -1,0 +1,165 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// View preferences that are not part of any graph: the theme choice, hidden sidebar sections, the
+// open graph and recently visited pages. They live in `settings.toml` in the config directory.
+// Graph content, favorites included, goes through edits instead.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+// Third Party Imports
+use serde::{Deserialize, Serialize};
+
+// Local Imports
+
+/* === Constants === */
+
+/// How many recent pages the sidebar keeps per graph.
+pub const RECENT: usize = 12;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Settings {
+    /// `system`, or the name of a theme to use regardless of the system appearance.
+    pub theme: Choice,
+
+    /// The graph to open on start, by name.
+    pub graph: Option<String>,
+
+    /// Navigation entries the user hid from the sidebar.
+    pub hidden: BTreeSet<String>,
+
+    /// Recently visited page titles per graph, newest first.
+    pub recent: BTreeMap<String, Vec<String>>,
+
+    /// Whether the right sidebar is open.
+    pub right_sidebar: bool,
+}
+
+/* === Enums === */
+
+/// Which theme to show: one following the system's light or dark appearance, or a named one.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Choice {
+    #[default]
+    System,
+
+    Named(String),
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Settings {
+    /// Reads the settings, falling back to defaults when the file is missing or unreadable.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) {
+        let result = toml::to_string_pretty(self)
+            .map_err(|error| error.to_string())
+            .and_then(|text| std::fs::write(path, text).map_err(|error| error.to_string()));
+        if let Err(error) = result {
+            tracing::warn!(%error, path = %path.display(), "cannot save settings");
+        }
+    }
+
+    /// Records a visit to `title` in `graph`'s recent pages.
+    pub fn visit(&mut self, graph: &str, title: &str) {
+        let recent = self.recent.entry(graph.to_owned()).or_default();
+        recent.retain(|existing| !existing.eq_ignore_ascii_case(title));
+        recent.insert(0, title.to_owned());
+        recent.truncate(RECENT);
+    }
+}
+
+/* === Public Functions === */
+
+/// Where settings and themes live: `%APPDATA%\Syllogos`, or `$XDG_CONFIG_HOME/syllogos`.
+pub fn config_dir() -> PathBuf {
+    if let Some(base) = std::env::var_os("SYLLOGOS_CONFIG") {
+        return PathBuf::from(base);
+    }
+    if let Some(base) = std::env::var_os("APPDATA") {
+        return PathBuf::from(base).join("Syllogos");
+    }
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("syllogos")
+}
+
+/// Where graph databases live: `%APPDATA%\Syllogos`, or `$XDG_DATA_HOME/syllogos`.
+pub fn data_dir() -> PathBuf {
+    if let Some(base) = std::env::var_os("APPDATA") {
+        return PathBuf::from(base).join("Syllogos");
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("syllogos")
+}
+
+/// The graphs in `directory`: every `*.db` file, by name without the extension.
+pub fn graphs(directory: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "db"))
+        .filter_map(|path| path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned))
+        .collect();
+    names.sort();
+    names
+}
+
+/* === Private Functions === */
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn settings_round_trip_and_recent_stays_bounded() {
+        let mut settings = Settings {
+            theme: Choice::Named("Stokker Dark".into()),
+            ..Settings::default()
+        };
+        for index in 0..20 {
+            settings.visit("graph", &format!("Page {index}"));
+        }
+        settings.visit("graph", "page 3");
+        settings.hidden.insert("flashcards".into());
+        let loaded: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.recent["graph"].len(), RECENT);
+        assert_eq!(loaded.recent["graph"][0], "page 3");
+    }
+}

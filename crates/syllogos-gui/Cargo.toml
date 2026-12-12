@@ -45,8 +45,11 @@ tracing-subscriber = { workspace = true }
 # Utilities
 
 # Serialization
+serde = { workspace = true }
 
 # Configuration
+serde_json = { workspace = true }
+toml = { workspace = true }
 
 # Filesystem
 

@@ -1,0 +1,360 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The Stokker palette as an app theme: carbon ink on warm paper, terracotta as the one interaction
+// accent, bronze as a rare cue. Light and dark are built in; users add themes as TOML or JSON files
+// in the config directory's `themes` folder, each overriding any colors of a built-in base.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::borrow::Cow;
+use std::path::Path;
+
+// Third Party Imports
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::*;
+use serde::Deserialize;
+
+// Local Imports
+
+/* === Constants === */
+
+/// The family names of the bundled Roboto faces.
+pub const SANS: &str = "Roboto";
+pub const SLAB: &str = "Roboto Slab";
+pub const MONO: &str = "Roboto Mono";
+
+/// Block text size and line height, shared by rendered and edited blocks so they line up exactly.
+pub const TEXT_SIZE: f32 = 15.;
+pub const LINE_HEIGHT: f32 = 24.;
+
+/// The example written to a fresh themes folder, so users have a template to copy.
+const EXAMPLE: &str = r##"# A Syllogos theme. Copy this file, rename it and change any colors; the rest come from `base`.
+# Themes are TOML or JSON. Pick one from the theme button at the bottom of the sidebar.
+
+name = "Example Night"
+base = "dark"   # "light" or "dark"
+
+[colors]
+# ground = "#111111"       # page background
+# sidebar = "#151515"      # sidebar and raised panels
+# plate = "#1a1a1a"        # hover, selection and reference panels
+# ink = "#ddd9c8"          # text
+# muted = "#a5a294"        # secondary text
+# faint = "#6e6c63"        # bullets, guides and hints
+# rule = "#ddd9c836"       # hairlines, with alpha
+# accent = "#c9714f"       # the interaction accent
+# link = "#c9714f"         # references
+# bronze = "#a88a52"       # rare material cue
+# danger = "#dc7770"       # errors
+"##;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// Every color the app paints with.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub dark: bool,
+    pub ground: Hsla,
+    pub sidebar: Hsla,
+    pub plate: Hsla,
+    pub ink: Hsla,
+    pub muted: Hsla,
+    pub faint: Hsla,
+    pub rule: Hsla,
+    pub accent: Hsla,
+    pub link: Hsla,
+    pub bronze: Hsla,
+    pub danger: Hsla,
+}
+
+/// A named palette the user can pick.
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub name: String,
+    pub palette: Palette,
+}
+
+/// A theme file: a base and any colors it overrides.
+#[derive(Debug, Deserialize)]
+struct File {
+    name: String,
+
+    #[serde(default)]
+    base: Base,
+
+    #[serde(default)]
+    colors: Overrides,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Overrides {
+    ground: Option<String>,
+    sidebar: Option<String>,
+    plate: Option<String>,
+    ink: Option<String>,
+    muted: Option<String>,
+    faint: Option<String>,
+    rule: Option<String>,
+    accent: Option<String>,
+    link: Option<String>,
+    bronze: Option<String>,
+    danger: Option<String>,
+}
+
+/* === Enums === */
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Base {
+    #[default]
+    Light,
+
+    Dark,
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Palette {
+    /// Carbon on paper.
+    pub fn light() -> Self {
+        Self {
+            dark: false,
+            ground: hex(0xEFECDF),
+            sidebar: hex(0xE6E2D2),
+            plate: hex(0xD9D4BE),
+            ink: hex(0x161616),
+            muted: hex(0x161616).blend(hex(0xEFECDF).opacity(0.32)),
+            faint: hex(0x161616).blend(hex(0xEFECDF).opacity(0.58)),
+            rule: hex(0x161616).opacity(0.16),
+            accent: hex(0xB0563A),
+            link: hex(0x8F4128),
+            bronze: hex(0x8C6F3F),
+            danger: hex(0xA6463F),
+        }
+    }
+
+    /// The instrument panel at night: carbon, not navy, with warm paper ink.
+    pub fn dark() -> Self {
+        Self {
+            dark: true,
+            ground: hex(0x111111),
+            sidebar: hex(0x151515),
+            plate: hex(0x1F1F1E),
+            ink: hex(0xDDD9C8),
+            muted: hex(0xDDD9C8).blend(hex(0x111111).opacity(0.3)),
+            faint: hex(0xDDD9C8).blend(hex(0x111111).opacity(0.58)),
+            rule: hex(0xDDD9C8).opacity(0.14),
+            accent: hex(0xC9714F),
+            link: hex(0xC9714F),
+            bronze: hex(0xA88A52),
+            danger: hex(0xDC7770),
+        }
+    }
+
+    fn apply(mut self, overrides: &Overrides) -> Result<Self, String> {
+        let fields: [(&Option<String>, &mut Hsla); 11] = [
+            (&overrides.ground, &mut self.ground),
+            (&overrides.sidebar, &mut self.sidebar),
+            (&overrides.plate, &mut self.plate),
+            (&overrides.ink, &mut self.ink),
+            (&overrides.muted, &mut self.muted),
+            (&overrides.faint, &mut self.faint),
+            (&overrides.rule, &mut self.rule),
+            (&overrides.accent, &mut self.accent),
+            (&overrides.link, &mut self.link),
+            (&overrides.bronze, &mut self.bronze),
+            (&overrides.danger, &mut self.danger),
+        ];
+        for (text, slot) in fields {
+            if let Some(text) = text {
+                *slot = parse_color(text).ok_or_else(|| format!("bad color {text:?}"))?;
+            }
+        }
+        Ok(self)
+    }
+}
+
+/* === Public Functions === */
+
+/// Registers the bundled Roboto faces with the text system.
+pub fn load_fonts(cx: &mut App) {
+    let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-slab.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-mono.ttf")),
+    ];
+    if let Err(error) = cx.text_system().add_fonts(fonts) {
+        tracing::warn!(%error, "cannot load bundled fonts");
+    }
+}
+
+/// Paints the component library in `palette`, so inputs, buttons and scrollbars match the app.
+pub fn install(palette: &Palette, cx: &mut App) {
+    let mode = if palette.dark { ThemeMode::Dark } else { ThemeMode::Light };
+    if Theme::global(cx).mode != mode {
+        Theme::change(mode, None, cx);
+    }
+    let palette = *palette;
+    Theme::update(cx, move |theme| {
+        theme.font_family = SANS.into();
+        theme.mono_font_family = MONO.into();
+        theme.font_size = px(TEXT_SIZE);
+        theme.radius = px(2.);
+        theme.radius_lg = px(2.);
+        theme.shadow = false;
+        let colors = &mut theme.colors;
+        colors.background = palette.ground;
+        colors.foreground = palette.ink;
+        colors.border = palette.rule;
+        colors.input = palette.rule;
+        colors.ring = palette.accent;
+        colors.caret = palette.accent;
+        colors.selection = palette.accent.opacity(0.28);
+        colors.muted = palette.plate;
+        colors.muted_foreground = palette.muted;
+        colors.accent = palette.plate;
+        colors.accent_foreground = palette.ink;
+        colors.popover = palette.sidebar;
+        colors.popover_foreground = palette.ink;
+        colors.primary = palette.ink;
+        colors.primary_foreground = palette.ground;
+        colors.primary_hover = palette.ink.opacity(0.88);
+        colors.primary_active = palette.ink.opacity(0.8);
+        colors.secondary = palette.plate;
+        colors.secondary_foreground = palette.ink;
+        colors.secondary_hover = palette.plate.opacity(0.8);
+        colors.secondary_active = palette.plate;
+        colors.list_active = palette.plate;
+        colors.list_hover = palette.plate.opacity(0.6);
+        colors.link = palette.link;
+        colors.link_hover = palette.accent;
+        colors.link_active = palette.accent;
+        colors.sidebar = palette.sidebar;
+        colors.sidebar_foreground = palette.ink;
+        colors.sidebar_border = palette.rule;
+        colors.sidebar_accent = palette.plate;
+        colors.sidebar_accent_foreground = palette.ink;
+        colors.danger = palette.danger;
+        colors.scrollbar = palette.ground.opacity(0.);
+        colors.scrollbar_thumb = palette.faint.opacity(0.5);
+        colors.scrollbar_thumb_hover = palette.faint;
+    });
+}
+
+/// The built-in themes followed by every valid theme file in `directory`, writing an example file
+/// into a missing directory. Files that fail to parse are skipped and reported.
+pub fn discover(directory: &Path) -> (Vec<Named>, Vec<String>) {
+    let mut themes = builtin();
+    let mut problems = Vec::new();
+    if !directory.exists() {
+        if let Err(error) = std::fs::create_dir_all(directory).and_then(|()| std::fs::write(directory.join("example.toml.sample"), EXAMPLE))
+        {
+            problems.push(format!("cannot create {}: {error}", directory.display()));
+        }
+        return (themes, problems);
+    }
+    let Ok(entries) = std::fs::read_dir(directory) else { return (themes, problems) };
+    let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+        if !matches!(extension, "toml" | "json") {
+            continue;
+        }
+        match read(&path, extension) {
+            Ok(theme) => themes.push(theme),
+            Err(error) => problems.push(format!("{}: {error}", path.display())),
+        }
+    }
+    (themes, problems)
+}
+
+/// The built-in Stokker themes.
+pub fn builtin() -> Vec<Named> {
+    vec![
+        Named {
+            name: "Stokker Light".into(),
+            palette: Palette::light(),
+        },
+        Named {
+            name: "Stokker Dark".into(),
+            palette: Palette::dark(),
+        },
+    ]
+}
+
+/* === Private Functions === */
+
+fn read(path: &Path, extension: &str) -> Result<Named, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    parse(&text, extension)
+}
+
+/// Reads a theme file's text, JSON when `extension` is `json` and TOML otherwise.
+fn parse(text: &str, extension: &str) -> Result<Named, String> {
+    let file: File = match extension {
+        "json" => serde_json::from_str(text).map_err(|error| error.to_string())?,
+        _ => toml::from_str(text).map_err(|error| error.to_string())?,
+    };
+    let base = match file.base {
+        Base::Light => Palette::light(),
+        Base::Dark => Palette::dark(),
+    };
+    Ok(Named {
+        name: file.name,
+        palette: base.apply(&file.colors)?,
+    })
+}
+
+fn hex(value: u32) -> Hsla {
+    rgb(value).into()
+}
+
+/// Parses `#rrggbb` or `#rrggbbaa`.
+fn parse_color(text: &str) -> Option<Hsla> {
+    let digits = text.trim().strip_prefix('#')?;
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    match digits.len() {
+        6 => Some(rgb(value).into()),
+        8 => Some(rgba(value).into()),
+        _ => None,
+    }
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn theme_files_override_their_base() {
+        let night = parse("name = \"Night\"\nbase = \"dark\"\n[colors]\naccent = \"#ff0000\"\n", "toml").unwrap();
+        assert_eq!(night.name, "Night");
+        assert!(night.palette.dark);
+        assert_eq!(night.palette.accent, Hsla::from(rgb(0xFF0000)));
+        let day = parse(r##"{"name": "Day", "colors": {"ink": "#000000"}}"##, "json").unwrap();
+        assert!(!day.palette.dark, "light is the default base");
+        assert_eq!(day.palette.ink, Hsla::from(rgb(0x000000)));
+        assert!(parse("name = ", "toml").is_err());
+        assert!(parse("name = \"Bad\"\n[colors]\nink = \"red\"\n", "toml").is_err(), "colors are hex");
+    }
+}
