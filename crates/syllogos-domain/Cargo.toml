@@ -22,6 +22,10 @@ publish.workspace = true
 
 # === Features === #
 
+[features]
+# Deterministic Generated Graphs for Benchmarks and Tests.
+fixtures = []
+
 # === Dependencies === #
 
 [dependencies]
@@ -63,11 +67,49 @@ serde = { workspace = true }
 
 # === Dev Dependencies === #
 
+[dev-dependencies]
+# Local
+syllogos-domain = { path = ".", features = ["fixtures"] }
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+criterion = { workspace = true }
+
 # === Target Dependencies === #
 
 # === Test Targets === #
 
 # === Bench Targets === #
+
+[[bench]]
+name = "graph"
+path = "benches/graph/main.rs"
+harness = false
 
 # === Example Targets === #
 

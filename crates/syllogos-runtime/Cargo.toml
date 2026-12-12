@@ -68,6 +68,8 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 # Local
+syllogos-domain = { workspace = true, features = ["fixtures"] }
+syllogos-storage = { workspace = true }
 
 # Git
 
@@ -97,6 +99,7 @@ tempfile = { workspace = true, default-features = true }
 # UI
 
 # Testing
+criterion = { workspace = true }
 
 # === Target Dependencies === #
 
@@ -108,7 +111,16 @@ path = "tests/integration/main.rs"
 
 # === Bench Targets === #
 
+[[bench]]
+name = "workspace"
+path = "benches/workspace/main.rs"
+harness = false
+
 # === Example Targets === #
+
+[[example]]
+name = "fixture"
+path = "examples/fixture.rs"
 
 # === Workspace Lints === #
 

@@ -375,7 +375,7 @@ pub const FAVORITE: &str = "favorite";
 /* === Private Functions === */
 
 /// Whether `haystack` holds `needle` with word boundaries on both sides.
-fn mentions(haystack: &str, needle: &str) -> bool {
+pub(crate) fn mentions(haystack: &str, needle: &str) -> bool {
     haystack.match_indices(needle).any(|(start, _)| {
         let before = haystack[..start].chars().next_back();
         let after = haystack[start + needle.len()..].chars().next();

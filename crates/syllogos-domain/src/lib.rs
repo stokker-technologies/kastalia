@@ -13,7 +13,10 @@
 
 pub mod edits;
 pub mod error;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixture;
 pub mod graph;
+pub mod index;
 pub mod markup;
 
 /* === Re-Exports === */
@@ -21,6 +24,7 @@ pub mod markup;
 pub use edits::{CreatePage, DeleteBlock, Edit, EditBlock, InsertBlock, MoveBlock, Restore, SetCollapsed, SetProperty, Slot, catalog};
 pub use error::Error;
 pub use graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+pub use index::Index;
 
 /* === Imports === */
 

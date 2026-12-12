@@ -7557,8 +7557,10 @@ dependencies = [
 name = "syllogos-domain"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "harmos-runtime",
  "serde",
+ "syllogos-domain",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -7593,6 +7595,7 @@ dependencies = [
 name = "syllogos-runtime"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "harmos-runtime",
  "syllogos-domain",
  "syllogos-storage",

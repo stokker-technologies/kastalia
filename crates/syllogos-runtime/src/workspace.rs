@@ -27,7 +27,7 @@ use harmos_runtime::state::{Focus, PrincipalId, Reversals, Transaction};
 use crate::application::{Runtime, StateManager};
 use crate::error::{Error, Result};
 use crate::journal;
-use syllogos_domain::{CreatePage, Edit, Graph, NodeId};
+use syllogos_domain::{CreatePage, Edit, Graph, Index, NodeId};
 use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
@@ -48,6 +48,13 @@ pub struct Workspace {
     principal: PrincipalId,
     store: Store,
     graph: Graph,
+    index: Index,
+
+    // The nodes each undoable and redoable edit touched, mirroring the Harmos history, so undo and
+    // redo read and store only those nodes.
+    undone: Vec<Vec<NodeId>>,
+    done: Vec<Vec<NodeId>>,
+    revision: u64,
 }
 
 /* === Enums === */
@@ -78,8 +85,29 @@ impl Workspace {
             editor,
             principal,
             store,
+            index: Index::build(&graph),
             graph,
+            undone: Vec::new(),
+            done: Vec::new(),
+            revision: 0,
         })
+    }
+
+    /// Counts accepted changes, so views can cache what they derive from the graph.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether the graph this workspace serves equals the one the Harmos history holds; a diagnostic
+    /// for tests, since it copies the whole graph.
+    pub fn is_consistent(&self) -> Result<bool> {
+        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
+        Ok(read.value == self.graph)
+    }
+
+    /// The references and page titles of [`Self::graph`], for backlinks, tags and lookups.
+    pub fn index(&self) -> &Index {
+        &self.index
     }
 
     /// The graph as of the last accepted edit.
@@ -98,8 +126,13 @@ impl Workspace {
         // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
         edit.check(&self.graph)?;
         let name = snake(edit.name());
-        self.executor.block_on(self.editor.commit_owned(Response::new(edit))).map_err(Error::history)?;
-        self.refresh(Cause::Edit, &name)
+        let touched = edit.touched(&self.graph);
+        self.executor.block_on(self.editor.commit_owned(Response::new(edit.clone()))).map_err(Error::history)?;
+        // Harmos Applied the Same Deterministic Transaction; Applying It Here Avoids Copying the Graph Back.
+        edit.commit_to(&mut self.graph)?;
+        self.done.push(touched.clone());
+        self.undone.clear();
+        self.persist(Cause::Edit, &name, touched)
     }
 
     /// Undoes the latest local edit; returns whether there was one.
@@ -108,7 +141,10 @@ impl Workspace {
             return Ok(false);
         }
         self.executor.block_on(self.runtime.state.undo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        self.refresh(Cause::Undo, "").map(|()| true)
+        let touched = self.done.pop();
+        self.reload(Cause::Undo, touched.clone())?;
+        self.undone.extend(touched);
+        Ok(true)
     }
 
     /// Redoes the latest undone local edit; returns whether there was one.
@@ -117,7 +153,10 @@ impl Workspace {
             return Ok(false);
         }
         self.executor.block_on(self.runtime.state.redo(self.principal.clone(), Focus::all())).map_err(Error::history)?;
-        self.refresh(Cause::Redo, "").map(|()| true)
+        let touched = self.undone.pop();
+        self.reload(Cause::Redo, touched.clone())?;
+        self.done.extend(touched);
+        Ok(true)
     }
 
     pub fn reversals(&self) -> Result<Reversals> {
@@ -157,10 +196,40 @@ impl Workspace {
         Ok(page)
     }
 
-    fn refresh(&mut self, cause: Cause, edit: &str) -> Result<()> {
-        let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
-        self.graph = read.value;
-        self.store.sync(&self.graph, Context { principal: LOCAL, cause, edit })?;
+    /// Copies the nodes an undo or redo touched back from Harmos and stores them; with no record of
+    /// them, the whole graph.
+    fn reload(&mut self, cause: Cause, touched: Option<Vec<NodeId>>) -> Result<()> {
+        let Some(touched) = touched else {
+            let read = self.executor.block_on(self.runtime.state.state().read(Graph::clone)).map_err(Error::history)?;
+            self.graph = read.value;
+            self.index = Index::build(&self.graph);
+            self.revision += 1;
+            self.store.sync(&self.graph, Context { principal: LOCAL, cause, edit: "" })?;
+            return Ok(());
+        };
+        let ids = touched.clone();
+        let read = self
+            .executor
+            .block_on(
+                self.runtime
+                    .state
+                    .state()
+                    .read(move |graph: &Graph| ids.iter().map(|id| (*id, graph.nodes.get(id).cloned())).collect::<Vec<_>>()),
+            )
+            .map_err(Error::history)?;
+        for (id, node) in read.value {
+            match node {
+                Some(node) => self.graph.nodes.insert(id, node),
+                None => self.graph.nodes.remove(&id),
+            };
+        }
+        self.persist(cause, "", touched)
+    }
+
+    fn persist(&mut self, cause: Cause, edit: &str, touched: Vec<NodeId>) -> Result<()> {
+        self.revision += 1;
+        self.index.update(&self.graph, touched.iter().copied());
+        self.store.sync_nodes(&self.graph, touched, Context { principal: LOCAL, cause, edit })?;
         Ok(())
     }
 

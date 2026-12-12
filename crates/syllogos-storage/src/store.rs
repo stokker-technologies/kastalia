@@ -17,7 +17,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -138,19 +138,54 @@ impl Store {
         }
         let changed = nodes.len();
         if changed > 0 {
-            let change = proto::Change {
-                principal: context.principal.to_owned(),
-                cause: context.cause.proto() as i32,
-                edit: context.edit.to_owned(),
-                nodes,
-            };
-            transaction.execute(
-                "INSERT INTO changes (at, principal, cause, edit, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![now(), context.principal, context.cause.as_str(), context.edit, change.encode_to_vec()],
-            )?;
+            log(&transaction, context, nodes)?;
         }
         transaction.commit()?;
         self.mirror = graph.clone();
+        Ok(changed)
+    }
+
+    /// Like [`Self::sync`], but compares only `ids` and their children, so an edit costs what it
+    /// touched rather than the whole graph. `ids` must name every node the change created, changed or
+    /// removed, and every parent whose children moved.
+    pub fn sync_nodes(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>, context: Context<'_>) -> Result<usize> {
+        let mut affected = BTreeSet::new();
+        for id in ids {
+            affected.insert(id);
+            for source in [&self.mirror, graph] {
+                if let Some(node) = source.node(id) {
+                    affected.extend(node.children.iter().copied());
+                }
+            }
+        }
+        let transaction = self.connection.transaction()?;
+        let mut nodes = Vec::new();
+        for id in affected {
+            let current = graph.node(id);
+            let stored = self.mirror.node(id);
+            match current {
+                None if stored.is_some() => {
+                    transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.to_string()])?;
+                    nodes.push(node_change(id, stored, proto::Operation::Delete));
+                    self.mirror.nodes.remove(&id);
+                }
+                None => {}
+                Some(node) => {
+                    let position = position_of(graph, id, node);
+                    if stored == Some(node) && stored.map(|stored| position_of(&self.mirror, id, stored)) == Some(position) {
+                        continue;
+                    }
+                    write(&transaction, graph, id, node, position)?;
+                    nodes.push(node_change(id, Some(node), proto::Operation::Upsert));
+                    self.mirror.nodes.insert(id, node.clone());
+                }
+            }
+        }
+        let changed = nodes.len();
+        if changed > 0 {
+            log(&transaction, context, nodes)?;
+        }
+        transaction.commit()?;
         Ok(changed)
     }
 
@@ -259,6 +294,26 @@ pub fn decode_property(value: &proto::PropertyValue) -> Option<Property> {
 /* === Private Functions === */
 
 /// Each node's position among its siblings.
+/// Appends one change-log row naming `nodes`.
+fn log(transaction: &Transaction<'_>, context: Context<'_>, nodes: Vec<proto::NodeChange>) -> Result<()> {
+    let change = proto::Change {
+        principal: context.principal.to_owned(),
+        cause: context.cause.proto() as i32,
+        edit: context.edit.to_owned(),
+        nodes,
+    };
+    transaction.execute(
+        "INSERT INTO changes (at, principal, cause, edit, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![now(), context.principal, context.cause.as_str(), context.edit, change.encode_to_vec()],
+    )?;
+    Ok(())
+}
+
+/// A node's index among its parent's children, or 0 for a page.
+fn position_of(graph: &Graph, id: NodeId, node: &Node) -> usize {
+    node.parent.and_then(|parent| graph.node(parent)).and_then(|parent| parent.children.iter().position(|child| *child == id)).unwrap_or(0)
+}
+
 fn positions(graph: &Graph) -> BTreeMap<NodeId, usize> {
     let mut out: BTreeMap<NodeId, usize> = graph.nodes.keys().map(|id| (*id, 0)).collect();
     for node in graph.nodes.values() {
