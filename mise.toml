@@ -9,7 +9,7 @@ lockfile = true
 # Languages and Runtimes
 go = "1.27.3"
 python = "3.15.0"
-rust = { version = "1.100.0", profile = "minimal" }
+rust = { version = "1.100.0", components = "clippy,rustfmt", profile = "minimal" }
 
 # Rust Toolchain
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.150"
