@@ -19,6 +19,7 @@
 
 // Standard Library Imports
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 // Third Party Imports
 use gpui_kit::component::input::{self, InputEvent, InputState, TextareaState};
@@ -34,6 +35,10 @@ use syllogos_domain::{DeleteBlock, EditBlock, InsertBlock, Kind, MoveBlock, Node
 use syllogos_runtime::{Result, Workspace};
 
 /* === Constants === */
+
+/// A press answered later than this is logged as slow: three frames at 60 Hz, since the frame that
+/// answers a press waits for the display's refresh twice, before rendering and before showing.
+const SLOW_RESPONSE: Duration = Duration::from_millis(50);
 
 /// Key context of the outliner window.
 pub const OUTLINER: &str = "Outliner";
@@ -79,6 +84,9 @@ pub struct Outliner {
     pub(crate) graph_menu: bool,
     pub(crate) layout: Option<crate::views::GraphLayout>,
     pub(crate) derived: Derived,
+
+    /// When the latest press arrived, so the frame that answers it can log the response time.
+    pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -160,6 +168,7 @@ impl Outliner {
             graph_menu: false,
             layout: None,
             derived: Derived::default(),
+            pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
@@ -730,8 +739,12 @@ impl Focusable for Outliner {
 }
 
 impl Render for Outliner {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        if let Some(pressed) = self.pressed.take() {
+            let render = pressed.elapsed();
+            window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
+        }
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(crate::views::GraphLayout::compute(self.workspace.graph()));
         }
@@ -740,6 +753,8 @@ impl Render for Outliner {
             .flex_row()
             .size_full()
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
+            .capture_key_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
             .key_context(OUTLINER)
             .on_action(cx.listener(Self::on_indent))
             .on_action(cx.listener(Self::on_outdent))
@@ -788,6 +803,17 @@ pub fn key(id: NodeId) -> u64 {
 }
 
 /* === Private Functions === */
+
+/// Logs how long a press took to start rendering and to reach the screen, as a warning when slow.
+fn report_response(render: Duration, elapsed: Duration) {
+    let ms = elapsed.as_secs_f64() * 1000.;
+    let render_ms = render.as_secs_f64() * 1000.;
+    if elapsed > SLOW_RESPONSE {
+        tracing::warn!(ms, render_ms, "slow response to input");
+    } else {
+        tracing::debug!(ms, render_ms, "response to input");
+    }
+}
 
 /// The property kind a typed value reads as.
 fn infer_kind(value: &str) -> PropertyKind {

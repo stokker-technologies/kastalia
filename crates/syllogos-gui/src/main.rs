@@ -105,7 +105,7 @@ fn main() -> ExitCode {
 }
 
 /// Logs to `syllogos.log` in the data directory, since the app has no console window, or to standard
-/// error when the file cannot be created.
+/// error when the file cannot be created, and sends panics to the log too.
 fn logging() {
     let directory = settings::data_dir();
     let file = std::fs::create_dir_all(&directory).and_then(|()| std::fs::File::create(directory.join("syllogos.log")));
@@ -113,6 +113,12 @@ fn logging() {
         Ok(file) => tracing_subscriber::fmt().with_ansi(false).with_writer(std::sync::Mutex::new(file)).init(),
         Err(_) => tracing_subscriber::fmt().with_writer(std::io::stderr).init(),
     }
+    // With no console, a panic message would vanish; log it before the default hook runs.
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(%info, "panic");
+        default(info);
+    }));
 }
 
 /// The graph database: the first argument, `SYLLOGOS_DB`, the graph last opened, or `graph.db`, in the
