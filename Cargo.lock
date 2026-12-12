@@ -7572,7 +7572,6 @@ dependencies = [
  "serde_json",
  "syllogos-domain",
  "syllogos-runtime",
- "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
@@ -7587,6 +7586,7 @@ dependencies = [
  "prost-build",
  "protoc-bin-vendored",
  "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

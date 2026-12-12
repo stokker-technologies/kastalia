@@ -41,8 +41,8 @@ pub enum Error {
     #[error("graph database version {found} is newer than this build supports ({supported})")]
     UnsupportedVersion { found: i64, supported: i64 },
 
-    #[error("protobuf: {0}")]
-    Decode(#[from] prost::DecodeError),
+    #[error(transparent)]
+    Protocol(#[from] syllogos_protocol::Error),
 
     #[error("stored node {id} has unknown {field} {value:?}")]
     Corrupt { id: String, field: &'static str, value: String },

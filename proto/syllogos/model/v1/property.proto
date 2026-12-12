@@ -1,8 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Property
+//
+// Typed values of page and block properties, stored in the `properties.value` column.
+
 syntax = "proto3";
 
 package syllogos.model.v1;
+
+// === Imports === //
+
+// === Options === //
+
+option csharp_namespace = "Syllogos.Model.V1";
+
+// === Services === //
+
+// === Requests and Responses === //
+
+// === Resources === //
 
 // A typed property value on a page or block. Exactly one variant is set; a
 // reader that meets a variant it does not know keeps the row's value_text.
@@ -31,3 +47,5 @@ message Date {
   // The day of the month, 1 through 31.
   uint32 day = 3;
 }
+
+// === Enums === //

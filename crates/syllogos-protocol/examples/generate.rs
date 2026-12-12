@@ -9,6 +9,10 @@
 
 // Regenerates the checked-in protobuf bindings; `--check` fails when they drift from the proto files.
 
+/* === Modules === */
+
+/* === Re-Exports === */
+
 /* === Imports === */
 
 // Standard Library Imports
@@ -16,10 +20,28 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+// Third Party Imports
+
+// Local Imports
+
 /* === Constants === */
 
 const FILES: [&str; 2] = ["syllogos/model/v1/change.proto", "syllogos/model/v1/property.proto"];
 const OUTPUT: &str = "syllogos.model.v1.rs";
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
 
 /* === Private Functions === */
 
@@ -27,7 +49,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let check = std::env::args().any(|argument| argument == "--check");
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let proto = crate_root.join("../../proto");
-    let destination = crate_root.join("src/generated").join(OUTPUT);
+    let destination = crate_root.join("src/model/v1.rs");
 
     let output = tempfile::tempdir()?;
     let mut config = prost_build::Config::new();
@@ -48,3 +70,5 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(&destination, generated)?;
     Ok(())
 }
+
+/* === Tests === */

@@ -164,7 +164,7 @@ impl Store {
             out.push(ChangeRecord {
                 seq: row.get(0)?,
                 at: row.get(1)?,
-                change: proto::Change::decode(payload.as_slice())?,
+                change: syllogos_protocol::decode(&payload)?,
             });
         }
         Ok(out)
@@ -205,7 +205,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let id = parse_id(&row.get::<_, String>(0)?)?;
             let value: Vec<u8> = row.get(2)?;
-            let property = decode_property(&proto::PropertyValue::decode(value.as_slice())?);
+            let property = decode_property(&syllogos_protocol::decode(&value)?);
             if let (Some(node), Some(property)) = (graph.nodes.get_mut(&id), property) {
                 node.properties.insert(row.get(1)?, property);
             }

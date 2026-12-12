@@ -1,8 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Change
+//
+// One row of the `changes` table: what a committed edit, undo or redo wrote.
+
 syntax = "proto3";
 
 package syllogos.model.v1;
+
+// === Imports === //
+
+// === Options === //
+
+option csharp_namespace = "Syllogos.Model.V1";
+
+// === Services === //
+
+// === Requests and Responses === //
+
+// === Resources === //
 
 // One committed change to the graph: an edit, an undo or a redo, with every
 // node it wrote or deleted. Readers fetch the nodes' current rows to see the
@@ -27,6 +43,8 @@ message NodeChange {
   // Whether the node is a page or a block.
   NodeKind kind = 3;
 }
+
+// === Enums === //
 
 // Why a change was committed.
 enum Cause {

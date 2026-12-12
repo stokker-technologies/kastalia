@@ -13,14 +13,43 @@
 
 /* === Modules === */
 
-/// `syllogos.model.v1`: values stored in SQLite and exchanged with agents and plugins.
-pub mod model {
-    pub mod v1 {
-        #![allow(clippy::all, clippy::pedantic)]
-        include!("generated/syllogos.model.v1.rs");
-    }
-}
+mod error;
+pub mod model;
 
 /* === Re-Exports === */
 
+pub use error::{Error, Result};
 pub use prost::Message;
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+
+// Local Imports
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+/// Decodes one message from its protobuf bytes.
+pub fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
+    Ok(M::decode(bytes)?)
+}
+
+/* === Private Functions === */
+
+/* === Tests === */

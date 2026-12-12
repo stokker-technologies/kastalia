@@ -2,6 +2,11 @@
 # Native manifests own package metadata; mise owns executable recipes.
 # Defaults stay implicit. Commented sections do not declare configuration.
 
+# === === Languages === === #
+
+[languages.rust]
+generated = ["crates/syllogos-protocol/src/model/v1.rs"]
+
 # === === Agents === === #
 
 [agents]

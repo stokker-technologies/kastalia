@@ -43,10 +43,10 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
-uuid = { version = "1.28.0", default-features = false, features = ["std", "v7"] }
 # Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
 harmos-runtime = { version = "=0.1.30", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
+uuid = { version = "1.28.0", default-features = false, features = ["std", "v7"] }
 
 # Serialization
 prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
