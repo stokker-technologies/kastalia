@@ -35,6 +35,8 @@ syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
 syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }
 
 # Git
+# The Harmos Branch With Blocking Calls and the Applied Feed, Until It Is Released. Only Managed State Is Used, So Default Features Stay Off.
+harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", branch = "claude/project-thread-2vkp24", version = "=0.1.31", default-features = false }
 
 # Error Handling
 thiserror = { version = "2.0.21", default-features = false }
@@ -44,8 +46,6 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
-# Pin Harmos Exactly: Harmos 0.1.x Releases Break. Only Managed State Is Used, So Default Features Stay Off.
-harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", branch = "claude/project-thread-2vkp24", version = "=0.1.31", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
 uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", "v7"] }
 

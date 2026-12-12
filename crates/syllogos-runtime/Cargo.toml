@@ -34,6 +34,7 @@ syllogos-domain = { workspace = true }
 syllogos-storage = { workspace = true }
 
 # Git
+harmos-runtime = { workspace = true }
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
@@ -41,7 +42,6 @@ thiserror = { workspace = true, default-features = true }
 # Logging
 
 # Utilities
-harmos-runtime = { workspace = true }
 time = { workspace = true }
 
 # Serialization
