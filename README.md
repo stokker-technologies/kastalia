@@ -8,24 +8,28 @@
 
 **A local-first outliner and knowledge base for your notes, written in Rust.**
 
-Syllogos keeps every page and block in one graph. Write in nested blocks, link
-pages with `[[Page]]` or `#tag`, and see every reference to a page under it.
-Each edit can be undone, and everything is saved to a single SQLite file.
+Syllogos keeps every page and block in one graph. Write in nested blocks with
+Typst-style markup, link pages with `[[Page]]` or `#tag`, and see every reference
+to a page under it. Each edit can be undone, and everything is saved to a single
+SQLite file with a [documented format](docs/storage.md).
 
 ## Features
 
 - **Outliner**: Create, edit, split, merge, indent, outdent, reorder and collapse blocks.
-- **Pages and Journal**: Open or create named pages, and a daily journal page for today.
-- **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked references.
+- **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
+- **Inline Markup**: `*strong*`, `_emph_`, `` `raw` `` and `$math$`, rendered in place and unchanged while you edit.
+- **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
+- **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
+- **Themes**: Stokker light and dark that follow the system, plus your own TOML or JSON themes.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
-- **Local Storage**: The graph lives in one SQLite database that is updated after every accepted edit.
+- **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
 
 ## Interfaces
 
 ### GUI
 
-A GPUI desktop window with a page sidebar, the outline of the open page and its linked references.
+A GPUI desktop window with a navigation sidebar, a centred page column with its references, and an optional right sidebar.
 
 #### Examples
 
@@ -39,8 +43,16 @@ A GPUI desktop window with a page sidebar, the outline of the open page and its 
 | `Escape` | Stop editing |
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
 
-Click a bullet to collapse or expand its children, and click a link to open its page.
-Type a title in the sidebar finder and press `Enter` to open or create that page.
+Click the arrow beside a bullet to collapse or expand its children, and click a link to
+open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar
+finder and press `Enter` to open or create that page. Add a page property as `key: value`
+under its title, and star a page to pin it to Favorites.
+
+#### Themes
+
+The theme button at the bottom of the sidebar cycles System, Stokker Light, Stokker Dark
+and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
+(`%APPDATA%\Syllogos\themes` on Windows); copy `example.toml.sample` there to start.
 
 ## Quick Start
 
@@ -51,8 +63,8 @@ mise install
 cargo run
 ```
 
-The graph is stored in `%APPDATA%\Syllogos\graph.db` on Windows and
-`$XDG_DATA_HOME/syllogos/graph.db` elsewhere. Pass a path to use another file:
+Graphs are stored as `<name>.db` in `%APPDATA%\Syllogos` on Windows and
+`$XDG_DATA_HOME/syllogos` elsewhere; the first is `graph.db`. Pass a path to use another file:
 
 ```sh
 cargo run -- ./scratch.db
