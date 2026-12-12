@@ -1,6 +1,7 @@
 # Sync
 
-Status: design, not implemented. This document decides how a Syllogos graph syncs between
+Status: design. Phase 0 shipped as storage schema version 3 (see
+[storage.md](storage.md#sync-readiness)). The rest is not implemented. This document decides how a Syllogos graph syncs between
 devices, people and agents, and what storage must change now so that sync is not blocked later.
 
 ## Decision
@@ -36,47 +37,49 @@ read-only.
 Sync works on operations, not on whole-node snapshots. Each committed `Edit` turns into one or
 more operations that touch single fields:
 
-| Operation | Field | Rule |
+| `op` | Field | Rule |
 | --- | --- | --- |
-| `CreateNode { id, kind, page fields }` | node exists | Idempotent by id |
-| `Place { node, parent, order }` | position in the tree | LWW, cycle check |
-| `SetText { node, text }` / `TextUpdate { node, loro_update }` | content | LWW in phase 1, Loro merge in phase 2 |
-| `SetTitle`, `SetCollapsed`, `SetJournal` | one field | LWW |
-| `SetProperty { node, key, value? }` | one `(node, key)` | LWW, `None` is a tombstone |
-| `Delete { node }` / `Undelete { node }` | tombstone | See deletes |
-| `PutFile { hash, meta }` / `DeleteFile` | file row | LWW, blob fetched lazily |
+| `create` | node exists, with its kind and page fields (the journal day is set only here) | Idempotent by id, replaces a tombstone |
+| `place` | parent and order key | LWW, cycle check |
+| `text` | block content | LWW in phase 1. Phase 2 adds a Loro update variant |
+| `title`, `fold` | one field | LWW |
+| `value` | one `(node, key, member)` | LWW, `None` is a tombstone |
+| `delete` / `undelete` | tombstone | See deletes |
+| file put and delete (with the `files` table) | file row | LWW, blob fetched lazily |
+
+These are the `syllogos.model.v1.Op` variants in `proto/syllogos/model/v1/op.proto`, logged in
+the `changes` table. Sync adds variants. It never changes existing ones.
 
 Every operation carries an envelope: `graph`, `op_id = (device, counter)` (globally unique, so a
 retried push is idempotent), `hlc` (for display, audit and offline ordering hints, never for
 conflict resolution once sequenced), `actor` (a user, or `agent:<name>`), and the protobuf
 payload. Derived tables, such as `refs`, never sync. Each replica recomputes them.
 
-Two parts of the current edit model cannot sync and must change:
+Schema version 3 already fixed the two parts of the original edit model that could not sync:
 
-- **Positional indices.** `InsertBlock.index` and `MoveBlock.index` mean different things on
-  different replicas. Siblings are ordered by a fractional order key (a string that sorts between
-  its neighbours), with ties broken by node id.
-- **Undo as `Restore`.** A `Restore` snapshot overwrites whole nodes and would wipe out
-  concurrent remote changes. Undo must produce new forward operations for only the fields it
-  reverts, and those go through the log like any edit. Local undo history stays per device.
+- **Positional indices.** Siblings are ordered by a base-62 fractional `order_key`, with ties
+  broken by node id, instead of an integer position.
+- **Undo as a snapshot.** Undo now logs forward operations for only the fields it reverts, so it
+  never overwrites a concurrent remote change. Local undo history stays per device and per
+  session, through Harmos.
 
 ## Conflict Semantics
 
 Replicas apply operations in server sequence order. "Later" below means a higher sequence
 number.
 
-**Text inside a block.** Phase 1: the later `SetText` wins, and the log keeps the losing version
+**Text inside a block.** Phase 1: the later `text` wins, and the log keeps the losing version
 so the UI can show that a block was overwritten and offer to restore it. Phase 2: the block holds
 a Loro text document and operations carry Loro updates, so concurrent inserts and deletes merge
 character by character. Inline syntax (links, tags) is parsed from the merged text, so references
 stay consistent.
 
-**Moves and reparenting.** A later `Place` on the same node wins. Before a replica applies a
-`Place`, it checks whether the new parent is the node itself or one of its descendants. If so,
+**Moves and reparenting.** A later `place` on the same node wins. Before a replica applies a
+`place`, it checks whether the new parent is the node itself or one of its descendants. If so,
 the operation is skipped on every replica, because every replica sees the same order. So if A is
 moved under B and B under A at the same time, the first move wins and the second is a no-op.
 Concurrent inserts at the same spot can get equal order keys, and the node id breaks the tie. If
-keys grow too long, a client rebalances them with ordinary `Place` operations.
+keys grow too long, a client rebalances them with ordinary `place` operations.
 
 **Properties.** LWW per `(node, key)`. Two different keys on the same node never conflict.
 Multi-valued properties (tags, node references) are stored as one value per member key
@@ -84,7 +87,11 @@ Multi-valued properties (tags, node references) are stored as one value per memb
 on that member.
 
 **Deletes.** A delete is a tombstone, never a row removal, so a later operation on a deleted node
-still has something to resolve against.
+still has something to resolve against. A deleted subtree keeps its shape: only its root leaves
+its parent, and every node in it records the root in `deleted_with`, so an `undelete` brings back
+exactly what that one delete took. A `create` over a tombstone with the same id replaces the
+tombstone. Redo relies on this locally, and remotely it means that the latest create in sequence
+order wins.
 - Delete against a concurrent edit of the same node: the delete wins, but the edit stays in the
   log and an `Undelete` brings it back with the edit applied.
 - Delete against a concurrent insert or move into the deleted subtree: no content is lost. The
@@ -95,7 +102,7 @@ still has something to resolve against.
 **Pending local operations.** A client applies its own operations at once and queues them. When
 remote operations arrive, it skips a remote field write that a pending local operation also
 writes, because the local one will be sequenced later and win anyway. It re-checks pending
-`Place` operations for cycles. When the server acknowledges an operation, the client records its
+`place` operations for cycles. When the server acknowledges an operation, the client records its
 sequence number. Text merges in Loro need no special handling.
 
 ## `syllogos-server`
@@ -103,8 +110,9 @@ sequence number. Text merges in Loro need no special handling.
 A single binary that syncs many graphs for many users and devices.
 
 **Crates.**
-- `syllogos-protocol`: protobuf and gRPC definitions, generated through the harmos
-  protobuf/tonic stack so they match the org's other services.
+- `syllogos-protocol` (it already exists and holds the `model.v1` messages): add
+  `proto/syllogos/sync/v1/` for the gRPC services, generated through the harmos protobuf/tonic
+  stack so they match the org's other services.
 - `syllogos-sync`: the client engine (outbox, pull, rebase, blob fetcher). Used by
   `syllogos-runtime`, `syllogos-mcp` and tests.
 - `syllogos-server`: the service and its storage. It never depends on `syllogos-gui`.
@@ -154,7 +162,7 @@ filesystem or in S3-compatible storage) syncs as follows:
   filesystem and S3 backends. When the server is backed by S3, clients upload and download
   directly through presigned URLs, and the server only signs them.
 - The client uploads a blob before it pushes the operation that references it (`Blobs.Has`
-  skips the upload if the server already has it). The server rejects a `PutFile` whose blob it
+  skips the upload if the server already has it). The server rejects a file put whose blob it
   does not have.
 - Blobs are fetched lazily when a block that shows them is rendered. A user can pin a page or a
   graph for offline use, which prefetches its blobs. A local LRU cache evicts unpinned blobs.
@@ -197,25 +205,33 @@ Loro cursors, so they stay anchored while the text changes.
 
 ## Phased Plan
 
-**Phase 0: storage, now, while the schema is still moving.** These are cheap to do now and
-costly to retrofit:
-1. Store `graph_id` and `device_id` (UUIDv7) in a `meta` table. Every node, file and operation
-   id is a globally unique UUIDv7, never a local integer.
+**Phase 0: storage. Done in schema version 3**, except for the items marked as open. These were
+cheap to do early and would have been costly to retrofit:
+1. Store `graph_id` (UUIDv7) in `meta`. Every node, file and operation id is globally unique,
+   never a local integer. *Open:* `device_id` is in `meta` too for now, so a copied database file
+   carries the same device id. Before Phase 1, move the device id to per-installation app state
+   and keep only the graph id in the file.
 2. Order siblings by an `order_key TEXT` instead of integer `position`, and have edits carry
    order keys instead of `index: u32`.
-3. Make deletes soft: `deleted_at` on nodes and files, and `value = NULL` tombstones on
-   properties. Queries filter tombstones out.
+3. Make deletes soft: `deleted_at` and `deleted_with` on nodes, and `NULL` tombstones on
+   properties. Queries filter tombstones out. *Open:* file tombstones come with the `files`
+   table.
 4. Shape the change log for sync: `op_id (device, counter) UNIQUE`, `hlc`, `actor`, a
    field-level protobuf `payload`, and a nullable `server_seq`. Log field-level operations, not
-   `Restore` snapshots, and have undo write forward compensating operations.
+   node snapshots, and have undo write forward compensating operations.
 5. Add a `sync_state` table (server URL, `last_seq`, outbox cursor), empty until sync exists.
-6. Store multi-valued properties as one row per member, so set adds merge.
+6. Store multi-valued properties as one row per member, so set adds merge. *Open:* only the
+   storage shape exists, and no property in the app is multi-valued yet.
 7. Keep `refs` and other indices derived and never logged.
 8. Keep blob bytes out of SQLite and the log. File rows hold only the hash and metadata.
 9. Derive a journal page's id from the graph id and the date (UUIDv5), so two offline devices
-   that each open today's journal create the same node instead of two.
+   that each open today's journal create the same node instead of two. Journal pages created
+   before version 3 keep their UUIDv7, so the first sync of an old graph from two devices can
+   meet two pages for the same day. Phase 1 resolves this by `journal_day`: it keeps the page
+   with the lower id and moves the other page's blocks under it as ordinary operations.
 
-**Phase 1: single user, several devices.** `syllogos-protocol`, `syllogos-sync` and a
+**Phase 1: single user, several devices.** The sync services in `syllogos-protocol`,
+`syllogos-sync`, the device id moved out of the graph file, and a
 `syllogos-server` MVP: Push and Pull, snapshots, LWW text, blob presigning and the static-token
 self-host mode. A test harness that replays shuffled concurrent histories to check that replicas
 converge.
