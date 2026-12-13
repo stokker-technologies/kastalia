@@ -1220,7 +1220,9 @@ mod tests {
             use gpui_kit::component::WindowExt as _;
             assert!(window.has_active_dialog(cx), "Ctrl+, opens Settings");
         });
-        outliner.read_with(cx, |this, _| assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden)
+        });
     }
 
     #[gpui_kit::test]
