@@ -40,6 +40,7 @@ kastalia-protocol = { path = "crates/kastalia-protocol", version = "=0.1.0" }
 kastalia-registry = { path = "crates/kastalia-registry", version = "=0.1.0" }
 kastalia-runtime = { path = "crates/kastalia-runtime", version = "=0.1.0" }
 kastalia-storage = { path = "crates/kastalia-storage", version = "=0.1.0" }
+kastalia-update = { path = "crates/kastalia-update", version = "=0.1.0" }
 kastalia = { path = "sdk/rust", version = "=0.1.0" }
 
 # Git
@@ -54,6 +55,11 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
+base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+# Update Signatures Are Minisign, as cargo-packager's Signer Writes Them; minisign Signs Only in Tests.
+minisign = { version = "0.11.0", default-features = false }
+minisign-verify = { version = "0.3.2", default-features = false }
+semver = { version = "1.0.28", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.3", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
 uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", "v7"] }
@@ -71,6 +77,8 @@ toml = { version = "1.1.2", default-features = false, features = ["parse", "serd
 notify = { version = "8.2.1", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
 trash = { version = "5.4.1" }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.46", default-features = false }
 windows-sys = { version = "0.61.2", default-features = false }
 
 # Parsing
@@ -95,6 +103,8 @@ protoc-bin-vendored = { version = "3.3.0", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
 
 # Networking
+# Blocking HTTPS for the Update Feed; 0.12 Because d2-rs Already Brings It Into the App. Mozilla's Roots Plus the System's.
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls", "rustls-tls-native-roots"] }
 tonic = { version = "=0.14.8", default-features = false }
 tonic-prost = { version = "0.14.8", default-features = false }
 tonic-prost-build = { version = "=0.14.8", default-features = false }
