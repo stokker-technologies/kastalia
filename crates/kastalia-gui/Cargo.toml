@@ -39,6 +39,7 @@ kastalia-import = { workspace = true }
 kastalia-math = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-runtime = { workspace = true }
+kastalia-update = { workspace = true }
 
 # Git
 

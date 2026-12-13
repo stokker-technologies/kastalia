@@ -297,11 +297,16 @@ fn deleted_files_free_their_blobs_only_when_the_graph_opens_again() {
     let (kept_hash, gone_hash) = (hash(&workspace, kept), hash(&workspace, gone));
     workspace.detach(block, gone).unwrap();
     assert!(workspace.blobs().has(&gone_hash).unwrap(), "an undo could still bring it back");
+    // A Drawing Names Its Pictures as blob: Words in Its Text, Without Attaching Them.
+    let drawn = workspace.blobs().put(b"drawn bytes").unwrap();
+    let content = format!("```drawing\nsize 300 100\nimage blob:{drawn} 0 0 10 10\n```");
+    workspace.apply(EditBlock { block, content }).unwrap();
     workspace.close().unwrap();
 
     let reopened = Workspace::open(&path).unwrap();
     assert_eq!(reopened.collect_blobs().unwrap(), 1);
     assert!(!reopened.blobs().has(&gone_hash).unwrap());
     assert!(reopened.blobs().has(&kept_hash).unwrap(), "a file still attached keeps its blob");
+    assert!(reopened.blobs().has(&drawn).unwrap(), "a blob the text references is kept");
     assert_eq!(reopened.collect_blobs().unwrap(), 0);
 }

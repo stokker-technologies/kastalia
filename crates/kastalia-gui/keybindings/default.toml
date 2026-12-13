@@ -11,6 +11,7 @@
 "secondary-k" = "FocusSearch"
 "secondary-p" = "FocusSearch"
 "secondary-=" = "ZoomIn"
+"secondary-+" = "ZoomIn"
 "secondary--" = "ZoomOut"
 "secondary-0" = "ZoomReset"
 "ctrl-alt-b" = "ToggleRightSidebar"

@@ -54,6 +54,7 @@ mod system;
 mod tasks;
 mod text;
 mod theme;
+mod updates;
 mod views;
 
 /* === Re-Exports === */
