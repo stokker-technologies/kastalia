@@ -1479,10 +1479,10 @@ mod tests {
     fn shipped_keybindings_load_and_zoom_steps_and_resets(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         cx.read(|cx| assert!(cx.global::<crate::keymap::Problems>().0.is_empty(), "{:?}", cx.global::<crate::keymap::Problems>().0));
-        let zoom = [secondary("="), secondary("-"), secondary("0")];
-        cx.simulate_keystrokes(window.into(), &format!("{} {}", zoom[0], zoom[0]));
+        let zoom = [secondary("="), secondary("-"), secondary("0"), secondary("+")];
+        cx.simulate_keystrokes(window.into(), &format!("{} {}", zoom[0], zoom[3]));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings.zoom, Some(120), "two steps up, saved in percent");
+            assert_eq!(this.settings.zoom, Some(120), "= and + both step up, saved in percent");
             assert!((crate::theme::zoom(cx) - 1.2).abs() < 1e-4);
         });
         cx.simulate_keystrokes(window.into(), &zoom[1]);
