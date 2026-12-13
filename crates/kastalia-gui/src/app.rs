@@ -1275,6 +1275,7 @@ impl Render for Outliner {
         self.math.set_view(window.scale_factor(), theme::zoom(cx));
         self.math.release(window);
         self.sync_fullscreen(window);
+        self.inks.release(window);
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
             self.graph_hover = None;
@@ -1288,6 +1289,7 @@ impl Render for Outliner {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
             .capture_key_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
             .key_context(OUTLINER)
+            .on_key_down(cx.listener(Self::sketch_key))
             .on_action(cx.listener(Self::on_indent))
             .on_action(cx.listener(Self::on_outdent))
             .on_action(cx.listener(Self::on_move_up))
@@ -1694,6 +1696,64 @@ mod tests {
             this.copy_text("fn main() {}".into(), "code", cx);
         });
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("fn main() {}"));
+    }
+
+    #[gpui_kit::test]
+    fn pictures_paste_onto_drawings_and_move_resize_and_delete_as_edits(cx: &mut TestAppContext) {
+        use kastalia_ink::{Drawing, Point};
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("/drawing", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        let drawn = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).unwrap().content.clone()));
+            Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body)
+        };
+
+        // The Secondary Key With V Pastes the Clipboard's Image Into the Middle, Stored as a Blob
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(100, 50, image::Rgba([200, 30, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone())));
+        act(window, cx, |window, cx| window.press("ctrl-v", cx));
+        let drawing = drawn(&outliner, cx);
+        assert_eq!(drawing.pictures.len(), 1);
+        let picture = drawing.pictures[0].clone();
+        assert_eq!((picture.width, picture.height), (100., 50.), "a small image keeps its size");
+        assert_eq!((picture.x + 50., picture.y + 25.), (drawing.width / 2., drawing.height / 2.));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.blobs().has(&picture.hash).unwrap());
+            let sketch = this.sketch.as_ref().unwrap();
+            assert_eq!((sketch.selected, sketch.brush), (Some(0), crate::drawing::Brush::Select));
+        });
+
+        // Dragging the Picture Moves It, Dragging Its Corner Resizes It Keeping Its Shape
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        outliner.update(cx, |this, cx| {
+            this.sketch_press(at(picture.x + 10., picture.y + 10.), cx);
+            this.sketch_drag(at(picture.x + 40., picture.y + 30.), px(0.), cx);
+            this.sketch_release(cx);
+        });
+        let moved = drawn(&outliner, cx).pictures[0].clone();
+        assert_eq!((moved.x, moved.y), (picture.x + 30., picture.y + 20.));
+        outliner.update(cx, |this, cx| {
+            this.sketch_press(at(moved.x + moved.width, moved.y + moved.height), cx);
+            this.sketch_drag(at(moved.x + moved.width + 100., moved.y + moved.height), px(0.), cx);
+            this.sketch_release(cx);
+        });
+        let resized = drawn(&outliner, cx).pictures[0].clone();
+        assert_eq!((resized.width, resized.height), (200., 100.));
+
+        // Delete Removes the Selected Picture, and Undo Brings It Back
+        act(window, cx, |window, cx| window.press("delete", cx));
+        assert!(drawn(&outliner, cx).pictures.is_empty());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(drawn(&outliner, cx).pictures, vec![resized]);
     }
 
     #[gpui_kit::test]

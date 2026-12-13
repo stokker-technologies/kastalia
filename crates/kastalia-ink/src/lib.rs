@@ -17,6 +17,12 @@
 //     size 720 240
 //     pen ink 2.5 10.0,20.0,0.50 12.5,21.0,0.55
 //     highlighter amber 14 40.0,60.0,0.50 90.0,62.0,0.50
+//     image blob:9f86d081… 40 30 320 180
+//
+// An `image` line places a picture from the graph's blob store, named by the SHA-256 of its bytes,
+// with its left, top, width and height. Pictures sit under the strokes, so a pen can annotate them.
+// The `blob:` prefix is the graph's generic way for block text to reference a blob, so garbage
+// collection keeps what a drawing shows.
 //
 // Colours are names, not values, so a drawing follows the light, dark and custom themes: the app
 // maps each name to its palette, and exports use the light theme's colours.
@@ -37,7 +43,7 @@
 use std::fmt::Write as _;
 
 // Third Party Imports
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 // Local Imports
 
@@ -53,6 +59,9 @@ pub const HEIGHT: f32 = 240.;
 /// The heights a canvas can be resized to.
 pub const MIN_HEIGHT: f32 = 80.;
 pub const MAX_HEIGHT: f32 = 2400.;
+
+/// How a block's text names a blob from the graph's store.
+pub const BLOB_PREFIX: &str = "blob:";
 
 /// How opaque highlighter strokes are, so the strokes under them show through.
 pub const HIGHLIGHTER_ALPHA: f32 = 0.35;
@@ -74,7 +83,18 @@ const CAP_SEGMENTS: usize = 8;
 pub struct Drawing {
     pub width: f32,
     pub height: f32,
+    pub pictures: Vec<Picture>,
     pub strokes: Vec<Stroke>,
+}
+
+/// A picture placed on a canvas: a blob's hash and the rectangle it fills, in logical pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub hash: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 /// One stroke of a pen or highlighter.
@@ -127,6 +147,7 @@ impl Drawing {
         Self {
             width: WIDTH,
             height: HEIGHT,
+            pictures: Vec::new(),
             strokes: Vec::new(),
         }
     }
@@ -145,6 +166,11 @@ impl Drawing {
                         drawing.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
                     }
                 }
+                Some("image") => {
+                    if let Some(picture) = Picture::parse(words) {
+                        drawing.pictures.push(picture);
+                    }
+                }
                 Some(tool) => {
                     if let Some(stroke) = Stroke::parse(tool, words) {
                         drawing.strokes.push(stroke);
@@ -159,6 +185,17 @@ impl Drawing {
     /// The fence body that reads back as this drawing.
     pub fn body(&self) -> String {
         let mut body = format!("size {} {}", number(self.width), number(self.height));
+        for picture in &self.pictures {
+            let _ = write!(
+                body,
+                "\nimage {BLOB_PREFIX}{} {} {} {} {}",
+                picture.hash,
+                number(picture.x),
+                number(picture.y),
+                number(picture.width),
+                number(picture.height)
+            );
+        }
         for stroke in &self.strokes {
             body.push('\n');
             stroke.write(&mut body);
@@ -178,29 +215,42 @@ impl Drawing {
         self.strokes.len() != before
     }
 
-    /// Grows the canvas so every stroke lies inside it with `margin` to spare, moving the strokes
-    /// right and down when some reach past the top or left edge. Returns how far they moved, so
+    /// Grows the canvas so every stroke and picture lies inside it with `margin` to spare, moving
+    /// them right and down when some reach past the top or left edge. Returns how far they moved, so
     /// a view can follow them. The canvas never shrinks.
     pub fn grow_to_fit(&mut self, margin: f32) -> (f32, f32) {
-        let mut points = self.strokes.iter().flat_map(|stroke| stroke.points.iter().map(move |point| (point, stroke.max_radius())));
-        let Some((first, radius)) = points.next() else { return (0., 0.) };
-        let (mut left, mut top, mut right, mut bottom) = (first.x - radius, first.y - radius, first.x + radius, first.y + radius);
-        for (point, radius) in points {
-            left = left.min(point.x - radius);
-            top = top.min(point.y - radius);
-            right = right.max(point.x + radius);
-            bottom = bottom.max(point.y + radius);
-        }
+        let strokes = self.strokes.iter().flat_map(|stroke| {
+            let radius = stroke.max_radius();
+            stroke.points.iter().map(move |point| (point.x - radius, point.y - radius, point.x + radius, point.y + radius))
+        });
+        let pictures = self.pictures.iter().map(|picture| (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height));
+        let Some((left, top, right, bottom)) = strokes
+            .chain(pictures)
+            .reduce(|(left, top, right, bottom), (l, t, r, b)| (left.min(l), top.min(t), right.max(r), bottom.max(b)))
+        else {
+            return (0., 0.);
+        };
         let shift = ((margin - left).max(0.).ceil(), (margin - top).max(0.).ceil());
         if shift != (0., 0.) {
             for point in self.strokes.iter_mut().flat_map(|stroke| stroke.points.iter_mut()) {
                 point.x += shift.0;
                 point.y += shift.1;
             }
+            for picture in &mut self.pictures {
+                picture.x += shift.0;
+                picture.y += shift.1;
+            }
         }
         self.width = (self.width + shift.0).max((right + shift.0 + margin).ceil()).min(100_000.);
         self.height = (self.height + shift.1).max((bottom + shift.1 + margin).ceil()).min(MAX_HEIGHT);
         shift
+    }
+
+    /// The topmost picture under `(x, y)`, as an index into `pictures`.
+    pub fn picture_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.pictures
+            .iter()
+            .rposition(|picture| x >= picture.x && x <= picture.x + picture.width && y >= picture.y && y <= picture.y + picture.height)
     }
 
     /// Sets the canvas height, kept within `MIN_HEIGHT` and `MAX_HEIGHT`.
@@ -212,6 +262,24 @@ impl Drawing {
 impl Default for Drawing {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Picture {
+    fn parse<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let hash = words.next()?.strip_prefix(BLOB_PREFIX)?;
+        if !is_hash(hash) {
+            return None;
+        }
+        let mut number = || words.next().and_then(|word| word.parse::<f32>().ok()).filter(|value| value.is_finite());
+        let (x, y, width, height) = (number()?, number()?, number()?, number()?);
+        (width > 0. && height > 0.).then(|| Self {
+            hash: hash.to_owned(),
+            x,
+            y,
+            width: width.min(100_000.),
+            height: height.min(100_000.),
+        })
     }
 }
 
@@ -374,9 +442,12 @@ pub fn outline(stroke: &Stroke) -> Vec<(f32, f32)> {
     shape
 }
 
-/// The drawing as a PNG at `scale` times its size: strokes in the colours `colour` gives, on
-/// `background` or on a transparent canvas.
-pub fn png(drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>) -> Option<Vec<u8>> {
+/// The drawing as a PNG at `scale` times its size: pictures with the bytes `picture` finds for their
+/// hash, then strokes in the colours `colour` gives, on `background` or on a transparent canvas.
+pub fn png(
+    drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>,
+    picture: impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
     let width = (drawing.width * scale).ceil().max(1.) as u32;
     let height = (drawing.height * scale).ceil().max(1.) as u32;
     let mut pixmap = Pixmap::new(width, height)?;
@@ -384,6 +455,16 @@ pub fn png(drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], ba
         pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
     }
     let transform = Transform::from_scale(scale, scale);
+    for placed in &drawing.pictures {
+        let Some(image) = picture(&placed.hash).and_then(|bytes| decode(&bytes)) else { continue };
+        let (sx, sy) = (placed.width / image.width() as f32, placed.height / image.height() as f32);
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        };
+        let at = transform.pre_translate(placed.x, placed.y).pre_scale(sx, sy);
+        pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, None);
+    }
     for stroke in &drawing.strokes {
         let shape = outline(stroke);
         let mut path = PathBuilder::new();
@@ -404,7 +485,8 @@ pub fn png(drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], ba
     pixmap.encode_png().ok()
 }
 
-/// The drawing as an SVG document in the light theme's colours, for exports.
+/// The strokes of the drawing as an SVG document in the light theme's colours, for exports, which
+/// place the pictures under it themselves.
 pub fn svg(drawing: &Drawing) -> String {
     let (width, height) = (number(drawing.width), number(drawing.height));
     let mut out =
@@ -480,6 +562,23 @@ fn segment_distance_squared(at: Point, a: Point, b: Point) -> f32 {
 }
 
 /// A number written briefly: whole numbers without a fraction, others with up to two decimals.
+/// Whether `text` is a blob hash: lowercase hexadecimal SHA-256.
+pub fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Pictures in any format the app reads, as a premultiplied pixmap.
+fn decode(bytes: &[u8]) -> Option<Pixmap> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let mut pixmap = Pixmap::new(width, height)?;
+    for (pixel, target) in image.pixels().zip(pixmap.pixels_mut()) {
+        let [r, g, b, a] = pixel.0;
+        *target = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+    }
+    Some(pixmap)
+}
+
 fn number(value: f32) -> String {
     let text = format!("{value:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -592,11 +691,35 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn pictures_read_back_grow_the_canvas_and_rasterize() {
+        let hash = "a".repeat(64);
+        let body = format!("size 300 100\nimage blob:{hash} -20 10 100 50\nimage blob:nothex 0 0 10 10\nimage blob:{hash} 0 0 0 10");
+        let mut drawing = Drawing::parse(&body);
+        assert_eq!(drawing.pictures.len(), 1, "bad hashes and empty sizes are skipped");
+        assert_eq!(Drawing::parse(&drawing.body()), drawing);
+        assert!(drawing.body().contains(&format!("image blob:{hash} -20 10 100 50")));
+        assert_eq!(drawing.picture_at(0., 30.), Some(0));
+        assert_eq!(drawing.picture_at(200., 30.), None);
+        assert_eq!(drawing.grow_to_fit(10.), (30., 0.));
+        assert_eq!(drawing.pictures[0].x, 10.);
+
+        // A Red Picture Shows Where It Is Placed.
+        let mut red = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut red), image::ImageFormat::Png)
+            .unwrap();
+        let png = png(&drawing, 1., Colour::light, Some([255, 255, 255]), |found| (found == hash).then(|| red.clone())).unwrap();
+        let shown = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(shown.get_pixel(50, 30).0, [255, 0, 0, 255]);
+        assert_eq!(shown.get_pixel(200, 30).0, [255, 255, 255, 255]);
+    }
+
+    #[::core::prelude::v1::test]
     fn drawings_rasterize_and_write_svg() {
         let mut drawing = Drawing::new();
         drawing.strokes.push(line(Tool::Pen, (10., 10.), (200., 100.)));
         drawing.strokes.push(line(Tool::Highlighter, (10., 100.), (200., 10.)));
-        let png = png(&drawing, 2., Colour::light, Some([255, 255, 255])).expect("rasterizes");
+        let png = png(&drawing, 2., Colour::light, Some([255, 255, 255]), |_| None).expect("rasterizes");
         assert_eq!(&png[1..4], b"PNG");
         let svg = svg(&drawing);
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"240\""));

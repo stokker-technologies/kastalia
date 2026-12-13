@@ -26,6 +26,7 @@ publish.workspace = true
 
 [dependencies]
 # UI
+image = { workspace = true }
 tiny-skia = { workspace = true }
 
 # === Build Dependencies === #

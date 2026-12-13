@@ -80,7 +80,7 @@ fn ink(c: &mut Criterion) {
     group.bench_function("outline_200_strokes", |b| {
         b.iter(|| black_box(&drawing).strokes.iter().map(outline).map(|shape| shape.len()).sum::<usize>())
     });
-    group.bench_function("png_200_strokes_2x", |b| b.iter(|| png(black_box(&drawing), 2., Colour::light, Some([255, 255, 255]))));
+    group.bench_function("png_200_strokes_2x", |b| b.iter(|| png(black_box(&drawing), 2., Colour::light, Some([255, 255, 255]), |_| None)));
     group.finish();
 }
 

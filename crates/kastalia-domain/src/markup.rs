@@ -293,6 +293,14 @@ pub fn parse(text: &str) -> Vec<Inline> {
     Parser::new(text).run()
 }
 
+/// The blobs `text` references as `blob:<hash>` words, such as the pictures on a drawing, so
+/// garbage collection keeps them. A hash is lowercase hexadecimal SHA-256.
+pub fn blob_refs(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace()
+        .filter_map(|word| word.strip_prefix("blob:"))
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// The fenced raw block `text` is written as, when it opens with three backticks on a line naming
 /// at most a language. A fence closes at the first line that is only three backticks; text after
 /// it belongs to the body, so nothing a block holds is ever hidden.
