@@ -30,8 +30,8 @@ use gpui_kit::*;
 // Local Imports
 use crate::derived::Derived;
 use crate::menu::{
-    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, Quit,
-    ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
+    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph,
+    OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -1058,6 +1058,10 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &GoProperties, window, cx| this.navigate(Route::Properties, window, cx)))
             .on_action(cx.listener(|this, _: &GoGraph, window, cx| this.navigate(Route::Graph, window, cx)))
             .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
+            .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
+                let outliner = cx.entity().downgrade();
+                crate::dialog::settings(window, cx, outliner);
+            }))
             .bg(palette.ground)
             .text_color(palette.ink)
             .font_family(theme::SANS)
@@ -1210,7 +1214,13 @@ mod tests {
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
             assert!(!window.has_active_dialog(cx), "Escape closes it");
+            window.press("ctrl-,", cx);
         });
+        act(window, cx, |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(window.has_active_dialog(cx), "Ctrl+, opens Settings");
+        });
+        outliner.read_with(cx, |this, _| assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden));
     }
 
     #[gpui_kit::test]

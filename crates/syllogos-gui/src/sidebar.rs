@@ -35,7 +35,7 @@ use syllogos_domain::NodeId;
 const WIDTH: f32 = 252.;
 
 /// The navigation entries: settings key, label, icon and route.
-const NAVIGATION: [(&str, &str, &str, Route); 5] = [
+pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 5] = [
     ("journals", "Journals", "calendar-days", Route::Journals),
     ("graph", "Graph View", "waypoints", Route::Graph),
     ("pages", "Pages", "file-text", Route::Pages),

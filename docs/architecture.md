@@ -126,6 +126,8 @@ are. Removing a graph forgets it and never deletes files. A database given as an
 `SYLLOGOS_CONFIG` when only that is set.
 
 `dialog::open` shows a modal over a dimmed overlay that Esc, a click outside or Close dismisses.
+File > Settings uses it for the theme, sidebar entries, the open graph and the settings folder, and
+saves each change to `settings.toml` at once.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Syllogos` on
 Windows, `$XDG_CONFIG_HOME/syllogos` elsewhere, or `SYLLOGOS_CONFIG`). User themes are

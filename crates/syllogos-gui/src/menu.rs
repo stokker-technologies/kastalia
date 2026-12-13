@@ -36,6 +36,7 @@ gpui_kit::actions!(
         OpenGraph,
         ManageGraphs,
         ImportLogseq,
+        OpenSettings,
         Quit,
         ToggleRightSidebar,
         ThemeSystem,
@@ -73,6 +74,8 @@ impl Menus {
             MenuItem::action("New Graph…", NewGraph),
             MenuItem::action("Open Graph…", OpenGraph),
             MenuItem::action("Manage Graphs…", ManageGraphs),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
             MenuItem::separator(),
@@ -112,6 +115,7 @@ impl Menus {
                 0,
                 Menu::new("Syllogos").items([
                     MenuItem::action("About Syllogos", About),
+                    MenuItem::action("Settings…", OpenSettings),
                     MenuItem::separator(),
                     MenuItem::action("Quit Syllogos", Quit),
                 ]),
@@ -155,6 +159,7 @@ impl Menus {
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, OpenSettings, None),
         KeyBinding::new("ctrl-alt-b", ToggleRightSidebar, None),
         KeyBinding::new("alt-1", GoJournals, None),
         KeyBinding::new("alt-2", GoPages, None),
