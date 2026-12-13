@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Sync
+//
+// The sync service: how replicas of a graph exchange operations with the graph's host, which gives
+// every operation a sequence number. A desktop that shares a graph from this PC serves it to its
+// peers, and `kastalia-server` will serve the same service. Every call is unary or a server stream,
+// so the protocol also works over gRPC-Web. The caller's identity comes from the transport: the
+// peer's device key on a peer connection, or an account on a server.
+
+syntax = "proto3";
+
+package kastalia.sync.v1;
+
+// === Imports === //
+
+import "kastalia/model/v1/op.proto";
+
+// === Options === //
+
+option csharp_namespace = "Kastalia.Sync.V1";
+
+// === Services === //
+
+// Exchanges a graph's operations between its host and its replicas.
+service SyncService {
+  // Says who the caller is to the host and what it may do with a graph.
+  rpc Hello(HelloRequest) returns (HelloResponse);
+  // Redeems an invite for the caller's device, granting the invite's role.
+  rpc Join(JoinRequest) returns (JoinResponse);
+  // Reads the whole graph as operations at one sequence number, to start a replica.
+  rpc GetSnapshot(GetSnapshotRequest) returns (GetSnapshotResponse);
+  // Sends operations made on a replica; the host sequences and applies them.
+  rpc Push(PushRequest) returns (PushResponse);
+  // Reads sequenced operations after a sequence number, in pages.
+  rpc Pull(PullRequest) returns (PullResponse);
+  // Streams sequenced operations and presence as they happen.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+  // Tells the other replicas where the caller is: the page and block it is on.
+  rpc Present(PresentRequest) returns (PresentResponse);
+  // Reads the bytes of an attached file by its content hash.
+  rpc GetBlob(GetBlobRequest) returns (GetBlobResponse);
+  // Uploads the bytes of an attached file before the operation that attaches it.
+  rpc PutBlob(PutBlobRequest) returns (PutBlobResponse);
+}
+
+// === Requests and Responses === //
+
+// Asks for the caller's standing on a graph.
+message HelloRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The caller's standing on a graph.
+message HelloResponse {
+  // The caller's role on the graph.
+  Role role = 1;
+  // The latest sequence number the host has given out.
+  int64 head = 2;
+  // The host's display name, such as "Dana's PC".
+  string host_name = 3;
+  // The graph's name on the host.
+  string graph_name = 4;
+}
+
+// Redeems an invite.
+message JoinRequest {
+  // The graph's id.
+  string graph = 1;
+  // The invite's id, from the invite link.
+  string invite = 2;
+  // The invite's secret, from the invite link's fragment.
+  string secret = 3;
+  // The name the joining person chose to show to others.
+  string name = 4;
+}
+
+// The role an invite granted.
+message JoinResponse {
+  // The role the caller's device now has.
+  Role role = 1;
+  // The graph's name on the host.
+  string graph_name = 2;
+  // The host's display name.
+  string host_name = 3;
+}
+
+// Asks for a snapshot.
+message GetSnapshotRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The whole graph as operations that recreate it.
+message GetSnapshotResponse {
+  // The sequence number the snapshot stands at; pull after it.
+  int64 head = 1;
+  // Operations that build the graph from nothing, tombstones included.
+  repeated kastalia.model.v1.Op ops = 2;
+}
+
+// Operations made on a replica.
+message PushRequest {
+  // The graph's id.
+  string graph = 1;
+  // The operations, oldest first, each with its replica-assigned id.
+  repeated Envelope ops = 2;
+}
+
+// The sequence numbers the host gave the pushed operations.
+message PushResponse {
+  // One acknowledgement per pushed operation, in order.
+  repeated Ack acks = 1;
+}
+
+// Asks for sequenced operations.
+message PullRequest {
+  // The graph's id.
+  string graph = 1;
+  // Operations after this sequence number; 0 for all.
+  int64 after = 2;
+  // At most this many operations; the host caps it.
+  uint32 limit = 3;
+}
+
+// One page of sequenced operations.
+message PullResponse {
+  // The operations, in sequence order.
+  repeated Envelope ops = 1;
+  // The latest sequence number the host has given out.
+  int64 head = 2;
+}
+
+// Asks for the live stream.
+message SubscribeRequest {
+  // The graph's id.
+  string graph = 1;
+  // Stream operations after this sequence number.
+  int64 after = 2;
+}
+
+// One event on the live stream.
+message SubscribeResponse {
+  // What happened.
+  oneof event {
+    // Newly sequenced operations, in sequence order.
+    Operations operations = 1;
+    // Where another replica is.
+    Presence presence = 2;
+  }
+}
+
+// Where the caller is.
+message PresentRequest {
+  // The graph's id.
+  string graph = 1;
+  // The page the caller is on, empty when none.
+  string page = 2;
+  // The block the caller is editing, empty when none.
+  string block = 3;
+}
+
+// Presence was shared.
+message PresentResponse {}
+
+// Asks for a file's bytes.
+message GetBlobRequest {
+  // The graph's id.
+  string graph = 1;
+  // The file's content hash.
+  string hash = 2;
+}
+
+// A file's bytes.
+message GetBlobResponse {
+  // The bytes.
+  bytes data = 1;
+}
+
+// Uploads a file's bytes.
+message PutBlobRequest {
+  // The graph's id.
+  string graph = 1;
+  // The bytes; the host stores them under their hash.
+  bytes data = 2;
+}
+
+// Where the host stored a file.
+message PutBlobResponse {
+  // The file's content hash.
+  string hash = 1;
+}
+
+// === Resources === //
+
+// One operation with its identity and history.
+message Envelope {
+  // The device that made it, a UUID.
+  string device = 1;
+  // The device's counter for it; with the device, a unique id.
+  int64 counter = 2;
+  // The device's hybrid logical clock when it was made.
+  int64 hlc = 3;
+  // When it was made, in milliseconds since the Unix epoch.
+  int64 at = 4;
+  // Who made it, such as "peer:Ana" or "agent:summarizer".
+  string actor = 5;
+  // Why: "edit", "undo" or "redo".
+  string cause = 6;
+  // The edit's snake-case name, for an edit.
+  string edit = 7;
+  // The counter of the first operation of the same commit.
+  int64 batch = 8;
+  // The operation itself.
+  kastalia.model.v1.Op op = 9;
+  // The host's sequence number, 0 until it is sequenced.
+  int64 seq = 10;
+}
+
+// The sequence number given to one pushed operation.
+message Ack {
+  // The operation's device.
+  string device = 1;
+  // The operation's counter.
+  int64 counter = 2;
+  // The sequence number.
+  int64 seq = 3;
+}
+
+// A batch of sequenced operations.
+message Operations {
+  // The operations, in sequence order.
+  repeated Envelope ops = 1;
+  // The latest sequence number the host has given out.
+  int64 head = 2;
+}
+
+// Where one replica is.
+message Presence {
+  // The replica's device key.
+  string device = 1;
+  // Its display name.
+  string name = 2;
+  // The page it is on, empty when none.
+  string page = 3;
+  // The block it is editing, empty when none.
+  string block = 4;
+  // False when it left.
+  bool online = 5;
+}
+
+// === Enums === //
+
+// What a device may do with a graph.
+enum Role {
+  // No access.
+  ROLE_UNSPECIFIED = 0;
+  // Reads and follows the graph.
+  ROLE_VIEWER = 1;
+  // Also changes the graph.
+  ROLE_EDITOR = 2;
+  // Also manages sharing.
+  ROLE_OWNER = 3;
+}

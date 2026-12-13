@@ -29,13 +29,16 @@ use crate::application::{Runtime, StateManager};
 use crate::error::{Error, Result};
 use crate::journal;
 use kastalia_blobs::{BlobStore, Folder, Memory};
-use kastalia_domain::{AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, NodeId, Op};
-use kastalia_storage::{Cause, Context, Store};
+use kastalia_domain::{AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, NodeId, Op, Patch, Rebase, Settled, Slot};
+use kastalia_storage::{Cause, Context, Envelope, Store, decode_op};
 
 /* === Constants === */
 
 /// The principal every edit of the desktop user is attributed to; undo and redo act on its history.
 pub const LOCAL: &str = "local";
+
+/// The principal operations from other replicas are committed as, so they never enter anyone's undo.
+pub const SYNC: &str = "sync";
 
 /* === Macros === */
 
@@ -46,6 +49,35 @@ pub const LOCAL: &str = "local";
 type Logged = (Cause, String, Vec<Op>, String);
 
 /* === Structs === */
+
+/// What applying a batch of remote operations did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    /// Operations applied to the graph.
+    pub applied: usize,
+
+    /// New operations logged without being applied, because a pending local write to the same
+    /// field wins or this build does not know them.
+    pub skipped: usize,
+
+    /// This replica's own operations, now acknowledged.
+    pub acknowledged: usize,
+
+    /// Operations the log already held.
+    pub duplicates: usize,
+}
+
+/// One field an operation writes, for matching remote writes against pending local ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Field {
+    Exists(NodeId),
+    Place(NodeId),
+    Text(NodeId),
+    Title(NodeId),
+    Fold(NodeId),
+    Value(NodeId, String),
+    File(NodeId, FileId),
+}
 
 pub struct Workspace {
     executor: tokio::runtime::Runtime,
@@ -69,6 +101,9 @@ pub struct Workspace {
     /// The logged transactions of a write to SQLite that failed. The next write compares the whole
     /// graph and logs these first, so the change log loses nothing.
     pending: Vec<Logged>,
+
+    /// The envelopes of the remote operations being committed, logged in place of local ids.
+    remote: Option<Vec<Envelope>>,
 
     /// The database file, or `None` in memory.
     path: Option<PathBuf>,
@@ -149,6 +184,7 @@ impl Workspace {
             seen,
             revision: 0,
             pending: Vec::new(),
+            remote: None,
             path: None,
             _lock: None,
         })
@@ -251,6 +287,155 @@ impl Workspace {
         Ok(true)
     }
 
+    /// Applies operations from other replicas, as one transaction of the [`SYNC`] principal, so they
+    /// never enter a person's undo. On a replica they are the next page of the sequenced log, in
+    /// order and without gaps, and the cursor moves to the last; on a host they are a peer's push,
+    /// which the host sequences. Each is logged once, with its own id, clock and sequence number:
+    /// this replica's own operations coming back are only acknowledged, and ones the log already
+    /// holds are skipped.
+    ///
+    /// On a replica, a remote write to a field that a pending local operation also writes is
+    /// logged but not applied, because the local one is sequenced later and wins on every replica.
+    /// A remote move that would put a node under itself because of a pending local move takes that
+    /// local move back first, as every other replica will skip it. A host has nothing pending.
+    pub fn apply_remote(&mut self, envelopes: &[Envelope]) -> Result<Applied> {
+        let device = self.store.device_id();
+        let mut outcome = Applied::default();
+        let mut acks = Vec::new();
+        let mut fresh = Vec::new();
+        for envelope in envelopes {
+            if envelope.device == device {
+                acks.extend(envelope.server_seq.map(|seq| (envelope.device, envelope.counter, seq)));
+            } else if self.store.contains(envelope.device, envelope.counter)? {
+                outcome.duplicates += 1;
+            } else {
+                fresh.push(envelope.clone());
+            }
+        }
+        outcome.acknowledged = acks.len();
+        if !acks.is_empty() {
+            self.store.acknowledge(&acks)?;
+        }
+        if let Some(cursor) = envelopes.iter().filter_map(|envelope| envelope.server_seq).max()
+            && !self.store.is_hosting()
+        {
+            self.store.advance(cursor)?;
+        }
+        if fresh.is_empty() {
+            return Ok(outcome);
+        }
+        let pending: Vec<(Option<i64>, Op)> = match self.store.is_hosting() {
+            true => Vec::new(),
+            false => {
+                let first = fresh.iter().filter_map(|envelope| envelope.server_seq).min().unwrap_or(i64::MAX);
+                self.store
+                    .pending_after(self.store.cursor()?.min(first - 1))?
+                    .into_iter()
+                    .filter(|envelope| envelope.device == device)
+                    .filter_map(|envelope| decode_op(&envelope.op).map(|op| (envelope.server_seq, op)))
+                    .collect()
+            }
+        };
+        let decoded: Vec<Option<Op>> = fresh.iter().map(|envelope| decode_op(&envelope.op)).collect();
+        let moves = |op: &Op| matches!(op, Op::Place(_) | Op::Delete(_) | Op::Undelete(_));
+        let local_moves = pending.iter().any(|(_, op)| moves(op));
+        let local_creates = pending.iter().any(|(_, op)| matches!(op, Op::Create(_)));
+        let remote_moves = decoded.iter().flatten().any(moves);
+        // Pending Moves, or Pending Creates Beside Remote Moves, Do Not Commute: Replay the Log in Order.
+        if local_moves || (local_creates && remote_moves) {
+            return self.rebase(fresh, outcome);
+        }
+        // Otherwise Every Pending Operation Writes One Field, So It Only Has to Win Its Field.
+        let mut ops: Vec<Op> = Vec::new();
+        for (envelope, op) in fresh.iter().zip(decoded) {
+            let Some(op) = op else {
+                outcome.skipped += 1;
+                continue;
+            };
+            let loses = |(seq, _): &&(Option<i64>, Op)| seq.is_none_or(|seq| envelope.server_seq.is_none_or(|remote| seq > remote));
+            if let Some(written) = field(&op)
+                && pending.iter().filter(loses).any(|(_, local)| field(local).as_ref() == Some(&written))
+            {
+                outcome.skipped += 1;
+                continue;
+            }
+            ops.push(op);
+        }
+        outcome.applied = ops.len();
+        if ops.is_empty() {
+            self.store.record(&fresh)?;
+            return Ok(outcome);
+        }
+        self.remote = Some(fresh);
+        let editor = self.runtime.state.as_principal(PrincipalId::new(SYNC));
+        let committed = editor.blocking_commit_owned(Response::new(Edit::Patch(Patch { ops }))).map_err(Error::history);
+        let followed = committed.and_then(|_| self.follow());
+        self.remote = None;
+        followed?;
+        Ok(outcome)
+    }
+
+    /// Rebuilds the graph by replaying the whole log with `fresh` in its sequence place and the
+    /// pending local operations last, and commits the difference as one [`Rebase`].
+    fn rebase(&mut self, fresh: Vec<Envelope>, mut outcome: Applied) -> Result<Applied> {
+        let mut log = self.store.replay_order()?;
+        log.extend(fresh.iter().cloned());
+        log.sort_by_key(|envelope| (envelope.server_seq.is_none(), envelope.server_seq.unwrap_or(0)));
+        let mut replayed = Graph::default();
+        for op in log.iter().filter_map(|envelope| decode_op(&envelope.op)) {
+            op.apply(&mut replayed);
+        }
+        let nodes = self.read(|graph| {
+            let slot = |graph: &Graph, id: NodeId| match (graph.node(id), graph.tombstone(id)) {
+                (Some(node), _) => Slot::Live(node.clone()),
+                (None, Some(node)) => Slot::Deleted(node.clone()),
+                (None, None) => Slot::Absent,
+            };
+            let ids: std::collections::BTreeSet<NodeId> =
+                [graph, &replayed].iter().flat_map(|graph| graph.nodes.keys().chain(graph.tombstones.keys())).copied().collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    let wanted = slot(&replayed, id);
+                    (slot(graph, id) != wanted).then_some(Settled { id, slot: wanted })
+                })
+                .collect::<Vec<_>>()
+        });
+        outcome.applied = fresh.len();
+        if nodes.is_empty() {
+            self.store.record(&fresh)?;
+            return Ok(outcome);
+        }
+        self.remote = Some(fresh);
+        let editor = self.runtime.state.as_principal(PrincipalId::new(SYNC));
+        let committed = editor.blocking_commit_owned(Response::new(Edit::Rebase(Rebase { nodes }))).map_err(Error::history);
+        let followed = committed.and_then(|_| self.follow());
+        self.remote = None;
+        followed?;
+        Ok(outcome)
+    }
+
+    /// Records the sequence numbers the host gave this replica's pushed operations, as
+    /// `(device, counter, seq)`. Unlike [`Workspace::apply_remote`] it leaves the cursor, because
+    /// operations sequenced before them may not have been pulled yet.
+    pub fn acknowledge(&mut self, acks: &[(NodeId, i64, i64)]) -> Result<()> {
+        Ok(self.store.acknowledge(acks)?)
+    }
+
+    /// Makes this graph's own log the sequencer for its peers; see [`Store::start_hosting`].
+    pub fn start_hosting(&mut self) -> Result<i64> {
+        Ok(self.store.start_hosting()?)
+    }
+
+    pub fn stop_hosting(&mut self) -> Result<()> {
+        Ok(self.store.stop_hosting()?)
+    }
+
+    /// The store, for sync state and the access list, which are not graph content. Every change to
+    /// the graph goes through [`Workspace::apply`] or [`Workspace::apply_remote`].
+    pub fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
     pub fn reversals(&self) -> Result<Reversals> {
         let at = self.runtime.state.blocking_reversals(self.principal.clone(), Focus::all()).map_err(Error::history)?;
         Ok(at.value)
@@ -343,7 +528,12 @@ impl Workspace {
             (cause, name, entry.value.ops(), actor)
         }));
         let touched = (logged.len() == 1).then(|| entries[0].value.touched(self.store.graph()));
-        let (index, store) = (&mut self.index, &mut self.store);
+        let (index, store, remote) = (&mut self.index, &mut self.store, &self.remote);
+        // Several Transactions at Once Log the Remote One Apart, After the Local Ones.
+        let several_remote = logged.len() > 1 && remote.is_some();
+        if several_remote {
+            logged.pop();
+        }
         let written = self
             .runtime
             .state
@@ -352,11 +542,33 @@ impl Workspace {
                 Some(touched) => {
                     index.update(graph, touched.iter().copied());
                     let (cause, name, ops, actor) = &logged[0];
-                    store.sync_nodes(graph, touched, Context { actor, cause: *cause, edit: name, ops })
+                    store.sync_nodes(
+                        graph,
+                        touched,
+                        Context {
+                            actor,
+                            cause: *cause,
+                            edit: name,
+                            ops,
+                            remote: remote.as_deref(),
+                        },
+                    )
                 }
                 // Several Transactions at Once, or a Store Behind After a Failed Write: Compare Everything.
                 None => {
                     *index = Index::build(graph);
+                    if logged.is_empty() {
+                        return store.sync(
+                            graph,
+                            Context {
+                                actor: SYNC,
+                                cause: Cause::Edit,
+                                edit: "",
+                                ops: &[],
+                                remote: None,
+                            },
+                        );
+                    }
                     let ops: Vec<Op> = logged.iter().flat_map(|(_, _, ops, _)| ops.iter().cloned()).collect();
                     let (cause, name, _, actor) = &logged[logged.len() - 1];
                     store.sync(
@@ -366,6 +578,7 @@ impl Workspace {
                             cause: *cause,
                             edit: name,
                             ops: &ops,
+                            remote: None,
                         },
                     )
                 }
@@ -376,6 +589,9 @@ impl Workspace {
         if let Err(error) = written {
             self.pending = logged;
             return Err(error.into());
+        }
+        if several_remote && let Some(remote) = &self.remote {
+            self.store.record(remote)?;
         }
         Ok(())
     }
@@ -526,6 +742,21 @@ pub fn mime(name: &str) -> &'static str {
 }
 
 /* === Private Functions === */
+
+/// The field an operation writes; a create writes none, as ids never collide.
+fn field(op: &Op) -> Option<Field> {
+    Some(match op {
+        Op::Create(_) => return None,
+        Op::Delete(op) => Field::Exists(op.node),
+        Op::Undelete(op) => Field::Exists(op.node),
+        Op::Place(op) => Field::Place(op.node),
+        Op::Text(op) => Field::Text(op.node),
+        Op::Title(op) => Field::Title(op.node),
+        Op::Fold(op) => Field::Fold(op.node),
+        Op::Value(op) => Field::Value(op.node, op.key.clone()),
+        Op::File(op) => Field::File(op.node, op.file),
+    })
+}
 
 /// Takes the exclusive writer lock beside the database at `path`. The lock is advisory and ends
 /// with the process, so a crash never leaves a graph locked.

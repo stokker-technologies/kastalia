@@ -133,6 +133,7 @@ fn sync(store: &mut Store, graph: &Graph) {
         cause: Cause::Edit,
         edit: "outline",
         ops: &[],
+        remote: None,
     };
     store.sync(graph, context).unwrap();
 }

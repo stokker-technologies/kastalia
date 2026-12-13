@@ -11,14 +11,18 @@
 
 /* === Modules === */
 
+pub mod access;
 pub mod error;
 pub mod schema;
 pub mod store;
+pub mod sync;
 
 /* === Re-Exports === */
 
+pub use access::{Invite, Peer, Role};
 pub use error::{Error, Result};
 pub use store::{Cause, ChangeRecord, Context, Store};
+pub use sync::{Envelope, Log, decode_op};
 
 /* === Imports === */
 
