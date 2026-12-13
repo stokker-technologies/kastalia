@@ -120,6 +120,11 @@ pub struct Outliner {
     pub(crate) route: Route,
     pub(crate) editing: Option<NodeId>,
     pub(crate) editor: Entity<TextareaState>,
+
+    /// The code box fence blocks are edited in, and the fence it holds while one is edited.
+    pub(crate) code: Entity<gpui_kit::component::input::EditorState>,
+    pub(crate) coding: Option<crate::code::Coding>,
+    pub(crate) code_language: Entity<InputState>,
     pub(crate) finder: Entity<InputState>,
     pub(crate) new_graph: Entity<InputState>,
     pub(crate) new_property: Entity<InputState>,
@@ -157,6 +162,9 @@ pub struct Outliner {
 
     /// Drawings at rest, outlined, and the drawing open for drawing.
     pub(crate) inks: crate::drawing::Inks,
+
+    /// Highlighted code blocks at rest.
+    pub(crate) highlights: crate::syntax::Highlights,
     pub(crate) sketch: Option<crate::drawing::Sketch>,
 
     /// When the latest press arrived, so the frame that answers it can log the response time.
@@ -195,6 +203,8 @@ impl Outliner {
         mut workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
+        let code = Self::code_editor(window, cx);
+        let code_language = Self::language_field(window, cx);
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
@@ -211,6 +221,8 @@ impl Outliner {
         let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property, as key: value"));
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
+            cx.subscribe_in(&code, window, Self::on_code),
+            cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_graph, window, Self::on_new_graph),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
@@ -260,6 +272,9 @@ impl Outliner {
             route: Route::Journals,
             editing: None,
             editor,
+            code,
+            coding: None,
+            code_language,
             finder,
             new_graph,
             new_property,
@@ -285,6 +300,7 @@ impl Outliner {
             slash_dismissed: None,
             commands: crate::slash::Commands::default(),
             inks: crate::drawing::Inks::default(),
+            highlights: crate::syntax::Highlights::default(),
             sketch: None,
             math: Math::new(),
             service: None,
@@ -336,6 +352,7 @@ impl Outliner {
         self.refresh_menus(cx);
         self.palette = self.chosen_palette(window);
         self.diagrams.set_palette(&self.palette);
+        self.highlights.set_palette(&self.palette);
         theme::install(&self.palette, cx);
         cx.notify();
     }
@@ -554,7 +571,8 @@ impl Outliner {
                 self.leave_fence(window, cx)
             }
             InputEvent::Change => self.editor_changed(cx),
-            InputEvent::Blur => {
+            // Focus Moving Into the Code Box Keeps the Block Edited.
+            InputEvent::Blur if self.coding.is_none() => {
                 self.commit_text(window, cx);
                 self.stop_editing();
                 cx.notify();
@@ -845,19 +863,26 @@ impl Outliner {
         }
         self.editing = Some(block);
         self.editor.update(cx, |editor, cx| {
-            editor.set_value(content, window, cx);
+            editor.set_value(content.clone(), window, cx);
             editor.set_selected_range(offset..offset, cx);
         });
         self.editor_changed(cx);
-        // Focus After the Mouse Event Settles, Once the Text Area Is Rendered in the Block's Place.
-        let editor = self.editor.clone();
-        window.defer(cx, move |window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx)));
+        // A Fence Is Edited in the Code Box; Focus Follows Once the Mouse Event Settles and the
+        // Editor Is Rendered in the Block's Place.
+        if self.start_coding(&content, offset, window, cx) {
+            let code = self.code.clone();
+            window.defer(cx, move |window, cx| code.update(cx, |code, cx| code.focus(window, cx)));
+        } else {
+            let editor = self.editor.clone();
+            window.defer(cx, move |window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx)));
+        }
         cx.notify();
     }
 
     /// Leaves the edited block without committing, dropping its preview.
     pub(crate) fn stop_editing(&mut self) {
         self.editing = None;
+        self.coding = None;
         self.preview = None;
         self.preview_task = None;
         self.last_preview.replace(None);
@@ -879,7 +904,7 @@ impl Outliner {
     }
 
     /// Ends the edited fence block where its text ends and starts a new block below it.
-    fn leave_fence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn leave_fence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.editor.read(cx).value().trim_end().to_owned();
         let end = value.len();
         self.editor.update(cx, |editor, cx| {
@@ -1159,7 +1184,7 @@ impl Outliner {
     }
 
     /// Up/Down: moves editing to the neighbouring visible block on the same page.
-    fn step(&mut self, block: NodeId, delta: isize, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn step(&mut self, block: NodeId, delta: isize, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.neighbours(block);
         let target = visible
             .iter()
@@ -1637,6 +1662,8 @@ mod tests {
             let outliner = outliner.clone();
             move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
         });
+        outliner.read_with(cx, |this, _| assert!(this.coding.is_some(), "fences are edited in the code box"));
+        act(window, cx, |window, cx| window.press("enter", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         let created = next_block(&outliner, cx);
         assert_ne!(created, blocks_before, "a new block follows the fence");
@@ -1715,6 +1742,40 @@ mod tests {
         let body = syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body.to_owned();
         outliner.update(cx, |this, cx| this.copy_drawing(&body, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn code_blocks_name_their_language_in_the_code_box(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("/code-block", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.input("let x = 1;", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(this.coding.is_some());
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```\nlet x = 1;\n```");
+        });
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| {
+                let field = outliner.read(cx).code_language.clone();
+                field.update(cx, |field, cx| field.focus(window, cx));
+            }
+        });
+        act(window, cx, |window, cx| window.input("rust", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(first), "moving to the language field keeps the block edited");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```rust\nlet x = 1;\n```");
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None);
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```rust\nlet x = 1;\n```");
+        });
     }
 
     #[gpui_kit::test]

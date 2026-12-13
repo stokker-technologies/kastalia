@@ -265,6 +265,15 @@ impl Outliner {
         if command.action == Action::Attach {
             window.dispatch_action(Box::new(AttachToBlock), cx);
         }
+        // A Block That Is Now a Code or Diagram Fence Moves Into the Code Box, With the Caret Inside.
+        if let Action::Wrap { before, .. } = command.action
+            && before.starts_with("```")
+            && let Some(block) = self.editing
+            && fence(&self.editor.read(cx).value()).is_some()
+        {
+            self.commit_text(window, cx);
+            self.edit(block, crate::app::Caret::At(slash.start + caret), window, cx);
+        }
         // A Block That Is Now a Drawing Opens for Drawing; Text Around the Slash Keeps It a Text Block.
         if command.action == Action::Drawing
             && let Some(block) = self.editing

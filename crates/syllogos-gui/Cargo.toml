@@ -72,6 +72,8 @@ toml = { workspace = true }
 
 # UI
 gpui-kit = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-d2 = { workspace = true }
 image = { workspace = true }
 
 # Testing

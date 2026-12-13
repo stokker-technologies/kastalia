@@ -273,7 +273,8 @@ impl Outliner {
                 let editor = div()
                     .relative()
                     .w_full()
-                    .child(self.render_editor(cx))
+                    .when(self.coding.is_some(), |editor| editor.child(self.render_code_editor(cx)))
+                    .when(self.coding.is_none(), |editor| editor.child(self.render_editor(cx)))
                     .when_some(self.render_slash(cx), |editor, palette| {
                         editor.child(deferred(div().absolute().top(top).left_0().child(palette)).with_priority(1))
                     })
