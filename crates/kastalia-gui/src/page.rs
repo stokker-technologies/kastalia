@@ -133,6 +133,16 @@ impl Outliner {
                     .enabled(redoable)
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
+            .when_some(self.update_badge(), |bar, badge| {
+                bar.child(
+                    Button::new("update-badge")
+                        .label(badge)
+                        .xsmall()
+                        .outline()
+                        .mr_1()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_updates(window, cx))),
+                )
+            })
             .child(ToolButton::new("share", "share-2").on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx))))
             .child(ToolButton::new("right-toggle", "panel-right").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx))))
     }

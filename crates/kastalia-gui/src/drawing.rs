@@ -30,6 +30,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 // Third Party Imports
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -44,7 +45,8 @@ use crate::theme::{Palette, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
 use kastalia_domain::markup::fence;
-use kastalia_ink::{Colour, Drawing, LANGUAGE, Point as Sample, Stroke, Tool, outline};
+use kastalia_ink::{Colour, Drawing, LANGUAGE, Picture, Point as Sample, Stroke, Tool, outline};
+use kastalia_runtime::BlobStore;
 
 /* === Constants === */
 
@@ -70,14 +72,32 @@ const CACHE_LIMIT: usize = 64;
 /// The space kept around the strokes when a whiteboard canvas grows, in canvas pixels.
 const BOARD_MARGIN: f32 = 40.;
 
-/// The space around a whiteboard canvas when it is fitted to the window, in logical pixels.
-const BOARD_PADDING: f32 = 40.;
+/// The space around a whiteboard's strokes when they are fitted to the window, in logical pixels.
+const BOARD_PADDING: f32 = 60.;
+
+/// The spacing of the whiteboard's dot grid in canvas pixels, and the closest the dots may be on
+/// screen before every other one is left out, in logical pixels.
+const GRID_STEP: f32 = 32.;
+const GRID_MIN_GAP: f32 = 24.;
 
 /// How far a whiteboard zooms out and in.
 const BOARD_ZOOM: (f32, f32) = (0.1, 8.);
 
 /// The zoom of one toolbar step.
 const ZOOM_STEP: f32 = 1.25;
+
+/// How many pictures stay decoded for painting.
+const PICTURE_LIMIT: usize = 64;
+
+/// The longest side a picture is decoded at; larger ones are scaled down for the screen.
+const PICTURE_SIDE: u32 = 2048;
+
+/// How much of the board or canvas a pasted picture may take, and the smallest a resize leaves it.
+const PICTURE_ROOM: f32 = 0.6;
+const PICTURE_MIN: f32 = 16.;
+
+/// How close to a selected picture's corner a press resizes it, in logical pixels.
+const HANDLE_REACH: f32 = 12.;
 
 /* === Macros === */
 
@@ -95,10 +115,32 @@ pub struct Inked {
     shapes: Vec<Shape>,
 }
 
-/// Drawings at rest, outlined once per text and kept while they are shown.
+/// Drawings at rest, outlined once per text and kept while they are shown, and the pictures on
+/// them, decoded once per blob.
 #[derive(Default)]
 pub struct Inks {
     inked: RefCell<HashMap<String, Rc<Inked>>>,
+    pictures: RefCell<HashMap<String, Option<Arc<RenderImage>>>>,
+    retired: RefCell<Vec<Arc<RenderImage>>>,
+}
+
+/// The decoded pictures of a drawing, in the order of its `pictures`, and the one selected.
+#[derive(Default)]
+struct Pictures {
+    images: Vec<Option<Arc<RenderImage>>>,
+    selected: Option<usize>,
+
+    /// Whether the select tool is chosen, so the pointer shows as an arrow.
+    selecting: bool,
+}
+
+/// A picture being moved or resized: where the press was and the picture then.
+struct Moving {
+    index: usize,
+    start: Sample,
+    original: Picture,
+    resize: bool,
+    moved: bool,
 }
 
 /// The drawing open for drawing, its tools and the gesture in progress.
@@ -109,6 +151,10 @@ pub struct Sketch {
     inked: Rc<Inked>,
     stroke: Option<Stroke>,
     erased: bool,
+
+    /// The picture chosen with the select tool, as an index into the drawing's pictures.
+    pub selected: Option<usize>,
+    moving: Option<Moving>,
 
     /// Where a resize started, in window pixels, and the height then.
     resize: Option<(Pixels, f32)>,
@@ -127,8 +173,12 @@ pub struct View {
     pub offset: (f32, f32),
     pub zoom: f32,
 
-    /// False until the first paint fits the canvas to the board.
+    /// False until the first paint fits the strokes to the board.
     pub fitted: bool,
+
+    /// True once the pointer pans, zooms or draws; until then the strokes are fitted again when the
+    /// board changes size, as when the window goes full screen.
+    touched: bool,
 
     /// The board's size, as last painted.
     pub size: (f32, f32),
@@ -145,6 +195,7 @@ pub enum Brush {
     Highlighter,
     Eraser,
     Hand,
+    Select,
 }
 
 /* === Traits === */
@@ -172,6 +223,27 @@ impl Inks {
         inked.insert(body.to_owned(), made.clone());
         made
     }
+
+    /// The picture stored as `hash`, decoded for painting; `None` when it is missing or unreadable.
+    pub fn picture(&self, hash: &str, blobs: &dyn BlobStore) -> Option<Arc<RenderImage>> {
+        if let Some(found) = self.pictures.borrow().get(hash) {
+            return found.clone();
+        }
+        let decoded = blobs.get(hash).ok().and_then(|bytes| decode_picture(&bytes));
+        let mut pictures = self.pictures.borrow_mut();
+        if pictures.len() >= PICTURE_LIMIT {
+            self.retired.borrow_mut().extend(pictures.drain().filter_map(|(_, image)| image));
+        }
+        pictures.insert(hash.to_owned(), decoded.clone());
+        decoded
+    }
+
+    /// Frees the atlas space of pictures the cache let go of.
+    pub fn release(&self, window: &mut Window) {
+        for image in self.retired.borrow_mut().drain(..) {
+            window.drop_image(image).ok();
+        }
+    }
 }
 
 impl Brush {
@@ -181,6 +253,7 @@ impl Brush {
             Self::Highlighter => "highlighter",
             Self::Eraser => "eraser",
             Self::Hand => "hand",
+            Self::Select => "mouse-pointer-2",
         }
     }
 }
@@ -191,17 +264,20 @@ impl View {
             offset: (0., 0.),
             zoom: 1.,
             fitted: false,
+            touched: false,
             size: (0., 0.),
             pan: None,
         }
     }
 
-    /// Shows all of a canvas of `width` by `height` in the middle of the board.
-    fn fit(&mut self, width: f32, height: f32) {
+    /// Shows the canvas rectangle `extent` (left, top, right, bottom) in the middle of the board, no
+    /// larger than its own size.
+    fn fit(&mut self, extent: (f32, f32, f32, f32)) {
         let (w, h) = self.size;
-        let zoom = ((w - 2. * BOARD_PADDING) / width.max(1.)).min((h - 2. * BOARD_PADDING) / height.max(1.));
-        self.zoom = zoom.clamp(BOARD_ZOOM.0, BOARD_ZOOM.1.min(2.));
-        self.offset = ((w - width * self.zoom) / 2., (h - height * self.zoom) / 2.);
+        let (width, height) = ((extent.2 - extent.0).max(1.), (extent.3 - extent.1).max(1.));
+        let zoom = ((w - 2. * BOARD_PADDING) / width).min((h - 2. * BOARD_PADDING) / height);
+        self.zoom = zoom.clamp(BOARD_ZOOM.0, 1.);
+        self.offset = ((w - width * self.zoom) / 2. - extent.0 * self.zoom, (h - height * self.zoom) / 2. - extent.1 * self.zoom);
         self.fitted = true;
     }
 
@@ -228,6 +304,8 @@ impl Outliner {
             inked: Rc::new(Inked::new(Drawing::parse(&body))),
             stroke: None,
             erased: false,
+            selected: None,
+            moving: None,
             resize: None,
             scale: Rc::new(Cell::new(1.)),
             board: None,
@@ -261,6 +339,21 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Puts the window in full screen while a whiteboard is open, and back when it closes, unless it
+    /// was full screen already.
+    pub(crate) fn sync_fullscreen(&mut self, window: &mut Window) {
+        let board = self.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some());
+        if board && !self.board_fullscreen && !window.is_fullscreen() {
+            window.toggle_fullscreen();
+            self.board_fullscreen = true;
+        } else if !board && self.board_fullscreen {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            self.board_fullscreen = false;
+        }
+    }
+
     /// Zooms the whiteboard by `factor` around its middle, or fits the canvas to it with `None`.
     pub(crate) fn zoom_board(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
         let Some(sketch) = &self.sketch else { return };
@@ -268,8 +361,9 @@ impl Outliner {
         let mut view = board.get();
         match factor {
             Some(factor) => view.zoom_at(factor, (view.size.0 / 2., view.size.1 / 2.)),
-            None => view.fit(sketch.inked.drawing.width, sketch.inked.drawing.height),
+            None => view.fit(extent(&sketch.inked)),
         }
+        view.touched = true;
         board.set(view);
         cx.notify();
     }
@@ -281,6 +375,8 @@ impl Outliner {
             Some(body) => {
                 if let Some(sketch) = &mut self.sketch {
                     sketch.inked = Rc::new(Inked::new(Drawing::parse(&body)));
+                    sketch.selected = sketch.selected.filter(|&index| index < sketch.inked.drawing.pictures.len());
+                    sketch.moving = None;
                     sketch.stroke = None;
                     sketch.erased = false;
                     sketch.resize = None;
@@ -303,6 +399,27 @@ impl Outliner {
         match sketch.brush {
             Brush::Eraser => erase(sketch, at),
             Brush::Hand => {}
+            Brush::Select => {
+                let drawing = &sketch.inked.drawing;
+                let reach = HANDLE_REACH / sketch.scale.get().max(0.01);
+                let corner = sketch.selected.filter(|&index| {
+                    drawing.pictures.get(index).is_some_and(|picture| {
+                        (at.x - (picture.x + picture.width)).abs() <= reach && (at.y - (picture.y + picture.height)).abs() <= reach
+                    })
+                });
+                let (index, resize) = match corner {
+                    Some(index) => (Some(index), true),
+                    None => (drawing.picture_at(at.x, at.y), false),
+                };
+                sketch.selected = index;
+                sketch.moving = index.map(|index| Moving {
+                    index,
+                    start: at,
+                    original: drawing.pictures[index].clone(),
+                    resize,
+                    moved: false,
+                });
+            }
             brush => {
                 let (tool, width) = match brush {
                     Brush::Highlighter => (Tool::Highlighter, HIGHLIGHTER_WIDTH),
@@ -324,6 +441,28 @@ impl Outliner {
         if let Some((start, height)) = sketch.resize {
             let mut drawing = sketch.inked.drawing.clone();
             drawing.set_height((height + (y - start).as_f32() / sketch.scale.get().max(0.01)).round());
+            sketch.inked = Rc::new(Inked {
+                drawing,
+                shapes: sketch.inked.shapes.clone(),
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(moving) = &mut sketch.moving {
+            let (dx, dy) = (at.x - moving.start.x, at.y - moving.start.y);
+            let mut picture = moving.original.clone();
+            if moving.resize {
+                // Resizing From the Corner Keeps the Picture's Shape.
+                let width = (picture.width + dx.max(dy * picture.width / picture.height)).max(PICTURE_MIN);
+                picture.height *= width / picture.width;
+                picture.width = width;
+            } else {
+                picture.x += dx;
+                picture.y += dy;
+            }
+            moving.moved = true;
+            let mut drawing = sketch.inked.drawing.clone();
+            drawing.pictures[moving.index] = picture;
             sketch.inked = Rc::new(Inked {
                 drawing,
                 shapes: sketch.inked.shapes.clone(),
@@ -354,17 +493,23 @@ impl Outliner {
     /// Ends the gesture in progress and stores what it changed as one edit.
     pub(crate) fn sketch_release(&mut self, cx: &mut Context<Self>) {
         let Some(sketch) = &mut self.sketch else { return };
-        let mut changed = std::mem::take(&mut sketch.erased) || sketch.resize.take().is_some();
+        let moved = sketch.moving.take().is_some_and(|moving| moving.moved);
+        let mut changed = std::mem::take(&mut sketch.erased) || sketch.resize.take().is_some() || moved;
         let mut drawing = sketch.inked.drawing.clone();
         if let Some(stroke) = sketch.stroke.take() {
             drawing.strokes.push(stroke);
             changed = true;
         }
-        if !changed {
-            return;
+        if changed {
+            self.store_sketch(drawing, cx);
         }
+    }
+
+    /// Stores `drawing` as the open drawing's block, as one edit. On a whiteboard the canvas first
+    /// grows to hold everything on it, and the view shifts with it so nothing moves on screen.
+    fn store_sketch(&mut self, mut drawing: Drawing, cx: &mut Context<Self>) {
+        let Some(sketch) = &mut self.sketch else { return };
         if let Some(board) = &sketch.board {
-            // On a Whiteboard the Canvas Grows to Hold What Was Drawn, and the View Keeps Still.
             let shift = drawing.grow_to_fit(BOARD_MARGIN);
             let mut view = board.get();
             view.offset = (view.offset.0 - shift.0 * view.zoom, view.offset.1 - shift.1 * view.zoom);
@@ -379,6 +524,126 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Places the picture `bytes` on the open drawing, in the middle of what is shown, no larger
+    /// than its own size or most of the view, and selects it. The bytes go to the blob store first,
+    /// so the edit that places the picture only names them.
+    pub(crate) fn place_picture(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        let Some(sketch) = &self.sketch else { return };
+        let Some((width, height)) = picture_size(bytes) else {
+            self.status = Some("That image could not be read.".into());
+            cx.notify();
+            return;
+        };
+        let hash = match self.workspace.blobs().put(bytes) {
+            Ok(hash) => hash,
+            Err(error) => {
+                self.status = Some(format!("Cannot store the image: {error}").into());
+                cx.notify();
+                return;
+            }
+        };
+        let drawing = &sketch.inked.drawing;
+        let (centre, room) = match sketch.board.as_ref().map(|board| board.get()) {
+            Some(view) => (
+                ((view.size.0 / 2. - view.offset.0) / view.zoom, (view.size.1 / 2. - view.offset.1) / view.zoom),
+                view.size.0.min(view.size.1) * PICTURE_ROOM / view.zoom,
+            ),
+            None => ((drawing.width / 2., drawing.height / 2.), drawing.width.min(drawing.height) * 0.8),
+        };
+        let fit = (room / width.max(height)).min(1.);
+        let (width, height) = (width * fit, height * fit);
+        let mut drawing = drawing.clone();
+        drawing.pictures.push(Picture {
+            hash,
+            x: (centre.0 - width / 2.).round(),
+            y: (centre.1 - height / 2.).round(),
+            width: width.round().max(1.),
+            height: height.round().max(1.),
+        });
+        if let Some(sketch) = &mut self.sketch {
+            sketch.selected = Some(drawing.pictures.len() - 1);
+            sketch.brush = Brush::Select;
+        }
+        self.store_sketch(drawing, cx);
+    }
+
+    /// Places the image on the clipboard on the open drawing; false when the clipboard holds none.
+    pub(crate) fn paste_picture(&mut self, cx: &mut Context<Self>) -> bool {
+        let image = cx.read_from_clipboard().and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+                _ => None,
+            })
+        });
+        let Some(bytes) = image else { return false };
+        self.place_picture(&bytes, cx);
+        true
+    }
+
+    /// Asks for image files and places each on the open drawing.
+    pub(crate) fn insert_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Insert Images".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            this.update(cx, |this, cx| {
+                for path in paths {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => this.place_picture(&bytes, cx),
+                        Err(error) => this.status = Some(format!("Cannot read {}: {error}", path.display()).into()),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Removes the selected picture from the open drawing; false when none is selected.
+    pub(crate) fn delete_picture(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sketch) = &mut self.sketch else { return false };
+        let Some(index) = sketch.selected.take().filter(|&index| index < sketch.inked.drawing.pictures.len()) else { return false };
+        let mut drawing = sketch.inked.drawing.clone();
+        drawing.pictures.remove(index);
+        self.store_sketch(drawing, cx);
+        true
+    }
+
+    /// Keys for the open drawing: the secondary key with V pastes an image, Delete or Backspace
+    /// removes the selected picture.
+    pub(crate) fn sketch_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sketch.is_none() || self.editing.is_some() {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let handled = if keystroke.key == "v" && modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
+            self.paste_picture(cx)
+        } else if matches!(keystroke.key.as_str(), "delete" | "backspace") && !modifiers.modified() {
+            self.delete_picture(cx)
+        } else {
+            false
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The decoded pictures of `drawing` and the selected one, for painting.
+    fn pictures(&self, drawing: &Drawing, sketch: Option<&Sketch>) -> Rc<Pictures> {
+        let blobs = self.workspace.blobs();
+        Rc::new(Pictures {
+            images: drawing.pictures.iter().map(|picture| self.inks.picture(&picture.hash, blobs)).collect(),
+            selected: sketch.and_then(|sketch| sketch.selected),
+            selecting: sketch.is_some_and(|sketch| sketch.brush == Brush::Select),
+        })
+    }
+
     pub(crate) fn start_resize(&mut self, y: Pixels, cx: &mut Context<Self>) {
         let Some(sketch) = &mut self.sketch else { return };
         sketch.resize = Some((y, sketch.inked.drawing.height));
@@ -389,9 +654,16 @@ impl Outliner {
     pub(crate) fn copy_drawing(&mut self, body: &str, cx: &mut Context<Self>) {
         let palette = self.palette;
         let drawing = Drawing::parse(body);
-        let copied = kastalia_ink::png(&drawing, COPY_SCALE, |colour| rgb(colour_of(colour, &palette)), Some(rgb(palette.ground)))
-            .ok_or_else(|| "The drawing could not be drawn.".to_owned())
-            .and_then(|png| clipboard::copy(Copy::Image { bytes: png, kind: "image/png".into() }, cx));
+        let blobs = self.workspace.blobs();
+        let copied = kastalia_ink::png(
+            &drawing,
+            COPY_SCALE,
+            |colour| rgb(colour_of(colour, &palette)),
+            Some(rgb(palette.ground)),
+            |hash| blobs.get(hash).ok(),
+        )
+        .ok_or_else(|| "The drawing could not be drawn.".to_owned())
+        .and_then(|png| clipboard::copy(Copy::Image { bytes: png, kind: "image/png".into() }, cx));
         match copied {
             Ok(()) => self.inform("Copied the drawing."),
             Err(error) => self.status = Some(error.into()),
@@ -422,7 +694,7 @@ impl Outliner {
                 frame(&inked.drawing, cx)
                     .rounded_md()
                     .when(empty, |frame| frame.bg(palette.plate))
-                    .child(paint(inked, None, Vec::new(), palette, None, None))
+                    .child(paint(self.pictures(&inked.drawing, None), inked, None, Vec::new(), palette, None, None))
                     .when(empty, |frame| {
                         frame.child(
                             div()
@@ -475,11 +747,12 @@ impl Outliner {
         let current = sketch.stroke.iter().map(shape).collect();
         let hand = sketch.brush == Brush::Hand;
         let surface = div().relative().flex_1().overflow_hidden().child(paint(
+            self.pictures(&sketch.inked.drawing, Some(sketch)),
             sketch.inked.clone(),
             Some(cx.entity().downgrade()),
             current,
             palette,
-            None,
+            Some(sketch.scale.clone()),
             Some((board, hand)),
         ));
         let toolbar =
@@ -496,9 +769,9 @@ impl Outliner {
         let palette = self.palette;
         let on_board = sketch.board.as_ref().map(|board| board.get());
         let brushes: &[Brush] = if on_board.is_some() {
-            &[Brush::Pen, Brush::Highlighter, Brush::Eraser, Brush::Hand]
+            &[Brush::Pen, Brush::Highlighter, Brush::Eraser, Brush::Select, Brush::Hand]
         } else {
-            &[Brush::Pen, Brush::Highlighter, Brush::Eraser]
+            &[Brush::Pen, Brush::Highlighter, Brush::Eraser, Brush::Select]
         };
         let brushes = brushes.iter().map(|&brush| {
             ToolButton::new(brush.icon(), brush.icon()).active(sketch.brush == brush).on_click(cx.listener(move |this, _, _, cx| {
@@ -510,6 +783,7 @@ impl Outliner {
         });
         let colours = Colour::ALL.map(|colour| {
             let chosen = sketch.colour == colour && matches!(sketch.brush, Brush::Pen | Brush::Highlighter);
+
             div()
                 .id(colour.name())
                 .size(px(28.))
@@ -523,7 +797,7 @@ impl Outliner {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(sketch) = &mut this.sketch {
                         sketch.colour = colour;
-                        if matches!(sketch.brush, Brush::Eraser | Brush::Hand) {
+                        if !matches!(sketch.brush, Brush::Pen | Brush::Highlighter) {
                             sketch.brush = Brush::Pen;
                         }
                     }
@@ -565,6 +839,12 @@ impl Outliner {
             .child(separator())
             .children(colours)
             .child(separator())
+            .child(ToolButton::new("image", "image-plus").on_click(cx.listener(|this, _, window, cx| this.insert_pictures(window, cx))))
+            .when(sketch.selected.is_some(), |toolbar| {
+                toolbar.child(ToolButton::new("delete-image", "trash").on_click(cx.listener(|this, _, _, cx| {
+                    this.delete_picture(cx);
+                })))
+            })
             .child(ToolButton::new("undo", "undo-2").on_click(cx.listener(|this, _, window, cx| this.history(true, window, cx))))
             .child(separator())
             .child(view)
@@ -614,12 +894,17 @@ impl Outliner {
             .gap_1()
             .child(toolbar)
             .child(
-                frame(&sketch.inked.drawing, cx)
-                    .rounded_md()
-                    .border_1()
-                    .border_color(palette.rule)
-                    .bg(palette.plate.opacity(0.35))
-                    .child(paint(sketch.inked.clone(), Some(cx.entity().downgrade()), current, palette, Some(sketch.scale.clone()), None)),
+                frame(&sketch.inked.drawing, cx).rounded_md().border_1().border_color(palette.rule).bg(palette.plate.opacity(0.35)).child(
+                    paint(
+                        self.pictures(&sketch.inked.drawing, Some(sketch)),
+                        sketch.inked.clone(),
+                        Some(cx.entity().downgrade()),
+                        current,
+                        palette,
+                        Some(sketch.scale.clone()),
+                        None,
+                    ),
+                ),
             )
             .child(grip)
             .into_any_element()
@@ -661,16 +946,18 @@ fn frame(drawing: &Drawing, cx: &App) -> Div {
     div().relative().w_full().max_w(px(drawing.width * zoom(cx))).aspect_ratio(drawing.width / drawing.height.max(1.))
 }
 
-/// Paints the strokes of `inked` and the stroke in progress; with an `outliner`, also takes the
+/// Paints the pictures and strokes of `inked` and the stroke in progress, with a frame and a corner
+/// handle on the selected picture; with an `outliner`, also takes the
 /// pointer: presses, drags and releases on the canvas draw, and a resize follows the pointer
 /// anywhere in the window until the button is released.
 ///
 /// On a whiteboard (`board`, with whether the hand is chosen) the canvas follows the board's view
-/// and is painted as a page on the board: strokes may leave it and it grows on release. The middle
+/// over a dot grid that fills the board, so all of it is drawable; the canvas grows on release to
+/// hold what was drawn. The middle
 /// button, or the left one with the hand, pans; the wheel pans, and zooms with the secondary key.
 fn paint(
-    inked: Rc<Inked>, outliner: Option<WeakEntity<Outliner>>, current: Vec<Shape>, palette: Palette, scale_out: Option<Rc<Cell<f32>>>,
-    board: Option<(Rc<Cell<View>>, bool)>,
+    pictures: Rc<Pictures>, inked: Rc<Inked>, outliner: Option<WeakEntity<Outliner>>, current: Vec<Shape>, palette: Palette,
+    scale_out: Option<Rc<Cell<f32>>>, board: Option<(Rc<Cell<View>>, bool)>,
 ) -> impl IntoElement {
     let (width, height) = (inked.drawing.width, inked.drawing.height);
     canvas(
@@ -680,9 +967,11 @@ fn paint(
             let (offset, scale) = match &board {
                 Some((view, _)) => {
                     let mut shown = view.get();
-                    shown.size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-                    if !shown.fitted {
-                        shown.fit(width, height);
+                    let size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+                    let resized = shown.size != size;
+                    shown.size = size;
+                    if !shown.fitted || (resized && !shown.touched) {
+                        shown.fit(extent(&inked));
                         // The Toolbar Shows the Zoom the Fit Chose.
                         if let Some(outliner) = outliner.clone() {
                             cx.defer(move |cx| {
@@ -702,9 +991,18 @@ fn paint(
             let to_window = move |x: f32, y: f32| point(origin.x + px(offset.0 + x * scale), origin.y + px(offset.1 + y * scale));
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if board.is_some() {
-                    let page = Bounds::from_corners(to_window(0., 0.), to_window(width, height));
-                    window.paint_quad(fill(page, palette.plate.opacity(0.35)));
-                    window.paint_quad(gpui_kit::outline(page, palette.rule, BorderStyle::Solid));
+                    paint_grid(window, bounds, offset, scale, palette.rule);
+                }
+                let rect = |picture: &Picture| {
+                    Bounds::from_corners(to_window(picture.x, picture.y), to_window(picture.x + picture.width, picture.y + picture.height))
+                };
+                for (picture, image) in inked.drawing.pictures.iter().zip(&pictures.images) {
+                    match image {
+                        Some(image) => {
+                            window.paint_image(bounds, rect(picture), Corners::default(), image.clone(), 0, false).ok();
+                        }
+                        None => window.paint_quad(fill(rect(picture), palette.plate)),
+                    }
                 }
                 for (points, colour, alpha) in inked.shapes.iter().chain(current.iter()) {
                     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
@@ -719,10 +1017,23 @@ fn paint(
                         window.paint_path(path, colour_of(*colour, &palette).opacity(*alpha));
                     }
                 }
+                if let Some(picture) = pictures.selected.and_then(|index| inked.drawing.pictures.get(index)) {
+                    let frame = rect(picture);
+                    window.paint_quad(gpui_kit::outline(frame, palette.accent, BorderStyle::Solid));
+                    let handle = px(10.);
+                    let corner = frame.bottom_right();
+                    let grip = Bounds::new(point(corner.x - handle / 2., corner.y - handle / 2.), size(handle, handle));
+                    window.paint_quad(fill(grip, palette.accent).corner_radii(px(2.)));
+                }
             });
             let Some(outliner) = outliner else { return };
             let hand = board.as_ref().is_some_and(|(_, hand)| *hand);
-            window.set_cursor_style(if hand { CursorStyle::OpenHand } else { CursorStyle::Crosshair }, &hitbox);
+            let cursor = match (hand, pictures.selecting) {
+                (true, _) => CursorStyle::OpenHand,
+                (_, true) => CursorStyle::Arrow,
+                _ => CursorStyle::Crosshair,
+            };
+            window.set_cursor_style(cursor, &hitbox);
             let on_board = board.is_some();
             // Window Positions Become Canvas Pixels, Kept Inside the Canvas Unless on a Whiteboard.
             let at = move |position: Point<Pixels>| {
@@ -741,6 +1052,11 @@ fn paint(
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || !pressed.is_hovered(window) {
                     return;
+                }
+                if let Some(view) = &press_view {
+                    let mut touched = view.get();
+                    touched.touched = true;
+                    view.set(touched);
                 }
                 if let Some(view) = &press_view
                     && (event.button == MouseButton::Middle || (event.button == MouseButton::Left && hand))
@@ -795,6 +1111,7 @@ fn paint(
                 cx.stop_propagation();
                 let delta = event.delta.pixel_delta(px(20.));
                 let mut moved = view.get();
+                moved.touched = true;
                 if event.modifiers.secondary(cx) {
                     let factor = 1.002_f32.powf(delta.y.as_f32());
                     moved.zoom_at(factor, ((event.position.x - origin.x).as_f32(), (event.position.y - origin.y).as_f32()));
@@ -809,6 +1126,58 @@ fn paint(
     )
     .absolute()
     .size_full()
+}
+
+/// The left, top, right and bottom of the strokes and pictures of `inked`, or of its canvas when it
+/// has none.
+fn extent(inked: &Inked) -> (f32, f32, f32, f32) {
+    let corners =
+        inked.drawing.pictures.iter().flat_map(|picture| [(picture.x, picture.y), (picture.x + picture.width, picture.y + picture.height)]);
+    let mut points = inked.shapes.iter().flat_map(|(points, _, _)| points.iter().copied()).chain(corners);
+    let Some((x, y)) = points.next() else { return (0., 0., inked.drawing.width, inked.drawing.height) };
+    points.fold((x, y, x, y), |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)))
+}
+
+/// Paints the whiteboard's dot grid over `bounds` for the view `offset` and `zoom`, leaving out
+/// dots while they would crowd.
+fn paint_grid(window: &mut Window, bounds: Bounds<Pixels>, offset: (f32, f32), zoom: f32, colour: Hsla) {
+    let mut step = GRID_STEP * zoom;
+    while step < GRID_MIN_GAP {
+        step *= 2.;
+    }
+    let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+    let (first_x, first_y) = (offset.0.rem_euclid(step), offset.1.rem_euclid(step));
+    let dot = px(2.);
+    let mut y = first_y;
+    while y < height {
+        let mut x = first_x;
+        while x < width {
+            let at = point(bounds.origin.x + px(x) - dot / 2., bounds.origin.y + px(y) - dot / 2.);
+            window.paint_quad(fill(Bounds::new(at, size(dot, dot)), colour).corner_radii(dot / 2.));
+            x += step;
+        }
+        y += step;
+    }
+}
+
+/// A picture's size in pixels, read from its header without decoding it.
+fn picture_size(bytes: &[u8]) -> Option<(f32, f32)> {
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    (width > 0 && height > 0).then_some((width as f32, height as f32))
+}
+
+/// A picture decoded for painting, no larger than `PICTURE_SIDE` on its longest side.
+fn decode_picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut decoded = image::load_from_memory(bytes).ok()?;
+    if decoded.width().max(decoded.height()) > PICTURE_SIDE {
+        decoded = decoded.resize(PICTURE_SIDE, PICTURE_SIDE, image::imageops::FilterType::Triangle);
+    }
+    let mut pixels = decoded.into_rgba8();
+    // GPUI Draws Straight BGRA.
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
 }
 
 /// A colour as 8-bit RGB.
@@ -846,10 +1215,12 @@ mod tests {
     fn whiteboards_fit_and_zoom_around_the_pointer() {
         let mut view = View::new();
         view.size = (1000., 600.);
-        view.fit(800., 400.);
+        view.fit((100., 50., 500., 250.));
         assert!(view.fitted);
-        assert!((view.zoom - 1.15).abs() < 1e-3, "{}", view.zoom);
-        assert!((view.offset.0 - (1000. - 800. * view.zoom) / 2.).abs() < 1e-3);
+        assert_eq!(view.zoom, 1., "a fit never magnifies");
+        assert_eq!(view.offset, (500. - 200. - 100., 300. - 100. - 50.), "the strokes sit in the middle");
+        view.fit((0., 0., 2000., 400.));
+        assert!((view.zoom - 880. / 2000.).abs() < 1e-3, "{}", view.zoom);
         // The Canvas Point Under the Pointer Stays Under It.
         let at = (300., 200.);
         let before = ((at.0 - view.offset.0) / view.zoom, (at.1 - view.offset.1) / view.zoom);

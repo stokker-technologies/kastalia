@@ -108,7 +108,7 @@ pub fn confirm(
     });
 }
 
-/// The Settings dialog: personal, app-level settings (theme, text size and sidebar). Graph settings
+/// The Settings dialog: personal, app-level settings (theme, text size, sidebar and updates). Graph settings
 /// live in Manage Graphs. Every change is saved to `settings.toml` at once.
 pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
     open(window, cx, "Settings", move |_, cx| {
@@ -199,6 +199,8 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                         }
                     })),
             )
+            .child(section("Updates"))
+            .child(crate::updates::settings_section(&entity, &palette, cx))
             .into_any_element()
     });
 }
