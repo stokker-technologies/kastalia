@@ -68,6 +68,45 @@ pub fn prepare(config: &Path, data: &Path) -> Registry {
     registry
 }
 
+/// Moves each loose graph in the data folder (`<name>.db` with `<name>.files` beside it) into a
+/// folder of its own in `library`, backing its database up to `<data>/backups` first; the graph
+/// once called `graph` becomes `default`. Call only before any graph is open. Also makes sure a
+/// default graph is set, preferring `last`, the graph opened last.
+pub fn migrate(registry: &mut Registry, config: &Path, data: &Path, library: &Path, last: Option<&str>) {
+    let data = std::path::absolute(data).unwrap_or_else(|_| data.to_owned());
+    let loose: Vec<String> = registry
+        .graphs
+        .iter()
+        .filter(|graph| graph.path.parent().is_some_and(|parent| same_folder(parent, &data)))
+        .map(|graph| graph.name.clone())
+        .collect();
+    let mut changed = false;
+    for name in loose {
+        let target = if name == "graph" && registry.get("default").is_none() { "default".to_owned() } else { name.clone() };
+        match registry.move_into_folder(&name, &target, library, &data.join("backups")) {
+            Ok(path) => {
+                tracing::info!(%name, path = %path.display(), "moved a graph into its own folder");
+                changed = true;
+            }
+            Err(error) => tracing::warn!(%error, %name, "cannot move a graph into its own folder; it stays where it is"),
+        }
+    }
+    if registry.default.is_none() {
+        let pick = last
+            .and_then(|last| registry.get(last))
+            .or_else(|| registry.get("default"))
+            .or_else(|| registry.graphs.first())
+            .map(|graph| graph.name.clone());
+        if let Some(name) = pick {
+            registry.default = Some(name);
+            changed = true;
+        }
+    }
+    if changed {
+        save(registry, config);
+    }
+}
+
 /// Writes the graph list, logging a failure: the list in memory stays usable.
 pub fn save(registry: &Registry, config: &Path) {
     if let Err(error) = registry.save(&config.join(FILE)) {
@@ -76,6 +115,11 @@ pub fn save(registry: &Registry, config: &Path) {
 }
 
 /* === Private Functions === */
+
+fn same_folder(left: &Path, right: &Path) -> bool {
+    let left = std::path::absolute(left).unwrap_or_else(|_| left.to_owned());
+    if cfg!(windows) { left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy()) } else { left == right }
+}
 
 /* === Tests === */
 

@@ -20,14 +20,16 @@
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use syllogos_registry::Auth;
 
 // Local Imports
+use crate::add_graph::AddMode;
 use crate::app::Outliner;
-use crate::components::{h_stack, label, v_stack};
+use crate::components::{h_stack, icon, label, v_stack};
 use crate::page::column;
 use crate::theme::MONO;
 use crate::views::{empty, heading};
@@ -52,10 +54,22 @@ impl Outliner {
         let graphs = self.registry.graphs.clone();
         column()
             .pt_10()
-            .child(heading("Graphs", &format!("{} graphs", graphs.len())))
-            .when(graphs.is_empty(), |page| page.child(empty("Add a graph from File > New Graph or File > Open Graph.", &palette)))
+            .child(
+                h_stack().child(div().flex_1().child(heading("Graphs", &count(graphs.len(), "graph", "graphs")))).child(
+                    div().pb_6().child(
+                        Button::new("add-graph")
+                            .label("Add Graph…")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_add_graph(AddMode::Create, window, cx))),
+                    ),
+                ),
+            )
+            .when(graphs.is_empty(), |page| page.child(empty("Add a graph with Add Graph.", &palette)))
             .children(graphs.into_iter().enumerate().map(|(index, graph)| {
                 let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
+                let default = self.registry.is_default(&graph.name);
+                let star = graph.name.clone();
                 let editing = self.remote_of.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&graph.name));
                 let (open, remove, remote) = (graph.name.clone(), graph.name.clone(), graph.name.clone());
                 let where_ = graph
@@ -63,6 +77,7 @@ impl Outliner {
                     .as_ref()
                     .map_or_else(|| "Local only".to_owned(), |remote| format!("Syncs with {} as {}", remote.url, remote.account));
                 v_stack()
+                    .group("graph-row")
                     .py_3()
                     .gap_1()
                     .border_b_1()
@@ -70,8 +85,19 @@ impl Outliner {
                     .child(
                         h_stack()
                             .gap_3()
+                            .child(
+                                div()
+                                    .id(("graph-default", index))
+                                    .cursor_pointer()
+                                    .when(!default, |star| star.opacity(0.).group_hover("graph-row", |style| style.opacity(1.)))
+                                    .child(icon("star", if default { palette.bronze } else { palette.faint }, 16.))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| this.set_default_graph(&star, cx))),
+                            )
                             .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))
-                            .when(current, |row| row.child(label("open", &palette)))
+                            .when(current, |row| row.child(label("Open", &palette)))
                             .child(
                                 Button::new(("graph-open", index))
                                     .label("Open")
@@ -93,13 +119,52 @@ impl Outliner {
                                     .small()
                                     .ghost()
                                     .disabled(current)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.forget_graph(&remove, cx))),
+                                    .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove, window, cx))),
                             ),
                     )
                     .child(div().font_family(MONO).text_size(px(12.)).text_color(palette.muted).child(graph.path.display().to_string()))
                     .child(div().text_size(px(13.)).text_color(palette.faint).child(where_))
                     .when(editing, |card| card.child(self.render_remote_form(cx)))
             }))
+    }
+
+    /// Asks how to remove a graph: forget it, or delete it with all its data after typing its name.
+    pub(crate) fn confirm_remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_confirm.update(cx, |input, cx| input.set_value("", window, cx));
+        let (outliner, name) = (cx.entity().downgrade(), name.to_owned());
+        crate::dialog::open(window, cx, "Remove Graph", move |_, cx| {
+            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+            let this = entity.read(cx);
+            let palette = this.palette;
+            let typed = this.delete_confirm.read(cx).value().trim().to_owned();
+            let confirmed = typed == name;
+            let (forget, delete) = (entity.downgrade(), entity.downgrade());
+            let (forget_name, delete_name) = (name.clone(), name.clone());
+            v_stack()
+                .gap_2()
+                .text_size(px(14.))
+                .child(div().child(format!("Remove {name} from the list, keeping its files, or delete it and all its data.")))
+                .child(h_stack().justify_end().child(Button::new("remove-forget").label("Remove From List").small().outline().on_click(
+                    move |_, window, cx| {
+                        window.close_dialog(cx);
+                        forget.update(cx, |this, cx| this.forget_graph(&forget_name, cx)).ok();
+                    },
+                )))
+                .child(div().pt_2().child(label("Delete Graph and All Data", &palette)))
+                .child(div().text_size(px(13.)).text_color(palette.muted).child(format!(
+                    "Moves the database, attached files and backups to the trash, and forgets its remote secret. Type {name} to confirm."
+                )))
+                .child(Input::new(&this.delete_confirm).small())
+                .child(h_stack().justify_end().child(
+                    Button::new("remove-delete").label("Delete Graph and All Data").small().danger().disabled(!confirmed).on_click(
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            delete.update(cx, |this, cx| this.delete_graph(&delete_name, cx)).ok();
+                        },
+                    ),
+                ))
+                .into_any_element()
+        });
     }
 
     fn render_remote_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -155,6 +220,11 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// `1 graph`, `2 graphs`: a count with its noun in the right number.
+pub fn count(value: usize, one: &str, many: &str) -> String {
+    format!("{value} {}", if value == 1 { one } else { many })
+}
 
 /* === Private Functions === */
 

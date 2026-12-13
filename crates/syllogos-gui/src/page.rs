@@ -77,33 +77,37 @@ impl Outliner {
             .h_full()
             .child(self.render_toolbar(cx))
             .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().child(body))
-            .when_some(self.status.clone(), |main, status| {
-                main.child(
-                    h_stack()
-                        .px_4()
-                        .py_1p5()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(palette.rule)
-                        .text_size(px(13.))
-                        .text_color(palette.danger)
-                        .child(label("note", &palette))
-                        .child(status_text(status)),
-                )
-            })
+            .when_some(
+                self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false))),
+                |main, (status, problem)| {
+                    main.child(
+                        h_stack()
+                            .px_4()
+                            .py_1p5()
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(palette.rule)
+                            .text_size(px(13.))
+                            // Problems in the Danger Color; Reports in the Muted One.
+                            .text_color(if problem { palette.danger } else { palette.muted })
+                            .child(label(if problem { "Problem" } else { "Note" }, &palette))
+                            .child(status_text(status)),
+                    )
+                },
+            )
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let (undoable, redoable) = self.derived.reversals(&self.workspace);
         let where_ = match self.route {
-            Route::Journals => "journals".to_owned(),
+            Route::Journals => "Journals".to_owned(),
             Route::Page(page) => self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default()),
-            Route::Pages => "all pages".to_owned(),
-            Route::Tags => "tags".to_owned(),
-            Route::Properties => "properties".to_owned(),
-            Route::Graph => "graph view".to_owned(),
-            Route::Graphs => "graphs".to_owned(),
+            Route::Pages => "All Pages".to_owned(),
+            Route::Tags => "Tags".to_owned(),
+            Route::Properties => "Properties".to_owned(),
+            Route::Graph => "Graph View".to_owned(),
+            Route::Graphs => "Graphs".to_owned(),
         };
         h_stack()
             .h(px(40.))
@@ -482,7 +486,7 @@ impl Outliner {
                 h_stack()
                     .h(px(40.))
                     .px_4()
-                    .child(div().flex_1().child(label("sidebar", &palette)))
+                    .child(div().flex_1().child(label("Sidebar", &palette)))
                     .child(ToolButton::new("right-close", "x").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx)))),
             )
             .child(

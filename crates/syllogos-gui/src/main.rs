@@ -14,6 +14,7 @@
 
 /* === Modules === */
 
+mod add_graph;
 mod app;
 mod components;
 mod derived;
@@ -136,15 +137,26 @@ fn database() -> (PathBuf, String) {
         return (path, name);
     }
     let config = settings::config_dir();
-    let mut registry = registry::prepare(&config, &settings::data_dir());
-    let last = Settings::load(&config.join("settings.toml")).graph;
-    let chosen = last.as_deref().and_then(|name| registry.get(name)).or_else(|| registry.graphs.first()).cloned();
+    let data = settings::data_dir();
+    let mut registry = registry::prepare(&config, &data);
+    let saved = Settings::load(&config.join("settings.toml"));
+    let library = saved.library.clone().unwrap_or_else(|| data.join("graphs"));
+    // No Graph Is Open Yet, So Loose Graphs Can Move Into Folders of Their Own.
+    registry::migrate(&mut registry, &config, &data, &library, saved.graph.as_deref());
+    let last = saved.graph;
+    let chosen = registry
+        .default
+        .clone()
+        .and_then(|name| registry.get(&name).cloned())
+        .or_else(|| last.as_deref().and_then(|name| registry.get(name)).cloned())
+        .or_else(|| registry.graphs.first().cloned());
     if let Some(graph) = chosen {
         return (graph.path, graph.name);
     }
-    match registry.create("graph", &settings::data_dir()) {
+    match registry.create_in("default", &library) {
         Ok(graph) => {
             let graph = graph.clone();
+            registry.default = Some(graph.name.clone());
             registry::save(&registry, &config);
             (graph.path, graph.name)
         }

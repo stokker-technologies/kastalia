@@ -9,7 +9,7 @@ Syllogos is nine crates with dependencies pointing down the list.
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `syllogos-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
-| `syllogos-registry` | The graph list: each graph's name, database path and optional remote, with remote secrets in the system keychain |
+| `syllogos-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
@@ -133,14 +133,18 @@ with the system's default app, or saves it to Downloads when no app handles its 
 right-click menu always offers Download.
 
 Graphs are registered in `graphs.toml` in the config directory, in `syllogos-registry`: each has a
-name, its database path (attached files sit in the `.files` folder beside it) and an optional remote
-of URL, account and password or token. Remote secrets are never written to the list; they go to the
-system keychain (Credential Manager, macOS Keychain or the Secret Service), or last only for the
-session when none is reachable. New graphs get `<data>/graphs/<name>/graph.db`. The first start with
-a registry backs up `settings.toml` and registers the graphs already in the data folder where they
-are. Removing a graph forgets it and never deletes files. A database given as an argument or in
-`SYLLOGOS_DB` opens without being registered; `SYLLOGOS_DATA` moves the data folder, and it follows
-`SYLLOGOS_CONFIG` when only that is set.
+name, its database path and an optional remote of URL, account and password or token, and one graph
+is the default opened on start. Each graph is a folder of its own: `graph.db` with its journal
+files, `files` for attachments, and its migration backups. New graphs go in the Graph Library
+(`<data>/graphs` unless Settings names another folder). At start, before any graph opens, a loose
+graph left in the data folder (`graph.db` with `graph.files`) moves into `graphs/default`: its
+database is copied to `<data>/backups` first, every move is a rename, and a failed move is undone.
+Remote secrets are never written to the list; they go to the system keychain (Credential Manager,
+macOS Keychain or the Secret Service), or last only for the session when none is reachable.
+Removing a graph either forgets it, keeping its files, or, after its name is typed, moves its
+folder to the system trash. A database given as an argument or in `SYLLOGOS_DB` opens without
+being registered; `SYLLOGOS_DATA` moves the data folder, and it follows `SYLLOGOS_CONFIG` when only
+that is set.
 
 `dialog::open` shows a modal over a dimmed overlay that Esc, a click outside or Close dismisses.
 File > Settings uses it for the theme, sidebar entries, the open graph and the settings folder, and

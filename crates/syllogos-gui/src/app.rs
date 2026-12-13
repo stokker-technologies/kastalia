@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
+use crate::add_graph::AddMode;
 use crate::derived::Derived;
 use crate::math::Math;
 use crate::menu::{
@@ -97,6 +98,13 @@ pub struct Outliner {
     pub(crate) remote_account: Entity<InputState>,
     pub(crate) remote_secret: Entity<InputState>,
     pub(crate) remote_auth: Auth,
+    // The Add Graph dialog's state.
+    pub(crate) add_mode: crate::add_graph::AddMode,
+    pub(crate) add_name: Entity<InputState>,
+    pub(crate) add_location: PathBuf,
+    pub(crate) add_error: Option<String>,
+    // The graph name typed to confirm deleting it.
+    pub(crate) delete_confirm: Entity<InputState>,
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
@@ -112,6 +120,8 @@ pub struct Outliner {
     // The in-window menu bar; macOS shows the menus in the system bar instead.
     pub(crate) menu_bar: Option<Entity<AppMenuBar>>,
     pub(crate) status: Option<SharedString>,
+    // A message that reports rather than warns, shown when there is no status.
+    pub(crate) notice: Option<SharedString>,
     pub(crate) right: Vec<NodeId>,
     pub(crate) linked_open: bool,
     pub(crate) unlinked_open: bool,
@@ -158,6 +168,8 @@ impl Outliner {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
+        let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -200,6 +212,11 @@ impl Outliner {
             remote_account,
             remote_secret,
             remote_auth: Auth::Password,
+            add_mode: crate::add_graph::AddMode::Create,
+            add_name,
+            add_location: PathBuf::new(),
+            add_error: None,
+            delete_confirm,
             config_dir,
             settings,
             themes,
@@ -213,6 +230,7 @@ impl Outliner {
             focus,
             menu_bar: None,
             status,
+            notice: None,
             right: Vec::new(),
             linked_open: true,
             unlinked_open: false,
@@ -290,41 +308,71 @@ impl Outliner {
         }
     }
 
-    pub(crate) fn save_registry(&self) {
-        if let Some(dir) = &self.config_dir {
-            crate::registry::save(&self.registry, dir);
-        }
+    /// Where new graphs are created: the Graph Library setting, or `graphs` in the data folder.
+    pub(crate) fn library(&self) -> PathBuf {
+        self.settings.library.clone().unwrap_or_else(|| self.data_dir.join("graphs"))
     }
 
-    /// Asks for an existing graph database, registers it where it is and opens it.
-    pub(crate) fn open_graph_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes `name` the graph opened on start.
+    pub(crate) fn set_default_graph(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.registry.set_default(name).is_ok() {
+            self.save_registry();
+        }
+        cx.notify();
+    }
+
+    /// Asks for the Graph Library folder, where new graphs go.
+    pub(crate) fn choose_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
+            files: false,
+            directories: true,
             multiple: false,
-            prompt: Some("Open Graph".into()),
+            prompt: Some("Choose Graph Library".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            this.update_in(cx, |this, window, cx| {
-                let name = match this.registry.find_path(&path) {
-                    Some(graph) => graph.name.clone(),
-                    None => {
-                        let name = this.registry.free_name(&syllogos_registry::name_for(&path));
-                        if let Err(error) = this.registry.add(&name, &path) {
-                            this.status = Some(format!("Cannot add {}: {error}", path.display()).into());
-                            cx.notify();
-                            return;
-                        }
-                        name
-                    }
-                };
-                this.switch_graph(&name, window, cx);
+            this.update(cx, |this, cx| {
+                this.settings.library = Some(path);
+                this.save_settings();
+                cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Forgets a graph and moves all its data to the system's trash.
+    pub(crate) fn delete_graph(&mut self, name: &str, cx: &mut Context<Self>) {
+        if name.eq_ignore_ascii_case(&self.graph_name) {
+            self.status = Some("Open another graph before deleting this one.".into());
+        } else {
+            match self.registry.delete(name) {
+                Ok(graph) => {
+                    if let Some(remote) = &graph.remote
+                        && let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name))
+                    {
+                        tracing::warn!(%error, "cannot delete a deleted graph's secret");
+                    }
+                    self.save_registry();
+                    self.inform(format!("Deleted {}; its data is in the trash.", graph.name));
+                }
+                Err(error) => self.status = Some(format!("Cannot delete {name}: {error}").into()),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows a message that reports, not warns: in the status bar's quiet style.
+    pub(crate) fn inform(&mut self, text: impl Into<SharedString>) {
+        self.status = None;
+        self.notice = Some(text.into());
+    }
+
+    pub(crate) fn save_registry(&self) {
+        if let Some(dir) = &self.config_dir {
+            crate::registry::save(&self.registry, dir);
+        }
     }
 
     /// Forgets a graph; its database and files stay where they are.
@@ -338,7 +386,7 @@ impl Outliner {
                 tracing::warn!(%error, "cannot delete a removed graph's secret");
             }
             self.save_registry();
-            self.status = Some(format!("Removed {} from the list; its files are still in {}.", graph.name, graph.path.display()).into());
+            self.inform(format!("Removed {} from the list; its files are still in {}.", graph.name, graph.path.display()));
         }
         cx.notify();
     }
@@ -369,17 +417,19 @@ impl Outliner {
             return;
         }
         self.save_registry();
-        self.status = Some(match (&remote, secret.is_empty()) {
+        match (&remote, secret.is_empty()) {
             (Some(remote), false) => match self.secrets.set(&remote.secret_key(&name), &secret) {
-                Ok(Saved::Keychain) => format!("Saved the remote for {name}, with its secret in the system keychain.").into(),
+                Ok(Saved::Keychain) => self.inform(format!("Saved the remote for {name}, with its secret in the system keychain.")),
                 Ok(Saved::Session) => {
-                    format!("Saved the remote for {name}. No keychain is available, so the secret lasts until Syllogos quits.").into()
+                    self.inform(format!(
+                        "Saved the remote for {name}. No keychain is available, so the secret lasts until Syllogos quits."
+                    ));
                 }
-                Err(error) => format!("Saved the remote for {name}, but not its secret: {error}").into(),
+                Err(error) => self.status = Some(format!("Saved the remote for {name}, but not its secret: {error}").into()),
             },
-            (Some(_), true) => format!("Saved the remote for {name}.").into(),
-            (None, _) => format!("{name} has no remote.").into(),
-        });
+            (Some(_), true) => self.inform(format!("Saved the remote for {name}.")),
+            (None, _) => self.inform(format!("{name} has no remote.")),
+        }
         self.remote_secret.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -588,10 +638,10 @@ impl Outliner {
                 }
             }
         }
-        self.status = Some(match (attached, files.len() < paths.len()) {
-            (1, false) => "Attached 1 file.".into(),
-            (count, false) => format!("Attached {count} files.").into(),
-            (count, true) => format!("Attached {count} files; folders are not attached.").into(),
+        self.inform(match (attached, files.len() < paths.len()) {
+            (1, false) => "Attached 1 file.".to_owned(),
+            (count, false) => format!("Attached {count} files."),
+            (count, true) => format!("Attached {count} files; folders are not attached."),
         });
         cx.notify();
     }
@@ -611,10 +661,10 @@ impl Outliner {
 
     /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
     pub(crate) fn download_file(&mut self, file: &File, cx: &mut Context<Self>) {
-        self.status = Some(match self.workspace.export(file, &system::downloads()) {
-            Ok(path) => format!("Saved to {}.", path.display()).into(),
-            Err(error) => format!("Cannot download {}: {error}", file.name).into(),
-        });
+        match self.workspace.export(file, &system::downloads()) {
+            Ok(path) => self.inform(format!("Saved to {}.", path.display())),
+            Err(error) => self.status = Some(format!("Cannot download {}: {error}", file.name).into()),
+        }
         cx.notify();
     }
 
@@ -682,6 +732,7 @@ impl Outliner {
 
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
+        self.notice = None;
         self.editing = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
@@ -747,10 +798,10 @@ impl Outliner {
             let Some(path) = paths.pop() else { return };
             this.update(cx, |this, cx| {
                 let result = syllogos_import::import_logseq(&mut this.workspace, &path);
-                this.status = Some(match result {
-                    Ok(report) => report.summary().into(),
-                    Err(error) => format!("Import failed: {error}").into(),
-                });
+                match result {
+                    Ok(report) => this.inform(report.summary()),
+                    Err(error) => this.status = Some(format!("Import failed: {error}").into()),
+                }
                 cx.notify();
             })
             .ok();
@@ -798,7 +849,7 @@ impl Outliner {
         self.commit_text(window, cx);
         let registered = match self.registry.get(name) {
             Some(graph) => Ok(graph.clone()),
-            None => self.registry.create(name, &self.data_dir).cloned(),
+            None => self.registry.create_in(name, &self.library()).cloned(),
         };
         let graph = match registered {
             Ok(graph) => graph,
@@ -1041,12 +1092,8 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
-            .on_action(cx.listener(|this, _: &NewGraph, window, cx| {
-                this.graph_menu = true;
-                this.new_graph.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_graph_file(window, cx)))
+            .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.commit_text(window, cx);
@@ -1200,6 +1247,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn add_graph_creates_in_a_chosen_place_and_opens_existing_ones(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::NewGraph), cx));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                assert_eq!(this.add_location, data.path().join("graphs"), "new graphs default to the data folder");
+                this.add_location = data.path().join("elsewhere");
+                this.add_name.update(cx, |input, cx| input.set_value("Research", window, cx));
+                this.create_from_dialog(window, cx);
+            })
+        });
+        let created = data.path().join("elsewhere").join("Research").join("graph.db");
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.graph_name, "Research");
+            assert_eq!(this.registry.get("Research").unwrap().path, created);
+        });
+
+        // Forget It, Then Open Its Folder Again
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Other", window, cx)));
+        outliner.update(cx, |this, cx| this.forget_graph("Research", cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.add_existing(created.parent().unwrap().to_owned(), window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.graph_name, "Research", "a graph folder opens its graph.db: {:?}", this.add_error);
+            assert_eq!(crate::graphs::count(1, "graph", "graphs"), "1 graph");
+        });
+    }
+
+    #[gpui_kit::test]
     fn menu_commands_reach_the_outliner(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         outliner.update(cx, |this, _| assert!(this.menu_bar.is_some() || cfg!(target_os = "macos"), "the menu bar is shown"));
@@ -1288,7 +1365,7 @@ mod tests {
         });
         std::fs::remove_file(&path).ok();
         let file = outliner.read_with(cx, |this, _| {
-            assert_eq!(this.status.as_deref(), Some("Attached 1 file."));
+            assert_eq!(this.notice.as_deref(), Some("Attached 1 file."));
             let file = this.workspace.read(|graph| graph.node(block).unwrap().files[0].clone());
             assert_eq!(this.workspace.blobs().get(&file.hash).unwrap(), b"attached bytes", "the bytes are in the blob store");
             file

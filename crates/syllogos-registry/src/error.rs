@@ -55,6 +55,15 @@ pub enum Error {
 
     #[error("keychain: {0}")]
     Keychain(String),
+
+    #[error("{0} already holds files")]
+    FolderTaken(String),
+
+    #[error("cannot move to the trash: {0}")]
+    Trash(String),
+
+    #[error("{0}")]
+    Moved(String),
 }
 
 /* === Traits === */

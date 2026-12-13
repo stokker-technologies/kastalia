@@ -46,12 +46,17 @@ pub const DATABASE: &str = "graph.db";
 /// The registered graphs, in the order they were added.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Registry {
+    /// The graph opened on start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+
     #[serde(default, rename = "graph")]
     pub graphs: Vec<Graph>,
 }
 
-/// One graph: its name, its SQLite database (attached files live in the `.files` folder beside it)
-/// and the server it syncs with, if any.
+/// One graph: its name, its SQLite database and the server it syncs with, if any. A graph lives in a
+/// folder of its own: `graph.db` with its journal files, `files` for attachments and its backups.
+/// Older graphs may still be a loose `<name>.db` with `<name>.files` beside it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Graph {
     pub name: String,
@@ -167,9 +172,25 @@ impl Registry {
     /// Registers a new graph in its own folder under `data`, as `<data>/graphs/<name>/graph.db`. The
     /// folder is created; the database is created when the graph is first opened.
     pub fn create(&mut self, name: &str, data: &Path) -> Result<&Graph> {
-        let folder = data.join("graphs").join(folder_name(name.trim()));
+        self.create_in(name, &data.join("graphs"))
+    }
+
+    /// Registers a new graph in a folder of its own inside `location`, as `<location>/<name>/graph.db`.
+    pub fn create_in(&mut self, name: &str, location: &Path) -> Result<&Graph> {
+        if name.trim().is_empty() {
+            return Err(Error::EmptyName);
+        }
+        if self.get(name.trim()).is_some() {
+            return Err(Error::NameTaken(name.trim().to_owned()));
+        }
+        let folder = location.join(folder_name(name.trim()));
         std::fs::create_dir_all(&folder)?;
         self.add(name, &folder.join(DATABASE))
+    }
+
+    /// The database a chosen path stands for: the path itself, or the `graph.db` inside a folder.
+    pub fn database_at(path: &Path) -> PathBuf {
+        if path.is_dir() { path.join(DATABASE) } else { path.to_owned() }
     }
 
     /// Forgets a graph. Its database and files stay where they are.
@@ -179,7 +200,125 @@ impl Registry {
             .iter()
             .position(|graph| graph.name.eq_ignore_ascii_case(name))
             .ok_or_else(|| Error::UnknownGraph(name.to_owned()))?;
+        if self.is_default(name) {
+            self.default = None;
+        }
         Ok(self.graphs.remove(index))
+    }
+
+    /// Makes `name` the graph opened on start.
+    pub fn set_default(&mut self, name: &str) -> Result<()> {
+        let graph = self.get(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?;
+        self.default = Some(graph.name.clone());
+        Ok(())
+    }
+
+    pub fn is_default(&self, name: &str) -> bool {
+        self.default.as_deref().is_some_and(|default| default.eq_ignore_ascii_case(name))
+    }
+
+    /// Moves a loose graph (`<name>.db` with `<name>.files` beside it) into a folder of its own,
+    /// `<library>/<new name>/`, and registers it there under `new_name`. The database and its journal
+    /// files are copied to `<backups>/<name>-<time>/` first. Every move is a rename, so nothing is
+    /// rewritten, and a failed move puts back what was moved. The graph must not be open.
+    pub fn move_into_folder(&mut self, name: &str, new_name: &str, library: &Path, backups: &Path) -> Result<PathBuf> {
+        let graph = self.get(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.clone();
+        if !new_name.eq_ignore_ascii_case(name) && self.get(new_name).is_some() {
+            return Err(Error::NameTaken(new_name.to_owned()));
+        }
+        let target = library.join(folder_name(new_name));
+        if target.exists() && std::fs::read_dir(&target)?.next().is_some() {
+            return Err(Error::FolderTaken(target.display().to_string()));
+        }
+        let database = &graph.path;
+        let journals = [suffixed(database, "-wal"), suffixed(database, "-shm")];
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        let backup = backups.join(format!("{}-{stamp}", folder_name(name)));
+        std::fs::create_dir_all(&backup)?;
+        for source in std::iter::once(database).chain(&journals).filter(|path| path.exists()) {
+            std::fs::copy(source, backup.join(source.file_name().expect("a file")))?;
+        }
+        std::fs::create_dir_all(&target)?;
+        let stem = database.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph").to_owned();
+        let mut moves = vec![(database.clone(), target.join(DATABASE))];
+        for (journal, suffix) in journals.iter().zip(["-wal", "-shm"]) {
+            if journal.exists() {
+                moves.push((journal.clone(), target.join(format!("{DATABASE}{suffix}"))));
+            }
+        }
+        let files = database.with_file_name(format!("{stem}.files"));
+        if files.exists() {
+            moves.push((files, target.join("files")));
+        }
+        if let Some(parent) = database.parent() {
+            for entry in std::fs::read_dir(parent)?.filter_map(std::result::Result::ok) {
+                let file = entry.file_name().to_string_lossy().into_owned();
+                if is_backup_of(&file, &stem) {
+                    moves.push((entry.path(), target.join(file.replacen(&stem, "graph", 1))));
+                }
+            }
+        }
+        let size = std::fs::metadata(database)?.len();
+        let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (from, to) in moves {
+            if let Err(error) = std::fs::rename(&from, &to) {
+                for (from, to) in done.iter().rev() {
+                    std::fs::rename(to, from).ok();
+                }
+                return Err(error.into());
+            }
+            done.push((from, to));
+        }
+        let moved = target.join(DATABASE);
+        if std::fs::metadata(&moved)?.len() != size {
+            return Err(Error::Moved(format!("{} changed size while moving", moved.display())));
+        }
+        let was_default = self.is_default(name);
+        let entry = self.get_mut(name).expect("checked above");
+        entry.name = new_name.to_owned();
+        entry.path = moved.clone();
+        if was_default {
+            self.default = Some(new_name.to_owned());
+        }
+        Ok(moved)
+    }
+
+    /// Everything that belongs to `graph` on disk: its folder when it has one of its own, or else its
+    /// database, journal files, files folder and backups.
+    pub fn data_of(graph: &Graph) -> Vec<PathBuf> {
+        let database = &graph.path;
+        let Some(folder) = database.parent() else { return vec![database.clone()] };
+        if is_graph_folder(database) {
+            return vec![folder.to_owned()];
+        }
+        let stem = database.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph").to_owned();
+        let mut paths = vec![
+            database.clone(),
+            suffixed(database, "-wal"),
+            suffixed(database, "-shm"),
+            database.with_file_name(format!("{stem}.files")),
+        ];
+        if let Ok(entries) = std::fs::read_dir(folder) {
+            paths.extend(
+                entries
+                    .filter_map(std::result::Result::ok)
+                    .filter(|entry| is_backup_of(&entry.file_name().to_string_lossy(), &stem))
+                    .map(|entry| entry.path()),
+            );
+        }
+        paths.retain(|path| path.exists());
+        paths
+    }
+
+    /// Forgets a graph and moves all of its data to the system's trash, from where it can still be
+    /// restored. The graph must not be open.
+    pub fn delete(&mut self, name: &str) -> Result<Graph> {
+        let graph = self.get(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.clone();
+        let paths = Self::data_of(&graph);
+        if !paths.is_empty() {
+            trash::delete_all(&paths).map_err(|error| Error::Trash(error.to_string()))?;
+        }
+        self.remove(name)
     }
 
     /// Sets or clears a graph's remote.
@@ -232,22 +371,43 @@ impl Remote {
 
 /* === Public Functions === */
 
-/// A graph's name for a database opened by path: the file's stem, or its folder's name for a
-/// `graph.db` in a folder of its own.
+/// A graph's name for a database opened by path: its folder's name for a `graph.db`, which lives in
+/// a folder of its own, or else the file's stem.
 pub fn name_for(path: &Path) -> String {
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph");
-    match path.parent().and_then(Path::file_name).and_then(|folder| folder.to_str()) {
-        Some(folder)
-            if path.file_name().is_some_and(|file| file == DATABASE)
-                && path.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|parent| parent == "graphs") =>
-        {
-            folder.to_owned()
-        }
+    let folder = path.parent().and_then(Path::file_name).and_then(|folder| folder.to_str());
+    match folder {
+        Some(folder) if path.file_name().is_some_and(|file| file == DATABASE) => folder.to_owned(),
         _ => stem.to_owned(),
     }
 }
 
 /* === Private Functions === */
+
+/// Whether `database` is a `graph.db` alone in a folder of its own, holding nothing but its journal
+/// files, `files` and backups, so the whole folder is the graph.
+fn is_graph_folder(database: &Path) -> bool {
+    if database.file_name().is_none_or(|file| file != DATABASE) {
+        return false;
+    }
+    let Some(Ok(entries)) = database.parent().map(std::fs::read_dir) else { return false };
+    entries.filter_map(std::result::Result::ok).all(|entry| {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        matches!(file.as_str(), "graph.db" | "graph.db-wal" | "graph.db-shm" | "files") || is_backup_of(&file, "graph")
+    })
+}
+
+/// Whether `file` is one of the migration backups of the database named `<stem>.db`.
+fn is_backup_of(file: &str, stem: &str) -> bool {
+    file.strip_prefix(stem).is_some_and(|rest| rest.starts_with(".v") && rest.contains("-backup.db.bak"))
+}
+
+/// `path` with `suffix` added to its file name, as SQLite names its journal files.
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(suffix);
+    path.with_file_name(name)
+}
 
 fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
