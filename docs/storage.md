@@ -1,6 +1,6 @@
 # Storage Format
 
-A Syllogos graph is one SQLite file. The schema is plain, documented and versioned, so agents,
+A Syllogos graph is one SQLite file, plus a folder of attached files' bytes beside it. The schema is plain, documented and versioned, so agents,
 scripts and other tools can read a graph directly, including while the app has it open. This
 document is the contract for those readers. The source of truth is
 `crates/syllogos-storage/src/schema.rs`.
@@ -130,6 +130,38 @@ meets a `PropertyValue` variant it doesn't know should fall back to `value_text`
 
 The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar.
 
+### `files`
+
+Files attached to a page or block. A row holds the file's metadata only. The bytes live in the
+graph's blob store under the file's hash, never in SQLite or the change log.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `id` | TEXT PK | The file's UUIDv7 |
+| `node` | TEXT | The page or block it is attached to |
+| `hash` | TEXT | The lowercase hexadecimal SHA-256 of the bytes: the blob's address |
+| `name` | TEXT | The file name as attached, such as `diagram.png` |
+| `mime` | TEXT | The media type, such as `image/png`, guessed from the extension |
+| `size` | INTEGER | The size in bytes |
+| `created_at` | INTEGER | When the row was first written, in Unix milliseconds |
+| `deleted_at` | INTEGER NULL | Set when the file was detached; the row stays as a tombstone |
+
+Readers filter `deleted_at IS NULL`. A file on a deleted node keeps its row, so it comes back when
+the node is undeleted. Two files with the same bytes share one blob.
+
+### Blobs
+
+The app's blob store is a folder beside the database named after it: `graph.files` for `graph.db`.
+A blob is the file `<folder>/<first two hash characters>/<hash>`, holding the exact bytes, with no
+extension. Blobs are written to a temporary file and renamed into place, so a blob is always whole,
+and they are never changed. A reader can verify a blob by hashing it.
+
+Blobs are never deleted when a file is detached or its attach is undone, because a redo or an
+undelete needs them again. A blob that no live or tombstoned row references can be collected; the
+app does not collect them yet. Builds with the `s3` feature of `syllogos-blobs` can keep blobs in
+an S3-compatible bucket under `<prefix>/<first two hash characters>/<hash>`, with a local cache
+laid out like the folder.
+
 ### `refs`
 
 References are derived from block text on every write, so they never disagree with `content`.
@@ -168,7 +200,7 @@ under the old parent or a `text` with the old content.
 | `edit` | TEXT | The edit name, such as `insert_block`, for an `edit` cause |
 | `batch` | INTEGER | The `counter` of the first operation of the same commit |
 | `node` | TEXT | The node the operation is about |
-| `op` | TEXT | `create`, `place`, `text`, `title`, `fold`, `value`, `delete` or `undelete` |
+| `op` | TEXT | `create`, `place`, `text`, `title`, `fold`, `value`, `delete`, `undelete` or `file` |
 | `payload` | BLOB | `syllogos.model.v1.Op`, protobuf, with the operation's new values |
 | `server_seq` | INTEGER NULL | The sync server's sequence number, once sync exists; `NULL` until then |
 
@@ -237,6 +269,8 @@ Within a schema version, the app only adds:
 Anything else, such as dropping a column or changing what a value means, needs a new schema
 version:
 
+- Before migrating, the app copies the database next to itself as `<name>.v<old>-backup.db.bak`
+  (with `VACUUM INTO`), so the graph as the older build left it survives.
 - The app migrates forward in place, in one transaction, through every step in order. Each step is
   in `schema.rs` and is never edited once released.
 - `schema_version` and `user_version` move together, after the migration commits.
@@ -251,6 +285,7 @@ version:
 | 1 | Integer IDs, one `nodes` table, untyped property text. |
 | 2 | UUIDv7 IDs; `pages`, `blocks`, typed protobuf properties, ordered `refs`, `changes` log, `meta`, WAL. Migrating re-keys every node with a fresh UUIDv7, in the old ID order. |
 | 3 | Ready for sync: graph and device IDs in `meta`; `blocks.order_key` replaces `position`; `nodes.deleted_at` and `deleted_with` tombstones; `properties.member` with nullable values as tombstones; an operation log with `(device, counter)`, `hlc`, `actor`, `batch`, `Op` payloads and `server_seq`; empty `sync_state`. Migrating spreads order keys over each parent's children in their old order, keeps the old log as `legacy_changes`, and mints the graph and device IDs. |
+| 4 | Attached files: the `files` table, a `file` operation (`SetFile`) in the log, and blobs in the `.files` folder beside the database. Migrating adds the empty table. |
 
 ## Sync Readiness
 
@@ -273,4 +308,6 @@ which the design should take on:
 - **Journal IDs.** Only journal pages created from version 3 on derive their ID. Existing journal
   pages keep their UUIDv7 rather than being re-keyed, since every reference, property and log entry
   points at them.
-- **Files.** File tombstones wait for the `files` table.
+- **Files.** File rows sync as `file` operations, last writer wins per file, with `deleted_at` as
+  the tombstone. A file belongs to one node for its whole life; moving it means detaching it and
+  attaching a new row.

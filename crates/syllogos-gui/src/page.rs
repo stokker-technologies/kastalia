@@ -30,9 +30,9 @@ use gpui_kit::*;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{BlockRow, Card, Disclosure, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
 use crate::text::{self, Hit, Rendered};
-use crate::theme::{LINE_HEIGHT, SLAB, TEXT_SIZE};
-use syllogos_domain::NodeId;
+use crate::theme::{LINE_HEIGHT, MONO, SLAB, TEXT_SIZE};
 use syllogos_domain::graph::FAVORITE;
+use syllogos_domain::{File, NodeId};
 
 /* === Constants === */
 
@@ -227,16 +227,75 @@ impl Outliner {
         let shown = self.workspace.read(|graph| {
             let node = graph.node(id)?;
             let rendered = (!editing).then(|| Rendered::new(&node.content, &self.palette));
-            Some((rendered, !node.children.is_empty(), node.collapsed))
+            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone()))
         });
-        let Some((rendered, parent, collapsed)) = shown else { return div().into_any_element() };
-        let body = match rendered {
+        let Some((rendered, parent, collapsed, files)) = shown else { return div().into_any_element() };
+        let text = match rendered {
             Some(rendered) => self.render_text(id, rendered, cx).into_any_element(),
             None => self.render_editor().into_any_element(),
         };
-        BlockRow::new(("block", key(id)), depth, body)
-            .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
+        let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
+        let palette = self.palette;
+        // Files Dropped on a Block Are Attached to It.
+        div()
+            .id(("drop", key(id)))
+            .rounded_md()
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.plate))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(id, paths.paths(), window, cx)))
+            .child(
+                BlockRow::new(("block", key(id)), depth, body.into_any_element())
+                    .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx)))),
+            )
             .into_any_element()
+    }
+
+    /// A block's attached files: images shown inline, each file as a chip that opens it with the
+    /// system's viewer and detaches it from its cross.
+    fn render_files(&self, block: NodeId, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        v_stack().items_start().gap_1().pt_1().pb_1().children(files.into_iter().map(|file| {
+            let path = self.workspace.blobs().local_path(&file.hash).ok();
+            let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
+            let (id, open) = (file.id, path.clone());
+            let chip = h_stack()
+                .id(SharedString::from(format!("file-{id}")))
+                .group("file")
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .bg(palette.plate)
+                .text_size(px(13.))
+                .cursor_pointer()
+                .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
+                .child(
+                    div().max_w(px(360.)).truncate().text_color(if path.is_some() { palette.ink } else { palette.faint }).child(file.name),
+                )
+                .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(size_text(file.size)))
+                .child(
+                    div()
+                        .id("detach")
+                        .opacity(0.)
+                        .group_hover("file", |cross| cross.opacity(1.))
+                        .child(icon("x", palette.muted, 12.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.detach(block, id, cx);
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| match &open {
+                    Some(path) => cx.open_with_system(path),
+                    None => {
+                        this.status = Some("This file's bytes are not in the blob store.".into());
+                        cx.notify();
+                    }
+                }));
+            v_stack()
+                .items_start()
+                .gap_1()
+                .when_some(path.filter(|_| image), |stack, path| stack.child(img(path).max_w(px(480.)).max_h(px(360.)).rounded_md()))
+                .child(chip)
+        }))
     }
 
     /// The block editor, its text placed exactly where the rendered text sits.
@@ -403,6 +462,24 @@ pub fn column() -> Div {
 }
 
 /* === Private Functions === */
+
+/// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.
+fn size_text(size: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    let mut value = size as f64 / 1024.;
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < UNITS.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    match value < 10. {
+        true => format!("{value:.1} {}", UNITS[unit]),
+        false => format!("{value:.0} {}", UNITS[unit]),
+    }
+}
 
 fn status_text(status: SharedString) -> Div {
     div().flex_1().truncate().child(status)

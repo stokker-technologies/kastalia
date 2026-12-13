@@ -32,7 +32,7 @@ use syllogos_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, order};
 /* === Constants === */
 
 /// The schema version this build writes. Readers check `meta.schema_version` against it.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 /// `PRAGMA application_id`: "SYLL" in ASCII, so file tools can recognize a Syllogos graph.
 pub const APPLICATION_ID: i32 = 0x5359_4C4C;
@@ -191,6 +191,23 @@ const V3: &str = r"
     ) WITHOUT ROWID;
 ";
 
+/// Version 4: file rows. A file's bytes live in the blob store under its hash; a detached file keeps
+/// its row with `deleted_at` set, so a later change from another device still has a row to resolve against.
+const V4: &str = r"
+    CREATE TABLE files (
+        id TEXT PRIMARY KEY,
+        node TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
+        hash TEXT NOT NULL,
+        name TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        deleted_at INTEGER
+    ) WITHOUT ROWID;
+    CREATE INDEX files_node ON files (node);
+    CREATE INDEX files_hash ON files (hash);
+";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -220,7 +237,11 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
     if found > VERSION {
         return Err(Error::UnsupportedVersion { found, supported: VERSION });
     }
-    let migrations: [Migration; 3] = [|transaction| Ok(transaction.execute_batch(V1)?), to_v2, to_v3];
+    if found > 0 && found < VERSION {
+        back_up(connection, found)?;
+    }
+    let migrations: [Migration; 4] =
+        [|transaction| Ok(transaction.execute_batch(V1)?), to_v2, to_v3, |transaction| Ok(transaction.execute_batch(V4)?)];
     let transaction = connection.transaction()?;
     for (index, migration) in migrations.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {
         migration(&transaction)?;
@@ -243,6 +264,23 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
 }
 
 /* === Private Functions === */
+
+/// Copies a database about to be migrated next to itself as `<name>.v<found>-backup.db.bak`, so the
+/// graph as the older build left it survives the migration. An in-memory database has nothing to keep.
+fn back_up(connection: &Connection, found: i64) -> Result<()> {
+    let Some(path) = connection.path().filter(|path| !path.is_empty()) else { return Ok(()) };
+    let path = std::path::Path::new(path);
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph");
+    let folder = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let mut target = folder.join(format!("{stem}.v{found}-backup.db.bak"));
+    let mut copy = 1;
+    while target.exists() {
+        copy += 1;
+        target = folder.join(format!("{stem}.v{found}-backup-{copy}.db.bak"));
+    }
+    connection.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
+    Ok(())
+}
 
 /// Re-keys a version 1 graph with fresh UUIDv7 identifiers, in the old id order, and rewrites it.
 fn to_v2(transaction: &Transaction<'_>) -> Result<()> {
@@ -427,7 +465,7 @@ mod tests {
         migrate(&mut connection).unwrap();
 
         let version: String = connection.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, "3");
+        assert_eq!(version, "4");
         let contents: Vec<String> = connection
             .prepare("SELECT content FROM blocks ORDER BY order_key, id")
             .unwrap()

@@ -1,13 +1,14 @@
 # Architecture
 
-Syllogos is six crates with dependencies pointing down the list.
+Syllogos is seven crates with dependencies pointing down the list.
 
 | Crate | Owns |
 | --- | --- |
 | `syllogos-protocol` | Protobuf messages for the evolving parts of the format: property values and the change log |
 | `syllogos-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
-| `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store |
+| `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
+| `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
 
@@ -16,7 +17,9 @@ Syllogos is six crates with dependencies pointing down the list.
 Pages and blocks are both `Node`s. A page has a title, a block has content, and both
 have ordered children, a collapsed flag and typed properties. Journal pages carry a
 `YYYYMMDD` key. Node ids are UUIDv7. References are parsed from block content, so
-backlinks are derived, not stored as edits.
+backlinks are derived, not stored as edits. A node can carry attached files: rows with the SHA-256
+of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
+then commits the row as an `AttachFile` edit, so undo detaches it and redo finds the bytes again.
 
 ## Markup
 

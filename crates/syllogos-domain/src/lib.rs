@@ -23,12 +23,12 @@ pub mod order;
 /* === Re-Exports === */
 
 pub use edits::{
-    CreateNode, CreatePage, DeleteBlock, DeleteNode, Edit, EditBlock, Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock,
-    NestBlock, NewPage, Op, Patch, PlaceNode, SetCollapsed, SetFold, SetProperty, SetText, SetTitle, SetValue, SplitBlock, UndeleteNode,
-    catalog, invert,
+    AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DetachFile, Edit, EditBlock, Entry, ImportPage, ImportedBlock,
+    InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, SetCollapsed, SetFile, SetFold, SetProperty, SetText,
+    SetTitle, SetValue, SplitBlock, UndeleteNode, catalog, invert,
 };
 pub use error::Error;
-pub use graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};
 pub use index::Index;
 
 /* === Imports === */

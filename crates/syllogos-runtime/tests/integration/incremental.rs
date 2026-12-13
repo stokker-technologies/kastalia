@@ -130,9 +130,13 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
     let page = workspace.page("Random").unwrap();
     let mut state = 0x5EED_u64;
     for step in 0..400_u32 {
+        // Undo May Take Back the Page Itself; a Redo Brings It Back.
+        while workspace.read(|graph| graph.node(page).is_none()) {
+            assert!(workspace.redo().unwrap(), "step {step}: the page comes back");
+        }
         let blocks: Vec<NodeId> = workspace.read(|graph| graph.subtree(page).into_iter().skip(1).collect());
         let pick = |state: &mut u64, from: &[NodeId]| from[next(state) % from.len()];
-        let result = match next(&mut state) % 10 {
+        let result = match next(&mut state) % 12 {
             0 | 1 => {
                 let parent = if blocks.is_empty() { page } else { pick(&mut state, &blocks) };
                 let len = workspace.read(|graph| graph.node(parent).unwrap().children.len());
@@ -200,6 +204,22 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
                 }
             }
             8 => workspace.undo(),
+            10 if !blocks.is_empty() => {
+                let block = pick(&mut state, &blocks);
+                workspace.attach(block, &format!("file {step}.txt"), format!("bytes {}", step % 7).as_bytes()).map(|_| true)
+            }
+            11 => {
+                let attached: Vec<(NodeId, syllogos_domain::FileId)> = workspace.read(|graph| {
+                    blocks.iter().flat_map(|block| graph.node(*block).unwrap().files.iter().map(|file| (*block, file.id))).collect()
+                });
+                match attached.is_empty() {
+                    true => workspace.redo(),
+                    false => {
+                        let (block, file) = attached[next(&mut state) % attached.len()];
+                        workspace.detach(block, file).map(|()| true)
+                    }
+                }
+            }
             _ => workspace.redo(),
         };
         result.unwrap();
@@ -212,4 +232,32 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
     workspace.close().unwrap();
     let reopened = Workspace::open(&path).unwrap();
     assert!(reopened.read(|graph| *graph == served), "SQLite holds exactly the served graph");
+}
+
+#[test]
+fn attached_files_survive_reopening_and_undo_keeps_their_blobs() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Files").unwrap();
+    let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    let file = workspace.attach(block, "diagram.png", b"not really a png").unwrap();
+    let attached = workspace.read(|graph| graph.node(block).unwrap().file(file).cloned()).unwrap();
+    assert_eq!((attached.mime.as_str(), attached.size), ("image/png", 16));
+    let blob = directory.path().join("graph.files").join(&attached.hash[..2]).join(&attached.hash);
+    assert!(blob.is_file(), "the bytes sit beside the database, named by their hash");
+
+    assert!(workspace.undo().unwrap());
+    assert!(workspace.read(|graph| graph.node(block).unwrap().files.is_empty()));
+    assert!(blob.is_file(), "an undo keeps the blob, so a redo finds it");
+    assert!(workspace.redo().unwrap());
+    assert!(workspace.is_consistent().unwrap());
+    workspace.close().unwrap();
+
+    let reopened = Workspace::open(&path).unwrap();
+    let stored = reopened.read(|graph| graph.node(block).unwrap().file(file).cloned());
+    assert_eq!(stored.as_ref(), Some(&attached));
+    assert_eq!(reopened.blobs().get(&attached.hash).unwrap(), b"not really a png");
+    let logged = reopened.store().changes_since(0).unwrap();
+    assert!(logged.iter().any(|change| change.edit == "attach_file"), "attaching is logged as its own edit");
 }

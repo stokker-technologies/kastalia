@@ -32,7 +32,8 @@ use crate::settings::{self, Choice, Settings};
 use crate::theme::{self, Named, Palette};
 use syllogos_domain::graph::FAVORITE;
 use syllogos_domain::{
-    EditBlock, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty, SplitBlock,
+    EditBlock, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty,
+    SplitBlock,
 };
 use syllogos_runtime::{Result, Workspace};
 
@@ -56,7 +57,19 @@ pub const JOURNAL_DAYS: usize = 30;
 
 gpui_kit::actions!(
     syllogos,
-    [IndentBlock, OutdentBlock, MoveBlockUp, MoveBlockDown, PreviousBlock, NextBlock, BackspaceBlock, StopEditing, UndoEdit, RedoEdit]
+    [
+        IndentBlock,
+        OutdentBlock,
+        MoveBlockUp,
+        MoveBlockDown,
+        PreviousBlock,
+        NextBlock,
+        BackspaceBlock,
+        StopEditing,
+        UndoEdit,
+        RedoEdit,
+        AttachToBlock
+    ]
 );
 
 /* === Type Aliases === */
@@ -389,7 +402,54 @@ impl Outliner {
         }
     }
 
+    /// Ctrl+Shift+A: picks files to attach to the block being edited.
+    fn on_attach(&mut self, _: &AttachToBlock, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.editing else { return };
+        self.commit_text(window, cx);
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            this.update_in(cx, |this, window, cx| this.attach_paths(block, &paths, window, cx)).ok();
+        })
+        .detach();
+    }
+
     /* --- Commands --- */
+
+    /// Attaches the files at `paths` to `block`, each as its own edit, and reports how many came in.
+    pub(crate) fn attach_paths(&mut self, block: NodeId, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let files: Vec<_> = paths.iter().filter(|path| path.is_file()).collect();
+        let mut attached = 0;
+        for path in &files {
+            match self.workspace.attach_path(block, path) {
+                Ok(_) => attached += 1,
+                Err(error) => {
+                    self.status = Some(format!("Cannot attach {}: {error}", path.display()).into());
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.status = Some(match (attached, files.len() < paths.len()) {
+            (1, false) => "Attached 1 file.".into(),
+            (count, false) => format!("Attached {count} files.").into(),
+            (count, true) => format!("Attached {count} files; folders are not attached.").into(),
+        });
+        cx.notify();
+    }
+
+    /// Detaches a file from `block`; its bytes stay in the blob store, so an undo brings it back.
+    pub(crate) fn detach(&mut self, block: NodeId, file: FileId, cx: &mut Context<Self>) {
+        let result = self.workspace.detach(block, file);
+        self.report(result);
+        cx.notify();
+    }
 
     pub(crate) fn report<T>(&mut self, result: Result<T>) -> Option<T> {
         match result {
@@ -788,6 +848,7 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_stop))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
+            .on_action(cx.listener(Self::on_attach))
             .bg(palette.ground)
             .text_color(palette.ink)
             .font_family(theme::SANS)
@@ -813,6 +874,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-z", UndoEdit, Some(BLOCK_INPUT)),
         KeyBinding::new("ctrl-shift-z", RedoEdit, Some(BLOCK_INPUT)),
         KeyBinding::new("ctrl-y", RedoEdit, Some(BLOCK_INPUT)),
+        KeyBinding::new("ctrl-shift-a", AttachToBlock, Some(BLOCK_INPUT)),
         KeyBinding::new("ctrl-z", UndoEdit, Some(OUTLINER)),
         KeyBinding::new("ctrl-shift-z", RedoEdit, Some(OUTLINER)),
         KeyBinding::new("ctrl-y", RedoEdit, Some(OUTLINER)),
@@ -922,6 +984,34 @@ mod tests {
             let graph = this.workspace.read(syllogos_domain::Graph::clone);
             assert!(graph.node(second).is_none(), "one undo removes the block enter made");
             assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn attached_files_show_under_their_block_and_detach(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let path = std::env::temp_dir().join(format!("syllogos-attach-{}.txt", std::process::id()));
+        std::fs::write(&path, b"attached bytes").unwrap();
+        let block = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.attach_paths(block, std::slice::from_ref(&path), window, cx));
+        });
+        std::fs::remove_file(&path).ok();
+        let file = outliner.read_with(cx, |this, _| {
+            assert_eq!(this.status.as_deref(), Some("Attached 1 file."));
+            let file = this.workspace.read(|graph| graph.node(block).unwrap().files[0].clone());
+            assert_eq!(this.workspace.blobs().get(&file.hash).unwrap(), b"attached bytes", "the bytes are in the blob store");
+            file
+        });
+        outliner.update(cx, |this, cx| this.detach(block, file.id, cx));
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| assert!(this.workspace.read(|graph| graph.node(block).unwrap().files.is_empty())));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().files.clone()), vec![file], "undo brings the file back");
         });
     }
 }

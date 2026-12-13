@@ -20,7 +20,7 @@
 // Third Party Imports
 
 // Local Imports
-use crate::graph::NodeId;
+use crate::graph::{FileId, NodeId};
 
 /* === Constants === */
 
@@ -48,6 +48,15 @@ pub enum Error {
 
     #[error("block {0} cannot be merged: it has children or is the target")]
     NotMergeable(NodeId),
+
+    #[error("file {0} is already attached")]
+    FileTaken(FileId),
+
+    #[error("file {0} is not attached to the node")]
+    MissingFile(FileId),
+
+    #[error("{0:?} is not a SHA-256 in lowercase hexadecimal")]
+    InvalidHash(String),
 
     #[error("a page named {0:?} already exists")]
     TitleTaken(String),

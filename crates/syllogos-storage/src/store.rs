@@ -29,7 +29,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::error::{Error, Result};
 use crate::schema;
 use syllogos_domain::markup::{ReferenceKind, normalize, references};
-use syllogos_domain::{Graph, Kind, Node, NodeId, Op, Property, PropertyKind};
+use syllogos_domain::{File, FileId, Graph, Kind, Node, NodeId, Op, Property, PropertyKind};
 use syllogos_protocol::model::v1 as proto;
 
 /* === Constants === */
@@ -191,7 +191,9 @@ impl Store {
                     // Children Are No Column, but the Mirror Keeps Them, So It Stays a Faithful Graph.
                     if !unchanged {
                         let root = deleted.then(|| deleted_with(graph, id));
-                        write(&transaction, graph, id, node, root, at)?;
+                        // Most Writes Leave a Node's Files Alone; Their Rows Are Rewritten Only When They Changed.
+                        let files = stored.is_none_or(|(stored, _)| stored.files != node.files);
+                        write(&transaction, graph, id, node, root, files, at)?;
                         changed += 1;
                     }
                     let (insert, remove) = if deleted {
@@ -311,6 +313,23 @@ impl Store {
                 node.properties.insert(key, property);
             }
         }
+
+        let mut statement =
+            self.connection.prepare("SELECT id, node, hash, name, mime, size FROM files WHERE deleted_at IS NULL ORDER BY id")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let file = File {
+                id: FileId(parse_id(&row.get::<_, String>(0)?)?.0),
+                hash: row.get(2)?,
+                name: row.get(3)?,
+                mime: row.get(4)?,
+                size: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+            };
+            let id = parse_id(&row.get::<_, String>(1)?)?;
+            if let Some(node) = graph.nodes.get_mut(&id).or_else(|| graph.tombstones.get_mut(&id)) {
+                node.put_file(file);
+            }
+        }
         Ok(graph)
     }
 
@@ -399,11 +418,35 @@ pub fn encode_op(op: &Op) -> proto::Op {
         }),
         Op::Delete(op) => Variant::Delete(proto::DeleteNode { node: id(op.node) }),
         Op::Undelete(op) => Variant::Undelete(proto::UndeleteNode { node: id(op.node) }),
+        Op::File(op) => Variant::File(proto::SetFile {
+            node: id(op.node),
+            id: op.file.to_string(),
+            file: op.entry.as_ref().map(|entry| proto::FileEntry {
+                hash: entry.hash.clone(),
+                name: entry.name.clone(),
+                mime: entry.mime.clone(),
+                size: entry.size,
+            }),
+        }),
     };
     proto::Op { op: Some(variant) }
 }
 
 /* === Private Functions === */
+
+/// Rewrites a node's file rows. Rows no longer attached stay as tombstones, like removed properties.
+fn write_files(transaction: &Transaction<'_>, key: &str, node: &Node, at: i64) -> Result<()> {
+    transaction.execute("UPDATE files SET deleted_at = ?2 WHERE node = ?1 AND deleted_at IS NULL", params![key, at])?;
+    for file in &node.files {
+        transaction.execute(
+            "INSERT INTO files (id, node, hash, name, mime, size, created_at, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+             ON CONFLICT (id) DO UPDATE SET node = excluded.node, hash = excluded.hash, name = excluded.name, mime = excluded.mime,
+             size = excluded.size, deleted_at = NULL",
+            params![file.id.to_string(), key, file.hash, file.name, file.mime, i64::try_from(file.size).unwrap_or(i64::MAX), at],
+        )?;
+    }
+    Ok(())
+}
 
 /// Appends one change-log row per operation, numbering them with this device's counter and
 /// stamping them with the hybrid logical clock, and stores both in `meta`; returns the new
@@ -457,6 +500,7 @@ fn same_row(stored: (&Node, bool), current: (&Node, bool)) -> bool {
         && left.collapsed == right.collapsed
         && left.journal == right.journal
         && left.properties == right.properties
+        && left.files == right.files
 }
 
 /// The root of the deletion a tombstone belongs to: the highest tombstoned ancestor that still
@@ -473,7 +517,9 @@ fn deleted_with(graph: &Graph, id: NodeId) -> NodeId {
 
 /// Writes one node's rows: the node, its page or block row, its properties and its references. A
 /// tombstone keeps its rows, marked deleted with the root of its deletion, and loses its references.
-pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, deleted: Option<NodeId>, at: i64) -> Result<()> {
+pub(crate) fn write(
+    transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, deleted: Option<NodeId>, files: bool, at: i64,
+) -> Result<()> {
     let key = id.to_string();
     let created = match id.created_ms() {
         0 => at,
@@ -528,6 +574,9 @@ pub(crate) fn write(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, no
              ON CONFLICT (node, key, member) DO UPDATE SET type = excluded.type, value_text = excluded.value_text, value = excluded.value",
             params![key, name, member, stored.kind.as_str(), stored.value, value.encode_to_vec()],
         )?;
+    }
+    if files {
+        write_files(transaction, &key, node, at)?;
     }
     transaction.execute("DELETE FROM refs WHERE source = ?1", [&key])?;
     if deleted.is_some() {

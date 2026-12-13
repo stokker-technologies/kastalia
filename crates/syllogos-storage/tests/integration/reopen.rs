@@ -20,7 +20,10 @@
 // Third Party Imports
 
 // Local Imports
-use syllogos_domain::{CreatePage, Edit, EditBlock, Graph, InsertBlock, MoveBlock, NodeId, Property, PropertyKind, SetProperty};
+use syllogos_domain::{
+    AttachFile, CreatePage, DetachFile, Edit, EditBlock, File, FileId, Graph, InsertBlock, MoveBlock, NodeId, Property, PropertyKind,
+    SetProperty,
+};
 use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
@@ -110,7 +113,28 @@ fn outline() -> Graph {
             value: Some(property),
         },
     );
+    for (id, name) in [(10, "diagram.png"), (11, "notes.pdf")] {
+        let file = File {
+            id: FileId(id),
+            hash: format!("{id:064x}"),
+            name: name.into(),
+            mime: "application/octet-stream".into(),
+            size: 7,
+        };
+        apply(&mut graph, AttachFile { node: NodeId(3), file });
+    }
     graph
+}
+
+/// Writes `graph` to the store with no operations.
+fn sync(store: &mut Store, graph: &Graph) {
+    let context = Context {
+        actor: "test",
+        cause: Cause::Edit,
+        edit: "outline",
+        ops: &[],
+    };
+    store.sync(graph, context).unwrap();
 }
 
 /* === Tests === */
@@ -122,21 +146,51 @@ fn reopened_database_equals_the_synced_graph() {
     let graph = outline();
 
     let mut store = Store::open(&path).unwrap();
-    store
-        .sync(
-            &graph,
-            Context {
-                actor: "test",
-                cause: Cause::Edit,
-                edit: "outline",
-                ops: &[],
-            },
-        )
-        .unwrap();
+    sync(&mut store, &graph);
     drop(store);
 
     let reopened = Store::open(&path).unwrap();
     assert_eq!(reopened.graph(), &graph);
     assert_eq!(reopened.referencing("rust").unwrap(), vec![NodeId(5)]);
     assert_eq!(reopened.referencing("GPUI").unwrap(), vec![NodeId(5)]);
+}
+
+#[test]
+fn detached_files_stay_as_tombstoned_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut graph = outline();
+    let mut store = Store::open(&path).unwrap();
+    sync(&mut store, &graph);
+    apply(&mut graph, DetachFile { node: NodeId(3), file: FileId(10) });
+    sync(&mut store, &graph);
+    drop(store);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.graph(), &graph, "the detached file does not come back");
+    assert_eq!(reopened.graph().node(NodeId(3)).unwrap().files.len(), 1);
+    drop(reopened);
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let tombstoned: i64 = connection.query_row("SELECT count(*) FROM files WHERE deleted_at IS NOT NULL", [], |row| row.get(0)).unwrap();
+    assert_eq!(tombstoned, 1, "the row stays for sync to resolve against");
+}
+
+#[test]
+fn migrating_keeps_a_backup_of_the_older_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut store = Store::open(&path).unwrap();
+    sync(&mut store, &outline());
+    drop(store);
+    // Pretend a Version 3 Build Wrote It.
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute_batch("DROP TABLE files; PRAGMA user_version = 3;").unwrap();
+    drop(connection);
+
+    let reopened = Store::open(&path).unwrap();
+    assert!(reopened.graph().node(NodeId(3)).unwrap().files.is_empty(), "a version 3 graph has no files");
+    let backup = directory.path().join("graph.v3-backup.db.bak");
+    let connection = rusqlite::Connection::open(&backup).unwrap();
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(version, 3, "the backup is the graph as the older build left it");
 }

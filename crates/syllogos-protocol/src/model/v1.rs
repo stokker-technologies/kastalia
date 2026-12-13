@@ -203,7 +203,7 @@ pub struct Date {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Op {
     /// The operation; exactly one is set.
-    #[prost(oneof = "op::Op", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
+    #[prost(oneof = "op::Op", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9")]
     pub op: ::core::option::Option<op::Op>,
 }
 /// Nested message and enum types in `Op`.
@@ -235,6 +235,9 @@ pub mod op {
         /// A tombstoned node and the subtree deleted with it came back.
         #[prost(message, tag = "8")]
         Undelete(super::UndeleteNode),
+        /// A file was attached to a node or detached from it.
+        #[prost(message, tag = "9")]
+        File(super::SetFile),
     }
 }
 /// Creates one node.
@@ -331,4 +334,34 @@ pub struct UndeleteNode {
     /// The node.
     #[prost(string, tag = "1")]
     pub node: ::prost::alloc::string::String,
+}
+/// Puts one file row on a node, or tombstones it when no file is given. The
+/// bytes are not here: they live in the blob store under the file's hash.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetFile {
+    /// The node the file is attached to.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// The file's id.
+    #[prost(string, tag = "2")]
+    pub id: ::prost::alloc::string::String,
+    /// The file, or none for a detach.
+    #[prost(message, optional, tag = "3")]
+    pub file: ::core::option::Option<FileEntry>,
+}
+/// A file's metadata.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FileEntry {
+    /// The lowercase hexadecimal SHA-256 of the bytes.
+    #[prost(string, tag = "1")]
+    pub hash: ::prost::alloc::string::String,
+    /// The file name as attached.
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// The media type, such as image/png.
+    #[prost(string, tag = "3")]
+    pub mime: ::prost::alloc::string::String,
+    /// The size in bytes.
+    #[prost(uint64, tag = "4")]
+    pub size: u64,
 }

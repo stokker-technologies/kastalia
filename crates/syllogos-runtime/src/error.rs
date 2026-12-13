@@ -46,6 +46,9 @@ pub enum Error {
 
     #[error("async executor: {0}")]
     Executor(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Blob(#[from] syllogos_blobs::Error),
 }
 
 /* === Traits === */

@@ -46,6 +46,8 @@ message Op {
     DeleteNode delete = 7;
     // A tombstoned node and the subtree deleted with it came back.
     UndeleteNode undelete = 8;
+    // A file was attached to a node or detached from it.
+    SetFile file = 9;
   }
 }
 
@@ -121,6 +123,29 @@ message DeleteNode {
 message UndeleteNode {
   // The node.
   string node = 1;
+}
+
+// Puts one file row on a node, or tombstones it when no file is given. The
+// bytes are not here: they live in the blob store under the file's hash.
+message SetFile {
+  // The node the file is attached to.
+  string node = 1;
+  // The file's id.
+  string id = 2;
+  // The file, or none for a detach.
+  optional FileEntry file = 3;
+}
+
+// A file's metadata.
+message FileEntry {
+  // The lowercase hexadecimal SHA-256 of the bytes.
+  string hash = 1;
+  // The file name as attached.
+  string name = 2;
+  // The media type, such as image/png.
+  string mime = 3;
+  // The size in bytes.
+  uint64 size = 4;
 }
 
 // === Enums === //

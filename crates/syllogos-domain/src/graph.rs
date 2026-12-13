@@ -41,6 +41,27 @@ use crate::order;
 /// across sessions and across graphs.
 pub struct NodeId(pub u128);
 
+/// A file's stable identity: a UUIDv7, like a node's, so a file row keeps its identity across
+/// renames, moves to another blob and devices.
+#[derive(harmos_runtime::Described, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct FileId(pub u128);
+
+/// A file attached to a node. The bytes live in a blob store under `hash`, never in the graph, so
+/// the row is small and two files with the same bytes share one blob.
+#[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct File {
+    pub id: FileId,
+    /// The lowercase hexadecimal SHA-256 of the bytes: the blob's address.
+    pub hash: String,
+    /// The file name as attached, such as `diagram.png`.
+    pub name: String,
+    /// The media type, such as `image/png`.
+    pub mime: String,
+    /// The size in bytes.
+    pub size: u64,
+}
+
 /// A typed property value. The kind says how to read the canonical text.
 #[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Property {
@@ -68,6 +89,9 @@ pub struct Node {
     pub journal: Option<u32>,
 
     pub properties: BTreeMap<String, Property>,
+
+    /// Files attached to the node, in id order, which is attach order.
+    pub files: Vec<File>,
 }
 
 /// The whole knowledge graph, as the edit history sees it.
@@ -134,6 +158,19 @@ impl NodeId {
 }
 
 /// The canonical lowercase hyphenated UUID form.
+impl FileId {
+    /// A new UUIDv7 identifier from the current time and fresh randomness.
+    pub fn generate() -> Self {
+        Self(uuid::Uuid::now_v7().as_u128())
+    }
+}
+
+impl fmt::Display for FileId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        uuid::Uuid::from_u128(self.0).hyphenated().fmt(formatter)
+    }
+}
+
 impl fmt::Display for NodeId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         uuid::Uuid::from_u128(self.0).hyphenated().fmt(formatter)
@@ -164,6 +201,26 @@ impl PropertyKind {
 }
 
 impl Node {
+    /// The attached file `id`.
+    pub fn file(&self, id: FileId) -> Option<&File> {
+        self.files.binary_search_by_key(&id, |file| file.id).ok().map(|index| &self.files[index])
+    }
+
+    /// Attaches `file`, replacing the row with its id.
+    pub fn put_file(&mut self, file: File) {
+        match self.files.binary_search_by_key(&file.id, |file| file.id) {
+            Ok(index) => self.files[index] = file,
+            Err(index) => self.files.insert(index, file),
+        }
+    }
+
+    /// Detaches the file `id`.
+    pub fn remove_file(&mut self, id: FileId) {
+        if let Ok(index) = self.files.binary_search_by_key(&id, |file| file.id) {
+            self.files.remove(index);
+        }
+    }
+
     pub fn page(title: impl Into<String>, journal: Option<u32>) -> Self {
         Self {
             kind: Kind::Page,
@@ -407,6 +464,11 @@ impl Graph {
     }
 
     /// Pages marked with a true `favorite` property, by title.
+    /// The node that holds the live file `file`, on a live node.
+    pub fn file_owner(&self, file: FileId) -> Option<NodeId> {
+        self.nodes.iter().find(|(_, node)| node.file(file).is_some()).map(|(id, _)| *id)
+    }
+
     pub fn favorites(&self) -> Vec<NodeId> {
         self.pages()
             .into_iter()

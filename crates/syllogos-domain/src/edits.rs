@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 // Local Imports
 use crate::error::Error;
-use crate::graph::{Graph, Kind, Node, NodeId, Property};
+use crate::graph::{File, FileId, Graph, Kind, Node, NodeId, Property};
 use crate::order;
 
 /* === Constants === */
@@ -96,6 +96,8 @@ edits! {
     DeleteBlock,
     SetCollapsed,
     SetProperty,
+    AttachFile,
+    DetachFile,
     ImportPage,
     Patch,
 }
@@ -188,6 +190,20 @@ pub struct SetProperty {
     pub value: Option<Property>,
 }
 
+/// Attaches a file whose bytes are already in the blob store to a live node.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct AttachFile {
+    pub node: NodeId,
+    pub file: File,
+}
+
+/// Detaches a file from its node. The blob stays, so an undo brings the file back.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DetachFile {
+    pub node: NodeId,
+    pub file: FileId,
+}
+
 /// Imports one page and its outline as a single edit, so an import is checked like any other edit and
 /// undoes a page at a time. The page is created when `create` is given; otherwise the blocks are added
 /// to the live page `page`. Blocks are listed parents first.
@@ -276,6 +292,14 @@ pub struct SetValue {
     pub value: Option<Property>,
 }
 
+/// Puts one file row on a node; `None` is a tombstone.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SetFile {
+    pub node: NodeId,
+    pub file: FileId,
+    pub entry: Option<File>,
+}
+
 /// Tombstones a node and its live subtree.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteNode {
@@ -301,6 +325,7 @@ pub enum Op {
     Value(SetValue),
     Delete(DeleteNode),
     Undelete(UndeleteNode),
+    File(SetFile),
 }
 
 /* === Traits === */
@@ -557,6 +582,44 @@ impl Lower for SetProperty {
     }
 }
 
+impl Lower for AttachFile {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require(self.node)?;
+        if graph.file_owner(self.file.id).is_some() {
+            return Err(Error::FileTaken(self.file.id));
+        }
+        if self.file.hash.len() != 64 || !self.file.hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(Error::InvalidHash(self.file.hash.clone()));
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::File(SetFile {
+            node: self.node,
+            file: self.file.id,
+            entry: Some(self.file.clone()),
+        })]
+    }
+}
+
+impl Lower for DetachFile {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        match graph.require(self.node)?.file(self.file).is_some() {
+            true => Ok(()),
+            false => Err(Error::MissingFile(self.file)),
+        }
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::File(SetFile {
+            node: self.node,
+            file: self.file,
+            entry: None,
+        })]
+    }
+}
+
 impl Lower for ImportPage {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         match &self.create {
@@ -652,6 +715,7 @@ impl Op {
             Self::Value(op) => op.node,
             Self::Delete(op) => op.node,
             Self::Undelete(op) => op.node,
+            Self::File(op) => op.node,
         }
     }
 
@@ -666,6 +730,7 @@ impl Op {
             Self::Value(_) => "value",
             Self::Delete(_) => "delete",
             Self::Undelete(_) => "undelete",
+            Self::File(_) => "file",
         }
     }
 
@@ -724,6 +789,14 @@ impl Op {
                         Some(value) => node.properties.insert(op.key.clone(), value.clone()),
                         None => node.properties.remove(&op.key),
                     };
+                }
+            }
+            Self::File(op) => {
+                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                    match &op.entry {
+                        Some(entry) => node.put_file(File { id: op.file, ..entry.clone() }),
+                        None => node.remove_file(op.file),
+                    }
                 }
             }
             Self::Delete(op) => {
@@ -810,6 +883,11 @@ pub fn invert(ops: &[Op], before: &Graph) -> Vec<Op> {
                 key: op.key.clone(),
                 value: node.properties.get(&op.key).cloned(),
             }),
+            (Op::File(op), Some(node)) => Op::File(SetFile {
+                node: op.node,
+                file: op.file,
+                entry: node.file(op.file).cloned(),
+            }),
             // A Field Change on a Node That Does Not Exist Changes Nothing, So Nothing Undoes It.
             (_, None) => continue,
         };
@@ -826,6 +904,10 @@ pub fn invert(ops: &[Op], before: &Graph) -> Vec<Op> {
             Op::Value(op) => match &op.value {
                 Some(value) => drop(node.properties.insert(op.key.clone(), value.clone())),
                 None => drop(node.properties.remove(&op.key)),
+            },
+            Op::File(op) => match &op.entry {
+                Some(entry) => node.put_file(File { id: op.file, ..entry.clone() }),
+                None => node.remove_file(op.file),
             },
             _ => {}
         }
@@ -925,6 +1007,48 @@ mod tests {
         assert_eq!(graph, before);
         commit(&mut graph, redo);
         assert_eq!(graph.visible(NodeId(1)), vec![(NodeId(2), 0), (NodeId(3), 1)]);
+    }
+
+    #[test]
+    fn files_attach_detach_and_ride_along_with_their_block() {
+        let mut graph = page();
+        let file = File {
+            id: FileId(7),
+            hash: "ab".repeat(32),
+            name: "diagram.png".into(),
+            mime: "image/png".into(),
+            size: 42,
+        };
+        let before = graph.clone();
+        let undo = commit(&mut graph, AttachFile { node: NodeId(3), file: file.clone() });
+        assert_eq!(graph.node(NodeId(3)).unwrap().file(FileId(7)), Some(&file));
+        assert_eq!(graph.file_owner(FileId(7)), Some(NodeId(3)));
+        let again = AttachFile { node: NodeId(2), file: file.clone() };
+        assert_eq!(Edit::from(again).check(&graph), Err(Error::FileTaken(FileId(7))), "a file has one owner");
+        let bad = AttachFile {
+            node: NodeId(2),
+            file: File {
+                id: FileId(8),
+                hash: "nope".into(),
+                ..file.clone()
+            },
+        };
+        assert!(matches!(Edit::from(bad).check(&graph), Err(Error::InvalidHash(_))));
+
+        let attached = graph.clone();
+        commit(&mut graph, DeleteBlock { block: NodeId(3) });
+        assert_eq!(graph.file_owner(FileId(7)), None, "a deleted block's files are gone with it");
+        assert_eq!(graph.tombstone(NodeId(3)).unwrap().files, vec![file.clone()]);
+        let detach = DetachFile { node: NodeId(3), file: FileId(7) };
+        assert_eq!(Edit::from(detach.clone()).check(&graph), Err(Error::UnknownNode(NodeId(3))));
+        graph = attached;
+
+        let reattach = commit(&mut graph, detach);
+        assert!(graph.node(NodeId(3)).unwrap().files.is_empty());
+        commit(&mut graph, reattach);
+        assert_eq!(graph.node(NodeId(3)).unwrap().file(FileId(7)), Some(&file), "undoing a detach brings the row back");
+        commit(&mut graph, undo);
+        assert_eq!(graph, before);
     }
 
     #[test]

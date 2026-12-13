@@ -30,6 +30,7 @@ ignored = ["notify"]
 
 [dependencies]
 # Local
+syllogos-blobs = { workspace = true }
 syllogos-domain = { workspace = true }
 syllogos-storage = { workspace = true }
 

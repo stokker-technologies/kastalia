@@ -41,6 +41,7 @@ A GPUI desktop window with a navigation sidebar, a centred page column with its 
 | `Enter` | Split the block at the cursor |
 | `Tab` / `Shift+Tab` | Indent / outdent the block |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Move the block among its siblings |
+| `Ctrl+Shift+A` | Attach files to the block; dropping files on a block attaches them too |
 | `Up` / `Down` | Edit the previous / next visible block |
 | `Backspace` at the start | Merge the block into the one above |
 | `Escape` | Stop editing |

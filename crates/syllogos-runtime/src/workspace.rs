@@ -28,7 +28,8 @@ use harmos_runtime::state::{Focus, Link, Position, PrincipalId, Reversals, Trans
 use crate::application::{Runtime, StateManager};
 use crate::error::{Error, Result};
 use crate::journal;
-use syllogos_domain::{CreatePage, Edit, Graph, Index, NodeId, Op};
+use syllogos_blobs::{BlobStore, Folder, Memory};
+use syllogos_domain::{AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, NodeId, Op};
 use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
@@ -51,6 +52,7 @@ pub struct Workspace {
     editor: StateManager,
     principal: PrincipalId,
     store: Store,
+    blobs: Box<dyn BlobStore>,
     index: Index,
 
     /// The last Harmos entry applied to the served graph and SQLite. Commits, undos and redos are
@@ -71,16 +73,23 @@ pub struct Workspace {
 /* === Implementations === */
 
 impl Workspace {
-    /// Opens the graph database at `path`, creating it when missing.
+    /// Opens the graph database at `path`, creating it when missing. Attached files are kept in the
+    /// folder beside it named after it, such as `graph.files` for `graph.db`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::with(Store::open(path)?)
+        let path = path.as_ref();
+        Self::open_with(path, Box::new(Folder::new(files_folder(path))))
+    }
+
+    /// Opens the graph database at `path` with attached files kept in `blobs`, such as a bucket.
+    pub fn open_with(path: impl AsRef<Path>, blobs: Box<dyn BlobStore>) -> Result<Self> {
+        Self::with(Store::open(path)?, blobs)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::with(Store::open_in_memory()?)
+        Self::with(Store::open_in_memory()?, Box::new(Memory::default()))
     }
 
-    fn with(store: Store) -> Result<Self> {
+    fn with(store: Store, blobs: Box<dyn BlobStore>) -> Result<Self> {
         let graph = store.graph().clone();
         let index = Index::build(&graph);
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("syllogos-harmos").enable_all().build()?;
@@ -94,6 +103,7 @@ impl Workspace {
             editor,
             principal,
             store,
+            blobs,
             index,
             seen,
             revision: 0,
@@ -279,6 +289,40 @@ impl Workspace {
         Ok(())
     }
 
+    /// Attaches `bytes` to `node` as a file named `name`: the bytes go to the blob store first, then
+    /// the file row is committed as one edit, so an undo detaches it and a redo finds the blob again.
+    pub fn attach(&mut self, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
+        let hash = self.blobs.put(bytes)?;
+        let file = File {
+            id: FileId::generate(),
+            hash,
+            name: name.to_owned(),
+            mime: mime(name).to_owned(),
+            size: bytes.len() as u64,
+        };
+        let id = file.id;
+        self.apply(AttachFile { node, file })?;
+        Ok(id)
+    }
+
+    /// Attaches the file at `path` to `node`, under its file name.
+    pub fn attach_path(&mut self, node: NodeId, path: impl AsRef<Path>) -> Result<FileId> {
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).map_err(syllogos_blobs::Error::from)?;
+        let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
+        self.attach(node, &name, &bytes)
+    }
+
+    /// Detaches the file from `node`. The blob stays, so an undo brings the file back.
+    pub fn detach(&mut self, node: NodeId, file: FileId) -> Result<()> {
+        self.apply(DetachFile { node, file })
+    }
+
+    /// The store that holds attached files' bytes, for viewers that need them or a local file.
+    pub fn blobs(&self) -> &dyn BlobStore {
+        self.blobs.as_ref()
+    }
+
     /// The store, for reads such as the change log.
     pub fn store(&self) -> &Store {
         &self.store
@@ -286,6 +330,37 @@ impl Workspace {
 }
 
 /* === Public Functions === */
+
+/// The folder beside a graph database that holds its attached files: `graph.files` for `graph.db`.
+pub fn files_folder(database: &Path) -> std::path::PathBuf {
+    let stem = database.file_stem().map_or_else(|| "graph".into(), |stem| stem.to_string_lossy());
+    database.with_file_name(format!("{stem}.files"))
+}
+
+/// The media type of a file named `name`, from its extension; unknown kinds are plain bytes.
+pub fn mime(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
 
 /* === Private Functions === */
 
