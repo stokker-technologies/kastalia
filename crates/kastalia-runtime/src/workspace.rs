@@ -40,6 +40,9 @@ pub const LOCAL: &str = "local";
 /// The principal operations from other replicas are committed as, so they never enter anyone's undo.
 pub const SYNC: &str = "sync";
 
+/// How many times closing asks Harmos to stop before reporting its error.
+const STOP_ATTEMPTS: usize = 3;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -486,8 +489,19 @@ impl Workspace {
     }
 
     /// Stops the Harmos runtime after its pending work settles.
+    ///
+    /// Harmos keeps its cleanup after a failed stop, so a second stop resumes it. A graph closed
+    /// right after it opens can finalize the storage worker before storage has closed ("storage
+    /// cleanup is not ready"); the retry then completes the close.
     pub fn close(self) -> Result<()> {
-        self.executor.block_on(self.runtime.stop()).map_err(Error::history)?;
+        let mut result = self.executor.block_on(self.runtime.stop());
+        for _ in 1..STOP_ATTEMPTS {
+            if result.is_ok() {
+                break;
+            }
+            result = self.executor.block_on(self.runtime.stop());
+        }
+        result.map_err(Error::history)?;
         Ok(())
     }
 
