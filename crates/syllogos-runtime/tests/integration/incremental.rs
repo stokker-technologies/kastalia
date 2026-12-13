@@ -244,8 +244,8 @@ fn attached_files_survive_reopening_and_undo_keeps_their_blobs() {
     let file = workspace.attach(block, "diagram.png", b"not really a png").unwrap();
     let attached = workspace.read(|graph| graph.node(block).unwrap().file(file).cloned()).unwrap();
     assert_eq!((attached.mime.as_str(), attached.size), ("image/png", 16));
-    let blob = directory.path().join("graph.files").join(&attached.hash[..2]).join(&attached.hash);
-    assert!(blob.is_file(), "the bytes sit beside the database, named by their hash");
+    let blob = directory.path().join("files").join(&attached.hash[..2]).join(&attached.hash);
+    assert!(blob.is_file(), "the bytes sit in the graph folder's files, named by their hash");
 
     assert!(workspace.undo().unwrap());
     assert!(workspace.read(|graph| graph.node(block).unwrap().files.is_empty()));
