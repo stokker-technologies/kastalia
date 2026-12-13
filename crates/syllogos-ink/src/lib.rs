@@ -178,6 +178,31 @@ impl Drawing {
         self.strokes.len() != before
     }
 
+    /// Grows the canvas so every stroke lies inside it with `margin` to spare, moving the strokes
+    /// right and down when some reach past the top or left edge. Returns how far they moved, so
+    /// a view can follow them. The canvas never shrinks.
+    pub fn grow_to_fit(&mut self, margin: f32) -> (f32, f32) {
+        let mut points = self.strokes.iter().flat_map(|stroke| stroke.points.iter().map(move |point| (point, stroke.max_radius())));
+        let Some((first, radius)) = points.next() else { return (0., 0.) };
+        let (mut left, mut top, mut right, mut bottom) = (first.x - radius, first.y - radius, first.x + radius, first.y + radius);
+        for (point, radius) in points {
+            left = left.min(point.x - radius);
+            top = top.min(point.y - radius);
+            right = right.max(point.x + radius);
+            bottom = bottom.max(point.y + radius);
+        }
+        let shift = ((margin - left).max(0.).ceil(), (margin - top).max(0.).ceil());
+        if shift != (0., 0.) {
+            for point in self.strokes.iter_mut().flat_map(|stroke| stroke.points.iter_mut()) {
+                point.x += shift.0;
+                point.y += shift.1;
+            }
+        }
+        self.width = (self.width + shift.0).max((right + shift.0 + margin).ceil()).min(100_000.);
+        self.height = (self.height + shift.1).max((bottom + shift.1 + margin).ceil()).min(MAX_HEIGHT);
+        shift
+    }
+
     /// Sets the canvas height, kept within `MIN_HEIGHT` and `MAX_HEIGHT`.
     pub fn set_height(&mut self, height: f32) {
         self.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
@@ -514,6 +539,22 @@ mod tests {
         assert_eq!(read.strokes.len(), 1);
         assert_eq!(read.strokes[0].points[2].pressure, 1.);
         assert_eq!(Drawing::parse(""), Drawing::new());
+    }
+
+    #[::core::prelude::v1::test]
+    fn canvases_grow_to_hold_their_strokes() {
+        let mut drawing = Drawing::new();
+        assert_eq!(drawing.grow_to_fit(20.), (0., 0.));
+        drawing.strokes.push(line(Tool::Pen, (100., 100.), (200., 120.)));
+        assert_eq!(drawing.grow_to_fit(20.), (0., 0.));
+        assert_eq!((drawing.width, drawing.height), (WIDTH, HEIGHT), "strokes inside leave the size alone");
+        drawing.strokes.push(line(Tool::Pen, (-50., 200.), (900., 400.)));
+        let shift = drawing.grow_to_fit(20.);
+        assert!(shift.0 >= 72. && shift.1 == 0., "{shift:?}");
+        assert!(drawing.width >= 900. + shift.0 + 20.);
+        assert!(drawing.height >= 420.);
+        assert!(drawing.strokes.iter().flat_map(|stroke| &stroke.points).all(|point| point.x >= 20.));
+        assert_eq!(drawing.strokes[0].points[0].x, 100. + shift.0, "every stroke moves together");
     }
 
     #[::core::prelude::v1::test]
