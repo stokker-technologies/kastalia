@@ -129,6 +129,8 @@ pub struct Outliner {
     pub(crate) unlinked_open: bool,
     pub(crate) graph_menu: bool,
     pub(crate) layout: Option<crate::views::GraphLayout>,
+    // The Graph View node under the pointer, by its index in the layout.
+    pub(crate) graph_hover: Option<usize>,
     pub(crate) derived: Derived,
 
     /// When the latest press arrived, so the frame that answers it can log the response time.
@@ -242,6 +244,7 @@ impl Outliner {
             unlinked_open: false,
             graph_menu: false,
             layout: None,
+            graph_hover: None,
             derived: Derived::default(),
             pressed: None,
             _subscriptions: subscriptions,
@@ -1108,6 +1111,7 @@ impl Render for Outliner {
         }
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
+            self.graph_hover = None;
         }
         div()
             .flex()
@@ -1233,6 +1237,11 @@ mod tests {
         (window, content.unwrap())
     }
 
+    /// A keystroke with the platform's command modifier: Cmd on macOS, Ctrl elsewhere.
+    fn secondary(key: &str) -> String {
+        format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
+    }
+
     fn act(window: WindowHandle<Root>, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App)) {
         cx.update_window(window.into(), |_, window, cx| action(window, cx)).unwrap();
         cx.run_until_parked();
@@ -1304,15 +1313,15 @@ mod tests {
     fn shipped_keybindings_load_and_zoom_steps_and_resets(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         cx.read(|cx| assert!(cx.global::<crate::keymap::Problems>().0.is_empty(), "{:?}", cx.global::<crate::keymap::Problems>().0));
-        let zoom = if cfg!(target_os = "macos") { ["cmd-=", "cmd--", "cmd-0"] } else { ["ctrl-=", "ctrl--", "ctrl-0"] };
+        let zoom = [secondary("="), secondary("-"), secondary("0")];
         cx.simulate_keystrokes(window.into(), &format!("{} {}", zoom[0], zoom[0]));
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.settings.zoom, Some(120), "two steps up, saved in percent");
             assert!((crate::theme::zoom(cx) - 1.2).abs() < 1e-4);
         });
-        cx.simulate_keystrokes(window.into(), zoom[1]);
+        cx.simulate_keystrokes(window.into(), &zoom[1]);
         outliner.read_with(cx, |this, _| assert_eq!(this.settings.zoom, Some(110)));
-        cx.simulate_keystrokes(window.into(), zoom[2]);
+        cx.simulate_keystrokes(window.into(), &zoom[2]);
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.settings.zoom, None, "normal size is not written");
             assert!((crate::theme::zoom(cx) - 1.).abs() < 1e-4);
@@ -1369,7 +1378,7 @@ mod tests {
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
             assert!(!window.has_active_dialog(cx), "Escape closes it");
-            window.press("ctrl-,", cx);
+            window.press(&secondary(","), cx);
         });
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
@@ -1409,14 +1418,14 @@ mod tests {
         });
 
         // Undo Takes Back the Indent, Then the Text of the New Block
-        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        act(window, cx, |window, cx| window.press(&secondary("z"), cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.read(|graph| graph.visible(today)), vec![(first, 0), (second, 0)], "undo outdents");
         });
 
         // Then the New Block's Text, Then the Whole Split in One Step
-        act(window, cx, |window, cx| window.press("ctrl-z", cx));
-        act(window, cx, |window, cx| window.press("ctrl-z", cx));
+        act(window, cx, |window, cx| window.press(&secondary("z"), cx));
+        act(window, cx, |window, cx| window.press(&secondary("z"), cx));
         outliner.read_with(cx, |this, _| {
             let graph = this.workspace.read(syllogos_domain::Graph::clone);
             assert!(graph.node(second).is_none(), "one undo removes the block enter made");

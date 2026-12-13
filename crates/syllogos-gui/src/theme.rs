@@ -62,6 +62,9 @@ base = "dark"   # "light" or "dark"
 # link = "#c9714f"         # references
 # bronze = "#a88a52"       # rare material cue
 # danger = "#dc7770"       # errors
+# journal = "#b89a5e"      # Graph View: journal days
+# page = "#c9714f"         # Graph View: pages
+# tag = "#8dae8f"          # Graph View: tags
 "##;
 
 /* === Macros === */
@@ -85,6 +88,10 @@ pub struct Palette {
     pub link: Hsla,
     pub bronze: Hsla,
     pub danger: Hsla,
+    // Graph View node colours: journal days, pages and tags.
+    pub journal: Hsla,
+    pub page: Hsla,
+    pub tag: Hsla,
 }
 
 /// A named palette the user can pick.
@@ -119,6 +126,9 @@ struct Overrides {
     link: Option<String>,
     bronze: Option<String>,
     danger: Option<String>,
+    journal: Option<String>,
+    page: Option<String>,
+    tag: Option<String>,
 }
 
 /// How much larger than normal page text is drawn, from View > Zoom.
@@ -165,6 +175,9 @@ impl Palette {
             link: hex(0x8F4128),
             bronze: hex(0x8C6F3F),
             danger: hex(0xA6463F),
+            journal: hex(0x8C6F3F),
+            page: hex(0xB0563A),
+            tag: hex(0x5B7A5E),
         }
     }
 
@@ -183,11 +196,14 @@ impl Palette {
             link: hex(0xC9714F),
             bronze: hex(0xA88A52),
             danger: hex(0xDC7770),
+            journal: hex(0xB89A5E),
+            page: hex(0xC9714F),
+            tag: hex(0x8DAE8F),
         }
     }
 
     fn apply(mut self, overrides: &Overrides) -> Result<Self, String> {
-        let fields: [(&Option<String>, &mut Hsla); 11] = [
+        let fields: [(&Option<String>, &mut Hsla); 14] = [
             (&overrides.ground, &mut self.ground),
             (&overrides.sidebar, &mut self.sidebar),
             (&overrides.plate, &mut self.plate),
@@ -199,6 +215,9 @@ impl Palette {
             (&overrides.link, &mut self.link),
             (&overrides.bronze, &mut self.bronze),
             (&overrides.danger, &mut self.danger),
+            (&overrides.journal, &mut self.journal),
+            (&overrides.page, &mut self.page),
+            (&overrides.tag, &mut self.tag),
         ];
         for (text, slot) in fields {
             if let Some(text) = text {
