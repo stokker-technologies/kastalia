@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 // Local Imports
 
-use crate::theme::{LINE_HEIGHT, MONO, Palette, SLAB};
+use crate::theme::{MONO, Palette, SLAB, line_px};
 
 /* === Constants === */
 
@@ -471,9 +471,8 @@ impl RenderOnce for BlockRow {
         let toggle = self.on_toggle;
         let guides = (0..self.depth)
             .map(|level| div().absolute().top_0().bottom_0().left(px(level as f32 * INDENT + ARROW + BULLET / 2.)).w_px().bg(palette.rule));
-        let arrow = div().id("arrow").w(px(ARROW)).h(px(LINE_HEIGHT)).flex().items_center().justify_center().flex_shrink_0().when(
-            parent,
-            |arrow| {
+        let arrow =
+            div().id("arrow").w(px(ARROW)).h(line_px(cx)).flex().items_center().justify_center().flex_shrink_0().when(parent, |arrow| {
                 let toggle = toggle.clone();
                 arrow
                     .cursor_pointer()
@@ -481,12 +480,11 @@ impl RenderOnce for BlockRow {
                     .group_hover("block", |style| style.opacity(1.))
                     .child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, palette.muted, 13.))
                     .on_click(move |event, window, cx| toggle(event, window, cx))
-            },
-        );
+            });
         let bullet = div()
             .id("bullet")
             .w(px(BULLET))
-            .h(px(LINE_HEIGHT))
+            .h(line_px(cx))
             .flex()
             .items_center()
             .justify_center()

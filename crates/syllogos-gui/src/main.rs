@@ -21,6 +21,7 @@ mod derived;
 mod dialog;
 mod error;
 mod graphs;
+mod keymap;
 mod menu;
 mod page;
 mod registry;
@@ -90,8 +91,7 @@ fn main() -> ExitCode {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
-        app::bind(cx);
-        menu::bind(cx);
+        keymap::bind(Some(&settings::config_dir().join("keybindings")), cx);
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

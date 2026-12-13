@@ -39,6 +39,10 @@ pub const MONO: &str = "Roboto Mono";
 pub const TEXT_SIZE: f32 = 15.;
 pub const LINE_HEIGHT: f32 = 24.;
 
+/// The smallest and largest zoom, and the step Zoom In and Zoom Out take.
+pub const ZOOM_RANGE: (f32, f32) = (0.8, 2.0);
+pub const ZOOM_STEP: f32 = 0.1;
+
 /// The example written to a fresh themes folder, so users have a template to copy.
 const EXAMPLE: &str = r##"# A Syllogos theme. Copy this file, rename it and change any colors; the rest come from `base`.
 # Themes are TOML or JSON. Pick one from the theme button at the bottom of the sidebar.
@@ -117,6 +121,10 @@ struct Overrides {
     danger: Option<String>,
 }
 
+/// How much larger than normal page text is drawn, from View > Zoom.
+#[derive(Clone, Copy, Debug)]
+pub struct Zoom(pub f32);
+
 /* === Enums === */
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -131,6 +139,8 @@ enum Base {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Global for Zoom {}
 
 impl Global for Palette {}
 
@@ -200,6 +210,21 @@ impl Palette {
 }
 
 /* === Public Functions === */
+
+/// The current zoom: 1 is normal size.
+pub fn zoom(cx: &App) -> f32 {
+    cx.try_global::<Zoom>().map_or(1., |zoom| zoom.0)
+}
+
+/// Block text's size at the current zoom.
+pub fn text_px(cx: &App) -> Pixels {
+    px(TEXT_SIZE * zoom(cx))
+}
+
+/// Block text's line height at the current zoom.
+pub fn line_px(cx: &App) -> Pixels {
+    px(LINE_HEIGHT * zoom(cx))
+}
 
 /// Registers the bundled Roboto faces with the text system.
 pub fn load_fonts(cx: &mut App) {

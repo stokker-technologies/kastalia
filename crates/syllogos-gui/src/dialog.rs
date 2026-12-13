@@ -19,7 +19,7 @@
 
 // Third Party Imports
 use gpui_kit::component::Selectable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
@@ -79,6 +79,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
         let right = this.settings.right_sidebar;
         let graph = this.graph_name.clone();
         let library = this.library();
+        let zoom = crate::theme::zoom(cx);
         let graphs: Vec<(String, bool)> =
             this.registry.graphs.iter().map(|entry| (entry.name.clone(), this.registry.is_default(&entry.name))).collect();
         let section = |title: &'static str| div().pt_2().child(label(title, &palette));
@@ -95,6 +96,36 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     outliner.update(cx, |this, cx| this.set_theme(choice, window, cx)).ok();
                 })
             })))
+            .child(section("Text Size"))
+            .child(
+                h_stack()
+                    .gap_2()
+                    .child(Button::new("zoom-out").label("A−").small().outline().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner
+                                .update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) - crate::theme::ZOOM_STEP, window, cx))
+                                .ok();
+                        }
+                    }))
+                    .child(
+                        div().w(px(56.)).flex().justify_center().font_family(MONO).text_size(px(13.)).child(format!("{:.0}%", zoom * 100.)),
+                    )
+                    .child(Button::new("zoom-in").label("A+").small().outline().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner
+                                .update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) + crate::theme::ZOOM_STEP, window, cx))
+                                .ok();
+                        }
+                    }))
+                    .child(Button::new("zoom-reset").label("Reset").small().ghost().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner.update(cx, |this, cx| this.set_zoom(1., window, cx)).ok();
+                        }
+                    })),
+            )
             .child(section("Sidebar"))
             .children(NAVIGATION.iter().map(|&(key, title, ..)| {
                 let outliner = entity.downgrade();

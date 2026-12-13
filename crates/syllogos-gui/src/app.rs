@@ -31,8 +31,8 @@ use gpui_kit::*;
 use crate::add_graph::AddMode;
 use crate::derived::Derived;
 use crate::menu::{
-    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph,
-    OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
+    About, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme,
+    OpenGraph, OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -56,7 +56,7 @@ pub const OUTLINER: &str = "Outliner";
 
 /// Bindings that override the text area's own while it edits a block. A binding naming the input
 /// inside the block editor matches as deep as the input's own bindings and, registered later, wins.
-const BLOCK_INPUT: &str = "BlockEditor > Input";
+pub const BLOCK_INPUT: &str = "BlockEditor > Input";
 
 /// How many journal days the journals stream shows.
 pub const JOURNAL_DAYS: usize = 30;
@@ -189,6 +189,8 @@ impl Outliner {
         let (themes, problems) =
             config_dir.as_ref().map_or_else(|| (theme::builtin(), Vec::new()), |dir| theme::discover(&dir.join("themes")));
         let status = status.or_else(|| problems.first().map(|problem| SharedString::from(format!("Theme skipped: {problem}"))));
+        let keymap = cx.try_global::<crate::keymap::Problems>().and_then(|problems| problems.0.first().cloned());
+        let status = status.or_else(|| keymap.map(|problem| SharedString::from(format!("Keybindings: {problem}"))));
         let focus = cx.focus_handle();
         window.on_window_should_close(cx, {
             let this = cx.entity().downgrade();
@@ -259,7 +261,25 @@ impl Outliner {
         }
     }
 
+    /// Sets the zoom, kept within its range in steps, and saves it.
+    pub(crate) fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let (low, high) = theme::ZOOM_RANGE;
+        let percent = ((zoom.clamp(low, high) / theme::ZOOM_STEP).round() * theme::ZOOM_STEP * 100.).round() as u16;
+        self.settings.zoom = (percent != 100).then_some(percent);
+        self.save_settings();
+        self.apply_zoom(window, cx);
+    }
+
+    fn apply_zoom(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = f32::from(self.settings.zoom.unwrap_or(100)) / 100.;
+        cx.set_global(theme::Zoom(zoom));
+        // Components Sized in Rems, Such as Inputs, Menus and Dialogs, Grow With the Page Text.
+        window.set_rem_size(px(16. * zoom));
+        cx.notify();
+    }
+
     pub(crate) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_zoom(window, cx);
         self.refresh_menus(cx);
         self.palette = self.chosen_palette(window);
         theme::install(&self.palette, cx);
@@ -1099,6 +1119,10 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.cycle_theme(window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.set_zoom(theme::zoom(cx) + theme::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.set_zoom(theme::zoom(cx) - theme::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.set_zoom(1., window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.finder.update(cx, |input, cx| input.focus(window, cx))))
             .on_action(cx.listener(|this, _: &GoJournals, window, cx| this.navigate(Route::Journals, window, cx)))
             .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
             .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
@@ -1127,27 +1151,6 @@ impl Render for Outliner {
 }
 
 /* === Public Functions === */
-
-/// Registers the outliner's key bindings; call after the component library's own.
-pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", IndentBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("shift-tab", OutdentBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("alt-shift-up", MoveBlockUp, Some(BLOCK_INPUT)),
-        KeyBinding::new("alt-shift-down", MoveBlockDown, Some(BLOCK_INPUT)),
-        KeyBinding::new("up", PreviousBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("down", NextBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("backspace", BackspaceBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("escape", StopEditing, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-z", UndoEdit, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-shift-z", RedoEdit, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-y", RedoEdit, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-shift-a", AttachToBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-z", UndoEdit, Some(OUTLINER)),
-        KeyBinding::new("ctrl-shift-z", RedoEdit, Some(OUTLINER)),
-        KeyBinding::new("ctrl-y", RedoEdit, Some(OUTLINER)),
-    ]);
-}
 
 /// A 64-bit element key for a node; GPUI element ids take `u64`.
 pub fn key(id: NodeId) -> u64 {
@@ -1194,8 +1197,7 @@ mod tests {
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            super::bind(cx);
-            crate::menu::bind(cx);
+            crate::keymap::bind(None, cx);
         });
         let mut content = None;
         let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
@@ -1238,6 +1240,25 @@ mod tests {
             assert!(!format!("{:?}", this.registry).contains("hunter2"), "the secret stays out of the list");
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shipped_keybindings_load_and_zoom_steps_and_resets(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        cx.read(|cx| assert!(cx.global::<crate::keymap::Problems>().0.is_empty(), "{:?}", cx.global::<crate::keymap::Problems>().0));
+        let zoom = if cfg!(target_os = "macos") { ["cmd-=", "cmd--", "cmd-0"] } else { ["ctrl-=", "ctrl--", "ctrl-0"] };
+        cx.simulate_keystrokes(window.into(), &format!("{} {}", zoom[0], zoom[0]));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.settings.zoom, Some(120), "two steps up, saved in percent");
+            assert!((crate::theme::zoom(cx) - 1.2).abs() < 1e-4);
+        });
+        cx.simulate_keystrokes(window.into(), zoom[1]);
+        outliner.read_with(cx, |this, _| assert_eq!(this.settings.zoom, Some(110)));
+        cx.simulate_keystrokes(window.into(), zoom[2]);
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.settings.zoom, None, "normal size is not written");
+            assert!((crate::theme::zoom(cx) - 1.).abs() < 1e-4);
         });
     }
 

@@ -31,7 +31,7 @@ use gpui_kit::*;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{BlockRow, Card, Disclosure, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
 use crate::text::{self, Hit, Rendered};
-use crate::theme::{LINE_HEIGHT, MONO, SLAB, TEXT_SIZE};
+use crate::theme::{MONO, SLAB, line_px, text_px, zoom};
 use syllogos_domain::graph::FAVORITE;
 use syllogos_domain::{File, NodeId};
 
@@ -149,7 +149,14 @@ impl Outliner {
                     .group("title")
                     .gap_3()
                     .pb_2()
-                    .child(div().font_family(SLAB).text_size(px(34.)).line_height(px(44.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .font_family(SLAB)
+                            .text_size(px(34. * zoom(cx)))
+                            .line_height(px(44. * zoom(cx)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .child(
                         div()
                             .id("favorite")
@@ -194,7 +201,7 @@ impl Outliner {
                         .id("title")
                         .pb_3()
                         .font_family(SLAB)
-                        .text_size(px(26.))
+                        .text_size(px(26. * zoom(cx)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|title| title.text_color(palette.link))
@@ -214,8 +221,8 @@ impl Outliner {
                 div()
                     .id("add")
                     .pl(px(TEXT_OFFSET))
-                    .text_size(px(TEXT_SIZE))
-                    .line_height(px(LINE_HEIGHT))
+                    .text_size(text_px(cx))
+                    .line_height(line_px(cx))
                     .text_color(palette.faint)
                     .cursor_text()
                     .child("Click to write")
@@ -245,7 +252,7 @@ impl Outliner {
         let Some((rendered, parent, collapsed, files, spacer)) = shown else { return div().into_any_element() };
         let text = match rendered {
             Some(rendered) => self.render_text(id, rendered, cx).into_any_element(),
-            None => self.render_editor().into_any_element(),
+            None => self.render_editor(cx).into_any_element(),
         };
         let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
         let palette = self.palette;
@@ -324,7 +331,7 @@ impl Outliner {
     }
 
     /// The block editor, its text placed exactly where the rendered text sits.
-    fn render_editor(&self) -> impl IntoElement {
+    fn render_editor(&self, cx: &App) -> impl IntoElement {
         div()
             .key_context("BlockEditor")
             .w_full()
@@ -335,7 +342,7 @@ impl Outliner {
                 div()
                     .mx(px(-EDITOR_INSET_X))
                     .my(px(-EDITOR_INSET_Y))
-                    .child(Textarea::new(&self.editor).appearance(false).p_0().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT))),
+                    .child(Textarea::new(&self.editor).appearance(false).p_0().text_size(text_px(cx)).line_height(line_px(cx))),
             )
     }
 
@@ -343,7 +350,7 @@ impl Outliner {
     fn render_text(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> impl IntoElement {
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
-        div().w_full().cursor_text().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT)).child(styled).on_mouse_down(
+        div().w_full().cursor_text().text_size(text_px(cx)).line_height(line_px(cx)).child(styled).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
