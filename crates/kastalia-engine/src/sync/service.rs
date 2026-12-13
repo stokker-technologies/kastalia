@@ -1,0 +1,470 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The sync service a hosting installation serves to its peers. The graph's own log is the
+// sequenced log: a push runs as a job on the graph's owner, which applies and sequences it in one
+// transaction, and pulls and the live stream read the log beside the writer through WAL, on the
+// service's threads. Roles come from the graph's access list; the host's own device is its owner.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+// Third Party Imports
+use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
+use kastalia_transport::{EndpointId, MAX_MESSAGE, caller};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_stream::Stream;
+use tonic::service::Routes;
+use tonic::{Request, Response, Status};
+
+// Local Imports
+use crate::host::{Access, Host, Outcome};
+use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_to_pb, snapshot_ops};
+use crate::sync::invite::hash_secret;
+use crate::sync::{PRINCIPAL, Role};
+use kastalia_blobs::{BlobStore, Folder};
+use kastalia_domain::NodeId;
+use kastalia_storage::{Envelope, Log};
+
+/* === Constants === */
+
+/// How often the live stream looks for operations the host committed itself.
+const POLL: Duration = Duration::from_millis(25);
+
+/// The most operations one pull or stream message carries.
+const PAGE: usize = 1_000;
+
+/* === Type Aliases === */
+
+type Stream_ = Pin<Box<dyn Stream<Item = Result<pb::SubscribeResponse, Status>> + Send>>;
+
+/* === Structs === */
+
+/// The sync service for every graph this installation hosts.
+#[derive(Clone)]
+pub struct HostService {
+    shared: Arc<Shared>,
+}
+
+/// One hosted graph: where it lives and the queue to its owner.
+pub struct Hosted {
+    pub id: NodeId,
+    pub name: String,
+
+    /// The graph's database, read beside the writer for pulls, the stream and roles.
+    pub database: PathBuf,
+
+    /// The folder of attached files.
+    pub files: PathBuf,
+
+    /// The job queue to the graph's owner, which applies pushes and redeems invites.
+    pub host: Host,
+}
+
+/// Where one participant is in a hosted graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presence {
+    pub device: String,
+    pub name: String,
+    pub page: String,
+    pub block: String,
+    pub online: bool,
+}
+
+struct Shared {
+    owner: EndpointId,
+    host_name: RwLock<String>,
+    graphs: RwLock<HashMap<String, Arc<Graph>>>,
+}
+
+struct Graph {
+    hosted: Hosted,
+    log: Mutex<Log>,
+    blobs: Folder,
+
+    /// Bumped after every push, so streams wake without waiting for the next poll.
+    changed: watch::Sender<u64>,
+    presence: broadcast::Sender<Presence>,
+    present: Mutex<HashMap<String, Presence>>,
+}
+
+/* === Implementations === */
+
+impl HostService {
+    /// A service with no graphs yet, for the device `owner` named `host_name`, such as "Dana's PC".
+    pub fn new(owner: EndpointId, host_name: &str) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                owner,
+                host_name: RwLock::new(host_name.to_owned()),
+                graphs: RwLock::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// The gRPC routes to serve on the peer endpoint.
+    pub fn routes(&self) -> Routes {
+        Routes::new(SyncServiceServer::new(self.clone()).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+    }
+
+    pub fn set_host_name(&self, name: &str) {
+        name.clone_into(&mut self.shared.host_name.write().expect("host name lock"));
+    }
+
+    /// Starts serving `hosted` to the devices on its access list. The graph must already sequence
+    /// its log; see `Workspace::start_hosting`.
+    pub fn share(&self, hosted: Hosted) -> crate::Result<()> {
+        let log = Log::open(&hosted.database)?;
+        let graph = Arc::new(Graph {
+            blobs: Folder::new(&hosted.files),
+            log: Mutex::new(log),
+            changed: watch::channel(0).0,
+            presence: broadcast::channel(256).0,
+            present: Mutex::new(HashMap::new()),
+            hosted,
+        });
+        self.shared.graphs.write().expect("graphs lock").insert(graph.hosted.id.to_string(), graph);
+        Ok(())
+    }
+
+    /// Stops serving a graph; its open streams end.
+    pub fn unshare(&self, graph: NodeId) {
+        self.shared.graphs.write().expect("graphs lock").remove(&graph.to_string());
+    }
+
+    pub fn is_shared(&self, graph: NodeId) -> bool {
+        self.shared.graphs.read().expect("graphs lock").contains_key(&graph.to_string())
+    }
+
+    /// Wakes the streams of `graph`, such as after the host's own edit, so peers see it before the
+    /// next poll.
+    pub fn changed(&self, graph: NodeId) {
+        if let Some(graph) = self.graph(&graph.to_string()) {
+            graph.changed.send_modify(|count| *count += 1);
+        }
+    }
+
+    /// Shares where the host's own person is, as the owner's presence.
+    pub fn present_local(&self, graph: NodeId, name: &str, page: Option<NodeId>, block: Option<NodeId>) {
+        if let Some(graph) = self.graph(&graph.to_string()) {
+            graph.announce(Presence {
+                device: self.shared.owner.to_string(),
+                name: name.to_owned(),
+                page: page.map(|page| page.to_string()).unwrap_or_default(),
+                block: block.map(|block| block.to_string()).unwrap_or_default(),
+                online: true,
+            });
+        }
+    }
+
+    /// Where every peer is, as it changes, and who is there now.
+    pub fn watch_presence(&self, graph: NodeId) -> Option<(Vec<Presence>, broadcast::Receiver<Presence>)> {
+        let graph = self.graph(&graph.to_string())?;
+        let present = graph.present.lock().expect("presence lock").values().cloned().collect();
+        Some((present, graph.presence.subscribe()))
+    }
+
+    fn graph(&self, id: &str) -> Option<Arc<Graph>> {
+        self.shared.graphs.read().expect("graphs lock").get(id).cloned()
+    }
+
+    /// The graph a request names and the caller's role on it; refuses a caller with none.
+    fn admit<T>(&self, request: &Request<T>, graph: &str, needs: Role) -> Result<(Arc<Graph>, String, Role), Status> {
+        let caller = caller(request).ok_or_else(|| Status::unauthenticated("no device key"))?;
+        let found = self.graph(graph).ok_or_else(|| Status::not_found("no such shared graph"))?;
+        let key = caller.0.to_string();
+        let role = match caller.0 == self.shared.owner {
+            true => Some((Role::Owner, self.host_name())),
+            false => found.log.lock().expect("log lock").peer(&key).map_err(internal)?.map(|peer| (peer.role, peer.name)),
+        };
+        match role {
+            Some((role, name)) if role >= needs => Ok((found, name, role)),
+            Some(_) => Err(Status::permission_denied("your role on this graph does not allow this")),
+            None => Err(Status::permission_denied("this device has not joined the graph")),
+        }
+    }
+
+    fn host_name(&self) -> String {
+        self.shared.host_name.read().expect("host name lock").clone()
+    }
+}
+
+impl Graph {
+    fn announce(&self, presence: Presence) {
+        let mut present = self.present.lock().expect("presence lock");
+        match presence.online {
+            true => present.insert(presence.device.clone(), presence.clone()),
+            false => present.remove(&presence.device),
+        };
+        let _ = self.presence.send(presence);
+    }
+
+    /// Runs `call` on the graph's owner.
+    async fn run<R: Send + 'static>(
+        &self, access: Access, call: impl for<'w> FnOnce(&mut crate::Graph<'w>) -> crate::Result<R> + Send + 'static,
+    ) -> Result<R, Status> {
+        match self.hosted.host.run(PRINCIPAL.to_owned(), access, call).await {
+            Some(Outcome::Ran(result)) => result.map_err(internal),
+            Some(Outcome::Declined) => Err(Status::unavailable("the host declined the call")),
+            None => Err(Status::unavailable("the host closed the graph")),
+        }
+    }
+
+    async fn read_log<R: Send + 'static>(
+        self: &Arc<Self>, read: impl FnOnce(&Log) -> kastalia_storage::Result<R> + Send + 'static,
+    ) -> Result<R, Status> {
+        let graph = Arc::clone(self);
+        tokio::task::spawn_blocking(move || read(&graph.log.lock().expect("log lock")))
+            .await
+            .map_err(|error| Status::internal(error.to_string()))?
+            .map_err(internal)
+    }
+}
+
+#[tonic::async_trait]
+impl SyncService for HostService {
+    type SubscribeStream = Stream_;
+
+    async fn hello(&self, request: Request<pb::HelloRequest>) -> Result<Response<pb::HelloResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _, role) = self.admit(&request, &graph, Role::Viewer)?;
+        let head = found.read_log(Log::head).await?;
+        Ok(Response::new(pb::HelloResponse {
+            role: role_to_pb(Some(role)) as i32,
+            head,
+            host_name: self.host_name(),
+            graph_name: found.hosted.name.clone(),
+        }))
+    }
+
+    async fn join(&self, request: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
+        let caller = caller(&request).ok_or_else(|| Status::unauthenticated("no device key"))?;
+        let join = request.into_inner();
+        let found = self.graph(&join.graph).ok_or_else(|| Status::not_found("no such shared graph"))?;
+        let name = join.name.trim().chars().take(64).collect::<String>();
+        let name = if name.is_empty() { "Guest".to_owned() } else { name };
+        let (key, hash, invite) = (caller.0.to_string(), hash_secret(&join.secret), join.invite);
+        let role =
+            found.run(Access::Write, move |graph| Ok(graph.workspace_mut()?.store_mut().redeem(&invite, &hash, &key, &name)?)).await?;
+        let role = role.ok_or_else(|| Status::permission_denied("the invite is not valid any more"))?;
+        Ok(Response::new(pb::JoinResponse {
+            role: role_to_pb(Some(role)) as i32,
+            graph_name: found.hosted.name.clone(),
+            host_name: self.host_name(),
+        }))
+    }
+
+    async fn get_snapshot(&self, request: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let (head, ops) = found
+            .run(Access::Read, |graph| {
+                let workspace = graph.workspace_mut()?;
+                Ok((workspace.store().head(), workspace.read(snapshot_ops)))
+            })
+            .await?;
+        Ok(Response::new(pb::GetSnapshotResponse { head, ops }))
+    }
+
+    async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, name, _) = self.admit(&request, &graph, Role::Editor)?;
+        let mut envelopes: Vec<Envelope> = Vec::new();
+        for envelope in request.into_inner().ops {
+            let mut envelope = envelope_from_pb(envelope).ok_or_else(|| Status::invalid_argument("malformed operation"))?;
+            // The Host Knows Who Pushed, So People Are Named by Their Joined Name; Agents Keep Theirs.
+            if !envelope.actor.starts_with("agent:") {
+                envelope.actor = format!("peer:{name}");
+            }
+            envelope.server_seq = None;
+            envelopes.push(envelope);
+        }
+        if envelopes.is_empty() {
+            return Ok(Response::new(pb::PushResponse::default()));
+        }
+        let acks = found
+            .run(Access::Write, move |graph| {
+                let workspace = graph.workspace_mut()?;
+                workspace.apply_remote(&envelopes)?;
+                let mut acks = Vec::with_capacity(envelopes.len());
+                for envelope in &envelopes {
+                    let seq = workspace.store().sequence_of(envelope.device, envelope.counter)?.unwrap_or(0);
+                    acks.push(pb::Ack {
+                        device: envelope.device.to_string(),
+                        counter: envelope.counter,
+                        seq,
+                    });
+                }
+                Ok(acks)
+            })
+            .await?;
+        found.changed.send_modify(|count| *count += 1);
+        Ok(Response::new(pb::PushResponse { acks }))
+    }
+
+    async fn pull(&self, request: Request<pb::PullRequest>) -> Result<Response<pb::PullResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let pull = request.into_inner();
+        let limit = usize::try_from(pull.limit).unwrap_or(PAGE).clamp(1, PAGE);
+        let (ops, head) = found.read_log(move |log| Ok((log.sequenced_after(pull.after, limit)?, log.head()?))).await?;
+        Ok(Response::new(pb::PullResponse {
+            ops: ops.iter().map(envelope_to_pb).collect(),
+            head,
+        }))
+    }
+
+    async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, name, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let me = caller(&request).map(|caller| caller.0.to_string()).unwrap_or_default();
+        let mut cursor = request.into_inner().after;
+        let (sender, receiver) = mpsc::channel::<Result<pb::SubscribeResponse, Status>>(16);
+        let mut changed = found.changed.subscribe();
+        let mut presence = found.presence.subscribe();
+        let present: Vec<Presence> = found.present.lock().expect("presence lock").values().cloned().collect();
+        tokio::spawn(async move {
+            for other in present.into_iter().filter(|other| other.device != me) {
+                if sender.send(Ok(presence_event(other))).await.is_err() {
+                    return;
+                }
+            }
+            let mut version = None;
+            'stream: loop {
+                let now = match found.read_log(Log::data_version).await {
+                    Ok(now) => Some(now),
+                    Err(error) => {
+                        let _ = sender.send(Err(error)).await;
+                        break;
+                    }
+                };
+                if now != version {
+                    version = now;
+                    loop {
+                        let page = found.read_log(move |log| Ok((log.sequenced_after(cursor, PAGE)?, log.head()?))).await;
+                        let (ops, head) = match page {
+                            Ok(page) => page,
+                            Err(error) => {
+                                let _ = sender.send(Err(error)).await;
+                                break 'stream;
+                            }
+                        };
+                        let Some(last) = ops.last().and_then(|envelope| envelope.server_seq) else { break };
+                        cursor = last;
+                        let event = pb::subscribe_response::Event::Operations(pb::Operations {
+                            ops: ops.iter().map(envelope_to_pb).collect(),
+                            head,
+                        });
+                        if sender.send(Ok(pb::SubscribeResponse { event: Some(event) })).await.is_err() {
+                            break 'stream;
+                        }
+                    }
+                }
+                tokio::select! {
+                    _ = changed.changed() => version = None,
+                    event = presence.recv() => match event {
+                        Ok(event) if event.device != me => {
+                            if sender.send(Ok(presence_event(event))).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    () = tokio::time::sleep(POLL) => {}
+                    () = sender.closed() => break,
+                }
+            }
+            found.announce(Presence {
+                device: me,
+                name,
+                page: String::new(),
+                block: String::new(),
+                online: false,
+            });
+        });
+        Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))))
+    }
+
+    async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, name, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let device = caller(&request).map(|caller| caller.0.to_string()).unwrap_or_default();
+        let present = request.into_inner();
+        found.announce(Presence {
+            device,
+            name,
+            page: present.page,
+            block: present.block,
+            online: true,
+        });
+        Ok(Response::new(pb::PresentResponse {}))
+    }
+
+    async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let hash = request.into_inner().hash;
+        if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(Status::invalid_argument("not a content hash"));
+        }
+        let data = tokio::task::spawn_blocking(move || found.blobs.get(&hash))
+            .await
+            .map_err(|error| Status::internal(error.to_string()))?
+            .map_err(|_| Status::not_found("the host does not have that file"))?;
+        Ok(Response::new(pb::GetBlobResponse { data }))
+    }
+
+    async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _, _) = self.admit(&request, &graph, Role::Editor)?;
+        let data = request.into_inner().data;
+        let hash = tokio::task::spawn_blocking(move || found.blobs.put(&data))
+            .await
+            .map_err(|error| Status::internal(error.to_string()))?
+            .map_err(internal)?;
+        Ok(Response::new(pb::PutBlobResponse { hash }))
+    }
+}
+
+/* === Public Functions === */
+
+pub(crate) fn presence_from_pb(presence: pb::Presence) -> Presence {
+    Presence {
+        device: presence.device,
+        name: presence.name,
+        page: presence.page,
+        block: presence.block,
+        online: presence.online,
+    }
+}
+
+/* === Private Functions === */
+
+fn presence_event(presence: Presence) -> pb::SubscribeResponse {
+    pb::SubscribeResponse {
+        event: Some(pb::subscribe_response::Event::Presence(pb::Presence {
+            device: presence.device,
+            name: presence.name,
+            page: presence.page,
+            block: presence.block,
+            online: presence.online,
+        })),
+    }
+}
+
+fn internal(error: impl std::fmt::Display) -> Status {
+    Status::internal(error.to_string())
+}

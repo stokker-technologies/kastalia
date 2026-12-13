@@ -1,7 +1,9 @@
 # Sync
 
 Status: design. Phase 0 shipped as storage schema version 3 (see
-[storage.md](storage.md#sync-readiness)). The rest is not implemented. This document decides how a Kastalia graph syncs between
+[storage.md](storage.md#sync-readiness)). Sequencing, remote apply and replicas are implemented for
+hosting a graph from the desktop ([embedded-engine.md](embedded-engine.md#implemented-so-far));
+`kastalia-server` and Loro text are not. This document decides how a Kastalia graph syncs between
 devices, people and agents, and what storage must change now so that sync is not blocked later.
 
 ## Decision

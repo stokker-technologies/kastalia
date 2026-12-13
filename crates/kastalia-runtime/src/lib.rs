@@ -21,7 +21,7 @@ pub mod workspace;
 pub use error::{Error, Result};
 pub use harmos_runtime::state::Reversals;
 pub use kastalia_blobs::{BlobStore, Folder, Memory};
-pub use workspace::{Workspace, files_folder, mime};
+pub use workspace::{Applied, LOCAL, SYNC, Workspace, files_folder, mime};
 
 /* === Imports === */
 

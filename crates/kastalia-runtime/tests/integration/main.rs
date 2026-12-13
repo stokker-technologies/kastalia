@@ -13,6 +13,7 @@
 
 mod incremental;
 mod persistence;
+mod sync;
 
 /* === Re-Exports === */
 

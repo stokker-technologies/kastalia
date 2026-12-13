@@ -64,6 +64,7 @@ fn database(shape: Shape) -> (TempDir, Fixture) {
         ops: &[],
         cause: Cause::Edit,
         edit: "generate",
+        remote: None,
     };
     store.sync(&fixture.graph, context).expect("write fixture");
     (directory, fixture)

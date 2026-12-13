@@ -208,6 +208,28 @@ const V4: &str = r"
     CREATE INDEX files_hash ON files (hash);
 ";
 
+/// The sharing tables, created in place on any version: the devices a hosted graph is shared with,
+/// and the invites that let them join. They hold no graph content and never sync.
+const SHARING: &str = r"
+    CREATE TABLE IF NOT EXISTS peers (
+        key TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('viewer', 'editor', 'owner')),
+        invite TEXT,
+        joined_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS invites (
+        id TEXT PRIMARY KEY,
+        secret_hash TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        uses_left INTEGER,
+        revoked_at INTEGER
+    ) WITHOUT ROWID;
+";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -248,6 +270,7 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
         let version = i64::try_from(index).unwrap_or(0) + 1;
         transaction.pragma_update(None, "user_version", version)?;
     }
+    transaction.execute_batch(SHARING)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1), ('application', 'kastalia')

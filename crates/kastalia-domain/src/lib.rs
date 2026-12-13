@@ -24,8 +24,8 @@ pub mod order;
 
 pub use edits::{
     AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DeletePage, DetachFile, Edit, EditBlock, Entry, ImportPage, ImportedBlock,
-    InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, SetCollapsed, SetFile, SetFold, SetProperty, SetText,
-    SetTitle, SetValue, SplitBlock, UndeleteNode, catalog, invert,
+    InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, Rebase, SetCollapsed, SetFile, SetFold, SetProperty,
+    SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};

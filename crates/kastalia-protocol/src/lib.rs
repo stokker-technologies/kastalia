@@ -8,7 +8,7 @@
  */
 
 //! Protobuf messages for the evolving parts of the Kastalia storage format, typed property values
-//! and the change log, and the graph service that the app and `kastalia-serve` expose to SDKs. The definitions live in `proto/kastalia`; `mise run generate` rewrites the
+//! and the change log, the graph service that the app and `kastalia-serve` expose to SDKs, and the sync service between a graph's host and its replicas. The definitions live in `proto/kastalia`; `mise run generate` rewrites the
 //! checked-in bindings below, which are never edited by hand.
 
 /* === Modules === */
@@ -16,6 +16,7 @@
 mod error;
 pub mod graph;
 pub mod model;
+pub mod sync;
 
 /* === Re-Exports === */
 
