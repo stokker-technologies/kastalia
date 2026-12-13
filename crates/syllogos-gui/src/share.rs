@@ -38,7 +38,7 @@ use crate::components::{h_stack, icon, label, v_stack};
 /* === Constants === */
 
 /// What [`Offline`] says to every change.
-pub const NOT_YET: &str = "Sharing needs the Syllogos server, which is not available yet.";
+pub const NOT_YET: &str = concat!("Sharing needs the ", crate::product!(), " server, which is not available yet.");
 
 /* === Macros === */
 
@@ -197,7 +197,11 @@ impl Outliner {
             return v_stack()
                 .gap_3()
                 .text_size(px(14.))
-                .child(div().child("This graph is only on this device. Connect it to a Syllogos server to invite people or create links."))
+                .child(div().child(concat!(
+                    "This graph is only on this device. Connect it to a ",
+                    crate::product!(),
+                    " server to invite people or create links."
+                )))
                 .child(h_stack().justify_end().child(Button::new("share-connect").label("Connect to Server").small().primary().on_click(
                     cx.listener(move |this, _, window, cx| {
                         window.close_dialog(cx);

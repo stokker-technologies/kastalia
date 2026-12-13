@@ -202,7 +202,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
 
 /// The About dialog: name, version, licence and links.
 pub fn about(window: &mut Window, cx: &mut App) {
-    open(window, cx, "About Syllogos", |_, cx| {
+    open(window, cx, concat!("About ", crate::product!()), |_, cx| {
         let palette = Palette::get(cx);
         let link = |label: &'static str, url: &'static str| {
             div().id(label).text_color(palette.link).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(url))

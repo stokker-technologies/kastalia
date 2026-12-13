@@ -8,7 +8,9 @@
  */
 
 // Renders block markup as one styled text run, so it wraps like the editor's text, and maps clicks on
-// it back to references and to caret offsets in the source.
+// it back to references and to caret offsets in the source. A block with typeset formulas becomes a
+// row of words and formula images instead, since a text run cannot hold an image; a formula that
+// does not typeset stays in the text as its source.
 
 /* === Modules === */
 
@@ -23,8 +25,9 @@ use std::ops::Range;
 use gpui_kit::*;
 
 // Local Imports
+use crate::math::{Math, Shown};
 use crate::theme::{MONO, Palette, SANS};
-use syllogos_domain::markup::{InlineKind, ReferenceKind, parse};
+use syllogos_domain::markup::{Inline, InlineKind, ReferenceKind, parse};
 
 /* === Constants === */
 
@@ -52,6 +55,25 @@ struct Piece {
     lead: usize,
 }
 
+/// A block's rendered text: one run, or words and formulas when it has formulas that typeset.
+#[derive(Clone, Debug)]
+pub enum Body {
+    Text(Rendered),
+    Segments(Vec<Segment>),
+}
+
+/// One piece of a block with formulas: a word with its trailing space, or a typeset formula.
+#[derive(Clone, Debug)]
+pub enum Segment {
+    Text(Rendered),
+    Formula {
+        shown: Shown,
+
+        /// Where the caret lands when the formula is clicked: just inside its opening dollar sign.
+        caret: usize,
+    },
+}
+
 /// What a click on rendered text hit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -67,8 +89,12 @@ pub enum Hit {
 
 impl Rendered {
     pub fn new(source: &str, palette: &Palette) -> Self {
+        Self::from_inlines(&parse(source), palette)
+    }
+
+    fn from_inlines(inlines: &[Inline], palette: &Palette) -> Self {
         let mut out = Self::default();
-        for inline in parse(source) {
+        for inline in inlines {
             let start = out.text.len();
             out.text.push_str(&inline.text);
             let mut font = font(if inline.style.raw || inline.style.math { MONO } else { SANS });
@@ -101,12 +127,59 @@ impl Rendered {
             });
             out.pieces.push(Piece {
                 display: start..out.text.len(),
-                source: inline.source,
+                source: inline.source.clone(),
                 reference,
                 lead,
             });
         }
         out
+    }
+
+    /// The displayed bytes in `range`, keeping where each came from in the source.
+    fn slice(&self, range: Range<usize>) -> Self {
+        let mut out = Self {
+            text: self.text[range.clone()].to_owned(),
+            ..Self::default()
+        };
+        let mut start = 0;
+        for run in &self.runs {
+            let end = start + run.len;
+            let (from, to) = (start.max(range.start), end.min(range.end));
+            if from < to {
+                out.runs.push(TextRun { len: to - from, ..run.clone() });
+            }
+            start = end;
+        }
+        for piece in &self.pieces {
+            let (from, to) = (piece.display.start.max(range.start), piece.display.end.min(range.end));
+            if from < to {
+                out.pieces.push(Piece {
+                    display: from - range.start..to - range.start,
+                    source: piece.source.clone(),
+                    reference: piece.reference.clone(),
+                    lead: piece.lead + from - piece.display.start,
+                });
+            }
+        }
+        out
+    }
+
+    /// The text split after each run of whitespace, so the words can wrap around formulas.
+    fn words(&self) -> Vec<Self> {
+        let mut words = Vec::new();
+        let mut start = 0;
+        let mut spacing = false;
+        for (index, c) in self.text.char_indices() {
+            if spacing && !c.is_whitespace() {
+                words.push(self.slice(start..index));
+                start = index;
+            }
+            spacing = c.is_whitespace();
+        }
+        if start < self.text.len() {
+            words.push(self.slice(start..self.text.len()));
+        }
+        words
     }
 
     /// What lies under a displayed byte offset: a reference, or the matching caret in the source.
@@ -127,6 +200,48 @@ impl Rendered {
 
 /* === Public Functions === */
 
+/// The rendered text of the block `source`.
+pub fn body(source: &str, palette: &Palette, math: &Math) -> Body {
+    match segments(source, palette, math) {
+        Some(segments) => Body::Segments(segments),
+        None => Body::Text(Rendered::new(source, palette)),
+    }
+}
+
+/// The words and formulas of a block with at least one formula that typesets, or `None` when the
+/// block is plain text and renders as one run.
+pub fn segments(source: &str, palette: &Palette, math: &Math) -> Option<Vec<Segment>> {
+    let inlines = parse(source);
+    if !inlines.iter().any(|inline| inline.style.math) {
+        return None;
+    }
+    let mut segments = Vec::new();
+    let mut pending: Vec<Inline> = Vec::new();
+    let mut typeset = false;
+    for inline in inlines {
+        let shown = inline.style.math.then(|| math.shown(&inline.text, palette.ink)).flatten();
+        let Some(shown) = shown else {
+            pending.push(inline);
+            continue;
+        };
+        typeset = true;
+        flush(&mut pending, palette, &mut segments);
+        segments.push(Segment::Formula { shown, caret: inline.source.start + 1 });
+    }
+    flush(&mut pending, palette, &mut segments);
+    // Display Math Breaks the Line Itself, So the Spaces Around It Would Only Indent the Next Line.
+    let display = |segment: Option<&Segment>| matches!(segment, Some(Segment::Formula { shown, .. }) if shown.display);
+    let keep: Vec<bool> = (0..segments.len())
+        .map(|index| {
+            let blank = matches!(&segments[index], Segment::Text(word) if word.text.trim().is_empty());
+            !(blank && (display(index.checked_sub(1).and_then(|before| segments.get(before))) || display(segments.get(index + 1))))
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    segments.retain(|_| keep.next().unwrap_or(true));
+    typeset.then_some(segments)
+}
+
 /// The element painting `rendered`, or an empty line that keeps the block's height.
 pub fn element(rendered: &Rendered) -> StyledText {
     if rendered.text.is_empty() {
@@ -136,6 +251,15 @@ pub fn element(rendered: &Rendered) -> StyledText {
 }
 
 /* === Private Functions === */
+
+/// Moves the pending text runs into `segments`, one word each.
+fn flush(pending: &mut Vec<Inline>, palette: &Palette, segments: &mut Vec<Segment>) {
+    if pending.is_empty() {
+        return;
+    }
+    segments.extend(Rendered::from_inlines(pending, palette).words().into_iter().map(Segment::Text));
+    pending.clear();
+}
 
 /* === Tests === */
 
@@ -151,5 +275,44 @@ mod tests {
         assert_eq!(rendered.hit(5), Hit::Caret(6));
         assert_eq!(rendered.hit(14), Hit::Reference("Rust".into()));
         assert_eq!(rendered.hit(19), Hit::Caret(26));
+    }
+
+    #[::core::prelude::v1::test]
+    fn words_keep_their_source_offsets() {
+        let source = "see *bold text* and [[Rust]]";
+        let words = Rendered::new(source, &Palette::light()).words();
+        let texts: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+        assert_eq!(texts, ["see ", "bold ", "text ", "and ", "Rust"]);
+        assert_eq!(words[2].runs.iter().map(|run| run.len).sum::<usize>(), 5);
+        assert_eq!(words[2].hit(1), Hit::Caret(11));
+        assert_eq!(words[4].hit(0), Hit::Reference("Rust".into()));
+    }
+
+    #[::core::prelude::v1::test]
+    fn blocks_with_formulas_split_into_words_and_images() {
+        let math = Math::new();
+        let palette = Palette::light();
+        assert!(segments("no math here", &palette, &math).is_none());
+        assert!(segments("broken $frac(1$ only", &palette, &math).is_none());
+        let segments = segments("so $a^2$ holds", &palette, &math).unwrap();
+        assert_eq!(segments.len(), 4);
+        assert!(matches!(&segments[0], Segment::Text(word) if word.text == "so "));
+        assert!(matches!(&segments[1], Segment::Formula { caret: 4, .. }));
+        assert!(matches!(&segments[2], Segment::Text(word) if word.text == " "));
+        assert!(matches!(&segments[3], Segment::Text(word) if word.text == "holds" && word.hit(1) == Hit::Caret(10)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn display_math_drops_the_spaces_around_it() {
+        let math = Math::new();
+        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math).unwrap();
+        let texts: Vec<_> = segments
+            .iter()
+            .map(|segment| match segment {
+                Segment::Text(word) => word.text.as_str(),
+                Segment::Formula { .. } => "$",
+            })
+            .collect();
+        assert_eq!(texts, ["so ", "$", "ends"]);
     }
 }
