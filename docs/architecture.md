@@ -1,6 +1,6 @@
 # Architecture
 
-Syllogos is eleven crates with dependencies pointing down the list.
+Syllogos is twelve crates with dependencies pointing down the list.
 
 | Crate | Owns |
 | --- | --- |
@@ -9,6 +9,7 @@ Syllogos is eleven crates with dependencies pointing down the list.
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `syllogos-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
+| `syllogos-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
 | `syllogos-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
 | `syllogos-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
@@ -56,6 +57,28 @@ and draws a placeholder until one is ready, so typing and scrolling never wait f
 small diagram takes about 1.4 ms and a 30-node one about 6 ms in the worker; a worker start adds
 about 15 ms, and turning the SVG into a HiDPI image 10 to 130 ms; a cached diagram costs a lookup.
 `mise run bench` measures these in the `diagram` group.
+
+## Drawings
+
+`syllogos-ink` reads and writes ```` ```drawing ```` blocks. A drawing stays block text: a `size`
+line with the canvas size in logical pixels, then one line per stroke with its tool (`pen` or
+`highlighter`), a colour name (`ink`, `red`, `blue`, `green`, `amber`), its width and its points as
+`x,y,pressure`. Colours are names so drawings follow the theme; exports use the light colours.
+`outline` turns a stroke into one filled shape (points eased toward their neighbours, offset by a
+radius that follows the pressure, round ends, filled non-zero), and the app's paths, `png` and
+`svg` all fill that same shape, so screen, clipboard and paper match.
+
+In the app a drawing at rest is painted from its outlines as GPUI paths, cached per text, with the
+hover Copy button (a PNG at twice the canvas size on the page background) and a right-click menu
+(Copy Image, Edit Source, Delete). A click opens it for drawing, with the pen, highlighter and
+eraser, five colours, Undo and Done above it and a grip below that changes its height. Each
+finished stroke, erase gesture or resize is one `EditBlock`, so undo takes back one stroke and the
+op log and SQLite see one change per stroke; while the pointer moves only the stroke in progress
+grows. The eraser removes whole strokes. GPUI does not deliver pen pressure yet, so a pen draws as
+a mouse and the width follows the speed; points keep a pressure value so real pressure can replace
+the estimate. Two people drawing in the same block at once conflict like text edits until sync
+merges strokes as a set. PDF export places each drawing as vector SVG. Reading a 200-stroke
+drawing takes about 0.9 ms, outlining it 0.13 ms and copying it at 2x about 47 ms (`ink` bench group).
 
 ## Math
 
@@ -148,6 +171,7 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `views` | All pages, tags, properties and the graph view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
+| `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, and Copy |
 | `diagram` | Asking `syllogos-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
@@ -188,7 +212,7 @@ after typing pauses, below the editor, or beside it when the window is at least 
 the last good diagram stays, dimmed, under an error until the source draws again.
 
 Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2
-Diagram), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File) and
+Diagram, Drawing), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File) and
 Format (Strong, Emphasis, Raw). Each command has a kebab-case id, such as `/d2-diagram`,
 `/code-block` or `/page-ref`, shown beside its Title Case label. Letters after the slash filter by
 id, then by words in the id or label, then by aliases such as `bold`, then by letters in order. Up and Down move, Enter or Tab

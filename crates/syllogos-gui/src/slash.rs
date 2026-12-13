@@ -30,6 +30,7 @@ use gpui_kit::*;
 use crate::app::{AttachToBlock, Outliner};
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::MONO;
+use syllogos_domain::markup::fence;
 use syllogos_runtime::journal;
 
 /* === Constants === */
@@ -99,6 +100,9 @@ pub enum Action {
 
     /// Opens the file picker to attach files to the block.
     Attach,
+
+    /// Writes an empty drawing and opens it for drawing.
+    Drawing,
 }
 
 /* === Traits === */
@@ -151,6 +155,14 @@ impl Default for Commands {
                     &["d2", "diagram", "graph", "flow", "chart"],
                     "```d2 … ```",
                     wrap("```d2\n", "\n```"),
+                ),
+                command(
+                    "drawing",
+                    "Drawing",
+                    Group::Diagrams,
+                    &["sketch", "canvas", "handwriting", "ink", "pen", "annotate"],
+                    "Draw by Hand",
+                    Action::Drawing,
                 ),
                 command(
                     "code-block",
@@ -238,6 +250,11 @@ impl Outliner {
                 (link, length)
             }
             Action::Attach => (String::new(), 0),
+            Action::Drawing => {
+                let fence = syllogos_ink::Drawing::new().fence();
+                let length = fence.len();
+                (fence, length)
+            }
         };
         self.editor.update(cx, |editor, cx| {
             editor.set_selected_range(slash.start..end, cx);
@@ -247,6 +264,14 @@ impl Outliner {
         self.editor_changed(cx);
         if command.action == Action::Attach {
             window.dispatch_action(Box::new(AttachToBlock), cx);
+        }
+        // A Block That Is Now a Drawing Opens for Drawing; Text Around the Slash Keeps It a Text Block.
+        if command.action == Action::Drawing
+            && let Some(block) = self.editing
+            && fence(&self.editor.read(cx).value()).is_some_and(|fence| fence.language == syllogos_ink::LANGUAGE)
+        {
+            self.commit_text(window, cx);
+            self.start_sketch(block, window, cx);
         }
         cx.notify();
         true
@@ -413,6 +438,6 @@ mod tests {
             action: Action::Wrap { before: "```mermaid\n", after: "\n```" },
         });
         let all: Vec<_> = commands.matching("").into_iter().map(|command| command.name).collect();
-        assert_eq!(all[..2], ["D2 Diagram", "Mermaid Diagram"]);
+        assert_eq!(all[..3], ["D2 Diagram", "Drawing", "Mermaid Diagram"]);
     }
 }

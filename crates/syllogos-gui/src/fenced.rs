@@ -7,7 +7,8 @@
  * ***
  */
 
-// Fenced raw blocks: a ```` ```d2 ```` block drawn as its diagram, and any other fence drawn as code
+// Fenced raw blocks: a ```` ```d2 ```` block drawn as its diagram, a ```` ```drawing ```` block as its
+// canvas (see `drawing`), and any other fence drawn as code
 // in the monospace font. Both carry a hover Copy button (the diagram as an image, code as text) and
 // a right-click menu. While a D2 block is edited, its diagram follows the text below the editor, or
 // beside it in a wide window, a moment after typing pauses.
@@ -62,6 +63,7 @@ const COPY_SCALE: f32 = 2.;
 #[derive(Clone, Debug)]
 pub enum Fenced {
     Diagram(String),
+    Drawing(String),
     Code { language: String, body: String },
 }
 
@@ -75,6 +77,7 @@ impl Fenced {
         let fence = fence(content)?;
         Some(match fence.language {
             D2 => Self::Diagram(fence.body.to_owned()),
+            syllogos_ink::LANGUAGE => Self::Drawing(fence.body.to_owned()),
             language => Self::Code {
                 language: language.to_owned(),
                 body: fence.body.to_owned(),
@@ -88,6 +91,7 @@ impl Outliner {
     pub(crate) fn render_fenced(&self, id: NodeId, fenced: Fenced, cx: &mut Context<Self>) -> AnyElement {
         match fenced {
             Fenced::Diagram(source) => self.render_diagram(id, source, cx),
+            Fenced::Drawing(body) => self.render_drawing(id, body, cx),
             Fenced::Code { language, body } => self.render_code(id, language, body, cx),
         }
     }
@@ -345,6 +349,7 @@ mod tests {
     fn d2_fences_are_diagrams_and_others_are_code() {
         assert!(matches!(Fenced::of("```d2\na -> b\n```"), Some(Fenced::Diagram(source)) if source == "a -> b"));
         assert!(matches!(Fenced::of("```rust\nfn main() {}\n```"), Some(Fenced::Code { language, .. }) if language == "rust"));
+        assert!(matches!(Fenced::of("```drawing\nsize 720 240\n```"), Some(Fenced::Drawing(body)) if body == "size 720 240"));
         assert!(Fenced::of("plain text").is_none());
     }
 }

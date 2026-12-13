@@ -21,6 +21,7 @@
 "alt-5" = "GoGraph"
 
 [Outliner]
+"escape" = "StopEditing"
 "secondary-z" = "UndoEdit"
 "secondary-shift-z" = "RedoEdit"
 "secondary-y" = "RedoEdit"

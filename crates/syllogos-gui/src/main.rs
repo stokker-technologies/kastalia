@@ -32,6 +32,7 @@ mod components;
 mod derived;
 mod diagram;
 mod dialog;
+mod drawing;
 mod error;
 mod export;
 mod fenced;
