@@ -201,17 +201,34 @@ fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
     }
 }
 
-/// A drawing block as vector SVG in the light theme's colours, at its own size or the column's
-/// width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
+/// A drawing block as vector SVG in the light theme's colours over its pictures, at its own size
+/// or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
 fn drawing(body: &str, out: &mut Document) {
     let drawing = kastalia_ink::Drawing::parse(body);
     let start = out.source.len();
+    let pt = |pixels: f32| format!("{:.1}pt", pixels * 0.75);
     let _ = write!(
         out.source,
-        "#layout(size => block(above: 0.6em, below: 0.6em, image(bytes({}), format: \"svg\", width: calc.min({:.1}pt, size.width))))",
-        string(&kastalia_ink::svg(&drawing)),
-        drawing.width * 0.75
+        "#layout(size => {{ let s = calc.min(1, size.width / {}); block(above: 0.6em, below: 0.6em, width: {} * s, height: {} * s, {{",
+        pt(drawing.width),
+        pt(drawing.width),
+        pt(drawing.height)
     );
+    for picture in &drawing.pictures {
+        let _ = write!(
+            out.source,
+            "place(dx: {} * s, dy: {} * s, image(\"/files/{}\", width: {} * s, height: {} * s, fit: \"stretch\")); ",
+            pt(picture.x),
+            pt(picture.y),
+            picture.hash,
+            pt(picture.width),
+            pt(picture.height)
+        );
+        if !out.images.contains(&picture.hash) {
+            out.images.push(picture.hash.clone());
+        }
+    }
+    let _ = write!(out.source, "place(image(bytes({}), format: \"svg\", width: 100%)) }}) }})", string(&kastalia_ink::svg(&drawing)));
     out.fallbacks.push(Fallback {
         range: start..out.source.len(),
         text: "#text(fill: muted)[Drawing]".to_owned(),
