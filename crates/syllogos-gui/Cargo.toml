@@ -200,7 +200,7 @@ depends = [
 ]
 
 [package.metadata.packager.nsis]
-install-mode = "currentUser"
+installer-mode = "currentUser"
 
 # The RPM Package, Built by cargo-generate-rpm From the Same Release Binary.
 [package.metadata.generate-rpm]

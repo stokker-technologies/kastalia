@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -48,6 +49,8 @@ UNIVERSAL = "universal-apple-darwin"
 MAC_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 # Installer formats per operating system; rpm comes from cargo-generate-rpm, the rest from cargo-packager.
 FORMATS = {"windows": ["nsis", "wix"], "macos": ["app", "dmg"], "linux": ["deb", "appimage"]}
+# The AppImage entry point cargo-packager copies into the AppDir.
+APPRUN_URL = "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-{arch}"
 # Paths in the packager metadata that are relative to the crate.
 PATH_KEYS = ["license-file", "icons"]
 
@@ -84,6 +87,8 @@ def main() -> int:
     formats = args.formats.split(",") if args.formats else FORMATS[system]
     config = packager_config(crate, binary, version, args.target, release)
     packager_formats = [f for f in formats if f != "rpm"]
+    if "appimage" in packager_formats:
+        prepare_apprun(arch_name(args.target))
     if packager_formats:
         run(["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)])
     if system == "linux" and (args.formats is None or "rpm" in formats):
@@ -181,6 +186,21 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
     path = WORK / "packager.json"
     path.write_text(json.dumps(config, indent=2))
     return path
+
+
+def prepare_apprun(arch: str) -> None:
+    """Give AppRun the mode appimagetool requires.
+
+    cargo-packager saves AppRun as 0764, which current appimagetool refuses because other users
+    could not run the AppImage; a cached copy that is already 0755 is used as it is.
+    """
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    path = cache / ".cargo-packager" / "AppImage" / f"AppRun-{arch}"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(APPRUN_URL.format(arch=arch)) as response:
+            path.write_bytes(response.read())
+    path.chmod(0o755)
 
 
 def absolute(path: str) -> str:
