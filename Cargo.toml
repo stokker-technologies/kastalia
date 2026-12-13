@@ -29,6 +29,7 @@ publish = false
 [workspace.dependencies]
 # Local
 syllogos-blobs = { path = "crates/syllogos-blobs", version = "=0.1.0" }
+syllogos-diagram = { path = "crates/syllogos-diagram", version = "=0.1.0" }
 syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
 syllogos-import = { path = "crates/syllogos-import", version = "=0.1.0" }
 syllogos-protocol = { path = "crates/syllogos-protocol", version = "=0.1.0" }
@@ -67,6 +68,11 @@ trash = { version = "5.4.1" }
 windows-sys = { version = "0.61.2", default-features = false }
 
 # Parsing
+# D2 Diagrams, a Pure-Rust Port of D2 (MPL-2.0), Pinned Because Its Go-Shaped APIs Change Before 1.0.
+d2-rs-core = { version = "=0.1.14", default-features = false }
+d2-rs-language = { version = "=0.1.14", default-features = false }
+d2-rs-text = { version = "=0.1.14", default-features = false }
+d2-rs-wasm = { version = "=0.1.14", default-features = false }
 prost-build = { version = "0.14.4", default-features = false }
 protoc-bin-vendored = { version = "3.3.0", default-features = false }
 
@@ -83,6 +89,7 @@ object_store = { version = "0.14.2", default-features = false }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 # UI
+resvg = { version = "0.49.0", default-features = false, features = ["raster-images", "text"] }
 gpui-kit = { version = "=0.13.0" }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 

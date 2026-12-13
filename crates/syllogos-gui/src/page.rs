@@ -30,6 +30,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{BlockRow, Card, Disclosure, HoverTools, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
+use crate::fenced::Fenced;
 use crate::text::{self, Hit, Rendered};
 use crate::theme::{MONO, SLAB, line_px, text_px, zoom};
 use syllogos_domain::graph::FAVORITE;
@@ -239,7 +240,11 @@ impl Outliner {
         // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
         let shown = self.workspace.read(|graph| {
             let node = graph.node(id)?;
-            let rendered = (!editing).then(|| Rendered::new(&node.content, &self.palette));
+            // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup.
+            let rendered = (!editing).then(|| match Fenced::of(&node.content) {
+                Some(fenced) => Err(fenced),
+                None => Ok(Rendered::new(&node.content, &self.palette)),
+            });
             // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
             // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
             let siblings = node.parent.and_then(|parent| graph.node(parent)).map_or(0, |parent| parent.children.len());
@@ -252,8 +257,21 @@ impl Outliner {
         });
         let Some((rendered, parent, collapsed, files, spacer)) = shown else { return div().into_any_element() };
         let text = match rendered {
-            Some(rendered) => self.render_text(id, rendered, cx).into_any_element(),
-            None => self.render_editor(cx).into_any_element(),
+            Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
+            Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
+            None => {
+                // The Slash Palette Opens Under the Editor, Painted Above the Blocks That Follow.
+                let top = line_px(cx) + px(6.);
+                let editor = div()
+                    .relative()
+                    .w_full()
+                    .child(self.render_editor(cx))
+                    .when_some(self.render_slash(cx), |editor, palette| {
+                        editor.child(deferred(div().absolute().top(top).left_0().child(palette)).with_priority(1))
+                    })
+                    .into_any_element();
+                self.render_diagram_editor(editor, cx)
+            }
         };
         let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
         let palette = self.palette;

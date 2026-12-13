@@ -145,6 +145,26 @@ pub fn data_dir() -> PathBuf {
         .join("syllogos")
 }
 
+/// Where drawn diagrams and other rebuildable files go: `SYLLOGOS_CACHE`, a `cache` folder in the
+/// data folder when `SYLLOGOS_DATA` or `SYLLOGOS_CONFIG` moved it, `%LOCALAPPDATA%\Syllogos\Cache`,
+/// or `$XDG_CACHE_HOME/syllogos`. Deleting it loses nothing.
+pub fn cache_dir() -> PathBuf {
+    if let Some(base) = std::env::var_os("SYLLOGOS_CACHE") {
+        return PathBuf::from(base);
+    }
+    if std::env::var_os("SYLLOGOS_DATA").is_some() || std::env::var_os("SYLLOGOS_CONFIG").is_some() {
+        return data_dir().join("cache");
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(base).join("Syllogos").join("Cache");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("syllogos")
+}
+
 /* === Private Functions === */
 
 /* === Tests === */
