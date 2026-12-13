@@ -22,6 +22,7 @@ SQLite file with a [documented format](docs/storage.md).
 - **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
 - **Inline Markup**: `*strong*`, `_emph_`, `` `raw` `` and `$math$`, rendered in place and unchanged while you edit.
 - **Math**: `$a^2$` inline and `$ sum_(i=1)^n i $` display formulas typeset with Typst, offline, shown as source while you edit.
+- **PDF Export**: File > Export writes a page as PDF or PDF/A-2b through Typst, with the app's fonts and no network.
 - **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
 - **Themes**: Stokker light and dark that follow the system, plus your own TOML or JSON themes.

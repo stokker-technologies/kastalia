@@ -1,6 +1,6 @@
 # Architecture
 
-Syllogos is nine crates with dependencies pointing down the list.
+Syllogos is ten crates with dependencies pointing down the list.
 
 | Crate | Owns |
 | --- | --- |
@@ -9,6 +9,7 @@ Syllogos is nine crates with dependencies pointing down the list.
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `syllogos-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
+| `syllogos-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
 | `syllogos-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
@@ -41,6 +42,19 @@ theme colour, so a frame that draws a block again only looks both up; a new wind
 cache limit hands the old images back to the window. Formulas are set 1.2 times the text size so
 their lowercase matches Roboto's x-height. The math font is bundled, so nothing is fetched or read
 from the system.
+
+## Export
+
+`syllogos-export` writes a page as Typst: the title in Roboto Slab, the page's properties, then
+the block tree as a nested list, set in Roboto on A4 in the light theme's ink. Block text goes in as
+Typst string literals inside `#` expressions, so nothing a person typed becomes Typst syntax;
+formulas go in as math and attached images as `image` calls, each with a fallback. Compiling runs
+in a world with only that document, the bundled fonts (Roboto and its italic, Roboto Slab, Roboto
+Mono, New Computer Modern Math) and the page's images from the blob store, so exports match on every
+platform and work offline. When a formula or image fails, its fallback, the source as raw text or
+an attachment line, is swapped in and the page compiled again. `typst-pdf` writes plain PDF or
+PDF/A-2b; veraPDF accepts the PDF/A output. File > Export in the app saves the open page, or today's
+journal from the journals stream.
 
 ## Edits and History
 
@@ -107,6 +121,7 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `page` | Page, journal and reference rendering, and the right sidebar |
 | `views` | All pages, tags, properties and the graph view |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
+| `export` | File > Export: the save dialog and writing the shown page as PDF or PDF/A |
 | `math` | Formula images: typeset by `syllogos-math`, tinted with the theme's ink and cached |
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
 | `menu` | The menu bar's commands and shortcuts; `Menus::add` extends a menu for later contributions such as plugins |

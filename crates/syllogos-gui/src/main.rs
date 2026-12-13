@@ -20,6 +20,7 @@ mod components;
 mod derived;
 mod dialog;
 mod error;
+mod export;
 mod graphs;
 mod math;
 mod menu;
