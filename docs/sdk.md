@@ -124,8 +124,8 @@ final, so the names live only in `sdk/rust/Cargo.toml`, `sdk/python/pyproject.to
 
 ## Next Steps
 
-- An MCP server for agents over the same service.
-- Plugins calling the service through Harmos operations.
+- Plugins calling the service through Harmos operations ([design](plugins.md)); the MCP server is
+  [syllogos-mcp](mcp.md).
 - `syllogos-server` serving the API remotely with TLS, OIDC tokens and graph roles.
 - A full-text index for `Search`, which scans every block today (about 30 ms over 20,000 blocks).
 - A settings toggle for the app's service.

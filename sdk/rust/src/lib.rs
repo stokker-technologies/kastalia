@@ -41,6 +41,8 @@ mod values;
 pub use client::{Client, Connect, DEFAULT_PRINCIPAL, Watch};
 pub use endpoint::Endpoint;
 pub use error::{Error, Result};
+/// The gRPC status code an [`Error::Status`] carries.
+pub use tonic::Code;
 pub use values::{Outline, Position, Value, properties};
 
 /// The service's messages, as generated from `proto/syllogos/graph/v1/graph.proto`.

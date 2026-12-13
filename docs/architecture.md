@@ -1,6 +1,6 @@
 # Architecture
 
-Syllogos is thirteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Syllogos is fourteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -16,6 +16,7 @@ Syllogos is thirteen crates with dependencies pointing down the list, plus the c
 | `syllogos-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `syllogos-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `syllogos-serve` binary |
+| `syllogos-mcp` | The `syllogos-mcp` binary: MCP tools and page resources for agents, as a client of the graph service over stdio or streamable HTTP |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
 
 ## Graph
@@ -169,7 +170,8 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 for the graph it has open, or the thread `syllogos-serve` runs. Edits commit through the workspace
 for the caller's principal, so they show in the app at once and only that principal's undo takes
 them back. A workspace opened for writing holds `graph.db.lock`, so one process writes a graph.
-[docs/sdk.md](sdk.md) describes the service and the SDKs.
+[docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server
+built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its principals.
 
 ## GUI
 
@@ -256,6 +258,6 @@ TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sam
 
 Flashcards and spaced repetition are out of scope.
 
-- Expose the graph service to agents over MCP, and to plugins through Harmos operations.
+- Expose the graph service to plugins through Harmos operations ([design](plugins.md)).
 - Group multi-step commands, such as split, into one undo step.
 - Add queries over properties and tags.
