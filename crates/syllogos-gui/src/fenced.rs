@@ -10,8 +10,8 @@
 // Fenced raw blocks: a ```` ```d2 ```` block drawn as its diagram, a ```` ```drawing ```` block as its
 // canvas (see `drawing`), and any other fence drawn as code
 // in the monospace font. Both carry a hover Copy button (the diagram as an image, code as text) and
-// a right-click menu. While a D2 block is edited, its diagram follows the text below the editor, or
-// beside it in a wide window, a moment after typing pauses.
+// a right-click menu. While a D2 block is edited, its diagram follows the text below the editor a
+// moment after typing pauses.
 
 /* === Modules === */
 
@@ -30,7 +30,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner, key};
 use crate::clipboard::{self, Copy};
-use crate::components::{HoverTools, ToolButton, h_stack, v_stack};
+use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::State;
 use crate::theme::{MONO, line_px, text_px, zoom};
 use syllogos_domain::NodeId;
@@ -44,9 +44,6 @@ pub const D2: &str = "d2";
 
 /// How long typing must pause before the preview draws the diagram again.
 const PREVIEW_DELAY: Duration = Duration::from_millis(250);
-
-/// The window width from which the preview sits beside the editor instead of below it.
-pub const SPLIT_WIDTH: f32 = 1100.;
 
 /// How much larger a copied diagram is than on screen, so it stays sharp where it is pasted.
 const COPY_SCALE: f32 = 2.;
@@ -96,21 +93,11 @@ impl Outliner {
         }
     }
 
-    /// The editor of a D2 block with the diagram of its text, below it or beside it.
+    /// The editor of a D2 block with the diagram of its text below it.
     pub(crate) fn render_diagram_editor(&self, editor: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let Some(source) = self.preview.clone() else { return editor };
         let preview = self.render_preview(&source, cx);
-        if self.wide && self.right.is_empty() {
-            h_stack()
-                .w_full()
-                .items_start()
-                .gap_4()
-                .child(div().flex_1().min_w_0().child(editor))
-                .child(div().flex_1().min_w_0().child(preview))
-                .into_any_element()
-        } else {
-            v_stack().w_full().gap_2().child(editor).child(preview).into_any_element()
-        }
+        v_stack().w_full().gap_2().child(editor).child(preview).into_any_element()
     }
 
     /// Follows the editor's text: the slash palette filters, a D2 block's preview draws it once
