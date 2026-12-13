@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
+use crate::add_graph::AddMode;
 use crate::derived::Derived;
 use crate::menu::{
     About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph,
@@ -96,6 +97,11 @@ pub struct Outliner {
     pub(crate) remote_account: Entity<InputState>,
     pub(crate) remote_secret: Entity<InputState>,
     pub(crate) remote_auth: Auth,
+    // The Add Graph dialog's state.
+    pub(crate) add_mode: crate::add_graph::AddMode,
+    pub(crate) add_name: Entity<InputState>,
+    pub(crate) add_location: PathBuf,
+    pub(crate) add_error: Option<String>,
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
@@ -156,6 +162,7 @@ impl Outliner {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
+        let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -198,6 +205,10 @@ impl Outliner {
             remote_account,
             remote_secret,
             remote_auth: Auth::Password,
+            add_mode: crate::add_graph::AddMode::Create,
+            add_name,
+            add_location: PathBuf::new(),
+            add_error: None,
             config_dir,
             settings,
             themes,
@@ -291,37 +302,6 @@ impl Outliner {
         if let Some(dir) = &self.config_dir {
             crate::registry::save(&self.registry, dir);
         }
-    }
-
-    /// Asks for an existing graph database, registers it where it is and opens it.
-    pub(crate) fn open_graph_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open Graph".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            this.update_in(cx, |this, window, cx| {
-                let name = match this.registry.find_path(&path) {
-                    Some(graph) => graph.name.clone(),
-                    None => {
-                        let name = this.registry.free_name(&syllogos_registry::name_for(&path));
-                        if let Err(error) = this.registry.add(&name, &path) {
-                            this.status = Some(format!("Cannot add {}: {error}", path.display()).into());
-                            cx.notify();
-                            return;
-                        }
-                        name
-                    }
-                };
-                this.switch_graph(&name, window, cx);
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Forgets a graph; its database and files stay where they are.
@@ -1036,12 +1016,8 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
-            .on_action(cx.listener(|this, _: &NewGraph, window, cx| {
-                this.graph_menu = true;
-                this.new_graph.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_graph_file(window, cx)))
+            .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.commit_text(window, cx);
@@ -1191,6 +1167,36 @@ mod tests {
             assert!(!format!("{:?}", this.registry).contains("hunter2"), "the secret stays out of the list");
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn add_graph_creates_in_a_chosen_place_and_opens_existing_ones(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::NewGraph), cx));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                assert_eq!(this.add_location, data.path().join("graphs"), "new graphs default to the data folder");
+                this.add_location = data.path().join("elsewhere");
+                this.add_name.update(cx, |input, cx| input.set_value("Research", window, cx));
+                this.create_from_dialog(window, cx);
+            })
+        });
+        let created = data.path().join("elsewhere").join("Research").join("graph.db");
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.graph_name, "Research");
+            assert_eq!(this.registry.get("Research").unwrap().path, created);
+        });
+
+        // Forget It, Then Open Its Folder Again
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Other", window, cx)));
+        outliner.update(cx, |this, cx| this.forget_graph("Research", cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.add_existing(created.parent().unwrap().to_owned(), window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.graph_name, "Research", "a graph folder opens its graph.db: {:?}", this.add_error);
+            assert_eq!(crate::graphs::count(1, "graph", "graphs"), "1 graph");
         });
     }
 

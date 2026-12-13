@@ -161,9 +161,9 @@ impl Outliner {
                     .pb_1()
                     .border_b_1()
                     .border_color(palette.rule)
-                    .child(div().flex_1().child(label("title", &palette)))
-                    .child(div().w(px(90.)).child(label("blocks", &palette)))
-                    .child(div().w(px(90.)).child(label("references", &palette))),
+                    .child(div().flex_1().child(label("Title", &palette)))
+                    .child(div().w(px(90.)).child(label("Blocks", &palette)))
+                    .child(div().w(px(90.)).child(label("References", &palette))),
             )
             .children(pages.iter().map(|page| {
                 let id = page.id;

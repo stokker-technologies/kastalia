@@ -528,8 +528,9 @@ pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
 }
 
 /// A small mono caption in the technical-label register.
+/// A small caption, shown as written: interface captions are in Title Case.
 pub fn label(text: &str, palette: &Palette) -> Div {
-    div().font_family(MONO).text_size(px(10.5)).text_color(palette.faint).child(text.to_uppercase())
+    div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(palette.faint).child(text.to_owned())
 }
 
 pub fn h_stack() -> Div {
