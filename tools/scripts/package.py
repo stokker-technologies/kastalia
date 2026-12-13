@@ -42,6 +42,9 @@ from pathlib import Path
 
 CRATE = "syllogos-gui"
 CRATE_DIR = Path("crates") / CRATE
+# Command-line tools shipped beside the app, by crate and binary: the headless graph service and the
+# MCP server for agents.
+TOOLS = [("syllogos-engine", "syllogos-serve"), ("syllogos-mcp", "syllogos-mcp")]
 PACKAGE = Path("target/package")
 NOTICES = PACKAGE / "notices"
 WORK = PACKAGE / "work"
@@ -137,12 +140,14 @@ def build(target: str, release: Path, binary: str) -> None:
     targets = MAC_TARGETS if target == UNIVERSAL else [target]
     if shutil.which("rustup"):
         run(["rustup", "target", "add", *targets])
+    packages = [arg for crate, _ in [(CRATE, binary), *TOOLS] for arg in ("-p", crate)]
     for triple in targets:
-        run(["cargo", "build", "--locked", "--release", "-p", CRATE, "--target", triple])
+        run(["cargo", "build", "--locked", "--release", *packages, "--target", triple])
     if target == UNIVERSAL:
         release.mkdir(parents=True, exist_ok=True)
-        parts = [str(release.parent.parent / triple / "release" / binary) for triple in targets]
-        run(["lipo", "-create", "-output", str(release / binary), *parts])
+        for name in [binary, *tools()]:
+            parts = [str(release.parent.parent / triple / "release" / name) for triple in targets]
+            run(["lipo", "-create", "-output", str(release / name), *parts])
 
 
 def stage_notices() -> None:
@@ -154,7 +159,8 @@ def stage_notices() -> None:
     run([
         "cargo", "about", "generate", "--locked",
         "--config", "tools/config/about.toml",
-        "--manifest-path", str(CRATE_DIR / "Cargo.toml"),
+        "--manifest-path", "Cargo.toml",
+        "--workspace",
         "--output-file", str(NOTICES / "THIRD-PARTY-NOTICES.txt"),
         "tools/config/about.hbs",
     ])
@@ -176,7 +182,7 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         "targetTriple": target,
         "outDir": str(WORK.resolve()),
         "binariesDir": str(release.resolve()),
-        "binaries": [{"path": binary, "main": True}],
+        "binaries": [{"path": binary, "main": True}, *({"path": name, "main": False} for name in tools())],
     })
     # macOS signing and notarization run only when the identity is set; cargo-packager reads the
     # certificate and notarization credentials (APPLE_*) from the environment itself.
@@ -229,7 +235,8 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
     """Archive the application with its notices, for users who do not want an installer."""
     if system == "windows":
         with zipfile.ZipFile(PACKAGE / f"{stem}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.write(release / f"{binary}.exe", f"{stem}/{binary}.exe")
+            for name in [binary, *tools()]:
+                archive.write(release / f"{name}.exe", f"{stem}/{name}.exe")
             for path in sorted(NOTICES.iterdir()):
                 archive.write(path, f"{stem}/notices/{path.name}")
         return
@@ -239,7 +246,15 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
             archive.add(app, f"{stem}/{app.name}")
         else:
             archive.add(release / binary, f"{stem}/{binary}")
+        # The App Bundle Carries the Tools Too; the Archive Also Puts Them at the Top for the PATH.
+        for name in tools():
+            archive.add(release / name, f"{stem}/{name}")
         archive.add(NOTICES, f"{stem}/notices")
+
+
+def tools() -> list[str]:
+    """The command-line tools' binary names."""
+    return [name for _, name in TOOLS]
 
 
 def run(command: list[str]) -> None:

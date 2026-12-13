@@ -228,7 +228,12 @@ class Graph:
         Starts after the newest change unless ``after`` names a sequence number. Stop by breaking
         out of the loop.
         """
+        # The starting point is read now, not on the first next(), so changes made between this
+        # call and the first read are not missed.
         start = self.last_change() if after is None else after
+        return self._watch(start)
+
+    def _watch(self, start: int) -> Iterator[list[pb.Change]]:
         stream = self._stub.WatchChanges(pb.WatchChangesRequest(after=start), metadata=self._metadata)
         try:
             for batch in stream:

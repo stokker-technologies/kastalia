@@ -11,6 +11,10 @@ open, or one `syllogos-serve` serves, and never opens SQLite itself.
 
 ## Running It
 
+The installers ship `syllogos-mcp` and `syllogos-serve` beside the app: in the app bundle on macOS,
+the install folder on Windows, and `/usr/bin` in the Linux packages; the portable archives carry
+them at the top level.
+
 ```sh
 syllogos-mcp --graph ~/.local/share/syllogos/graphs/default            # stdio
 syllogos-mcp --graph <folder> --http 127.0.0.1:8765                     # streamable HTTP at /mcp
@@ -36,6 +40,29 @@ Every agent edit goes through the graph service under the server's principal, so
 `Edit` in the workspace: it shows in the app at once, enters the change log under that actor, and
 `undo` takes back only that agent's edits, never the person's. The same holds for SDK scripts and,
 later, [plugins](plugins.md): all three are principals issuing the same typed operations.
+
+### Asking the Person
+
+The first time an agent writes to a graph open in the app, the app holds the call and asks
+"Allow Agent Edits?", naming the agent. Allow runs the held calls and remembers the agent for that
+graph (`agents` in the app's `settings.toml`); Don't Allow, or closing the dialog, answers the held
+calls with `PERMISSION_DENIED` and refuses the agent's later writes until the app restarts. Reads
+never ask. Agent Activity's Stop Allowing forgets an approval. The engine marks each call as a read
+or a write (`Access`), and the graph's owner decides (`Job::run` or `Job::decline`), so
+`syllogos-serve`, which the person starts on purpose, runs every call.
+
+### Presence and Agent Activity
+
+Agents show in the open graph like collaborators (see [collaboration](collaboration.md#presence)):
+each principal gets a name, badge and colour from its id (`agent:claude-code` is "Claude Code",
+"CC"). Agents write whole edits rather than keystrokes, so instead of faking typing, the agent's
+cursor, a caret and a name tag in its colour, slides onto the block it last changed and stays for
+45 seconds, and every block it changes flashes in its colour for 2.4 seconds. View > Agent Activity
+opens the right sidebar's list of recent changes per agent: a change opens its page, Undo Last
+takes back that agent's latest edit, and Stop Allowing revokes its approval. The app learns all
+this from the change log after each agent call it runs, so the person's own edits pay nothing.
+
+### Scopes
 
 A scope is what a principal may do on one graph:
 
@@ -70,6 +97,7 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | `set_property` | write | Set or remove a typed property on a page or block |
 | `undo` / `redo` | write | The agent's own last edit |
 
+Tool names are snake_case, the MCP convention (decided 2026-12-13); slash commands stay kebab-case.
 Positions are `first`, `last`, an index, or `before`/`after` a sibling id. Property values are
 JSON: strings, numbers, booleans, `{"date": "2026-12-24"}` and `{"node": "<id>"}`. Results are
 structured JSON (block trees keep their ids, so an agent can edit what it read); errors from the
@@ -94,8 +122,8 @@ named by title is looked up first, and `get_journal` and `append_blocks` first f
 
 ## Next Steps
 
-- Grants in graph settings enforced by the service, and an app prompt when a new agent first writes.
-- A "Changes by Agent" review view, with reverting all of one actor's edits since a point.
+- Grants in graph settings enforced by the service, so approvals travel with the graph.
+- Reverting all of one agent's edits since a point, and diffs in Agent Activity.
 - Several graphs per server, one tool argument choosing among the granted graphs.
 - Remote graphs through `syllogos-server` with OAuth for streamable HTTP.
 - Prompts (daily review, summarize page) once the tools settle.

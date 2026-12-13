@@ -32,6 +32,7 @@ use crate::convert;
 use crate::error::Error;
 use crate::graph::{DEFAULT_PRINCIPAL, Graph};
 use crate::host::Host;
+use crate::host::{Access, Outcome};
 use crate::model::File;
 
 /* === Constants === */
@@ -77,9 +78,27 @@ impl GraphServer {
         R: Send + 'static,
         F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
     {
+        self.run(request, Access::Read, call).await
+    }
+
+    /// Runs a call that may change the graph; the app may ask the person before it runs.
+    async fn edit<T, R, F>(&self, request: &Request<T>, call: F) -> CallResult<R>
+    where
+        R: Send + 'static,
+        F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
+    {
+        self.run(request, Access::Write, call).await
+    }
+
+    async fn run<T, R, F>(&self, request: &Request<T>, access: Access, call: F) -> CallResult<R>
+    where
+        R: Send + 'static,
+        F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
+    {
         let principal = principal(request)?;
-        match self.host.run(principal, call).await {
-            Some(result) => result.map(Response::new).map_err(status),
+        match self.host.run(principal, access, call).await {
+            Some(Outcome::Ran(result)) => result.map(Response::new).map_err(status),
+            Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
             None => Err(Status::unavailable("the graph is closed")),
         }
     }
@@ -278,7 +297,7 @@ impl GraphService for GraphServer {
                     return;
                 }
                 let found = host
-                    .run(principal.clone(), move |graph| {
+                    .run(principal.clone(), Access::Read, move |graph| {
                         graph.refresh()?;
                         match graph.last_change()? > after {
                             true => graph.changes_since(after),
@@ -287,10 +306,10 @@ impl GraphService for GraphServer {
                     })
                     .await;
                 let message = match found {
-                    None => Err(Status::unavailable("the graph is closed")),
-                    Some(Err(error)) => Err(status(error)),
-                    Some(Ok(changes)) if changes.is_empty() => continue,
-                    Some(Ok(changes)) => {
+                    None | Some(Outcome::Declined) => Err(Status::unavailable("the graph is closed")),
+                    Some(Outcome::Ran(Err(error))) => Err(status(error)),
+                    Some(Outcome::Ran(Ok(changes))) if changes.is_empty() => continue,
+                    Some(Outcome::Ran(Ok(changes))) => {
                         after = changes.last().map_or(after, |change| change.seq);
                         Ok(pb::WatchChangesResponse {
                             changes: changes.iter().map(convert::change).collect(),
@@ -308,7 +327,7 @@ impl GraphService for GraphServer {
 
     async fn create_page(&self, request: Request<pb::CreatePageRequest>) -> CallResult<pb::CreatePageResponse> {
         let pb::CreatePageRequest { title, blocks } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             let blocks = convert::outline(&blocks)?;
             Ok(pb::CreatePageResponse {
                 page: graph.create_page(&title, &blocks)?.to_string(),
@@ -319,7 +338,7 @@ impl GraphService for GraphServer {
 
     async fn ensure_page(&self, request: Request<pb::EnsurePageRequest>) -> CallResult<pb::EnsurePageResponse> {
         let title = request.get_ref().title.clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             Ok(pb::EnsurePageResponse {
                 page: graph.ensure_page(&title)?.to_string(),
             })
@@ -329,7 +348,7 @@ impl GraphService for GraphServer {
 
     async fn ensure_journal(&self, request: Request<pb::EnsureJournalRequest>) -> CallResult<pb::EnsureJournalResponse> {
         let date = request.get_ref().date;
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             let page = match date {
                 Some(date) => graph.journal(convert::date_from(&date)?)?,
                 None => graph.today()?,
@@ -341,7 +360,7 @@ impl GraphService for GraphServer {
 
     async fn append_outline(&self, request: Request<pb::AppendOutlineRequest>) -> CallResult<pb::AppendOutlineResponse> {
         let pb::AppendOutlineRequest { page, blocks } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             let blocks = convert::outline(&blocks)?;
             let ids = graph.append_outline(convert::id(&page)?, &blocks)?;
             Ok(pb::AppendOutlineResponse {
@@ -353,7 +372,7 @@ impl GraphService for GraphServer {
 
     async fn insert_block(&self, request: Request<pb::InsertBlockRequest>) -> CallResult<pb::InsertBlockResponse> {
         let pb::InsertBlockRequest { parent, position, content } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             let position = convert::position(position.as_ref())?;
             Ok(pb::InsertBlockResponse {
                 block: graph.insert_block(convert::id(&parent)?, position, &content)?.to_string(),
@@ -364,7 +383,7 @@ impl GraphService for GraphServer {
 
     async fn set_content(&self, request: Request<pb::SetContentRequest>) -> CallResult<pb::SetContentResponse> {
         let pb::SetContentRequest { block, content } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             graph.set_content(convert::id(&block)?, &content)?;
             Ok(pb::SetContentResponse {})
         })
@@ -373,7 +392,7 @@ impl GraphService for GraphServer {
 
     async fn move_block(&self, request: Request<pb::MoveBlockRequest>) -> CallResult<pb::MoveBlockResponse> {
         let pb::MoveBlockRequest { block, parent, position } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             let position = convert::position(position.as_ref())?;
             graph.move_block(convert::id(&block)?, convert::id(&parent)?, position)?;
             Ok(pb::MoveBlockResponse {})
@@ -383,7 +402,7 @@ impl GraphService for GraphServer {
 
     async fn delete_block(&self, request: Request<pb::DeleteBlockRequest>) -> CallResult<pb::DeleteBlockResponse> {
         let block = request.get_ref().block.clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             graph.delete_block(convert::id(&block)?)?;
             Ok(pb::DeleteBlockResponse {})
         })
@@ -392,7 +411,7 @@ impl GraphService for GraphServer {
 
     async fn set_collapsed(&self, request: Request<pb::SetCollapsedRequest>) -> CallResult<pb::SetCollapsedResponse> {
         let pb::SetCollapsedRequest { block, collapsed } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             graph.set_collapsed(convert::id(&block)?, collapsed)?;
             Ok(pb::SetCollapsedResponse {})
         })
@@ -401,7 +420,7 @@ impl GraphService for GraphServer {
 
     async fn set_property(&self, request: Request<pb::SetPropertyRequest>) -> CallResult<pb::SetPropertyResponse> {
         let pb::SetPropertyRequest { node, key, value } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             let node = convert::id(&node)?;
             match value {
                 Some(value) => graph.set_property(node, &key, convert::value_from(&value)?)?,
@@ -414,7 +433,7 @@ impl GraphService for GraphServer {
 
     async fn set_favorite(&self, request: Request<pb::SetFavoriteRequest>) -> CallResult<pb::SetFavoriteResponse> {
         let pb::SetFavoriteRequest { page, favorite } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             graph.set_favorite(convert::id(&page)?, favorite)?;
             Ok(pb::SetFavoriteResponse {})
         })
@@ -426,20 +445,21 @@ impl GraphService for GraphServer {
         let pb::AttachFileRequest { node, name, data } = request.into_inner();
         let found = self
             .host
-            .run(principal, move |graph| {
+            .run(principal, Access::Write, move |graph| {
                 let file = graph.attach(convert::id(&node)?, &name, &data)?;
                 Ok(pb::AttachFileResponse { file: Some(convert::file(&file)) })
             })
             .await;
         match found {
-            Some(result) => result.map(Response::new).map_err(status),
+            Some(Outcome::Ran(result)) => result.map(Response::new).map_err(status),
+            Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
             None => Err(Status::unavailable("the graph is closed")),
         }
     }
 
     async fn detach_file(&self, request: Request<pb::DetachFileRequest>) -> CallResult<pb::DetachFileResponse> {
         let pb::DetachFileRequest { node, file } = request.get_ref().clone();
-        self.call(&request, move |graph| {
+        self.edit(&request, move |graph| {
             graph.detach(convert::id(&node)?, syllogos_domain::FileId(convert::id(&file)?.0))?;
             Ok(pb::DetachFileResponse {})
         })
@@ -447,11 +467,11 @@ impl GraphService for GraphServer {
     }
 
     async fn undo(&self, request: Request<pb::UndoRequest>) -> CallResult<pb::UndoResponse> {
-        self.call(&request, |graph| Ok(pb::UndoResponse { undone: graph.undo()? })).await
+        self.edit(&request, |graph| Ok(pb::UndoResponse { undone: graph.undo()? })).await
     }
 
     async fn redo(&self, request: Request<pb::RedoRequest>) -> CallResult<pb::RedoResponse> {
-        self.call(&request, |graph| Ok(pb::RedoResponse { redone: graph.redo()? })).await
+        self.edit(&request, |graph| Ok(pb::RedoResponse { redone: graph.redo()? })).await
     }
 }
 

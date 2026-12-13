@@ -197,7 +197,8 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
-| `service` | Hosting the graph service for the open graph and running its jobs on the GUI's workspace |
+| `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |
+| `agents` | Agent identities, approvals, presence (cursor on the last changed block, change flashes) and Agent Activity |
 | `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 

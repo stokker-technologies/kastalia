@@ -26,6 +26,7 @@ pub(crate) use product;
 /* === Modules === */
 
 mod add_graph;
+mod agents;
 mod app;
 mod clipboard;
 mod components;

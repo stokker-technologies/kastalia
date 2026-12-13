@@ -21,15 +21,21 @@
 // Standard Library Imports
 
 // Third Party Imports
+use std::time::Instant;
+
 use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
+use crate::agents::Identity;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
-use crate::components::{BlockRow, Card, Disclosure, HoverTools, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
+use crate::components::{
+    BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack,
+};
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::text::{self, Body, Hit, Rendered, Segment};
@@ -277,17 +283,26 @@ impl Outliner {
         };
         let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
         let palette = self.palette;
+        // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
+        let now = Instant::now();
+        let (flash, cursor) = match self.agents.is_empty() {
+            true => (None, None),
+            false => (self.agents.flash(id, now), self.agents.cursor_at(id, now)),
+        };
         // Files Dropped on a Block Are Attached to It.
         div()
             .id(("drop", key(id)))
+            .relative()
             .rounded_md()
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.plate))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(id, paths.paths(), window, cx)))
+            .when_some(flash, |row, (color, seq)| row.child(agent_flash(id, color, seq)))
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx)))),
             )
+            .when_some(cursor, |row, (identity, seq)| row.child(agent_cursor(id, depth, &identity, seq)))
             .into_any_element()
     }
 
@@ -502,6 +517,55 @@ impl Outliner {
     }
 
     /// Pages opened side by side; the page open in the main column is left out.
+    /// Agent Activity: each agent with its recent changes, newest first. A change opens its page;
+    /// Undo Last takes back that agent's latest edit, and Stop Allowing asks again next time.
+    fn render_agent_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let now = Instant::now();
+        let titles =
+            |page: Option<NodeId>| page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone())));
+        Card::new("agent-activity", "Agent Activity").children(self.agents.by_agent().into_iter().enumerate().map(
+            |(index, (identity, changes))| {
+                let principal = identity.principal.clone();
+                let allowed = self.agents.approved().contains(&principal);
+                let header = h_stack()
+                    .gap_2()
+                    .pt_1()
+                    .child(agent_badge(&identity))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(identity.name.clone()))
+                    .child(Button::new(("agent-undo", index)).label("Undo Last").xsmall().ghost().on_click(cx.listener({
+                        let principal = principal.clone();
+                        move |this, _, _, cx| this.undo_agent(&principal, cx)
+                    })))
+                    .when(allowed, |row| {
+                        row.child(Button::new(("agent-revoke", index)).label("Stop Allowing").xsmall().ghost().on_click(cx.listener({
+                            let principal = principal.clone();
+                            move |this, _, _, cx| this.revoke_agent(&principal, cx)
+                        })))
+                    });
+                let rows = changes.into_iter().take(12).enumerate().map(|(row, change)| {
+                    let page = change.page;
+                    let place = titles(page).filter(|title| !title.is_empty()).map(|title| format!(" on {title}")).unwrap_or_default();
+                    let text = change.text.lines().next().unwrap_or("").chars().take(80).collect::<String>();
+                    v_stack()
+                        .id(SharedString::from(format!("agent-change-{index}-{row}")))
+                        .pl(px(26.))
+                        .py_0p5()
+                        .rounded_md()
+                        .when(page.is_some(), |item| item.cursor_pointer().hover(|style| style.bg(palette.plate)))
+                        .child(div().text_size(px(13.)).text_color(palette.ink).truncate().child(if text.is_empty() {
+                            format!("{} a block{place}", change.what)
+                        } else {
+                            format!("{} \u{201c}{text}\u{201d}{place}", change.what)
+                        }))
+                        .child(div().text_size(px(11.)).text_color(palette.faint).child(crate::agents::ago(change.at, now)))
+                        .when_some(page, |item, page| item.on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx))))
+                });
+                v_stack().gap_0p5().child(header).children(rows)
+            },
+        ))
+    }
+
     pub(crate) fn render_right(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let shown: Vec<(NodeId, String)> = self.workspace.read(|graph| {
@@ -532,7 +596,8 @@ impl Outliner {
                     .px_4()
                     .pb_4()
                     .gap_4()
-                    .when(shown.is_empty(), |stack| {
+                    .when(!self.agents.is_empty(), |stack| stack.child(self.render_agent_activity(cx)))
+                    .when(shown.is_empty() && self.agents.is_empty(), |stack| {
                         stack.child(
                             div().text_size(px(13.)).text_color(palette.faint).child("Shift-click a page or a reference to open it here."),
                         )
@@ -552,6 +617,57 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// An agent's badge: its initials on its colour.
+pub fn agent_badge(identity: &Identity) -> Div {
+    div()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px_1()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .bg(identity.color)
+        .text_color(white())
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .child(identity.badge.clone())
+}
+
+/// A changed block's flash in the agent's colour, fading out.
+fn agent_flash(id: NodeId, color: Hsla, seq: i64) -> impl IntoElement {
+    div().absolute().inset_0().rounded_md().bg(color.opacity(0.18)).with_animation(
+        ElementId::Name(format!("agent-flash-{}-{seq}", key(id)).into()),
+        Animation::new(crate::agents::FLASH).with_easing(ease_in_out),
+        |flash, delta| flash.opacity(1. - delta),
+    )
+}
+
+/// An agent's cursor on the block it last changed: a caret before the text and its name above the
+/// row's end. It slides in when the agent arrives, standing in for typing an agent never does.
+fn agent_cursor(id: NodeId, depth: usize, identity: &Identity, seq: i64) -> impl IntoElement {
+    let left = depth as f32 * INDENT + TEXT_OFFSET - 5.;
+    let caret = div().absolute().top(px(3.)).bottom(px(3.)).left(px(left)).w(px(2.)).rounded_full().bg(identity.color);
+    let tag = h_stack()
+        .absolute()
+        .top(px(-9.))
+        .right(px(4.))
+        .px_2()
+        .h(px(18.))
+        .rounded_full()
+        .bg(identity.color)
+        .text_color(white())
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(identity.name.clone());
+    div().absolute().inset_0().child(caret).child(tag).with_animation(
+        ElementId::Name(format!("agent-cursor-{}-{seq}", key(id)).into()),
+        Animation::new(std::time::Duration::from_millis(280)).with_easing(ease_in_out),
+        |cursor, delta| cursor.opacity(delta).top(px(8. * (1. - delta))),
+    )
+}
 
 /// The centred, width-limited page column.
 pub fn column() -> Div {

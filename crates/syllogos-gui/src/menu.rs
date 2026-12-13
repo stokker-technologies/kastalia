@@ -41,6 +41,7 @@ gpui_kit::actions!(
         OpenSettings,
         Quit,
         ToggleRightSidebar,
+        ShowAgentActivity,
         ThemeSystem,
         ThemeLight,
         ThemeDark,
@@ -98,6 +99,7 @@ impl Menus {
             ]),
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),
+                MenuItem::action("Agent Activity", ShowAgentActivity),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
