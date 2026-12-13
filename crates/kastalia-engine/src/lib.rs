@@ -25,6 +25,7 @@ pub mod host;
 pub mod model;
 pub mod server;
 pub mod service;
+pub mod sync;
 
 /* === Re-Exports === */
 

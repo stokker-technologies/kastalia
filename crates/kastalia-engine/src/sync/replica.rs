@@ -1,0 +1,399 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// A joined graph's side of sync. [`join`] redeems an invite and builds the local replica from the
+// host's snapshot. A [`Replica`] then keeps it in step while the app runs: it follows the host's
+// live stream, applies what the host sequences through the graph's owner, pushes the outbox when
+// the local log changes, moves attached files both ways, and reconnects with backoff, saying what
+// it is doing in its [`Status`]. Edits made offline wait in the outbox.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+// Third Party Imports
+use kastalia_protocol::sync::v1::{self as pb, sync_service_client::SyncServiceClient};
+use kastalia_transport::{EndpointAddr, MAX_MESSAGE, Peer};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
+use tokio_stream::StreamExt as _;
+use tonic::transport::Channel;
+
+// Local Imports
+use crate::error::{Error, Result};
+use crate::host::{Access, Host, Outcome};
+use crate::sync::convert::{attached_hash, envelope_from_pb, envelope_to_pb, role_from_pb, snapshot_envelopes};
+use crate::sync::service::{Presence, presence_from_pb};
+use crate::sync::{Invite, PRINCIPAL, Role};
+use kastalia_blobs::{BlobStore, Folder};
+use kastalia_domain::NodeId;
+use kastalia_runtime::{Workspace, files_folder};
+use kastalia_storage::{Envelope, Log};
+
+/* === Constants === */
+
+/// How often the replica looks for local edits to push.
+const POLL: Duration = Duration::from_millis(40);
+
+/// The most operations one push carries.
+const BATCH: usize = 500;
+
+/// The longest wait between attempts to reach the host.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// The database file in a joined graph's folder.
+const DATABASE: &str = "graph.db";
+
+/// The sync state key that records a replica's host.
+pub const REMOTE_KEY: &str = "remote";
+
+/* === Type Aliases === */
+
+type Client = SyncServiceClient<Channel>;
+
+/* === Structs === */
+
+/// What a joined graph needs to follow its host.
+#[derive(Clone, Debug)]
+pub struct ReplicaOptions {
+    pub graph: NodeId,
+    pub host: EndpointAddr,
+
+    /// The replica's database, whose log is watched for local edits.
+    pub database: PathBuf,
+}
+
+/// The outcome of [`join`].
+#[derive(Clone, Debug)]
+pub struct Joined {
+    pub graph: NodeId,
+    pub graph_name: String,
+    pub host_name: String,
+    pub role: Role,
+    pub database: PathBuf,
+}
+
+/// A running replica; dropping it stops syncing.
+pub struct Replica {
+    status: watch::Receiver<Status>,
+    presence: broadcast::Sender<Presence>,
+    here: mpsc::UnboundedSender<(Option<NodeId>, Option<NodeId>)>,
+    task: JoinHandle<()>,
+}
+
+/* === Enums === */
+
+/// What a replica is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Connecting,
+
+    /// Following the host live.
+    Online {
+        host_name: String,
+        role: Role,
+        unsent: bool,
+    },
+
+    /// The host cannot be reached; edits wait in the outbox. Retries on its own.
+    Waiting {
+        host_name: String,
+        reason: String,
+    },
+
+    /// The host refused this device, such as after its invite was revoked. Does not retry.
+    Refused {
+        reason: String,
+    },
+}
+
+/* === Implementations === */
+
+impl Replica {
+    /// Starts following the host. `host` is the job queue to the local graph's owner.
+    pub fn start(peer: Arc<Peer>, host: Host, options: ReplicaOptions, host_name: &str) -> Self {
+        let (status_sender, status) = watch::channel(Status::Connecting);
+        let presence = broadcast::channel(256).0;
+        let (here, places) = mpsc::unbounded_channel();
+        let task = tokio::spawn(follow(peer, host, options, host_name.to_owned(), status_sender, presence.clone(), places));
+        Self { status, presence, here, task }
+    }
+
+    /// What the replica is doing now, and as it changes.
+    pub fn status(&self) -> watch::Receiver<Status> {
+        self.status.clone()
+    }
+
+    /// Where the other participants are, as it changes.
+    pub fn presence(&self) -> broadcast::Receiver<Presence> {
+        self.presence.subscribe()
+    }
+
+    /// Tells the others where this person is.
+    pub fn present(&self, page: Option<NodeId>, block: Option<NodeId>) {
+        let _ = self.here.send((page, block));
+    }
+}
+
+impl Drop for Replica {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Status {
+    /// A short line for the window, such as "Waiting for Dana's PC".
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Connecting => "Connecting".into(),
+            Self::Online { unsent: true, .. } => "Syncing".into(),
+            Self::Online { .. } => "Synced".into(),
+            Self::Waiting { host_name, .. } if !host_name.is_empty() => format!("Waiting for {host_name}"),
+            Self::Waiting { .. } => "Waiting for the host".into(),
+            Self::Refused { .. } => "No longer shared with you".into(),
+        }
+    }
+}
+
+/* === Public Functions === */
+
+/// Redeems `invite` as `name` and builds the replica in `folder` (as `graph.db` and `files`) from
+/// the host's snapshot, with the attached files it references. The folder must not hold a graph.
+pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Result<Joined> {
+    let database = folder.join(DATABASE);
+    if database.exists() {
+        return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
+    }
+    let mut client = client(peer, invite.host.clone()).await?;
+    let graph = invite.graph.to_string();
+    let joined = client
+        .join(pb::JoinRequest {
+            graph: graph.clone(),
+            invite: invite.id.clone(),
+            secret: invite.secret.clone(),
+            name: name.to_owned(),
+        })
+        .await
+        .map_err(status)?
+        .into_inner();
+    let role = role_from_pb(joined.role).ok_or_else(|| Error::Sync("the host granted no role".into()))?;
+    let snapshot = client.get_snapshot(pb::GetSnapshotRequest { graph: graph.clone() }).await.map_err(status)?.into_inner();
+    let hashes: BTreeSet<String> = snapshot.ops.iter().filter_map(attached_hash).collect();
+    let files = Folder::new(files_folder(&database));
+    for hash in hashes {
+        fetch_blob(&mut client, &graph, &files, &hash).await?;
+    }
+    let (id, head, remote) = (invite.graph, snapshot.head, invite.host.id.to_string());
+    let envelopes = snapshot_envelopes(id, head, snapshot.ops);
+    let target = database.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
+        let mut workspace = Workspace::open(&target)?;
+        workspace.store_mut().adopt_graph_id(id)?;
+        workspace.apply_remote(&envelopes)?;
+        workspace.store_mut().advance(head)?;
+        workspace.store_mut().set_sync_value(REMOTE_KEY, &remote)?;
+        workspace.close()?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| Error::Sync(error.to_string()))??;
+    Ok(Joined {
+        graph: id,
+        graph_name: joined.graph_name,
+        host_name: joined.host_name,
+        role,
+        database,
+    })
+}
+
+/* === Private Functions === */
+
+async fn client(peer: &Peer, host: EndpointAddr) -> Result<Client> {
+    let channel = peer.channel(host).await.map_err(|error| Error::Sync(error.to_string()))?;
+    Ok(SyncServiceClient::new(channel).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+}
+
+fn status(status: tonic::Status) -> Error {
+    match status.code() {
+        tonic::Code::PermissionDenied | tonic::Code::Unauthenticated | tonic::Code::NotFound => Error::Denied(status.message().to_owned()),
+        _ => Error::Sync(status.message().to_owned()),
+    }
+}
+
+async fn fetch_blob(client: &mut Client, graph: &str, files: &Folder, hash: &str) -> Result<()> {
+    if files.has(hash)? {
+        return Ok(());
+    }
+    let data = client
+        .get_blob(pb::GetBlobRequest {
+            graph: graph.to_owned(),
+            hash: hash.to_owned(),
+        })
+        .await
+        .map_err(status)?
+        .into_inner()
+        .data;
+    let stored = files.put(&data)?;
+    if stored != hash {
+        return Err(Error::Sync(format!("the host sent other bytes for file {hash}")));
+    }
+    Ok(())
+}
+
+/// Runs `call` on the local graph's owner.
+async fn run<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut crate::Graph<'w>) -> Result<R> + Send + 'static) -> Result<R> {
+    match host.run(PRINCIPAL.to_owned(), Access::Write, call).await {
+        Some(Outcome::Ran(result)) => result,
+        Some(Outcome::Declined) | None => Err(Error::Sync("the graph was closed".into())),
+    }
+}
+
+/// The replica's whole life: sessions with the host, with backoff between them.
+async fn follow(
+    peer: Arc<Peer>, host: Host, options: ReplicaOptions, host_name: String, status: watch::Sender<Status>,
+    presence: broadcast::Sender<Presence>, mut places: mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
+) {
+    let mut backoff = Duration::from_millis(500);
+    let mut host_name = host_name;
+    loop {
+        status.send_replace(Status::Connecting);
+        let outcome = session(&peer, &host, &options, &mut host_name, &status, &presence, &mut places).await;
+        match outcome {
+            Err(Error::Denied(reason)) => {
+                status.send_replace(Status::Refused { reason });
+                return;
+            }
+            Err(error) => {
+                tracing::debug!(%error, "sync session ended");
+                status.send_replace(Status::Waiting {
+                    host_name: host_name.clone(),
+                    reason: error.to_string(),
+                });
+            }
+            Ok(()) => return,
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+    }
+}
+
+/// One connection to the host: catch up, then follow the stream and push local edits until either
+/// side drops.
+async fn session(
+    peer: &Peer, host: &Host, options: &ReplicaOptions, host_name: &mut String, status: &watch::Sender<Status>,
+    presence: &broadcast::Sender<Presence>, places: &mut mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
+) -> Result<()> {
+    let graph = options.graph.to_string();
+    let mut client = client(peer, options.host.clone()).await?;
+    let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(status_error)?.into_inner();
+    let role = role_from_pb(hello.role).unwrap_or(Role::Viewer);
+    hello.host_name.clone_into(host_name);
+    let files = Folder::new(files_folder(&options.database));
+    let log = Log::open(&options.database)?;
+
+    // Push What Waited Offline First, So the Stream Brings It Back Acknowledged.
+    push(&mut client, host, &graph, &files, role).await?;
+    let cursor = run(host, |graph| Ok(graph.workspace_mut()?.store().cursor()?)).await?;
+    let mut stream =
+        client.subscribe(pb::SubscribeRequest { graph: graph.clone(), after: cursor }).await.map_err(status_error)?.into_inner();
+    let unsent = log.has_unsent()?;
+    status.send_replace(Status::Online {
+        host_name: host_name.clone(),
+        role,
+        unsent,
+    });
+    let mut version = log.data_version()?;
+    let mut ticker = tokio::time::interval(POLL);
+    loop {
+        tokio::select! {
+            event = stream.next() => {
+                let Some(event) = event else { return Err(Error::Sync("the host ended the stream".into())) };
+                match event.map_err(status_error)?.event {
+                    Some(pb::subscribe_response::Event::Operations(operations)) => {
+                        let envelopes: Vec<Envelope> = operations.ops.into_iter().filter_map(envelope_from_pb).collect();
+                        let hashes: BTreeSet<String> = envelopes.iter().filter_map(|envelope| attached_hash(&envelope.op)).collect();
+                        for hash in hashes {
+                            fetch_blob(&mut client, &graph, &files, &hash).await?;
+                        }
+                        run(host, move |graph| Ok(graph.workspace_mut()?.apply_remote(&envelopes)?)).await?;
+                    }
+                    Some(pb::subscribe_response::Event::Presence(event)) => {
+                        let _ = presence.send(presence_from_pb(event));
+                    }
+                    None => {}
+                }
+            }
+            place = places.recv() => {
+                let Some((page, block)) = place else { return Ok(()) };
+                let request = pb::PresentRequest {
+                    graph: graph.clone(),
+                    page: page.map(|page| page.to_string()).unwrap_or_default(),
+                    block: block.map(|block| block.to_string()).unwrap_or_default(),
+                };
+                client.present(request).await.map_err(status_error)?;
+            }
+            _ = ticker.tick() => {
+                let now = log.data_version()?;
+                if now == version {
+                    continue;
+                }
+                version = now;
+                if log.has_unsent()? {
+                    status.send_replace(Status::Online { host_name: host_name.clone(), role, unsent: true });
+                    push(&mut client, host, &graph, &files, role).await?;
+                } else if matches!(&*status.borrow(), Status::Online { unsent: true, .. }) {
+                    status.send_replace(Status::Online { host_name: host_name.clone(), role, unsent: false });
+                }
+            }
+        }
+    }
+}
+
+/// Sends the outbox in batches, uploading the files it attaches first, and records the host's
+/// sequence numbers. A viewer has nothing to send.
+async fn push(client: &mut Client, host: &Host, graph: &str, files: &Folder, role: Role) -> Result<()> {
+    if !role.can_edit() {
+        return Ok(());
+    }
+    loop {
+        let unsent = run(host, |graph| Ok(graph.workspace_mut()?.store().unsent(BATCH)?)).await?;
+        if unsent.is_empty() {
+            return Ok(());
+        }
+        for hash in unsent.iter().filter_map(|envelope| attached_hash(&envelope.op)).collect::<BTreeSet<_>>() {
+            if let Ok(data) = files.get(&hash) {
+                client.put_blob(pb::PutBlobRequest { graph: graph.to_owned(), data }).await.map_err(status_error)?;
+            }
+        }
+        let request = pb::PushRequest {
+            graph: graph.to_owned(),
+            ops: unsent.iter().map(envelope_to_pb).collect(),
+        };
+        let acks = client.push(request).await.map_err(status_error)?.into_inner().acks;
+        let acks: Vec<(NodeId, i64, i64)> = acks
+            .into_iter()
+            .filter(|ack| ack.seq > 0)
+            .filter_map(|ack| Some((NodeId::parse(&ack.device)?, ack.counter, ack.seq)))
+            .collect();
+        let sent = unsent.len();
+        run(host, move |graph| Ok(graph.workspace_mut()?.acknowledge(&acks)?)).await?;
+        if sent < BATCH {
+            return Ok(());
+        }
+    }
+}
+
+fn status_error(status: tonic::Status) -> Error {
+    self::status(status)
+}

@@ -188,7 +188,7 @@ impl Store {
 
     /// The device `key` on the access list, if it is there.
     pub fn peer(&self, key: &str) -> Result<Option<Peer>> {
-        Ok(self.connection.query_row("SELECT key, name, role, invite, joined_at FROM peers WHERE key = ?1", [key], peer).optional()?)
+        peer_in(&self.connection, key)
     }
 
     /// Puts the device `key` on the list with `role`, such as the host's own device as owner.
@@ -209,6 +209,10 @@ impl Store {
 }
 
 /* === Private Functions === */
+
+pub(crate) fn peer_in(connection: &rusqlite::Connection, key: &str) -> Result<Option<Peer>> {
+    Ok(connection.query_row("SELECT key, name, role, invite, joined_at FROM peers WHERE key = ?1", [key], peer).optional()?)
+}
 
 fn peer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Peer> {
     Ok(Peer {
