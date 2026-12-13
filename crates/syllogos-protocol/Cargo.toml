@@ -50,6 +50,8 @@ prost = { workspace = true }
 # Async
 
 # Networking
+tonic = { workspace = true, features = ["codegen"] }
+tonic-prost = { workspace = true }
 
 # Storage
 
@@ -82,6 +84,7 @@ tempfile = { workspace = true }
 # Parsing
 prost-build = { workspace = true }
 protoc-bin-vendored = { workspace = true }
+tonic-prost-build = { workspace = true }
 
 # Concurrency
 

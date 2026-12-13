@@ -27,4 +27,9 @@ Thumbs.db
 /.stkr/task/
 /.stkr/specifications/
 /.stkr/generated/
+
+# Python SDK
+/sdk/python/.venv/
 __pycache__/
+.pytest_cache/
+.ruff_cache/

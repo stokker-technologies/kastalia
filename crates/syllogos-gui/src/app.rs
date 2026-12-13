@@ -138,6 +138,8 @@ pub struct Outliner {
     pub(crate) derived: Derived,
     pub(crate) math: Math,
 
+    /// The graph service for SDKs and agents, while the open graph is served.
+    pub(crate) service: Option<crate::service::Hosted>,
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
     pub(crate) diagrams: Diagrams,
@@ -285,10 +287,12 @@ impl Outliner {
             inks: crate::drawing::Inks::default(),
             sketch: None,
             math: Math::new(),
+            service: None,
             pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
+        this.serve(cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
         this
@@ -981,6 +985,11 @@ impl Outliner {
         };
         self.save_registry();
         let (name, path) = (graph.name.as_str(), graph.path.clone());
+        // The Open Graph Is Already Ours; Opening It Again Would Meet Its Own Writer Lock.
+        if self.workspace.path() == Some(path.as_path()) {
+            self.navigate(Route::Journals, window, cx);
+            return;
+        }
         if let Some(folder) = path.parent()
             && let Err(error) = std::fs::create_dir_all(folder)
         {
@@ -996,10 +1005,13 @@ impl Outliner {
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }
+        // The Service Runs Calls on the Open Workspace, So It Stops Before the Graph Changes.
+        self.service = None;
         let previous = std::mem::replace(&mut self.workspace, workspace);
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
         }
+        self.serve(cx);
         self.graph_name = name.to_owned();
         self.settings.graph = Some(name.to_owned());
         self.save_settings();

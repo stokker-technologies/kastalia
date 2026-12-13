@@ -1,0 +1,492 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The graph service. Each call reads the caller's principal from its headers, runs one closure on the
+// graph through the host queue, and converts the result; `Graph` holds all the behavior.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::pin::Pin;
+use std::time::Duration;
+
+// Third Party Imports
+use syllogos_protocol::graph::v1 as pb;
+use syllogos_protocol::graph::v1::graph_service_server::GraphService;
+use tokio_stream::Stream;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Request, Response, Status};
+
+// Local Imports
+use crate::convert;
+use crate::error::Error;
+use crate::graph::{DEFAULT_PRINCIPAL, Graph};
+use crate::host::Host;
+use crate::model::File;
+
+/* === Constants === */
+
+/// The request header that names the caller's principal.
+pub const PRINCIPAL_HEADER: &str = "x-syllogos-principal";
+
+/// How often a change watch looks for new changes.
+const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The longest principal a caller may name.
+const PRINCIPAL_LIMIT: usize = 128;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+type CallResult<T> = Result<Response<T>, Status>;
+type Changes = Pin<Box<dyn Stream<Item = Result<pb::WatchChangesResponse, Status>> + Send>>;
+
+/* === Structs === */
+
+/// The graph service over a host queue.
+#[derive(Clone)]
+pub struct GraphServer {
+    host: Host,
+}
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl GraphServer {
+    pub fn new(host: Host) -> Self {
+        Self { host }
+    }
+
+    /// Runs `call` on the graph for the request's principal.
+    async fn call<T, R, F>(&self, request: &Request<T>, call: F) -> CallResult<R>
+    where
+        R: Send + 'static,
+        F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
+    {
+        let principal = principal(request)?;
+        match self.host.run(principal, call).await {
+            Some(result) => result.map(Response::new).map_err(status),
+            None => Err(Status::unavailable("the graph is closed")),
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl GraphService for GraphServer {
+    type WatchChangesStream = Changes;
+
+    async fn get_graph(&self, request: Request<pb::GetGraphRequest>) -> CallResult<pb::GetGraphResponse> {
+        self.call(&request, |graph| {
+            Ok(pb::GetGraphResponse {
+                graph: Some(pb::GraphInfo {
+                    id: graph.id().to_string(),
+                    path: graph.path().map(|path| path.display().to_string()).unwrap_or_default(),
+                    read_only: graph.is_read_only(),
+                    principal: graph.principal().unwrap_or_default().to_owned(),
+                }),
+            })
+        })
+        .await
+    }
+
+    async fn list_pages(&self, request: Request<pb::ListPagesRequest>) -> CallResult<pb::ListPagesResponse> {
+        self.call(&request, |graph| {
+            Ok(pb::ListPagesResponse {
+                pages: graph.pages().iter().map(convert::page_info).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn get_page(&self, request: Request<pb::GetPageRequest>) -> CallResult<pb::GetPageResponse> {
+        use pb::get_page_request::Page;
+        let page = request.get_ref().page.clone();
+        self.call(&request, move |graph| {
+            let found = match page {
+                Some(Page::Title(title)) => graph.page(&title),
+                Some(Page::Id(id)) => graph.page_by_id(convert::id(&id)?),
+                None => return Err(Error::Invalid("name the page by title or id".into())),
+            };
+            Ok(pb::GetPageResponse {
+                page: found.as_ref().map(convert::page_info),
+            })
+        })
+        .await
+    }
+
+    async fn get_tree(&self, request: Request<pb::GetTreeRequest>) -> CallResult<pb::GetTreeResponse> {
+        let page = request.get_ref().page.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::GetTreeResponse {
+                page: Some(convert::page(&graph.tree(convert::id(&page)?)?)),
+            })
+        })
+        .await
+    }
+
+    async fn list_journals(&self, request: Request<pb::ListJournalsRequest>) -> CallResult<pb::ListJournalsResponse> {
+        self.call(&request, |graph| {
+            Ok(pb::ListJournalsResponse {
+                pages: graph.journals().iter().map(convert::page_info).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn list_favorites(&self, request: Request<pb::ListFavoritesRequest>) -> CallResult<pb::ListFavoritesResponse> {
+        self.call(&request, |graph| {
+            Ok(pb::ListFavoritesResponse {
+                pages: graph.favorites().iter().map(convert::page_info).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn get_block(&self, request: Request<pb::GetBlockRequest>) -> CallResult<pb::GetBlockResponse> {
+        let block = request.get_ref().block.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::GetBlockResponse {
+                block: graph.block(convert::id(&block)?).as_ref().map(convert::block_info),
+            })
+        })
+        .await
+    }
+
+    async fn list_children(&self, request: Request<pb::ListChildrenRequest>) -> CallResult<pb::ListChildrenResponse> {
+        let parent = request.get_ref().parent.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::ListChildrenResponse {
+                blocks: graph.children(convert::id(&parent)?)?.iter().map(convert::block_info).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn search(&self, request: Request<pb::SearchRequest>) -> CallResult<pb::SearchResponse> {
+        let pb::SearchRequest { query, limit } = request.get_ref().clone();
+        let limit = if limit == 0 { 50 } else { usize::try_from(limit).unwrap_or(usize::MAX) };
+        self.call(&request, move |graph| {
+            Ok(pb::SearchResponse {
+                hits: graph.search(&query, limit).iter().map(convert::hit).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn list_tags(&self, request: Request<pb::ListTagsRequest>) -> CallResult<pb::ListTagsResponse> {
+        self.call(&request, |graph| {
+            Ok(pb::ListTagsResponse {
+                tags: graph.tags().iter().map(convert::tag).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn list_tagged(&self, request: Request<pb::ListTaggedRequest>) -> CallResult<pb::ListTaggedResponse> {
+        let tag = request.get_ref().tag.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::ListTaggedResponse {
+                blocks: graph.tagged(&tag).iter().map(convert::block_info).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn list_backlinks(&self, request: Request<pb::ListBacklinksRequest>) -> CallResult<pb::ListBacklinksResponse> {
+        let page = request.get_ref().page.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::ListBacklinksResponse {
+                groups: graph.backlinks(convert::id(&page)?).iter().map(convert::backlinks).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn list_unlinked_references(
+        &self, request: Request<pb::ListUnlinkedReferencesRequest>,
+    ) -> CallResult<pb::ListUnlinkedReferencesResponse> {
+        let page = request.get_ref().page.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::ListUnlinkedReferencesResponse {
+                groups: graph.unlinked_references(convert::id(&page)?).iter().map(convert::backlinks).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn list_references(&self, request: Request<pb::ListReferencesRequest>) -> CallResult<pb::ListReferencesResponse> {
+        let block = request.get_ref().block.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::ListReferencesResponse {
+                titles: graph.references(convert::id(&block)?),
+            })
+        })
+        .await
+    }
+
+    async fn read_file(&self, request: Request<pb::ReadFileRequest>) -> CallResult<pb::ReadFileResponse> {
+        let hash = request.get_ref().hash.clone();
+        self.call(&request, move |graph| {
+            syllogos_blobs::check(&hash)?;
+            let file = File {
+                id: syllogos_domain::FileId::default(),
+                hash,
+                name: String::new(),
+                mime: String::new(),
+                size: 0,
+            };
+            Ok(pb::ReadFileResponse { data: graph.read_file(&file)? })
+        })
+        .await
+    }
+
+    async fn list_changes(&self, request: Request<pb::ListChangesRequest>) -> CallResult<pb::ListChangesResponse> {
+        let after = request.get_ref().after;
+        self.call(&request, move |graph| {
+            Ok(pb::ListChangesResponse {
+                changes: graph.changes_since(after)?.iter().map(convert::change).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn watch_changes(&self, request: Request<pb::WatchChangesRequest>) -> CallResult<Self::WatchChangesStream> {
+        let principal = principal(&request)?;
+        let mut after = request.get_ref().after;
+        let host = self.host.clone();
+        let (sender, receiver) = tokio::sync::mpsc::channel(16);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(WATCH_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if sender.is_closed() {
+                    return;
+                }
+                let found = host
+                    .run(principal.clone(), move |graph| {
+                        graph.refresh()?;
+                        match graph.last_change()? > after {
+                            true => graph.changes_since(after),
+                            false => Ok(Vec::new()),
+                        }
+                    })
+                    .await;
+                let message = match found {
+                    None => Err(Status::unavailable("the graph is closed")),
+                    Some(Err(error)) => Err(status(error)),
+                    Some(Ok(changes)) if changes.is_empty() => continue,
+                    Some(Ok(changes)) => {
+                        after = changes.last().map_or(after, |change| change.seq);
+                        Ok(pb::WatchChangesResponse {
+                            changes: changes.iter().map(convert::change).collect(),
+                        })
+                    }
+                };
+                let failed = message.is_err();
+                if sender.send(message).await.is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
+    }
+
+    async fn create_page(&self, request: Request<pb::CreatePageRequest>) -> CallResult<pb::CreatePageResponse> {
+        let pb::CreatePageRequest { title, blocks } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            let blocks = convert::outline(&blocks)?;
+            Ok(pb::CreatePageResponse {
+                page: graph.create_page(&title, &blocks)?.to_string(),
+            })
+        })
+        .await
+    }
+
+    async fn ensure_page(&self, request: Request<pb::EnsurePageRequest>) -> CallResult<pb::EnsurePageResponse> {
+        let title = request.get_ref().title.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::EnsurePageResponse {
+                page: graph.ensure_page(&title)?.to_string(),
+            })
+        })
+        .await
+    }
+
+    async fn ensure_journal(&self, request: Request<pb::EnsureJournalRequest>) -> CallResult<pb::EnsureJournalResponse> {
+        let date = request.get_ref().date;
+        self.call(&request, move |graph| {
+            let page = match date {
+                Some(date) => graph.journal(convert::date_from(&date)?)?,
+                None => graph.today()?,
+            };
+            Ok(pb::EnsureJournalResponse { page: page.to_string() })
+        })
+        .await
+    }
+
+    async fn append_outline(&self, request: Request<pb::AppendOutlineRequest>) -> CallResult<pb::AppendOutlineResponse> {
+        let pb::AppendOutlineRequest { page, blocks } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            let blocks = convert::outline(&blocks)?;
+            let ids = graph.append_outline(convert::id(&page)?, &blocks)?;
+            Ok(pb::AppendOutlineResponse {
+                blocks: ids.iter().map(ToString::to_string).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn insert_block(&self, request: Request<pb::InsertBlockRequest>) -> CallResult<pb::InsertBlockResponse> {
+        let pb::InsertBlockRequest { parent, position, content } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            let position = convert::position(position.as_ref())?;
+            Ok(pb::InsertBlockResponse {
+                block: graph.insert_block(convert::id(&parent)?, position, &content)?.to_string(),
+            })
+        })
+        .await
+    }
+
+    async fn set_content(&self, request: Request<pb::SetContentRequest>) -> CallResult<pb::SetContentResponse> {
+        let pb::SetContentRequest { block, content } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            graph.set_content(convert::id(&block)?, &content)?;
+            Ok(pb::SetContentResponse {})
+        })
+        .await
+    }
+
+    async fn move_block(&self, request: Request<pb::MoveBlockRequest>) -> CallResult<pb::MoveBlockResponse> {
+        let pb::MoveBlockRequest { block, parent, position } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            let position = convert::position(position.as_ref())?;
+            graph.move_block(convert::id(&block)?, convert::id(&parent)?, position)?;
+            Ok(pb::MoveBlockResponse {})
+        })
+        .await
+    }
+
+    async fn delete_block(&self, request: Request<pb::DeleteBlockRequest>) -> CallResult<pb::DeleteBlockResponse> {
+        let block = request.get_ref().block.clone();
+        self.call(&request, move |graph| {
+            graph.delete_block(convert::id(&block)?)?;
+            Ok(pb::DeleteBlockResponse {})
+        })
+        .await
+    }
+
+    async fn set_collapsed(&self, request: Request<pb::SetCollapsedRequest>) -> CallResult<pb::SetCollapsedResponse> {
+        let pb::SetCollapsedRequest { block, collapsed } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            graph.set_collapsed(convert::id(&block)?, collapsed)?;
+            Ok(pb::SetCollapsedResponse {})
+        })
+        .await
+    }
+
+    async fn set_property(&self, request: Request<pb::SetPropertyRequest>) -> CallResult<pb::SetPropertyResponse> {
+        let pb::SetPropertyRequest { node, key, value } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            let node = convert::id(&node)?;
+            match value {
+                Some(value) => graph.set_property(node, &key, convert::value_from(&value)?)?,
+                None => graph.remove_property(node, &key)?,
+            }
+            Ok(pb::SetPropertyResponse {})
+        })
+        .await
+    }
+
+    async fn set_favorite(&self, request: Request<pb::SetFavoriteRequest>) -> CallResult<pb::SetFavoriteResponse> {
+        let pb::SetFavoriteRequest { page, favorite } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            graph.set_favorite(convert::id(&page)?, favorite)?;
+            Ok(pb::SetFavoriteResponse {})
+        })
+        .await
+    }
+
+    async fn attach_file(&self, request: Request<pb::AttachFileRequest>) -> CallResult<pb::AttachFileResponse> {
+        let principal = principal(&request)?;
+        let pb::AttachFileRequest { node, name, data } = request.into_inner();
+        let found = self
+            .host
+            .run(principal, move |graph| {
+                let file = graph.attach(convert::id(&node)?, &name, &data)?;
+                Ok(pb::AttachFileResponse { file: Some(convert::file(&file)) })
+            })
+            .await;
+        match found {
+            Some(result) => result.map(Response::new).map_err(status),
+            None => Err(Status::unavailable("the graph is closed")),
+        }
+    }
+
+    async fn detach_file(&self, request: Request<pb::DetachFileRequest>) -> CallResult<pb::DetachFileResponse> {
+        let pb::DetachFileRequest { node, file } = request.get_ref().clone();
+        self.call(&request, move |graph| {
+            graph.detach(convert::id(&node)?, syllogos_domain::FileId(convert::id(&file)?.0))?;
+            Ok(pb::DetachFileResponse {})
+        })
+        .await
+    }
+
+    async fn undo(&self, request: Request<pb::UndoRequest>) -> CallResult<pb::UndoResponse> {
+        self.call(&request, |graph| Ok(pb::UndoResponse { undone: graph.undo()? })).await
+    }
+
+    async fn redo(&self, request: Request<pb::RedoRequest>) -> CallResult<pb::RedoResponse> {
+        self.call(&request, |graph| Ok(pb::RedoResponse { redone: graph.redo()? })).await
+    }
+}
+
+/* === Public Functions === */
+
+/// The gRPC status for an engine error.
+pub fn status(error: Error) -> Status {
+    let message = error.to_string();
+    match error {
+        Error::Missing { .. } | Error::NotFound { .. } => Status::not_found(message),
+        Error::ReadOnly => Status::permission_denied(message),
+        Error::Refused(_) => Status::failed_precondition(message),
+        Error::Invalid(_) => Status::invalid_argument(message),
+        Error::Locked { .. } => Status::unavailable(message),
+        Error::Blob(syllogos_blobs::Error::Missing(_)) => Status::not_found(message),
+        _ => Status::internal(message),
+    }
+}
+
+/* === Private Functions === */
+
+/// The principal a request names, or [`DEFAULT_PRINCIPAL`]. The desktop user's own principal,
+/// `local`, is refused, so a client can never undo the person's edits as them.
+fn principal<T>(request: &Request<T>) -> Result<String, Status> {
+    let Some(value) = request.metadata().get(PRINCIPAL_HEADER) else {
+        return Ok(DEFAULT_PRINCIPAL.to_owned());
+    };
+    let principal = value.to_str().map_err(|_| Status::invalid_argument("the principal must be ASCII"))?.trim();
+    if principal.is_empty() || principal.len() > PRINCIPAL_LIMIT || principal.chars().any(|c| c.is_ascii_control()) {
+        return Err(Status::invalid_argument(format!("a principal is 1 to {PRINCIPAL_LIMIT} printable characters")));
+    }
+    if principal == syllogos_runtime::workspace::LOCAL {
+        return Err(Status::permission_denied("the local principal belongs to the person using the app"));
+    }
+    Ok(principal.to_owned())
+}
+
+/* === Tests === */

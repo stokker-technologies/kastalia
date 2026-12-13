@@ -1,0 +1,252 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// End-to-end journeys: a real graph served by the engine on a loopback port, driven through the
+// client as an SDK user would.
+
+/* === Modules === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::Path;
+use std::time::Duration;
+
+// Third Party Imports
+use tempfile::TempDir;
+
+// Local Imports
+use syllogos::{Client, Error, Outline, Position, Value, properties, proto};
+use syllogos_engine::{Graph, Host, Server, ServerOptions};
+
+/* === Structs === */
+
+/// A served graph in a temporary folder.
+struct Served {
+    folder: TempDir,
+    server: Option<Server>,
+}
+
+/* === Implementations === */
+
+impl Served {
+    /// Serves a fresh graph. The workspace drives its own runtime, so it opens on a plain thread
+    /// rather than inside the test's.
+    fn start(read_only: bool) -> Self {
+        std::thread::spawn(move || Self::open(read_only)).join().unwrap()
+    }
+
+    fn open(read_only: bool) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        Graph::create(folder.path()).unwrap().close().unwrap();
+        let graph = Graph::options().read_only(read_only).open(folder.path()).unwrap();
+        let database = graph.path().unwrap().to_owned();
+        let (host, _thread) = Host::spawn(graph).unwrap();
+        let server = Server::start(host, Some(&database), ServerOptions::default()).unwrap();
+        Self { folder, server: Some(server) }
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    async fn client(&self, principal: &str) -> Client {
+        Client::builder().principal(principal).connect_to_graph(self.path()).await.unwrap()
+    }
+}
+
+/* === Tests === */
+
+#[tokio::test]
+async fn pages_and_outlines_round_trip() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let info = graph.graph().await.unwrap();
+    assert_eq!(info.principal, "agent:test");
+    assert!(!info.read_only);
+
+    let outline = [Outline::new("Books").child(Outline::new("The Odyssey")).child(Outline::new("The Iliad")), Outline::new("Articles")];
+    let page = graph.create_page("Reading List", &outline).await.unwrap();
+    let tree = graph.tree(&page).await.unwrap();
+    assert_eq!(tree.info.as_ref().unwrap().title, "Reading List");
+    assert_eq!(tree.blocks.len(), 2);
+    assert_eq!(tree.blocks[0].children.iter().map(|block| block.content.as_str()).collect::<Vec<_>>(), ["The Odyssey", "The Iliad"]);
+
+    let first = graph.insert_block(&page, Position::First, "Top").await.unwrap();
+    let after = graph.insert_block(&page, Position::After(first.clone()), "Second").await.unwrap();
+    let contents: Vec<_> = graph.children(&page).await.unwrap().into_iter().map(|block| block.content).collect();
+    assert_eq!(contents, ["Top", "Second", "Books", "Articles"]);
+
+    let books = tree.blocks[0].id.clone();
+    graph.move_block(&after, &books, Position::Index(0)).await.unwrap();
+    assert_eq!(graph.block(&after).await.unwrap().unwrap().parent, books);
+    graph.set_content(&after, "Moved").await.unwrap();
+    graph.delete_block(&first).await.unwrap();
+    assert!(graph.block(&first).await.unwrap().is_none());
+    assert!(graph.undo().await.unwrap(), "the delete is undone");
+    assert!(graph.block(&first).await.unwrap().is_some());
+
+    assert_eq!(graph.page("reading list").await.unwrap().unwrap().id, page);
+    assert_eq!(graph.ensure_page("Reading List").await.unwrap(), page);
+}
+
+#[tokio::test]
+async fn typed_properties_round_trip() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let page = graph.create_page("Typed", &[Outline::new("block").property("rating", 4.5)]).await.unwrap();
+    graph.set_property(&page, "status", "draft").await.unwrap();
+    graph.set_property(&page, "done", true).await.unwrap();
+    graph.set_property(&page, "due", Value::date(2026, 12, 24)).await.unwrap();
+    graph.set_property(&page, "related", Value::Node(page.clone())).await.unwrap();
+    let info = graph.page_by_id(&page).await.unwrap().unwrap();
+    let values = properties(&info.properties);
+    assert_eq!(values["status"], Value::Text("draft".into()));
+    assert_eq!(values["done"], Value::Checkbox(true));
+    assert_eq!(values["due"], Value::date(2026, 12, 24));
+    assert_eq!(values["related"], Value::Node(page.clone()));
+    let block = &graph.tree(&page).await.unwrap().blocks[0];
+    assert_eq!(properties(&block.properties)["rating"], Value::Number(4.5));
+
+    graph.remove_property(&page, "status").await.unwrap();
+    assert!(!graph.page_by_id(&page).await.unwrap().unwrap().properties.contains_key("status"));
+    graph.set_favorite(&page, true).await.unwrap();
+    assert_eq!(graph.favorites().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn search_tags_and_references() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let homer = graph.create_page("Homer", &[Outline::new("Poet")]).await.unwrap();
+    graph
+        .create_page("Notes", &[Outline::new("Read [[Homer]] #todo"), Outline::new("homer was blind"), Outline::new("#todo #[[Big Idea]]")])
+        .await
+        .unwrap();
+
+    let hits = graph.search("homer", 10).await.unwrap();
+    assert_eq!(hits[0].kind, proto::NodeKind::Page as i32, "pages come first");
+    assert_eq!(hits.len(), 3);
+    let tags = graph.tags().await.unwrap();
+    assert!(tags.iter().any(|tag| tag.name == "todo" && tag.count == 2));
+    assert_eq!(graph.tagged("#todo").await.unwrap().len(), 2);
+    assert_eq!(graph.tagged("big idea").await.unwrap().len(), 1);
+
+    let backlinks = graph.backlinks(&homer).await.unwrap();
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].title, "Notes");
+    let unlinked = graph.unlinked_references(&homer).await.unwrap();
+    assert_eq!(unlinked[0].blocks[0].content, "homer was blind");
+    let block = &backlinks[0].blocks[0];
+    assert_eq!(graph.references(&block.id).await.unwrap(), ["Homer", "todo"]);
+}
+
+#[tokio::test]
+async fn edits_belong_to_their_principal() {
+    let served = Served::start(false);
+    let mut alice = served.client("agent:alice").await;
+    let mut bob = served.client("agent:bob").await;
+    let page = alice.create_page("Shared", &[Outline::new("one")]).await.unwrap();
+    let mine = alice.insert_block(&page, Position::Last, "alice").await.unwrap();
+    let theirs = bob.insert_block(&page, Position::Last, "bob").await.unwrap();
+
+    assert!(alice.undo().await.unwrap());
+    assert!(alice.block(&mine).await.unwrap().is_none(), "alice's latest edit is undone");
+    assert!(alice.block(&theirs).await.unwrap().is_some(), "bob's edit stays");
+    assert!(alice.redo().await.unwrap());
+
+    let changes = alice.changes_since(0).await.unwrap();
+    let actors: Vec<_> = changes.iter().map(|change| change.actor.as_str()).collect();
+    assert!(actors.contains(&"agent:alice") && actors.contains(&"agent:bob"));
+    let undo = changes.iter().find(|change| change.cause == proto::ChangeCause::Undo as i32).unwrap();
+    assert_eq!(undo.actor, "agent:alice");
+}
+
+#[tokio::test]
+async fn watch_streams_other_writers() {
+    let served = Served::start(false);
+    let mut watcher = served.client("agent:watcher").await;
+    let mut writer = served.client("agent:writer").await;
+    let start = watcher.changes_since(0).await.unwrap().last().map_or(0, |change| change.seq);
+    let mut watch = watcher.watch(start).await.unwrap();
+    let page = writer.create_page("Live", &[]).await.unwrap();
+    let batch = tokio::time::timeout(Duration::from_secs(5), watch.next()).await.unwrap().unwrap().unwrap();
+    assert!(batch.iter().all(|change| change.actor == "agent:writer"));
+    assert!(batch.iter().any(|change| change.node == page));
+}
+
+#[tokio::test]
+async fn attachments_round_trip() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let page = graph.create_page("Files", &[]).await.unwrap();
+    let file = graph.attach(&page, "notes.txt", b"hello".to_vec()).await.unwrap();
+    assert_eq!((file.name.as_str(), file.mime.as_str(), file.size), ("notes.txt", "text/plain", 5));
+    assert_eq!(graph.read_file(&file).await.unwrap(), b"hello");
+    let tree = graph.tree(&page).await.unwrap();
+    assert!(tree.blocks.iter().all(|block| block.files.is_empty()));
+    graph.detach(&page, &file.id).await.unwrap();
+    assert!(graph.undo().await.unwrap(), "the detach is undone");
+}
+
+#[tokio::test]
+async fn journals_get_the_apps_ids() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let day = syllogos::Date { year: 2026, month: 12, day: 13 };
+    let page = graph.journal(day).await.unwrap();
+    assert_eq!(graph.journal(day).await.unwrap(), page);
+    let journals = graph.journals().await.unwrap();
+    assert_eq!(journals[0].journal, Some(day));
+    assert_eq!(journals[0].title, "Dec 13th, 2026");
+}
+
+#[tokio::test]
+async fn refusals_have_status_codes() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let page = graph.create_page("Taken", &[]).await.unwrap();
+    let taken = graph.create_page("taken", &[]).await.unwrap_err();
+    assert_eq!(taken.code(), Some(tonic::Code::FailedPrecondition));
+    let missing = graph.tree("019b1b59-0000-7000-8000-000000000000").await.unwrap_err();
+    assert_eq!(missing.code(), Some(tonic::Code::NotFound));
+    let malformed = graph.tree("not an id").await.unwrap_err();
+    assert_eq!(malformed.code(), Some(tonic::Code::InvalidArgument));
+    let children = graph.children(&page).await.unwrap();
+    let cycle = graph.move_block(&children[0].id, &children[0].id, Position::Last).await.unwrap_err();
+    assert_eq!(cycle.code(), Some(tonic::Code::FailedPrecondition));
+}
+
+#[tokio::test]
+async fn servers_check_tokens_and_principals() {
+    let served = Served::start(false);
+    let url = served.server.as_ref().unwrap().url().to_owned();
+    let mut stranger = Client::builder().token("wrong").connect_to_url(url.clone()).await.unwrap();
+    assert_eq!(stranger.pages().await.unwrap_err().code(), Some(tonic::Code::Unauthenticated));
+    let mut impostor = Client::builder().principal("local").connect_to_graph(served.path()).await.unwrap();
+    assert_eq!(impostor.pages().await.unwrap_err().code(), Some(tonic::Code::PermissionDenied));
+}
+
+#[tokio::test]
+async fn read_only_servers_refuse_edits() {
+    let served = Served::start(true);
+    let mut graph = served.client("agent:test").await;
+    assert!(graph.graph().await.unwrap().read_only);
+    assert!(graph.pages().await.unwrap().is_empty());
+    let refused = graph.create_page("Nope", &[]).await.unwrap_err();
+    assert_eq!(refused.code(), Some(tonic::Code::PermissionDenied));
+}
+
+#[tokio::test]
+async fn stopping_removes_the_endpoint() {
+    let mut served = Served::start(false);
+    assert!(syllogos::Endpoint::find(served.path()).is_ok());
+    served.server.take().unwrap().stop();
+    assert!(matches!(Client::connect(served.path()).await, Err(Error::NotServed { .. })));
+}

@@ -19,9 +19,13 @@ Every page, block, property and reference is a row you can query with ordinary S
 - `meta.schema_version` holds the schema version as text. `PRAGMA user_version` holds the same
   number. A reader should refuse a version newer than the one it understands.
 
-Only the app writes. Tools that want to change a graph go through the app's edit API, which records
-each change in the undo history. Writing rows behind the app's back is not supported: the app's
-in-memory mirror would overwrite those rows.
+Only the app writes. Tools that want to change a graph go through the graph service
+([SDKs](sdk.md)), which records each change in the undo history. Writing rows behind the app's back
+is not supported: the app's in-memory mirror would overwrite those rows.
+
+Two files sit beside an open database. `graph.db.lock` is held with an OS file lock by the one
+process writing the graph; the file itself stays and is empty. `graph.db.endpoint` exists while the
+graph service runs: TOML with its `url`, bearer `token` and `pid`, readable only by its owner.
 
 ## Identifiers
 

@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
 use prost::Message;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 // Local Imports
 use crate::error::{Error, Result};
@@ -116,8 +116,26 @@ impl Store {
         Self::with(Connection::open_in_memory()?)
     }
 
+    /// Opens the graph database at `path` for reading only, beside a writer such as the desktop app.
+    /// WAL lets it read whole transactions while the writer works, and [`Store::reload`] catches up
+    /// with them. A read-only store never migrates, so a database at another schema version is
+    /// refused: opening it once for writing brings it up to date.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if found != schema::VERSION {
+            return Err(Error::NeedsMigration { found, supported: schema::VERSION });
+        }
+        Self::load(connection)
+    }
+
     fn with(mut connection: Connection) -> Result<Self> {
         schema::migrate(&mut connection)?;
+        Self::load(connection)
+    }
+
+    fn load(connection: Connection) -> Result<Self> {
         let meta =
             |key: &str| -> Result<String> { Ok(connection.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))?) };
         let graph_id = parse_id(&meta("graph_id")?)?;
@@ -134,6 +152,24 @@ impl Store {
         };
         store.mirror = store.read()?;
         Ok(store)
+    }
+
+    /// A number that changes whenever another connection commits to the database, from SQLite's
+    /// `data_version`. Cheap enough to poll.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.connection.pragma_query_value(None, "data_version", |row| row.get(0))?)
+    }
+
+    /// Reads the graph again from the database, for a store that only reads while another
+    /// connection writes. Returns the graph as now stored.
+    pub fn reload(&mut self) -> Result<&Graph> {
+        self.mirror = self.read()?;
+        Ok(&self.mirror)
+    }
+
+    /// The sequence number of the latest change-log row, or 0 when the log is empty.
+    pub fn last_change(&self) -> Result<i64> {
+        Ok(self.connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |row| row.get(0))?)
     }
 
     /// The graph as last stored.

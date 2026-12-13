@@ -10,7 +10,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "sdk/rust"]
 default-members = ["crates/syllogos-gui"]
 
 # === Workspace Package === #
@@ -31,6 +31,7 @@ publish = false
 syllogos-blobs = { path = "crates/syllogos-blobs", version = "=0.1.0" }
 syllogos-diagram = { path = "crates/syllogos-diagram", version = "=0.1.0" }
 syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
+syllogos-engine = { path = "crates/syllogos-engine", version = "=0.1.0" }
 syllogos-export = { path = "crates/syllogos-export", version = "=0.1.0" }
 syllogos-import = { path = "crates/syllogos-import", version = "=0.1.0" }
 syllogos-ink = { path = "crates/syllogos-ink", version = "=0.1.0" }
@@ -92,6 +93,10 @@ protoc-bin-vendored = { version = "3.3.0", default-features = false }
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }
 
 # Networking
+tonic = { version = "=0.14.8", default-features = false }
+tonic-prost = { version = "0.14.8", default-features = false }
+tonic-prost-build = { version = "=0.14.8", default-features = false }
+tokio-stream = { version = "=0.1.19", default-features = false }
 
 # Storage
 keyring = { version = "4.2.0" }

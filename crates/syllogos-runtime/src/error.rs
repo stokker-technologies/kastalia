@@ -47,6 +47,12 @@ pub enum Error {
     #[error("async executor: {0}")]
     Executor(#[from] std::io::Error),
 
+    #[error("the graph {} is open for writing in another workspace or process", path.display())]
+    Locked { path: std::path::PathBuf },
+
+    #[error("graph lock: {0}")]
+    Lock(std::io::Error),
+
     #[error(transparent)]
     Blob(#[from] syllogos_blobs::Error),
 }

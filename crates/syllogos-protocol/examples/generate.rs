@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 const FILES: [&str; 3] = ["syllogos/model/v1/change.proto", "syllogos/model/v1/op.proto", "syllogos/model/v1/property.proto"];
 const OUTPUT: &str = "syllogos.model.v1.rs";
+const GRAPH: &str = "syllogos/graph/v1/graph.proto";
+const GRAPH_OUTPUT: &str = "syllogos.graph.v1.rs";
 
 /* === Macros === */
 
@@ -49,25 +51,42 @@ fn main() -> Result<(), Box<dyn Error>> {
     let check = std::env::args().any(|argument| argument == "--check");
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let proto = crate_root.join("../../proto");
-    let destination = crate_root.join("src/model/v1.rs");
-
+    let protoc = protoc_bin_vendored::protoc_bin_path()?;
     let output = tempfile::tempdir()?;
+
     let mut config = prost_build::Config::new();
-    config.protoc_executable(protoc_bin_vendored::protoc_bin_path()?);
+    config.protoc_executable(&protoc);
     config.out_dir(output.path());
     let files: Vec<PathBuf> = FILES.iter().map(|file| proto.join(file)).collect();
-    config.compile_protos(&files, &[proto])?;
-    let generated = fs::read_to_string(output.path().join(OUTPUT))?;
+    config.compile_protos(&files, std::slice::from_ref(&proto))?;
 
-    if check {
-        let current = fs::read_to_string(&destination).unwrap_or_default();
-        if current != generated {
-            return Err(format!("{} is out of date; run `mise run generate`", destination.display()).into());
+    // The Graph Service Refers to the Model Messages Rather Than Generating Them Again.
+    let services = tempfile::tempdir()?;
+    let mut config = prost_build::Config::new();
+    config.protoc_executable(&protoc);
+    tonic_prost_build::configure()
+        .build_transport(false)
+        .out_dir(services.path())
+        .extern_path(".syllogos.model.v1", "crate::model::v1")
+        .compile_with_config(config, &[proto.join(GRAPH)], std::slice::from_ref(&proto))?;
+
+    let mut stale = Vec::new();
+    for (folder, generated, destination) in [(output.path(), OUTPUT, "src/model/v1.rs"), (services.path(), GRAPH_OUTPUT, "src/graph/v1.rs")]
+    {
+        let generated = fs::read_to_string(folder.join(generated))?;
+        let destination = crate_root.join(destination);
+        if check {
+            if fs::read_to_string(&destination).unwrap_or_default() != generated {
+                stale.push(destination.display().to_string());
+            }
+            continue;
         }
-        return Ok(());
+        fs::create_dir_all(destination.parent().expect("generated directory"))?;
+        fs::write(&destination, generated)?;
     }
-    fs::create_dir_all(destination.parent().expect("generated directory"))?;
-    fs::write(&destination, generated)?;
+    if !stale.is_empty() {
+        return Err(format!("{} out of date; run `mise run generate`", stale.join(", ")).into());
+    }
     Ok(())
 }
 

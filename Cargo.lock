@@ -1754,6 +1754,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tinytemplate",
+ "tokio",
  "walkdir",
 ]
 
@@ -7402,6 +7403,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prettyplease"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7498,9 +7519,11 @@ dependencies = [
  "log",
  "multimap",
  "petgraph",
+ "prettyplease 0.3.0",
  "prost",
  "prost-types",
  "regex",
+ "syn 3.0.10",
  "tempfile",
 ]
 
@@ -9180,6 +9203,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "syllogos"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "serde",
+ "syllogos-engine",
+ "syllogos-protocol",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tonic",
+]
+
+[[package]]
 name = "syllogos-blobs"
 version = "0.1.0"
 dependencies = [
@@ -9221,6 +9259,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "syllogos-engine"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "serde",
+ "syllogos-blobs",
+ "syllogos-domain",
+ "syllogos-protocol",
+ "syllogos-runtime",
+ "syllogos-storage",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "toml 1.2.3+spec-1.1.0",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "syllogos-export"
 version = "0.1.0"
 dependencies = [
@@ -9245,6 +9306,7 @@ dependencies = [
  "serde_json",
  "syllogos-diagram",
  "syllogos-domain",
+ "syllogos-engine",
  "syllogos-export",
  "syllogos-import",
  "syllogos-ink",
@@ -9301,6 +9363,9 @@ dependencies = [
  "protoc-bin-vendored",
  "tempfile",
  "thiserror 2.0.21",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
 ]
 
 [[package]]
@@ -9867,9 +9932,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonic"
-version = "0.14.10"
+version = "0.14.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4afa42e3e9b8699a6306ba7dc44fb6f276300b0e1ea1a53f6e7a1571575c7673"
+checksum = "cd1fa9b1a51188f3266a823208078315811269d06d272c3a61be0b9a194194ff"
 dependencies = [
  "async-trait",
  "axum",
@@ -9896,14 +9961,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "tonic-prost"
+name = "tonic-build"
 version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "661635665bad9a3fe07d971e82b445144a7821a2e30658a8ba42ac16a7018179"
+checksum = "a0b9d275c2aa9925b202586dcf4817db808c7d9bd81f23d7a5e06e45f6659cf6"
+dependencies = [
+ "prettyplease 0.2.37",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "tonic-prost"
+version = "0.14.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f63c616ffaa648f7c5dd5657e97d9a285fcb44ff3b70da761d436f5a13ff7be6"
 dependencies = [
  "bytes",
  "prost",
  "tonic",
+]
+
+[[package]]
+name = "tonic-prost-build"
+version = "0.14.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a05d8957fac6b3542999796cb4449d45da790751962f974a457e5e00c43d78c"
+dependencies = [
+ "prettyplease 0.2.37",
+ "proc-macro2",
+ "prost-build",
+ "prost-types",
+ "quote",
+ "syn 2.0.119",
+ "tempfile",
+ "tonic-build",
 ]
 
 [[package]]

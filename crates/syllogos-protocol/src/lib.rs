@@ -7,13 +7,14 @@
  * ***
  */
 
-//! Protobuf messages for the evolving parts of the Syllogos storage format: typed property values
-//! and the change log. The definitions live in `proto/syllogos`; `mise run generate` rewrites the
+//! Protobuf messages for the evolving parts of the Syllogos storage format, typed property values
+//! and the change log, and the graph service that the app and `syllogos-serve` expose to SDKs. The definitions live in `proto/syllogos`; `mise run generate` rewrites the
 //! checked-in bindings below, which are never edited by hand.
 
 /* === Modules === */
 
 mod error;
+pub mod graph;
 pub mod model;
 
 /* === Re-Exports === */

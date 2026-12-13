@@ -33,6 +33,7 @@ path = "src/main.rs"
 syllogos-diagram = { workspace = true }
 syllogos-ink = { workspace = true }
 syllogos-domain = { workspace = true }
+syllogos-engine = { workspace = true }
 syllogos-export = { workspace = true }
 syllogos-import = { workspace = true }
 syllogos-math = { workspace = true }
