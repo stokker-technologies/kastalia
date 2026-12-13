@@ -40,6 +40,9 @@ const LOCAL: &str = "local";
 
 /* === Type Aliases === */
 
+/// One followed transaction for the change log: its cause, its edit name and its operations.
+type Logged = (Cause, String, Vec<Op>);
+
 /* === Structs === */
 
 pub struct Workspace {
@@ -56,8 +59,9 @@ pub struct Workspace {
     seen: Position,
     revision: u64,
 
-    /// Set when a write to SQLite failed, so the next one compares the whole graph.
-    stale: bool,
+    /// The logged transactions of a write to SQLite that failed. The next write compares the whole
+    /// graph and logs these first, so the change log loses nothing.
+    pending: Vec<Logged>,
 }
 
 /* === Enums === */
@@ -93,7 +97,7 @@ impl Workspace {
             index,
             seen,
             revision: 0,
-            stale: false,
+            pending: Vec::new(),
         })
     }
 
@@ -219,18 +223,16 @@ impl Workspace {
         let Some(last) = entries.last() else { return Ok(()) };
         self.seen = last.position;
         self.revision += 1;
-        let logged: Vec<(Cause, String, Vec<Op>)> = entries
-            .iter()
-            .map(|entry| {
-                let (cause, name) = match entry.metadata.link {
-                    Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
-                    Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
-                    None => (Cause::Edit, snake(entry.value.name())),
-                };
-                (cause, name, entry.value.ops())
-            })
-            .collect();
-        let touched = (!self.stale && entries.len() == 1).then(|| entries[0].value.touched(self.store.graph()));
+        let mut logged = std::mem::take(&mut self.pending);
+        logged.extend(entries.iter().map(|entry| {
+            let (cause, name) = match entry.metadata.link {
+                Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
+                Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
+                None => (Cause::Edit, snake(entry.value.name())),
+            };
+            (cause, name, entry.value.ops())
+        }));
+        let touched = (logged.len() == 1).then(|| entries[0].value.touched(self.store.graph()));
         let (index, store) = (&mut self.index, &mut self.store);
         let written = self
             .runtime
@@ -270,8 +272,10 @@ impl Workspace {
             .map_err(Error::history)?
             .value;
         // A Failed Write Leaves SQLite Behind; the Next One Catches Up in Full, So Nothing Is Replayed.
-        self.stale = written.is_err();
-        written?;
+        if let Err(error) = written {
+            self.pending = logged;
+            return Err(error.into());
+        }
         Ok(())
     }
 
