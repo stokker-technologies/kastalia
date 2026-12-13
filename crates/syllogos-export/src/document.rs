@@ -29,7 +29,7 @@ use std::ops::Range;
 
 // Local Imports
 use syllogos_domain::graph::FAVORITE;
-use syllogos_domain::markup::{Inline, InlineKind, ReferenceKind, parse};
+use syllogos_domain::markup::{Inline, InlineKind, ReferenceKind, fence, parse};
 use syllogos_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
@@ -164,8 +164,13 @@ fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
     if node.content.trim().is_empty() {
         out.source.push_str("#[]");
     }
-    for inline in parse(&node.content) {
-        self::inline(&inline, out);
+    match fence(&node.content).filter(|fence| fence.language == syllogos_ink::LANGUAGE) {
+        Some(fence) => drawing(fence.body, out),
+        None => {
+            for inline in parse(&node.content) {
+                self::inline(&inline, out);
+            }
+        }
     }
     out.source.push('\n');
     for file in &node.files {
@@ -194,6 +199,23 @@ fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
     for &child in &node.children {
         self::block(graph, child, depth + 1, out);
     }
+}
+
+/// A drawing block as vector SVG in the light theme's colours, at its own size or the column's
+/// width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
+fn drawing(body: &str, out: &mut Document) {
+    let drawing = syllogos_ink::Drawing::parse(body);
+    let start = out.source.len();
+    let _ = write!(
+        out.source,
+        "#layout(size => block(above: 0.6em, below: 0.6em, image(bytes({}), format: \"svg\", width: calc.min({:.1}pt, size.width))))",
+        string(&syllogos_ink::svg(&drawing)),
+        drawing.width * 0.75
+    );
+    out.fallbacks.push(Fallback {
+        range: start..out.source.len(),
+        text: "#text(fill: muted)[Drawing]".to_owned(),
+    });
 }
 
 /// One styled run of block text.

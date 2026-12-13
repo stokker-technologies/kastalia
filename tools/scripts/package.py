@@ -148,7 +148,8 @@ def build(target: str, release: Path, binary: str) -> None:
 def stage_notices() -> None:
     """Collect the license texts every package ships, including the generated third-party notices."""
     NOTICES.mkdir(parents=True)
-    for path in [Path("LICENSE"), Path("NOTICE"), *sorted(Path("assets/fonts").glob("*LICENSE*"))]:
+    bundled = [*Path("assets/fonts").glob("*LICENSE*"), *Path("assets/licenses").glob("*LICENSE*")]
+    for path in [Path("LICENSE"), Path("NOTICE"), *sorted(bundled)]:
         shutil.copy2(path, NOTICES)
     run([
         "cargo", "about", "generate", "--locked",

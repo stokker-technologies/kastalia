@@ -30,6 +30,8 @@ path = "src/main.rs"
 
 [dependencies]
 # Local
+syllogos-diagram = { workspace = true }
+syllogos-ink = { workspace = true }
 syllogos-domain = { workspace = true }
 syllogos-export = { workspace = true }
 syllogos-import = { workspace = true }

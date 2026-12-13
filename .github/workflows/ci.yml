@@ -51,7 +51,8 @@ jobs:
         - platform: macOS
           runner: macos-15
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # Windows Builds the Workspace Twice, for Tests and the App, in About an Hour From a Cold Cache.
+    timeout-minutes: 90
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - id: setup

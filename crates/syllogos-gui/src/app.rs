@@ -18,6 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::add_graph::AddMode;
 use crate::derived::Derived;
+use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus,
@@ -136,6 +138,24 @@ pub struct Outliner {
     pub(crate) derived: Derived,
     pub(crate) math: Math,
 
+    /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
+    /// editor once typing pauses.
+    pub(crate) diagrams: Diagrams,
+    pub(crate) preview: Option<String>,
+    pub(crate) preview_task: Option<Task<()>>,
+    pub(crate) last_preview: RefCell<Option<Shown>>,
+    /// Whether the window is wide enough for the preview to sit beside the editor.
+    pub(crate) wide: bool,
+
+    /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
+    pub(crate) slash: Option<crate::slash::Slash>,
+    pub(crate) slash_dismissed: Option<usize>,
+    pub(crate) commands: crate::slash::Commands,
+
+    /// Drawings at rest, outlined, and the drawing open for drawing.
+    pub(crate) inks: crate::drawing::Inks,
+    pub(crate) sketch: Option<crate::drawing::Sketch>,
+
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -210,6 +230,8 @@ impl Outliner {
                 true
             }
         });
+        // Diagrams Are Cached on Disk Only When Settings Are, So Tests Leave No Files Behind.
+        let config_dir_cache = config_dir.is_some();
         let mut this = Self {
             workspace,
             graph_name,
@@ -249,6 +271,19 @@ impl Outliner {
             layout: None,
             graph_hover: None,
             derived: Derived::default(),
+            diagrams: Diagrams::new(
+                std::env::current_exe().unwrap_or_default(),
+                config_dir_cache.then(|| settings::cache_dir().join("diagrams")),
+            ),
+            preview: None,
+            preview_task: None,
+            last_preview: RefCell::default(),
+            wide: false,
+            slash: None,
+            slash_dismissed: None,
+            commands: crate::slash::Commands::default(),
+            inks: crate::drawing::Inks::default(),
+            sketch: None,
             math: Math::new(),
             pressed: None,
             _subscriptions: subscriptions,
@@ -295,6 +330,7 @@ impl Outliner {
         self.apply_zoom(window, cx);
         self.refresh_menus(cx);
         self.palette = self.chosen_palette(window);
+        self.diagrams.set_palette(&self.palette);
         theme::install(&self.palette, cx);
         cx.notify();
     }
@@ -491,10 +527,16 @@ impl Outliner {
 
     fn on_editor(&mut self, _: &Entity<TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            InputEvent::PressEnter { shift: false, secondary: false } => self.split(window, cx),
+            // Inside a Fence Enter Has Already Written a New Line, So the Block Stays Whole.
+            InputEvent::PressEnter { shift: false, secondary: false } if !self.in_fence(cx) => {
+                if !self.run_slash(None, window, cx) {
+                    self.split(window, cx);
+                }
+            }
+            InputEvent::Change => self.editor_changed(cx),
             InputEvent::Blur => {
                 self.commit_text(window, cx);
-                self.editing = None;
+                self.stop_editing();
                 cx.notify();
             }
             _ => {}
@@ -547,6 +589,9 @@ impl Outliner {
     }
 
     fn on_indent(&mut self, _: &IndentBlock, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_slash(None, window, cx) {
+            return;
+        }
         if let Some(block) = self.editing {
             self.indent(block, window, cx);
         }
@@ -572,6 +617,9 @@ impl Outliner {
 
     /// Up moves within a multi-line block first, then to the block above.
     fn on_previous(&mut self, _: &PreviousBlock, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_slash(-1, cx) {
+            return;
+        }
         let first_line = {
             let editor = self.editor.read(cx);
             let value = editor.value();
@@ -585,6 +633,9 @@ impl Outliner {
 
     /// Down moves within a multi-line block first, then to the block below.
     fn on_next(&mut self, _: &NextBlock, window: &mut Window, cx: &mut Context<Self>) {
+        if self.move_slash(1, cx) {
+            return;
+        }
         let last_line = {
             let editor = self.editor.read(cx);
             let value = editor.value();
@@ -612,8 +663,11 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_slash(cx) || self.stop_sketch(cx) {
+            return;
+        }
         self.commit_text(window, cx);
-        self.editing = None;
+        self.stop_editing();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -753,6 +807,7 @@ impl Outliner {
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        self.sketch = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
         }
@@ -765,21 +820,40 @@ impl Outliner {
         while !content.is_char_boundary(offset) {
             offset -= 1;
         }
+        if self.editing != Some(block) {
+            self.stop_editing();
+        }
         self.editing = Some(block);
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content, window, cx);
             editor.set_selected_range(offset..offset, cx);
         });
+        self.editor_changed(cx);
         // Focus After the Mouse Event Settles, Once the Text Area Is Rendered in the Block's Place.
         let editor = self.editor.clone();
         window.defer(cx, move |window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx)));
         cx.notify();
     }
 
+    /// Leaves the edited block without committing, dropping its preview.
+    pub(crate) fn stop_editing(&mut self) {
+        self.editing = None;
+        self.preview = None;
+        self.preview_task = None;
+        self.last_preview.replace(None);
+        self.slash = None;
+        self.slash_dismissed = None;
+    }
+
+    fn in_fence(&self, cx: &App) -> bool {
+        syllogos_domain::markup::fence(&self.editor.read(cx).value()).is_some()
+    }
+
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
         self.notice = None;
         self.editing = None;
+        self.sketch = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
             if let Some(title) = title {
@@ -1050,6 +1124,7 @@ impl Outliner {
         let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
         self.report(result);
         self.layout = None;
+        self.reload_sketch();
         self.editing = self.editing.filter(|block| self.workspace.read(|graph| graph.node(*block).is_some()));
         if let Some(block) = self.editing {
             let caret = self.editor.read(cx).cursor();
@@ -1110,6 +1185,9 @@ impl Focusable for Outliner {
 impl Render for Outliner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        self.diagrams.set_scale(window.scale_factor());
+        self.diagrams.release(window);
+        self.wide = window.viewport_size().width >= px(crate::fenced::SPLIT_WIDTH);
         if let Some(pressed) = self.pressed.take() {
             let render = pressed.elapsed();
             window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
@@ -1440,6 +1518,121 @@ mod tests {
             assert!(graph.node(second).is_none(), "one undo removes the block enter made");
             assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
         });
+    }
+
+    #[gpui_kit::test]
+    fn slash_commands_write_fences_that_keep_enter_inside(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+
+        // `/` Opens the Palette, Letters Filter It, Escape Keeps the Slash as Text
+        act(window, cx, |window, cx| window.input("/", cx));
+        outliner.read_with(cx, |this, _| assert!(this.slash.is_some(), "a slash at the start opens the palette"));
+        act(window, cx, |window, cx| window.input("zzz", cx));
+        outliner.read_with(cx, |this, _| assert!(this.slash.is_none(), "a filter that finds nothing closes it"));
+        act(window, cx, |window, cx| {
+            for _ in 0..4 {
+                window.press("backspace", cx);
+            }
+        });
+        act(window, cx, |window, cx| window.input("/d2", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.slash.as_ref().map(|slash| slash.query.as_str()), Some("d2")));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(this.slash.is_none());
+            assert_eq!(this.editing, Some(first), "escape closes the palette before it stops editing");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "/d2");
+        });
+
+        // Picking D2 Diagram Writes a Fence With the Caret Inside, Where Enter Writes New Lines
+        act(window, cx, |window, cx| {
+            for _ in 0..3 {
+                window.press("backspace", cx);
+            }
+        });
+        act(window, cx, |window, cx| window.input("/diag", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.input("a -> b", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.input("b -> c", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(first), "enter stays in the fence");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```d2\na -> b\nb -> c\n```");
+            assert!(this.preview.is_some(), "a D2 block previews its diagram while edited");
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            let content = this.workspace.read(|graph| graph.node(first).unwrap().content.clone());
+            assert_eq!(content, "```d2\na -> b\nb -> c\n```");
+            assert!(this.preview.is_none());
+        });
+        // The Diagram Block Draws Without Waiting: a Placeholder or Its Error Shows First.
+        cx.run_until_parked();
+
+        // Code Blocks Copy Their Code
+        outliner.update(cx, |this, cx| {
+            this.copy_text("fn main() {}".into(), "code", cx);
+        });
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("fn main() {}"));
+    }
+
+    #[gpui_kit::test]
+    fn drawings_store_each_stroke_as_one_edit_that_undo_takes_back(cx: &mut TestAppContext) {
+        use syllogos_ink::{Drawing, Point};
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+
+        // `/drawing` Writes an Empty Drawing and Opens It for Drawing
+        act(window, cx, |window, cx| window.input("/drawing", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        let content = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).unwrap().content.clone()))
+        };
+        assert_eq!(content(&outliner, cx), Drawing::new().fence());
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None, "the text editor closes");
+            assert_eq!(this.sketch.as_ref().map(|sketch| sketch.block), Some(first));
+        });
+
+        // A Press, Drags and a Release Store One Stroke
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        outliner.update(cx, |this, cx| {
+            this.sketch_press(at(10., 10.), cx);
+            for step in 1..=20 {
+                this.sketch_drag(at(10. + step as f32 * 5., 10. + step as f32 * 2.), px(0.), cx);
+            }
+            this.sketch_release(cx);
+        });
+        let drawn = Drawing::parse(syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
+        assert_eq!(drawn.strokes.len(), 1);
+        assert_eq!(drawn.strokes[0].points.len(), 21);
+        assert!(drawn.strokes[0].points[20].pressure < 0.75, "movement thins the line");
+
+        // The Eraser Removes It as One More Edit, and Undo Brings It Back Into the Open Drawing
+        outliner.update(cx, |this, cx| {
+            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Eraser;
+            this.sketch_press(at(60., 30.), cx);
+            this.sketch_release(cx);
+        });
+        assert_eq!(content(&outliner, cx), Drawing::new().fence());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(Drawing::parse(syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes.len(), 1);
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "undo keeps the drawing open"));
+
+        // Escape Closes the Drawing, and Copy Puts an Image on the Clipboard
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_none()));
+        let body = syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body.to_owned();
+        outliner.update(cx, |this, cx| this.copy_drawing(&body, cx));
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]

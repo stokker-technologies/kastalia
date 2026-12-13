@@ -33,6 +33,9 @@ use syllogos_domain::{Index, markup};
 const RICH: &str =
     "Read *ownership* and _borrowing_ in [[The Rust Book]] with `cargo test`, $a^2 + b^2$ and #rust #[[Systems Programming]].";
 
+/// A D2 diagram block: the parse must find the fence and leave the body as one raw run.
+const FENCE: &str = "```d2\nclient -> api: request\napi -> db: query\ndb -> api: rows\napi -> client: response\n```";
+
 /* === Macros === */
 
 criterion_group!(benches, queries, markup_parse);
@@ -92,6 +95,8 @@ fn markup_parse(criterion: &mut Criterion) {
     group.throughput(Throughput::Bytes(RICH.len() as u64));
     group.bench_function("parse_rich", |bencher| bencher.iter(|| black_box(markup::parse(black_box(RICH)))));
     group.bench_function("references_rich", |bencher| bencher.iter(|| black_box(markup::references(black_box(RICH)))));
+    group.throughput(Throughput::Bytes(FENCE.len() as u64));
+    group.bench_function("parse_fence", |bencher| bencher.iter(|| black_box(markup::parse(black_box(FENCE)))));
     group.throughput(Throughput::Elements(contents.len() as u64));
     group.bench_function("parse_outline", |bencher| {
         bencher.iter(|| contents.iter().map(|content| markup::parse(black_box(content)).len()).sum::<usize>())

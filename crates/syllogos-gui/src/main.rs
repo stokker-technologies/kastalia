@@ -30,9 +30,12 @@ mod app;
 mod clipboard;
 mod components;
 mod derived;
+mod diagram;
 mod dialog;
+mod drawing;
 mod error;
 mod export;
+mod fenced;
 mod graphs;
 mod keymap;
 mod math;
@@ -42,6 +45,7 @@ mod registry;
 mod settings;
 mod share;
 mod sidebar;
+mod slash;
 mod system;
 mod text;
 mod theme;
@@ -103,6 +107,10 @@ fn open(path: PathBuf) -> Result<Workspace, Error> {
 }
 
 fn main() -> ExitCode {
+    // The App's Own Executable Is Its Diagram Worker, So D2 Ships Inside the One Binary.
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == syllogos_diagram::WORKER_FLAG) {
+        return syllogos_diagram::serve();
+    }
     logging();
     let (path, graph_name) = database();
     let workspace = match open(path) {
