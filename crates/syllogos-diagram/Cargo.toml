@@ -1,0 +1,100 @@
+# ***
+#
+# Syllogos
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "syllogos-diagram"
+description = "Draws the D2 diagrams in Syllogos blocks, in a worker process, as themed SVG and images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# === Features === #
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+tracing = { workspace = true }
+
+# Utilities
+sha2 = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+
+# Configuration
+serde_json = { workspace = true }
+
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
+# Parsing
+d2-rs-core = { workspace = true }
+d2-rs-language = { workspace = true }
+d2-rs-text = { workspace = true }
+d2-rs-wasm = { workspace = true }
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+resvg = { workspace = true }
+
+# Testing
+
+# === Build Dependencies === #
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+# === Target Dependencies === #
+
+# === Test Targets === #
+
+# === Bench Targets === #
+
+[[bench]]
+name = "diagram"
+path = "benches/diagram/main.rs"
+harness = false
+
+# === Example Targets === #
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

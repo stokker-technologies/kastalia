@@ -1,6 +1,6 @@
 # Architecture
 
-Syllogos is ten crates with dependencies pointing down the list.
+Syllogos is eleven crates with dependencies pointing down the list.
 
 | Crate | Owns |
 | --- | --- |
@@ -12,6 +12,7 @@ Syllogos is ten crates with dependencies pointing down the list.
 | `syllogos-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
 | `syllogos-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
+| `syllogos-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
 
@@ -30,6 +31,31 @@ then commits the row as an `AttachFile` edit, so undo detaches it and redo finds
 `_emph_`, `` `raw` `` and `$math$`, plus `[[Page]]` links and `#tag` / `#[[Multi Word]]`
 tags. `#` always starts a tag; Typst code mode is not supported and `\#` writes a literal
 hash. [Storage](storage.md#inline-markup) explains the choice.
+
+A block whose text opens with ```` ``` ```` is a fenced raw block, as Typst writes them:
+`markup::fence` reads its language from the first line and its body up to a closing fence,
+and `parse` returns the body as one raw run, so a fence holds no references. Fences stay
+ordinary block text, so they reach undo, SQLite, sync and import like any other text.
+
+## Diagrams
+
+`syllogos-diagram` draws ```` ```d2 ```` blocks with d2-rs, a pure-Rust port of D2 under the
+MPL-2.0, used unmodified (its notice ships in `assets/licenses`). Some d2-rs failures end the
+process instead of returning an error, so the app never runs it in its own process: `Diagrams`
+starts the app's own executable with `--render-d2` as a worker, passes the source and theme as
+JSON, and reads back SVG or the reason the source does not compile. A worker that crashes or
+runs past ten seconds is a failed diagram, not a failed app. The worker parses and compiles the
+source first, so mistakes come back as messages with line numbers.
+
+The SVG takes its colours from the app's palette through D2's theme overrides, so diagrams
+follow the light, dark and custom themes. Answers are cached in memory and as files in the cache
+folder (`%LOCALAPPDATA%\Syllogos\Cache\diagrams`, `$XDG_CACHE_HOME/syllogos/diagrams` or
+`SYLLOGOS_CACHE`), keyed by a SHA-256 of the renderer, the source and the theme, and drawn images
+are kept per window scale. The GUI asks for diagrams off the UI thread, at most four at a time,
+and draws a placeholder until one is ready, so typing and scrolling never wait for D2. Drawing a
+small diagram takes about 1.4 ms and a 30-node one about 6 ms in the worker; a worker start adds
+about 15 ms, and turning the SVG into a HiDPI image 10 to 130 ms; a cached diagram costs a lookup.
+`mise run bench` measures these in the `diagram` group.
 
 ## Math
 
@@ -120,6 +146,10 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering, and the right sidebar |
 | `views` | All pages, tags, properties and the graph view |
+| `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
+| `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
+| `diagram` | Asking `syllogos-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
+| `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
 | `export` | File > Export: the save dialog and writing the shown page as PDF or PDF/A |
 | `math` | Formula images: typeset by `syllogos-math`, tinted with the theme's ink and cached |
@@ -149,6 +179,21 @@ An empty block among siblings is a spacer: it is stored like any block, has no r
 and is drawn without a bullet until hovered. Clicking a file opens a copy under its own name
 with the system's default app, or saves it to Downloads when no app handles its type; the
 right-click menu always offers Download.
+
+A fenced block shows its diagram or code with a hover Copy button: a diagram copies as a PNG at
+twice its size, code as text. Right-click adds Copy Source or Copy Code, and Delete, which deletes
+the block as an undoable edit. Clicking it edits its source, where Enter writes a new line instead
+of splitting the block. While a D2 block is edited, its diagram follows the text a quarter second
+after typing pauses, below the editor, or beside it when the window is at least 1100 pixels wide;
+the last good diagram stays, dimmed, under an error until the source draws again.
+
+Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2
+Diagram), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File) and
+Format (Strong, Emphasis, Raw). Each command has a kebab-case id, such as `/d2-diagram`,
+`/code-block` or `/page-ref`, shown beside its Title Case label. Letters after the slash filter by
+id, then by words in the id or label, then by aliases such as `bold`, then by letters in order. Up and Down move, Enter or Tab
+insert, and Escape closes it and keeps the slash. A command replaces the slash and its filter, so
+undoing the typing takes it back.
 
 Graphs are registered in `graphs.toml` in the config directory, in `syllogos-registry`: each has a
 name, its database path and an optional remote of URL, account and password or token, and one graph

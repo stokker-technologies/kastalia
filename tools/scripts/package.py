@@ -51,7 +51,7 @@ def main() -> int:
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
     binary = Path("target/release") / (f"{NAME}.exe" if os.name == "nt" else NAME)
-    for path in [binary, Path("README.md"), Path("LICENSE"), *Path("assets/fonts").glob("*LICENSE*")]:
+    for path in [binary, Path("README.md"), Path("LICENSE"), *Path("assets/fonts").glob("*LICENSE*"), *Path("assets/licenses").glob("*LICENSE*")]:
         shutil.copy2(path, stage)
     base = PACKAGE / archive.removesuffix(".zip").removesuffix(".tar.gz")
     shutil.make_archive(str(base), "zip" if archive.endswith(".zip") else "gztar", PACKAGE, NAME)
