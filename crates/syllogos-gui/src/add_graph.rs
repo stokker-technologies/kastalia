@@ -58,7 +58,7 @@ impl Outliner {
     pub(crate) fn open_add_graph(&mut self, mode: AddMode, window: &mut Window, cx: &mut Context<Self>) {
         self.add_mode = mode;
         self.add_error = None;
-        self.add_location = self.data_dir.join("graphs");
+        self.add_location = self.library();
         self.remote_auth = Auth::Password;
         for input in [&self.add_name, &self.remote_url, &self.remote_account, &self.remote_secret] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -255,7 +255,7 @@ impl Outliner {
         if url.is_empty() {
             return self.fail_add("Enter the server's address.".to_owned(), cx);
         }
-        if let Err(error) = self.registry.create(&name, &self.data_dir) {
+        if let Err(error) = self.registry.create_in(&name, &self.library()) {
             return self.fail_add(error.to_string(), cx);
         }
         let remote = Remote { url, account, auth: self.remote_auth };
@@ -263,7 +263,7 @@ impl Outliner {
         self.registry.set_remote(&name, Some(remote)).ok();
         self.finish_add(&name, window, cx);
         if let Some(Ok(Saved::Session)) = saved {
-            self.status = Some("No keychain is available, so the secret lasts until Syllogos quits.".into());
+            self.inform("No keychain is available, so the secret lasts until Syllogos quits.");
         } else if let Some(Err(error)) = saved {
             self.status = Some(format!("The secret was not saved: {error}").into());
         }

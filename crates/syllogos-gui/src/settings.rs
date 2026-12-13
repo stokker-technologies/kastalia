@@ -54,6 +54,10 @@ pub struct Settings {
 
     /// Whether the right sidebar is open.
     pub right_sidebar: bool,
+
+    /// The Graph Library: the folder new graphs are created in, when not the data folder's `graphs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<PathBuf>,
 }
 
 /* === Enums === */
