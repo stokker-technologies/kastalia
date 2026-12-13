@@ -1,0 +1,321 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// End-to-end journeys: an MCP client talks to `GraphTools` over an in-memory transport, and the
+// tools reach a real graph served by the engine on a loopback port, as an agent's calls would.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::Path;
+
+// Third Party Imports
+use rmcp::model::{CallToolRequestParams, ClientConfig, ReadResourceRequestParams};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+// Local Imports
+use syllogos::Client;
+use syllogos_engine::{Graph, Host, Server, ServerOptions};
+use syllogos_mcp::{GraphTools, HttpServer, Scope};
+
+/* === Structs === */
+
+/// A graph served in a temporary folder.
+struct Served {
+    folder: TempDir,
+    _server: Server,
+}
+
+/// An MCP client connected to tools for a served graph.
+struct Agent {
+    client: RunningService<RoleClient, ClientConfig>,
+}
+
+/* === Implementations === */
+
+impl Served {
+    /// The workspace drives its own runtime, so the graph opens on a plain thread.
+    fn start() -> Self {
+        std::thread::spawn(|| {
+            let folder = tempfile::tempdir().unwrap();
+            let graph = Graph::create(folder.path()).unwrap();
+            let database = graph.path().unwrap().to_owned();
+            let (host, _thread) = Host::spawn(graph).unwrap();
+            let server = Server::start(host, Some(&database), ServerOptions::default()).unwrap();
+            Self { folder, _server: server }
+        })
+        .join()
+        .unwrap()
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
+    async fn client(&self, principal: &str) -> Client {
+        Client::builder().principal(principal).connect_to_graph(self.path()).await.unwrap()
+    }
+
+    async fn tools(&self, scope: Scope) -> GraphTools {
+        GraphTools::new(self.client("agent:mcp").await, scope)
+    }
+
+    async fn agent(&self, scope: Scope) -> Agent {
+        let (server_side, client_side) = tokio::io::duplex(1 << 20);
+        let tools = self.tools(scope).await;
+        tokio::spawn(async move {
+            if let Ok(running) = tools.serve(server_side).await {
+                let _ = running.waiting().await;
+            }
+        });
+        Agent {
+            client: ClientConfig::default().serve(client_side).await.unwrap(),
+        }
+    }
+}
+
+impl Agent {
+    /// Calls a tool; a tool error comes back as its text.
+    async fn call(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let Value::Object(arguments) = arguments else { panic!("arguments must be an object") };
+        let mut request = CallToolRequestParams::new(name.to_owned());
+        if !arguments.is_empty() {
+            request = request.with_arguments(arguments);
+        }
+        let result = self.client.call_tool(request).await.map_err(|error| error.to_string())?;
+        let text = || result.content.iter().filter_map(|content| content.as_text()).map(|text| text.text.clone()).collect::<String>();
+        match result.is_error {
+            Some(true) => Err(text()),
+            _ => Ok(result.structured_content.clone().unwrap_or_else(|| serde_json::from_str(&text()).unwrap())),
+        }
+    }
+
+    async fn ok(&self, name: &str, arguments: Value) -> Value {
+        self.call(name, arguments).await.unwrap_or_else(|error| panic!("{name} failed: {error}"))
+    }
+
+    async fn tools(&self) -> Vec<String> {
+        let tools = self.client.list_tools(None).await.unwrap().tools;
+        let mut names: Vec<_> = tools.into_iter().map(|tool| tool.name.into_owned()).collect();
+        names.sort();
+        names
+    }
+}
+
+/* === Tests === */
+
+#[tokio::test]
+async fn read_only_servers_offer_only_reading_tools() {
+    let served = Served::start();
+    let writer = served.agent(Scope::Write).await;
+    let reader = served.agent(Scope::Read).await;
+    let all = writer.tools().await;
+    let reading = reader.tools().await;
+    assert_eq!(all.len(), 18);
+    assert_eq!(
+        reading,
+        ["get_backlinks", "get_block", "get_journal", "get_page", "get_tagged", "list_journals", "list_pages", "list_tags", "search"]
+    );
+    assert!(reader.call("create_page", json!({ "title": "Nope" })).await.is_err());
+    assert!(served.client("agent:check").await.page("Nope").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn agents_write_and_read_outlines() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    agent.ok("create_page", json!({ "title": "Homer" })).await;
+
+    let created = agent
+        .ok(
+            "create_page",
+            json!({
+                "title": "Reading List",
+                "blocks": [
+                    { "content": "Books #reading", "children": [
+                        { "content": "The Odyssey", "properties": { "rating": 5 } },
+                        { "content": "The Iliad" }
+                    ]},
+                    { "content": "Articles about [[Homer]]" }
+                ]
+            }),
+        )
+        .await;
+    let page = created["id"].as_str().unwrap().to_owned();
+
+    let view = agent.ok("get_page", json!({ "page": "Reading List" })).await;
+    assert_eq!(view["id"], page);
+    assert_eq!(view["blocks"][0]["content"], "Books #reading");
+    assert_eq!(view["blocks"][0]["children"][0]["properties"]["rating"], 5.0);
+    let iliad = view["blocks"][0]["children"][1]["id"].as_str().unwrap().to_owned();
+    let articles = view["blocks"][1]["id"].as_str().unwrap().to_owned();
+
+    agent.ok("update_block", json!({ "id": iliad, "content": "The Iliad #epic" })).await;
+    agent.ok("move_block", json!({ "id": iliad, "parent": page, "first": true })).await;
+    agent.ok("set_property", json!({ "node": page, "key": "due", "value": { "date": "2026-12-24" } })).await;
+    agent.ok("insert_block", json!({ "parent": page, "content": "Between", "after": iliad })).await;
+
+    let view = agent.ok("get_page", json!({ "page": page })).await;
+    let contents: Vec<_> = view["blocks"].as_array().unwrap().iter().map(|block| block["content"].as_str().unwrap()).collect();
+    assert_eq!(contents, ["The Iliad #epic", "Between", "Books #reading", "Articles about [[Homer]]"]);
+    assert_eq!(view["properties"]["due"], json!({ "date": "2026-12-24" }));
+
+    let block = agent.ok("get_block", json!({ "id": iliad })).await;
+    assert_eq!((block["parent"].as_str(), block["index"].as_u64()), (Some(page.as_str()), Some(0)));
+
+    let hits = agent.ok("search", json!({ "query": "odyssey" })).await;
+    assert_eq!(hits["hits"][0]["text"], "The Odyssey");
+    let tagged = agent.ok("get_tagged", json!({ "tag": "#epic" })).await;
+    assert_eq!(tagged["blocks"][0]["id"], iliad);
+    let tags = agent.ok("list_tags", json!({})).await;
+    assert!(tags["tags"].as_array().unwrap().iter().any(|tag| tag["name"] == "reading"));
+    let backlinks = agent.ok("get_backlinks", json!({ "page": "Homer" })).await;
+    assert_eq!(backlinks["linked"][0]["blocks"][0]["id"], articles);
+    let pages = agent.ok("list_pages", json!({ "prefix": "read" })).await;
+    assert_eq!(pages["pages"][0]["title"], "Reading List");
+
+    agent.ok("set_property", json!({ "node": page, "key": "due", "value": null })).await;
+    agent.ok("delete_block", json!({ "id": articles })).await;
+    let view = agent.ok("get_page", json!({ "page": page })).await;
+    assert!(view.get("properties").is_none());
+    assert_eq!(view["blocks"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn agents_undo_only_their_own_edits() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    let mut person = served.client("agent:person").await;
+
+    agent.ok("create_page", json!({ "title": "Agent Page" })).await;
+    person.create_page("Other Page", &[]).await.unwrap();
+
+    assert_eq!(agent.ok("undo", json!({})).await["changed"], true);
+    assert!(person.page("Agent Page").await.unwrap().is_none());
+    assert!(person.page("Other Page").await.unwrap().is_some());
+    assert_eq!(agent.ok("undo", json!({})).await["changed"], false);
+    assert_eq!(agent.ok("redo", json!({})).await["changed"], true);
+    assert!(person.page("Agent Page").await.unwrap().is_some());
+
+    let changes = person.changes_since(0).await.unwrap();
+    assert!(changes.iter().any(|change| change.actor == "agent:mcp"));
+}
+
+#[tokio::test]
+async fn journals_are_read_and_appended() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    assert!(agent.call("get_journal", json!({})).await.unwrap_err().contains("no journal page"));
+
+    let appended =
+        agent.ok("append_blocks", json!({ "blocks": [{ "content": "Standup notes", "children": [{ "content": "Ship MCP" }] }] })).await;
+    let today = agent.ok("get_journal", json!({})).await;
+    assert_eq!(today["id"], appended["page"]);
+    assert!(today["journal"].as_str().unwrap().starts_with("20"));
+    let contents: Vec<_> = today["blocks"].as_array().unwrap().iter().map(|block| block["content"].as_str().unwrap()).collect();
+    assert!(contents.contains(&"Standup notes"));
+
+    let journals = agent.ok("list_journals", json!({ "limit": 3 })).await;
+    assert_eq!(journals["pages"][0]["id"], appended["page"]);
+    assert!(agent.call("get_journal", json!({ "date": "24.12.2026" })).await.unwrap_err().contains("not a date"));
+}
+
+#[tokio::test]
+async fn pages_are_markdown_resources() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    let page = agent
+        .ok("create_page", json!({ "title": "Notes", "blocks": [{ "content": "First", "children": [{ "content": "Nested" }] }] }))
+        .await;
+    let page = page["id"].as_str().unwrap();
+
+    let resources = agent.client.list_resources(None).await.unwrap().resources;
+    let uri = format!("syllogos://page/{page}");
+    assert!(resources.iter().any(|resource| resource.uri == uri && resource.name == "Notes"));
+    let templates = agent.client.list_resource_templates(None).await.unwrap().resource_templates;
+    assert_eq!(templates[0].uri_template, "syllogos://page/{id}");
+
+    let read = agent.client.read_resource(ReadResourceRequestParams::new(uri.clone())).await.unwrap();
+    let text = match &read.contents[0] {
+        rmcp::model::ResourceContents::TextResourceContents { text, .. } => text.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    assert!(text.starts_with("# Notes\n"));
+    assert!(text.contains("- First <!-- "));
+    assert!(text.contains("\n  - Nested <!-- "));
+    assert!(agent.client.read_resource(ReadResourceRequestParams::new("syllogos://page/missing")).await.is_err());
+}
+
+#[tokio::test]
+async fn service_errors_come_back_as_tool_errors() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    assert!(agent.call("get_page", json!({ "page": "Missing" })).await.unwrap_err().contains("no page"));
+
+    let page = agent
+        .ok("create_page", json!({ "title": "Tree", "blocks": [{ "content": "Parent", "children": [{ "content": "Child" }] }] }))
+        .await;
+    let view = agent.ok("get_page", json!({ "page": page["id"] })).await;
+    let parent = view["blocks"][0]["id"].as_str().unwrap();
+    let child = view["blocks"][0]["children"][0]["id"].as_str().unwrap();
+    let refused = agent.call("move_block", json!({ "id": parent, "parent": child })).await.unwrap_err();
+    assert!(refused.contains("refused"), "{refused}");
+    assert!(agent.call("insert_block", json!({ "parent": parent, "content": "x", "first": true, "index": 1 })).await.is_err());
+    assert!(agent.call("set_property", json!({ "node": parent, "key": "k", "value": [1] })).await.is_err());
+}
+
+#[tokio::test]
+async fn http_requires_its_token() {
+    let served = Served::start();
+    let tools = served.tools(Scope::Read).await;
+    let server = HttpServer::start(tools, "127.0.0.1:0".parse().unwrap(), Some("secret".into())).await.unwrap();
+    let initialize = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } }
+    })
+    .to_string();
+
+    let status = |response: &str| response.split_whitespace().nth(1).unwrap_or("").to_owned();
+    let refused = post(server.address(), &initialize, None, None).await;
+    assert_eq!(status(&refused), "401", "{refused}");
+    let accepted = post(server.address(), &initialize, Some("secret"), None).await;
+    assert_eq!(status(&accepted), "200", "{accepted}");
+    assert!(accepted.contains("syllogos-mcp"), "{accepted}");
+    let browser = post(server.address(), &initialize, Some("secret"), Some("https://evil.example")).await;
+    assert_eq!(status(&browser), "403", "{browser}");
+    server.stop().await;
+}
+
+/* === Private Functions === */
+
+/// Sends one HTTP/1.1 POST to `/mcp` and returns the raw response.
+async fn post(address: std::net::SocketAddr, body: &str, token: Option<&str>, origin: Option<&str>) -> String {
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+        address.port(),
+        body.len()
+    );
+    if let Some(token) = token {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if let Some(origin) = origin {
+        request.push_str(&format!("Origin: {origin}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    String::from_utf8_lossy(&response).into_owned()
+}
