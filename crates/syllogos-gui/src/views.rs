@@ -56,10 +56,21 @@ const GRAPH_HEIGHT: f32 = 620.;
 #[derive(Clone, Debug, Default)]
 pub struct GraphLayout {
     pub nodes: Vec<(NodeId, String, Point<f32>, usize)>,
+    // Each node's kind, in the order of `nodes`.
+    pub kinds: Vec<Kind>,
     pub edges: Vec<(usize, usize)>,
 }
 
 /* === Enums === */
+
+/// What a Graph View node is, which picks its colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    Journal,
+    #[default]
+    Page,
+    Tag,
+}
 
 /* === Traits === */
 
@@ -135,6 +146,15 @@ impl GraphLayout {
             degree[a] += 1;
             degree[b] += 1;
         }
+        let tags: std::collections::HashSet<String> = graph.tags().into_iter().map(|(title, _)| normalize(&title)).collect();
+        let kinds = pages
+            .iter()
+            .map(|id| match graph.node(*id) {
+                Some(node) if node.journal.is_some() => Kind::Journal,
+                Some(node) if tags.contains(&normalize(&node.title)) => Kind::Tag,
+                _ => Kind::Page,
+            })
+            .collect();
         let nodes = pages
             .iter()
             .zip(positions)
@@ -144,7 +164,7 @@ impl GraphLayout {
                 (*id, title, point(position.x + 40., position.y + 40.), degree)
             })
             .collect();
-        Self { nodes, edges }
+        Self { nodes, kinds, edges }
     }
 }
 
@@ -251,11 +271,55 @@ impl Outliner {
     pub(crate) fn render_graph(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let layout = self.layout.clone().unwrap_or_default();
-        let edges: Vec<(Point<f32>, Point<f32>)> = layout.edges.iter().map(|&(a, b)| (layout.nodes[a].2, layout.nodes[b].2)).collect();
-        let rule = palette.faint.opacity(0.6);
+        let radius = |degree: usize| (8. + (degree as f32).sqrt() * 4.) / 2.;
+        let colour = |kind: Kind| match kind {
+            Kind::Journal => palette.journal,
+            Kind::Page => palette.page,
+            Kind::Tag => palette.tag,
+        };
+        // Hovering a Node Lights It and Its Neighbours and Dims the Rest.
+        let hovered = self.graph_hover.filter(|&node| node < layout.nodes.len());
+        let mut lit = vec![hovered.is_none(); layout.nodes.len()];
+        if let Some(node) = hovered {
+            lit[node] = true;
+            for &(a, b) in &layout.edges {
+                if a == node {
+                    lit[b] = true;
+                } else if b == node {
+                    lit[a] = true;
+                }
+            }
+        }
+        let edges: Vec<(Point<f32>, Point<f32>, Hsla)> = layout
+            .edges
+            .iter()
+            .filter_map(|&(a, b)| {
+                let (from, to) = (layout.nodes[a].2, layout.nodes[b].2);
+                let delta = to - from;
+                let length = (delta.x * delta.x + delta.y * delta.y).sqrt();
+                let (start, end) = (radius(layout.nodes[a].3) + 1., radius(layout.nodes[b].3) + 1.);
+                // Lines End at Each Circle's Edge; Overlapping Circles Need None.
+                (length > start + end).then(|| {
+                    let unit = point(delta.x / length, delta.y / length);
+                    let touches = hovered.is_some_and(|node| node == a || node == b);
+                    let tint = match (hovered, touches) {
+                        (Some(_), true) => colour(layout.kinds[if hovered == Some(a) { a } else { b }]).opacity(0.9),
+                        (Some(_), false) => palette.faint.opacity(0.15),
+                        (None, _) => palette.faint.opacity(0.6),
+                    };
+                    (point(from.x + unit.x * start, from.y + unit.y * start), point(to.x - unit.x * end, to.y - unit.y * end), tint)
+                })
+            })
+            .collect();
         let current = match self.route {
             crate::app::Route::Page(page) => Some(page),
             _ => None,
+        };
+        let legend = |kind: Kind, caption: &'static str| {
+            h_stack()
+                .gap_1p5()
+                .child(div().size(px(8.)).rounded_full().bg(colour(kind)))
+                .child(div().text_size(px(12.)).text_color(palette.muted).child(caption))
         };
         v_stack()
             .w_full()
@@ -268,6 +332,16 @@ impl Outliner {
                     .mx_auto()
                     .w_full()
                     .child(heading("Graph View", &format!("{} pages, {} links", layout.nodes.len(), layout.edges.len()))),
+            )
+            .child(
+                h_stack()
+                    .mx_auto()
+                    .w(px(GRAPH_WIDTH))
+                    .pb_2()
+                    .gap_4()
+                    .child(legend(Kind::Page, "Pages"))
+                    .child(legend(Kind::Journal, "Journals"))
+                    .child(legend(Kind::Tag, "Tags")),
             )
             .child(
                 div()
@@ -284,12 +358,12 @@ impl Outliner {
                         canvas(
                             |_, _, _| {},
                             move |bounds, (), window, _| {
-                                for (from, to) in &edges {
+                                for (from, to, tint) in &edges {
                                     let mut path = PathBuilder::stroke(px(1.));
                                     path.move_to(bounds.origin + point(px(from.x), px(from.y)));
                                     path.line_to(bounds.origin + point(px(to.x), px(to.y)));
                                     if let Ok(path) = path.build() {
-                                        window.paint_path(path, rule);
+                                        window.paint_path(path, *tint);
                                     }
                                 }
                             },
@@ -297,9 +371,11 @@ impl Outliner {
                         .absolute()
                         .size_full(),
                     )
-                    .children(layout.nodes.into_iter().map(|(id, title, position, degree)| {
-                        let size = 8. + (degree as f32).sqrt() * 4.;
-                        let accent = current == Some(id) || degree > 2;
+                    .children(layout.nodes.into_iter().enumerate().map(|(index, (id, title, position, degree))| {
+                        let size = radius(degree) * 2.;
+                        let fill = colour(layout.kinds[index]);
+                        let dim = !lit[index];
+                        let focused = current == Some(id) || hovered == Some(index);
                         div()
                             .id(("node", key(id)))
                             .absolute()
@@ -311,15 +387,29 @@ impl Outliner {
                             .items_center()
                             .gap_0p5()
                             .cursor_pointer()
-                            .group("node")
+                            .when(dim, |node| node.opacity(0.25))
+                            .child(
+                                div().size(px(size)).rounded_full().bg(fill).when(focused, |dot| dot.border_2().border_color(palette.ink)),
+                            )
+                            // Labels Sit Above the Lines on the Canvas Colour, So No Line Crosses Text.
                             .child(
                                 div()
-                                    .size(px(size))
-                                    .rounded_full()
-                                    .bg(if accent { palette.accent } else { palette.ink.opacity(0.7) })
-                                    .group_hover("node", |dot| dot.bg(palette.link)),
+                                    .px_1()
+                                    .rounded(px(2.))
+                                    .bg(palette.sidebar)
+                                    .text_size(px(11.5))
+                                    .text_color(if focused { palette.ink } else { palette.muted })
+                                    .truncate()
+                                    .max_w(px(140.))
+                                    .child(title),
                             )
-                            .child(div().text_size(px(11.5)).text_color(palette.muted).truncate().max_w(px(140.)).child(title))
+                            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                                let next = if *hovering { Some(index) } else { this.graph_hover.filter(|&node| node != index) };
+                                if next != this.graph_hover {
+                                    this.graph_hover = next;
+                                    cx.notify();
+                                }
+                            }))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if event.modifiers().shift {
                                     this.open_aside(id, cx);
@@ -384,6 +474,7 @@ mod tests {
         let layout = GraphLayout::compute(&graph);
         assert_eq!(layout.nodes.len(), 2);
         assert_eq!(layout.edges.len(), 1);
+        assert_eq!(layout.kinds, vec![super::Kind::Page; 2], "neither page is a journal day or a tag");
         assert!(layout.nodes.iter().all(|(_, _, position, _)| position.x <= GRAPH_WIDTH && position.y <= GRAPH_HEIGHT));
         assert!(graph.nodes.values().any(|node| node.kind == Kind::Page));
     }

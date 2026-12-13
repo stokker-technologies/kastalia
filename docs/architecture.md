@@ -109,7 +109,10 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
 | `math` | Formula images: typeset by `syllogos-math`, tinted with the theme's ink and cached |
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
-| `menu` | The menu bar's commands and shortcuts; `Menus::add` extends a menu for later contributions such as plugins |
+| `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
+| `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
+| `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
+| `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
