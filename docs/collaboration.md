@@ -14,8 +14,8 @@ it by link, and what Syllogos takes from the Dokime sync engine.
 - **Collaboration is the same log delivered sooner.** A live stream carries operations, Loro text
   updates for concurrent typing in one block, and presence. A local edit never waits on the
   network.
-- **Links are capabilities issued by the server.** A link names a graph, a role (viewer,
-  commenter or editor), an expiry and whether sign-in is required, and can be revoked. For an
+- **Links are capabilities issued by the server.** A link names a graph, a role (viewer or
+  editor), an expiry and whether sign-in is required, and can be revoked. For an
   encrypted graph, the key travels in the URL fragment, which never reaches the server.
 - **Dokime and Syllogos share primitives, not engines.** Dokime syncs through a plain shared store
   with no server, which suits its sealed, append-only records. Syllogos needs a sequencer for
@@ -108,9 +108,11 @@ operations. This doubles as the review surface for agent edits.
 
 ### Transport
 
-`Sync.Subscribe(graph, since_seq)` is one bidirectional gRPC stream per open remote graph. Upward
-it carries pushes and presence. Downward it carries sequenced operations, acknowledgements and
-other people's presence. Graphs that are in the library but not open keep no stream, and sync by
+`Sync.Subscribe(graph, since_seq)` is one server stream per open remote graph. It carries
+sequenced operations, acknowledgements and other people's presence. Pushes and presence updates
+go up as unary calls on the same HTTP/2 connection, so the protocol also works over gRPC-Web,
+which the Railway deployments need ([server-deployment.md](server-deployment.md#deployment-shape)).
+A unary push on an open connection costs about the same as a message on a bidirectional stream. Graphs that are in the library but not open keep no stream, and sync by
 pulling every few minutes and whenever they are opened.
 
 ### Text in One Block
@@ -170,7 +172,7 @@ https://<server>/s/<link id>#k=<secret>   encrypted graph
 | Field | Values |
 | --- | --- |
 | Scope | The whole graph. Page-scoped links come later, as read-only views, because a page cannot be a sync unit without partial replicas |
-| Role | `viewer`, `commenter` or `editor`, never `owner` |
+| Role | `viewer` or `editor`, never `owner`. A `commenter` role can be added if comments become a feature; they are out of scope for now |
 | Sign-in | Required (the default) or not. Only `viewer` links can skip sign-in |
 | Audience | Anyone who signs in, or only members of one organization or email domain |
 | Expiry | None, or a date. Default 30 days for links that skip sign-in |
@@ -180,26 +182,22 @@ Opening a link that requires sign-in creates a grant for that person (recorded w
 came from), and from then on they are an ordinary member with a replica in their library.
 Revoking a link stops new joins, and the owner chooses whether the grants it created are revoked
 too. A link that skips sign-in never creates a grant: it gives a short-lived, read-only token,
-no device registration and no push, which is enough to join a read-only replica or, later, to
-open the graph in a web viewer.
+no device registration and no push, which is enough to join a read-only replica in the app.
+Syllogos is app-only: there is no browser rendering of graphs (decided 2026-12-13).
 
-The desktop app registers a `syllogos://` scheme. The `https` link lands on a small page served by
-`syllogos-server` that opens the app, or explains how to install it. Deep links to a page or block
+The desktop app registers a `syllogos://` scheme. The `https` link lands on a static page served by
+`syllogos-server` that opens the app, or links to the download. It never shows graph content. Deep links to a page or block
 (`syllogos://<server>/<graph id>/<node id>`) open the node for anyone who already has access, and
 offer "Request Access" otherwise.
 
-### Comments and the Commenter Role
+### Role Enforcement
 
-Syllogos has no comments yet. The commenter role assumes they arrive as nodes of a `comment` kind
-attached to a block, so they sync, show attribution and appear in references like everything
-else. A commenter may create and edit only their own comment nodes.
-
-The server enforces roles on the envelope, which works for encrypted graphs too: a viewer cannot
-push at all. For the commenter rule, each operation's envelope carries its class (`content` or
-`comment`) in plaintext, and the server refuses a commenter's `content` operations. For plaintext
-graphs the server also checks the payload. For encrypted graphs it cannot, so every client checks
-it while applying operations, deterministically, as it already does for cycles: an operation
-from a commenter that touches anything but their own comments is skipped on every replica.
+The server enforces roles on the operation envelope, which works for encrypted graphs too: a
+viewer's token cannot push at all, and an editor's can. Finer roles, such as a commenter who may
+only touch their own comment nodes, would need the server to read payloads, which it cannot do for
+an encrypted graph. If one is ever added, every client checks it while applying operations,
+deterministically, as clients already do for move cycles, so a forbidden operation is skipped on
+every replica.
 
 ### Policy
 
@@ -264,16 +262,24 @@ a CRDT regardless, and per-graph roles and links need something that can refuse 
 are exactly what sync.md rejected the coordinator-free option for. So Syllogos keeps the server
 order for its graph log, and aligns with Dokime below that line.
 
-### What to Share
+### What Moves Into Harmos
 
-Through harmos, so that both products and later Stokker apps use one implementation:
+Harmos already gives both products a controllable clock, managed state with undo history, and
+resident services with status and restart. Five pieces should join it, so that Dokime, Syllogos
+and later Stokker apps share one implementation:
 
-| Piece | Today | Proposal |
+| Piece | Where it is today | In harmos |
 | --- | --- | --- |
-| Hybrid logical clock | Dokime's ledger has one, and Syllogos stamps `hlc` on every operation with its own | One `Hlc` type in harmos with the same encoding, so actors and timestamps read the same in both |
-| Field-version merge (highest clock, then host id) | Dokime's ledger | A small harmos module. Syllogos uses it for state that has no tree and no access control: per-user preferences that follow a person across devices, and the graph registry itself |
-| Store transport contract | Dokime's `Sync` plugin service | A harmos-level trait with a filesystem, S3 and plugin backend. Syllogos's `BlobStore` and backup uploads use it, so a Stokker deployment can keep blobs and backups in OneLake through the same Fabric plugin |
-| Resident sync service with status and a settings wake | Dokime's `dokime.sync` on harmos | The same pattern for `syllogos-sync`, with the overview status message shared where the fields match |
+| 1. Hybrid logical clock | Dokime's ledger, and Syllogos's `hlc` on each operation, written separately | One `Hlc` type and generator in harmos, driven by harmos's clock source, so simulations and tests stay deterministic and both products encode timestamps the same way |
+| 2. Field-version merge | Dokime's `sync/ledger.rs` (highest clock wins, host id breaks ties) | A small generic module: keyed field versions, merge, and a compact protobuf encoding. Dokime's ledger becomes its first user. Syllogos uses it for state with no tree and no access control: settings that follow a person across devices, and the graph registry |
+| 3. Store transport | Dokime's `dokime.plugin.v1.Sync` service (`Write`, `Read`, `List`, `Rename`, `Delete`) and its Fabric plugin | The contract moves to harmos's protocol and plugin layer, with filesystem and S3 backends built in. Syllogos's blob store and backups use it, so Stokker's OneLake plugin serves Syllogos too, with no second implementation |
+| 4. Change feed and remote apply for managed state | Syllogos diffs a SQLite mirror to find what an edit touched, and has no way to apply a remote change outside local undo | Managed state reports the keys each committed transaction touched, in commit order, so `syllogos-sync` reads its outbox from harmos. It also accepts a transaction marked as remote: applied and observed like any other, but kept out of the local undo history, so undo never reverts a collaborator's change. Both are what make harmos a real sync-ready state layer |
+| 5. Sync status | Dokime's `SyncStatus` in its backend overview | A shared status message (state, pending changes, last sync, the error that needs attention) for resident sync services, so both apps show sync the same way and tests assert on one shape |
+
+What stays in Syllogos: the server sequencer, its operation semantics and validation, Loro text,
+links, roles and E2EE keys. Those are specific to a live, shared tree. Pieces 1, 3 and 4 are the
+ones Syllogos needs for Phase 1, so they come first. Piece 4 is the largest and should be designed
+together with the harmos maintainers' view of managed state.
 
 One more option comes from Dokime and is worth keeping open: a **serverless mode** for a graph
 that one person syncs between their own devices through a store (a folder in a cloud drive, S3 or
@@ -287,21 +293,18 @@ and keeps one sync path to test.
 These slot into the phases of sync.md:
 
 - **Phase 1:** remote graphs in the library, join and publish, the outbox, offline states, the
-  conflict markers, pinned and evicted blobs, and the shared `Hlc` and store transport in harmos.
+  conflict markers, pinned and evicted blobs, and harmos pieces 1, 3 and 4.
 - **Phase 2:** `Subscribe`, Loro text per block, presence, live cursors and the latency gates.
-- **Phase 3:** links (signed-in and anonymous viewer), link policy, deep links, the landing page,
-  and the commenter role once comments exist.
+- **Phase 3:** links (signed-in, and anonymous viewer where allowed), link policy, deep links and
+  the landing page.
 - **Phase 4:** links for encrypted graphs, with the key in the fragment.
 
 ## Open Questions
 
-1. **Anonymous viewer links:** allow them at all, and if so only on the personal deployment, or
-   anywhere an organization opts in? Recommendation: allowed where the organization sets
-   `public`, off on the Stokker deployment by default.
-2. **Comments:** are they wanted as a feature, so the commenter role has something to act on? If
-   not, links have only viewer and editor.
-3. **Web viewer:** should `syllogos-server` eventually render plaintext graphs in a browser for
-   people without the app? It is what makes link sharing feel complete, but it is a second
-   renderer to keep in step with the GPUI one.
-4. **Shared harmos pieces:** agree that `Hlc`, the field-version merge, the store transport and
-   the sync service pattern move into harmos, with Dokime as the first user.
+Decided on 2026-12-13: no comments for now, so links are viewer or editor, and Syllogos is app-only
+with no browser rendering. Still open:
+
+1. **Anonymous viewer links:** recommendation: allowed only where an organization sets `public`,
+   and off for Stokker.
+2. **Harmos pieces:** agree on the five pieces above, starting with the clock, the store
+   transport and the change feed.

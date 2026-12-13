@@ -124,8 +124,10 @@ layout, tenancy and admin roles, authentication, backups and upgrades.
 - `Graphs`: list, create, share and archive a graph, and register a device for a graph.
 - `Sync.Push(ops) -> acks`: idempotent by `op_id`, and returns the assigned sequence numbers.
 - `Sync.Pull(graph, since_seq) -> stream ops`: catch-up in pages.
-- `Sync.Subscribe(graph, since_seq) <-> stream`: a bidirectional stream for real time. It
-  carries new operations, acknowledgements and short-lived presence.
+- `Sync.Subscribe(graph, since_seq) -> stream`: a server stream for real time. It carries new
+  operations, acknowledgements and other devices' presence. Pushes and presence updates go up as
+  unary calls, so the protocol works over gRPC-Web through proxies that break native gRPC
+  ([server-deployment.md](server-deployment.md#deployment-shape)).
 - `Snapshots.Get / Put`: bootstrap a new device without replaying the whole log.
 - `Blobs.Has / UploadUrl / DownloadUrl`: presigned URLs for S3, or proxied bytes for the
   filesystem backend.

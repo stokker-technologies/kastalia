@@ -10,11 +10,12 @@ real-time editing and link sharing.
 ## Decision
 
 - Every release publishes a multi-arch (`linux/amd64`, `linux/arm64`) image of `syllogos-server`
-  to GHCR, built by the release workflow from the same tag as the desktop archives, signed and
-  attested.
+  to GHCR as a public package, built by the release workflow from the same tag as the desktop
+  archives, signed and attested. Syllogos is open source, so deployments pull it with no
+  credential (decided 2026-12-13).
 - One deployment is one container, one persistent volume and one identity provider. The Stokker
-  deployment and a personal deployment run the same image with different configuration. They
-  share nothing.
+  deployment and the personal deployment are both Railway projects that pin the same image in
+  their `releases.json` and differ only in configuration. They share nothing but the image.
 - The volume holds a control database, one SQLite file per graph and, unless S3 is configured,
   the blobs. Exactly one server process owns a volume at a time. The volume should be block
   storage, not a network file share.
@@ -22,9 +23,10 @@ real-time editing and link sharing.
   nobody sees a graph without a grant. Administrators manage accounts and see graph metadata,
   and they read content only where the owning organization's policy allows it, with every read
   audited. Personal graphs are never readable by administrators.
-- The server is an OIDC relying party and never stores passwords. Stokker uses its identity
-  provider. A personal deployment starts with the single-user static token from sync.md and can
-  move to a small self-hosted OIDC provider.
+- The server is an OIDC relying party and never stores passwords. Both deployments sign in through
+  Stoa, which needs a new native client kind for desktop apps.
+- The sync protocol works over gRPC-Web as well as native gRPC, because Railway's public edge does
+  not reliably pass gRPC trailers. That rules out bidirectional streams in the protocol.
 - Backups are built in: the server snapshots each SQLite file with the online backup API and
   ships append-only op segments to object storage, and a nightly job restores them to prove it.
 
@@ -69,10 +71,11 @@ the container on a temporary volume, wait for `health`, push and pull a few oper
 static token, stop it gracefully, start it again and check that the log survived), and
 `server:bench` for the server benchmarks below.
 
-**Visibility.** The repository is private, so the GHCR package starts private, and every
-deployment needs a pull credential (a fine-grained token with `read:packages`, stored as the
-platform's registry secret). Making the package public costs nothing if the code is meant to be
-open source under Apache-2.0 anyway.
+**Visibility.** The package is public, like the repository will be, so Railway pulls
+`ghcr.io/stokker-technologies/syllogos-server@sha256:...` with no registry secret. A deployment
+pins the digest, not a tag, in its `releases.json`, and a version bump there is the deploy.
+GHCR keeps the package private until it is switched to public once, in the package settings,
+after the first push.
 
 **Compatibility.** The server advertises its protocol version range at
 `/.well-known/syllogos`. A client outside the range says "Update Syllogos to sync this graph"
@@ -82,17 +85,37 @@ desktop release and the image share one version number, which makes the support 
 
 ## Deployment Shape
 
-One deployment is:
+Both deployments run on Railway (europe-west4), described as code in each deployment
+repository's `.railway/railway.ts`, with one replica per service and a Caddy edge that serves
+products under `/products/<name>/`. Syllogos is one more product there:
 
 ```
-reverse proxy (TLS, HTTP/2)  ->  syllogos-server (1 replica)  ->  /data (block volume)
-                                         |                       \-> S3 bucket (optional, blobs and backups)
-                                         \-> OIDC provider
+Railway edge -> Caddy (/products/syllogos/*) -> syllogos-server (1 replica) -> /data (Railway volume)
+                                                        |                    \-> bucket: Railway S3 (Stokker) or MinIO (personal)
+                                                        \-> Stoa (OIDC)
 ```
 
-- The reverse proxy terminates TLS and must pass HTTP/2 through, because gRPC needs it. Caddy,
-  Traefik, nginx and cloud load balancers all can. Long-lived `Subscribe` streams need the
-  proxy's idle timeout raised or the server's keepalive pings set below it.
+- **The service.** A Railway service from the pinned GHCR image, one volume mounted at `/data`,
+  the bucket credentials and Stoa client settings as service variables, and private networking
+  to MinIO on the personal deployment.
+- **The volume.** Railway volumes are block disks attached to a single service. Railway does not
+  allow replicas on a service with a volume and never mounts one volume into two deployments at
+  once, so a redeploy has a few seconds of downtime. That is the single-writer rule below,
+  enforced by the platform. Clients ride through it: they are offline for those seconds and push
+  their outbox when the new deployment is ready.
+- **The edge and gRPC.** Railway's public edge speaks HTTP/2 to clients but has been reported to
+  strip gRPC trailers (`grpc-status`) on the way through, which breaks native gRPC. So the server
+  serves gRPC-Web next to native gRPC on one port (`tonic-web`), and the desktop client uses
+  gRPC-Web by default, which carries status in the body and works through any HTTP proxy. The
+  cost is that gRPC-Web has no client-to-server streaming, so the protocol has none:
+  `Subscribe` is a server stream, and pushes and presence are unary calls on the same
+  connection. Native gRPC stays available for deployments with a clean HTTP/2 path, and for
+  service-to-service calls on Railway's private network.
+- **The path prefix.** Caddy strips `/products/syllogos` before proxying. The client keeps the
+  prefix in its base URL and prepends it to every call path, which gRPC-Web allows because it is
+  plain HTTP. A dedicated host name (`syllogos.<domain>`) also works and avoids the prefix.
+- Long-lived `Subscribe` streams need Caddy's idle timeouts raised, and the server sends a
+  keepalive message every 20 seconds so no proxy closes a quiet stream.
 - Configuration comes from `/data/config.toml` or environment variables (`SYLLOGOS_*`), with
   secrets from files so that platform secret mounts work.
 - The server exposes `/healthz` (process up), `/readyz` (control database open, migrations done,
@@ -100,9 +123,8 @@ reverse proxy (TLS, HTTP/2)  ->  syllogos-server (1 replica)  ->  /data (block v
   per-graph log size, backup age). Logs are JSON on stdout.
 - On `SIGTERM` it stops accepting pushes, drains open streams with a reconnect hint, checkpoints
   every open WAL and releases the volume lease, within the platform's grace period.
-- A Compose file and a Kubernetes manifest (a `StatefulSet` with one replica, a
-  `ReadWriteOnce` volume claim and `Recreate` semantics) ship in `deploy/` as examples. Each
-  deployment keeps its own values in its own infrastructure repository.
+- The repository ships a Compose file in `deploy/` for anyone self-hosting outside Railway. The
+  Railway service definitions live in the two deployment repositories, not here.
 
 ## Volume Layout
 
@@ -253,23 +275,29 @@ identity provider is involved only at login and the server can revoke one device
   existing fallback on platforms without one. One client can hold accounts on several
   deployments at once, because the remote is per graph.
 - **Provisioning.** Users are created on their first login if the deployment's rules admit them:
-  allowed issuers, email domains or OIDC groups. A configurable groups claim maps to
-  organization membership and roles (for example `syllogos-admins` to organization admin, and
-  `syllogos-operators` to the operator flag), so the identity provider stays the source of truth
+  allowed issuers, email domains or organizations. Roles come from the token (on Stokker
+  deployments, Stoa permission atoms, below), so the identity provider stays the source of truth
   for who is an admin. Removing someone there disables them at their next refresh, and an
   operator can revoke them at once.
 
-**Stokker deployment.** Register Syllogos as a client in the Stokker identity provider, restrict
-logins to the Stokker domain or group, and map its groups to the `stokker` organization.
+**Stoa.** Both deployments already use Stoa as their OIDC provider, and the personal deployment's
+Stoa chains to Stokker's. Syllogos needs three things from it:
 
-**Personal deployment.**
+- **A native client kind.** Stoa bundles allow only the `web`, `stoa` and `cli` login client kinds
+  today. A desktop app is a public client: no secret, PKCE required, loopback redirect URIs on any
+  port (`http://127.0.0.1:*/callback`), refresh tokens allowed, and the device flow enabled.
+  Adding that kind to Stoa's bundle validation is a Stoa change that must land before Phase 3.
+- **Permission atoms instead of group names.** Stoa expresses rights as
+  `section:action:object:target`. Syllogos reads them from the token rather than inventing group
+  names: for example `syllogos:operate:deployment:*` for the operator flag,
+  `syllogos:admin:organization:<org>` for organization admins, and
+  `syllogos:read:graph:<org>` for audited reading where the organization allows it. Stoa
+  organizations map one to one onto Syllogos organizations.
+- **An audience** for `syllogos-server`, so tokens minted for other Stokker products are refused.
 
-1. Start with the single-user static token mode from sync.md: no identity provider, one user who
-   is the operator. Good enough for one person syncing their own devices.
-2. When a second person (or a fine-grained agent token) is needed, add a small self-hosted OIDC
-   provider. Pocket ID (passkeys only, a single container) or Kanidm fit a personal deployment;
-   Authentik or Zitadel if a fuller IdP is wanted for other services too. Any provider that
-   speaks standard OIDC works, so this is the deployment's choice, not Syllogos's.
+Phase 1 needs none of this: the personal deployment can start with the single-user static token
+from sync.md, and move to Stoa when sharing arrives. Anyone self-hosting outside Stokker can use
+any standard OIDC provider.
 
 Agents authenticate with tokens minted by a user for one graph and role, never with a user's
 OIDC session.
@@ -307,9 +335,9 @@ graph, and not for E2EE graphs whose keys are lost. So the server backs itself u
 - A server binary refuses to open a file with a newer schema than it knows, and stays unready,
   so an accidental downgrade cannot corrupt data. Rolling back a release means restoring the
   pre-migration backups, which the release notes say whenever a release migrates.
-- Upgrades are "pull the new tag and restart". The Stokker deployment can follow the `:<major>.<minor>`
-  tag for patches automatically (Renovate or the platform's image updater). A personal deployment
-  pins exact versions.
+- An upgrade is a new digest in the deployment's `releases.json`, which Railway rolls out with the
+  short volume redeploy described above. Both deployments pin exact digests, so nothing upgrades
+  by itself.
 - Release order: server first, then desktops, within the compatibility window above.
 
 ## Phasing
@@ -323,17 +351,37 @@ This fits into the phases of sync.md without reordering them:
   organization admin roles, `admin_access` with auditing, quotas, and the Stokker deployment.
 - **Phase 4** (E2EE) adds the `e2ee` organization policy and the escrow key.
 
+## Open Source and Licences
+
+Syllogos is Apache-2.0 and will be published as open source. Before the repository and the image
+go public:
+
+- **Dependencies.** `cargo metadata` on `dev` (2026-12-13) shows only permissive licences: MIT,
+  Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0, BSL-1.0 and 0BSD. The only weak copyleft is
+  MPL-2.0 in `dwrote` (Windows fonts), `option-ext` and the `cbindgen` build tool. MPL-2.0 is
+  file-level, so using it unmodified is fine. `self_cell` and `r-efi` offer GPL or LGPL only as
+  alternatives to MIT or Apache. Planned additions fit too: `typst` is Apache-2.0, Loro is MIT,
+  and a D2 renderer under MPL-2.0 would be fine on the same terms. No GPL crate is in the tree,
+  and the rule against copying from GPL projects (Zed's editor crates, Logseq) stays.
+- **A gate.** Add `cargo deny check licenses` with an allow list to `mise run check`, as other
+  Stokker repositories do, so a GPL dependency cannot arrive unnoticed.
+- **Notices.** Apache-2.0 and BSD require the licence texts of what ships. Generate a
+  third-party licences file at release (`cargo about`) and include it in the desktop archives,
+  in the image at `/usr/share/doc/syllogos-server/`, and in the About dialog. The distroless base
+  carries Debian's own copyright files.
+- **History.** Scan the full git history for secrets before the repository becomes public.
+- **Name and marks.** Check that "Syllogos" is free as a trademark in the classes that matter, as
+  it was checked on crates.io and PyPI.
+
 ## Open Questions
 
-These need a decision before Phase 1 and Phase 3 respectively:
+Decided on 2026-12-13: the image is public on GHCR, and both deployments run on Railway with Stoa.
+Still open:
 
-1. **Where both deployments run**, and what the "shared cloud volume" is: a block volume
-   attached to one host (recommended) or a network file share. This decides whether the SQLite
-   rules above are comfortable or merely tolerable, and whether to use S3 for blobs.
-2. **The default admin policy.** Recommendation: `metadata` by default, organizations opt into
-   `audited-read`, and personal graphs are never admin-readable, including on the Stokker
-   deployment.
-3. **Which identity provider Stokker uses**, so the groups-claim mapping can be designed against
-   it, and whether the personal deployment starts with the static token (recommended) or an IdP.
-4. **Whether the image is public.** Recommendation: public, if Syllogos is going to be released
-   under Apache-2.0, so that deployments need no pull credential.
+1. **The default admin policy.** Recommendation: `metadata` by default, reading as a logged Stoa
+   permission that an organization grants, and personal graphs never admin-readable, including on
+   the Stokker deployment.
+2. **The Stoa native client kind.** Agree that Stoa gains it (public client, PKCE, loopback
+   redirects, device flow) before Phase 3.
+3. **Blobs on the volume or in the bucket.** Recommendation: the bucket (Railway S3 for Stokker,
+   MinIO for personal), so the volume holds only SQLite and redeploys and snapshots stay fast.
