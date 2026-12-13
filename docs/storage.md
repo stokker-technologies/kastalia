@@ -158,8 +158,9 @@ extension. Blobs are written to a temporary file and renamed into place, so a bl
 and they are never changed. A reader can verify a blob by hashing it.
 
 Blobs are never deleted when a file is detached or its attach is undone, because a redo or an
-undelete needs them again. A blob that no live or tombstoned row references can be collected; the
-app does not collect them yet. Builds with the `s3` feature of `syllogos-blobs` can keep blobs in
+undelete needs them again. When a graph opens, before any undo history exists, the app deletes
+the blobs no live row references, including rows on deleted nodes; a detached file's tombstone row
+stays. A store that cannot list its blobs, such as a bucket, collects nothing yet. Builds with the `s3` feature of `syllogos-blobs` can keep blobs in
 an S3-compatible bucket under `<prefix>/<first two hash characters>/<hash>`, with a local cache
 laid out like the folder.
 

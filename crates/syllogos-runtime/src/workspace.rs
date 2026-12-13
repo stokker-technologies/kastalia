@@ -318,6 +318,22 @@ impl Workspace {
         self.apply(DetachFile { node, file })
     }
 
+    /// Deletes the blobs no file references, live or on a deleted node, and returns how many went.
+    /// Call it only when no undo history could bring a detached file back, such as on opening.
+    pub fn collect_blobs(&self) -> Result<usize> {
+        let referenced: std::collections::HashSet<String> = self.read(|graph| {
+            graph.nodes.values().chain(graph.tombstones.values()).flat_map(|node| node.files.iter().map(|file| file.hash.clone())).collect()
+        });
+        let mut removed = 0;
+        for hash in self.blobs.list()? {
+            if !referenced.contains(&hash) {
+                self.blobs.remove(&hash)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Writes the file's bytes into `folder` under its own name, never over an existing file: a taken
     /// name gets ` (1)`, ` (2)` and so on before its extension. Returns the path written.
     pub fn export(&self, file: &File, folder: &Path) -> Result<PathBuf> {

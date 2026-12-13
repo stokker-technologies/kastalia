@@ -90,7 +90,11 @@ impl Outliner {
                                     .id(("graph-default", index))
                                     .cursor_pointer()
                                     .when(!default, |star| star.opacity(0.).group_hover("graph-row", |style| style.opacity(1.)))
-                                    .child(icon("star", if default { palette.bronze } else { palette.faint }, 16.))
+                                    .child(icon(
+                                        if default { "star-fill" } else { "star" },
+                                        if default { palette.bronze } else { palette.faint },
+                                        16.,
+                                    ))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx)
                                     })

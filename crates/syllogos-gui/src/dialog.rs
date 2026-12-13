@@ -19,7 +19,7 @@
 
 // Third Party Imports
 use gpui_kit::component::Selectable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::*;
@@ -49,10 +49,13 @@ use crate::theme::{MONO, Palette, SLAB};
 
 /// Opens a modal dialog titled `title` whose body `body` builds. The body runs again whenever the
 /// dialog redraws, so it should only read state, never create it.
-pub fn open(window: &mut Window, cx: &mut App, title: &'static str, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) {
+pub fn open(
+    window: &mut Window, cx: &mut App, title: impl Into<SharedString>, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) {
+    let title: SharedString = title.into();
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
-            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
             .w(px(440.))
             .overlay(true)
             .overlay_closable(true)
@@ -79,6 +82,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
         let right = this.settings.right_sidebar;
         let graph = this.graph_name.clone();
         let library = this.library();
+        let zoom = crate::theme::zoom(cx);
         let graphs: Vec<(String, bool)> =
             this.registry.graphs.iter().map(|entry| (entry.name.clone(), this.registry.is_default(&entry.name))).collect();
         let section = |title: &'static str| div().pt_2().child(label(title, &palette));
@@ -95,6 +99,36 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     outliner.update(cx, |this, cx| this.set_theme(choice, window, cx)).ok();
                 })
             })))
+            .child(section("Text Size"))
+            .child(
+                h_stack()
+                    .gap_2()
+                    .child(Button::new("zoom-out").label("A−").small().outline().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner
+                                .update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) - crate::theme::ZOOM_STEP, window, cx))
+                                .ok();
+                        }
+                    }))
+                    .child(
+                        div().w(px(56.)).flex().justify_center().font_family(MONO).text_size(px(13.)).child(format!("{:.0}%", zoom * 100.)),
+                    )
+                    .child(Button::new("zoom-in").label("A+").small().outline().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner
+                                .update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) + crate::theme::ZOOM_STEP, window, cx))
+                                .ok();
+                        }
+                    }))
+                    .child(Button::new("zoom-reset").label("Reset").small().ghost().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner.update(cx, |this, cx| this.set_zoom(1., window, cx)).ok();
+                        }
+                    })),
+            )
             .child(section("Sidebar"))
             .children(NAVIGATION.iter().map(|&(key, title, ..)| {
                 let outliner = entity.downgrade();
@@ -120,7 +154,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     .id(SharedString::from(format!("default-{name}")))
                     .gap_2()
                     .cursor_pointer()
-                    .child(icon("star", if default { palette.bronze } else { palette.faint }, 14.))
+                    .child(icon(if default { "star-fill" } else { "star" }, if default { palette.bronze } else { palette.faint }, 14.))
                     .child(name)
                     .on_click(move |_, _, cx| {
                         outliner.update(cx, |this, cx| this.set_default_graph(&target, cx)).ok();

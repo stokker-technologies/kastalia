@@ -51,6 +51,7 @@ pub struct Math {
     images: RefCell<HashMap<Key, Option<Shown>>>,
     retired: RefCell<Vec<Arc<RenderImage>>>,
     scale: Cell<f32>,
+    zoom: Cell<f32>,
 }
 
 /// A typeset formula ready to draw, sized in logical pixels.
@@ -86,13 +87,16 @@ impl Math {
             images: RefCell::default(),
             retired: RefCell::default(),
             scale: Cell::new(1.),
+            zoom: Cell::new(1.),
         }
     }
 
-    /// Follows the window's scale; a new scale typesets every formula again when it is next shown.
-    pub fn set_scale(&self, scale: f32) {
-        if scale != self.scale.get() {
+    /// Follows the window's scale and the text zoom; a change typesets every formula again when it
+    /// is next shown.
+    pub fn set_view(&self, scale: f32, zoom: f32) {
+        if scale != self.scale.get() || zoom != self.zoom.get() {
             self.scale.set(scale);
+            self.zoom.set(zoom);
             self.retire();
         }
     }
@@ -109,7 +113,7 @@ impl Math {
         }
         let formula = self.formulas.get(&Request {
             source,
-            size: TEXT_SIZE * MATH_SCALE,
+            size: TEXT_SIZE * MATH_SCALE * self.zoom.get(),
             scale: self.scale.get(),
         });
         let shown = formula.as_ref().as_ref().ok().and_then(|formula| {
@@ -178,7 +182,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first.image, &math.shown("a^2", ink).unwrap().image));
         assert!(!Arc::ptr_eq(&first.image, &math.shown("a^2", hsla(0., 0., 0.9, 1.)).unwrap().image));
         assert!(math.shown("frac(1", ink).is_none());
-        math.set_scale(2.);
+        math.set_view(2., 1.);
         assert_eq!(math.retired.borrow().len(), 2);
         assert!(math.shown("a^2", ink).unwrap().width > 0.);
     }

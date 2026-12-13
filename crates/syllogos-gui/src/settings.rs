@@ -55,6 +55,10 @@ pub struct Settings {
     /// Whether the right sidebar is open.
     pub right_sidebar: bool,
 
+    /// How large text is drawn, in percent of normal; none is normal size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<u16>,
+
     /// The Graph Library: the folder new graphs are created in, when not the data folder's `graphs`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library: Option<PathBuf>,

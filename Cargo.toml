@@ -90,8 +90,8 @@ object_store = { version = "0.14.2", default-features = false }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 
 # UI
-image = { version = "0.25.10", default-features = false }
 gpui-kit = { version = "=0.13.0" }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
 # Testing
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }

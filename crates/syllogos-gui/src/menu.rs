@@ -19,7 +19,7 @@
 
 // Third Party Imports
 use gpui_kit::component::GlobalState;
-use gpui_kit::{App, KeyBinding, Menu, MenuItem};
+use gpui_kit::{App, Menu, MenuItem};
 
 // Local Imports
 use crate::app::{AttachToBlock, RedoEdit, UndoEdit};
@@ -45,6 +45,10 @@ gpui_kit::actions!(
         ThemeLight,
         ThemeDark,
         NextTheme,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        FocusSearch,
         GoJournals,
         GoPages,
         GoTags,
@@ -95,6 +99,10 @@ impl Menus {
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),
                 MenuItem::separator(),
+                MenuItem::action("Zoom In", ZoomIn),
+                MenuItem::action("Zoom Out", ZoomOut),
+                MenuItem::action("Reset Zoom", ZoomReset),
+                MenuItem::separator(),
                 MenuItem::submenu(Menu::new("Theme").items([
                     checked("System", ThemeSystem, *theme == Choice::System),
                     checked("Light", ThemeLight, named("Light")),
@@ -104,6 +112,8 @@ impl Menus {
                 ])),
             ]),
             Menu::new("Go").items([
+                MenuItem::action("Search Pages", FocusSearch),
+                MenuItem::separator(),
                 MenuItem::action("Journals", GoJournals),
                 MenuItem::action("Pages", GoPages),
                 MenuItem::action("Tags", GoTags),
@@ -157,20 +167,6 @@ impl Menus {
 }
 
 /* === Public Functions === */
-
-/// Shortcuts for the menu's own commands; the editing ones are bound with the outliner.
-pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
-        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, OpenSettings, None),
-        KeyBinding::new("ctrl-alt-b", ToggleRightSidebar, None),
-        KeyBinding::new("alt-1", GoJournals, None),
-        KeyBinding::new("alt-2", GoPages, None),
-        KeyBinding::new("alt-3", GoTags, None),
-        KeyBinding::new("alt-4", GoProperties, None),
-        KeyBinding::new("alt-5", GoGraph, None),
-    ]);
-}
 
 /* === Private Functions === */
 
