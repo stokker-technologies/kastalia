@@ -39,6 +39,7 @@ kastalia-import = { workspace = true }
 kastalia-math = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-runtime = { workspace = true }
+kastalia-transport = { workspace = true }
 kastalia-update = { workspace = true }
 
 # Git
@@ -66,6 +67,7 @@ toml = { workspace = true }
 # Concurrency
 
 # Async
+tokio = { workspace = true }
 
 # Networking
 

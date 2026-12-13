@@ -195,6 +195,17 @@ them back. A workspace opened for writing holds `graph.db.lock`, so one process 
 [docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server
 built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its principals.
 
+## Sharing From This PC
+
+The app can host a graph for invited peers without a server
+([docs/embedded-engine.md](embedded-engine.md)). `kastalia-storage` sequences the log
+(`server_seq`) and keeps the access list; `kastalia-runtime`'s `Workspace::apply_remote` applies
+remote operations under the `sync` principal, outside personal undo, rebasing pending local
+moves; `kastalia-transport` carries `kastalia.sync.v1` gRPC over iroh; `kastalia-engine::sync`
+holds the host service, invites and the replica loop. In the app, the network runs on its own
+Tokio runtime and every graph change arrives as a job on the window's thread, so the edit path is
+unchanged.
+
 ## GUI
 
 | Module | Owns |

@@ -43,6 +43,7 @@ mod keymap;
 mod math;
 mod menu;
 mod page;
+mod peers;
 mod registry;
 mod service;
 mod settings;

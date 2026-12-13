@@ -90,6 +90,9 @@ pub enum Auth {
     #[default]
     Password,
     Token,
+
+    /// A graph joined through an invite: the host knows this device by its key, so no secret.
+    Invite,
 }
 
 /* === Traits === */

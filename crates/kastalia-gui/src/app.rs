@@ -35,8 +35,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, CheckForUpdates, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq,
-    ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem,
-    ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight,
+    ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -148,6 +148,8 @@ pub struct Outliner {
     pub(crate) service: Option<crate::service::Hosted>,
     /// Agents of the open graph: who may edit, where each last edited, and what it changed.
     pub(crate) agents: crate::agents::Agents,
+    /// Sharing from this PC and following a shared graph's host.
+    pub(crate) peers: crate::peers::Peers,
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
     pub(crate) diagrams: Diagrams,
@@ -312,12 +314,14 @@ impl Outliner {
             math: Math::new(),
             service: None,
             agents: crate::agents::Agents::default(),
+            peers: crate::peers::Peers::default(),
             updates: crate::updates::Updates::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
         this.serve(window, cx);
+        this.connect_peers(window, cx);
         this.schedule_updates(cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
@@ -854,6 +858,10 @@ impl Outliner {
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        if self.peers.read_only() {
+            self.notice = Some("You can view this graph but not change it.".into());
+            return cx.notify();
+        }
         self.sketch = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
@@ -871,6 +879,7 @@ impl Outliner {
             self.stop_editing();
         }
         self.editing = Some(block);
+        self.present_here();
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content.clone(), window, cx);
             editor.set_selected_range(offset..offset, cx);
@@ -944,6 +953,7 @@ impl Outliner {
         }
         self.route = route;
         self.graph_menu = false;
+        self.present_here();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -1079,14 +1089,16 @@ impl Outliner {
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }
-        // The Service Runs Calls on the Open Workspace, So It Stops Before the Graph Changes.
+        // The Service and the Sync Run Calls on the Open Workspace, So They Stop Before the Graph Changes.
         self.service = None;
+        self.peers.stop();
         let previous = std::mem::replace(&mut self.workspace, workspace);
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
         }
         self.serve(window, cx);
         self.graph_name = name.to_owned();
+        self.connect_peers(window, cx);
         self.settings.graph = Some(name.to_owned());
         self.save_settings();
         self.right.clear();
@@ -1307,6 +1319,7 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
+            .on_action(cx.listener(|this, _: &JoinSharedGraph, window, cx| this.open_join(window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export_page(Standard::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.export_page(Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))

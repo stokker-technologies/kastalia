@@ -101,6 +101,19 @@ pub enum Admit {
 impl Identity {
     /// An agent's identity from its principal: `agent:claude-code` is "Claude Code", badge "CC".
     pub fn of(principal: &str) -> Self {
+        let hash = principal.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+        let color = hsla(HUES[(hash % HUES.len() as u64) as usize] / 360., 0.62, 0.48, 1.);
+        // A Person Who Joined a Shared Graph Is Named as They Typed It.
+        if let Some(name) = principal.strip_prefix("peer:") {
+            let badge: String =
+                name.split_whitespace().take(2).filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect();
+            return Self {
+                principal: principal.to_owned(),
+                name: name.to_owned(),
+                badge: if badge.is_empty() { "?".into() } else { badge },
+                color,
+            };
+        }
         let bare = principal.split_once(':').map_or(principal, |(_, name)| name);
         let words: Vec<String> = bare
             .split(['-', '_', '.', ' ', '/'])
@@ -120,13 +133,11 @@ impl Identity {
             1 => words[0].chars().take(if words[0].len() <= 3 { 3 } else { 1 }).collect(),
             _ => words.iter().take(2).filter_map(|word| word.chars().next()).collect(),
         };
-        let hash = principal.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
-        let hue = HUES[(hash % HUES.len() as u64) as usize];
         Self {
             principal: principal.to_owned(),
             name,
             badge,
-            color: hsla(hue / 360., 0.62, 0.48, 1.),
+            color,
         }
     }
 }
@@ -245,6 +256,12 @@ impl Agents {
         }
     }
 
+    /// Puts `principal`'s cursor on `node` without a change, such as a peer who moved to a block.
+    pub fn place(&mut self, principal: &str, node: NodeId, now: Instant) {
+        let seq = self.presence.get(principal).map_or(0, |(_, _, seq)| *seq);
+        self.presence.insert(principal.to_owned(), (node, now, seq));
+    }
+
     /// The agent whose cursor is on `node`, with the change that put it there.
     pub fn cursor_at(&self, node: NodeId, now: Instant) -> Option<(Identity, i64)> {
         self.presence
@@ -343,6 +360,8 @@ mod tests {
         assert_eq!((mcp.name.as_str(), mcp.badge.as_str()), ("MCP", "MCP"));
         assert_eq!(Identity::of("script:backup").badge, "B");
         assert_eq!(Identity::of("agent:mcp").color, mcp.color, "a principal keeps its colour");
+        let ana = Identity::of("peer:Ana Lima");
+        assert_eq!((ana.name.as_str(), ana.badge.as_str()), ("Ana Lima", "AL"));
     }
 
     #[test]

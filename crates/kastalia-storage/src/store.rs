@@ -28,6 +28,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 // Local Imports
 use crate::error::{Error, Result};
 use crate::schema;
+use crate::sync::Envelope;
 use kastalia_domain::markup::{ReferenceKind, normalize, references};
 use kastalia_domain::{File, FileId, Graph, Kind, Node, NodeId, Op, Property, PropertyKind};
 use kastalia_protocol::model::v1 as proto;
@@ -43,12 +44,18 @@ use kastalia_protocol::model::v1 as proto;
 /// The SQLite graph store. It mirrors the graph it last stored, children included, so a sync writes
 /// only the difference and the mirror can stand for the graph before the next change.
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     mirror: Graph,
-    graph_id: NodeId,
-    device: NodeId,
+    pub(crate) graph_id: NodeId,
+    pub(crate) device: NodeId,
     counter: i64,
     hlc: i64,
+
+    /// Whether this store sequences the graph for its peers; see [`Store::start_hosting`].
+    pub(crate) hosting: bool,
+
+    /// The latest sequence number in the log.
+    pub(crate) head: i64,
 }
 
 /// Who made a change, why, and the operations it performed, for the change log.
@@ -63,6 +70,10 @@ pub struct Context<'a> {
 
     /// The field-level operations, logged one row each.
     pub ops: &'a [Op],
+
+    /// Operations that came from another replica, logged with their own ids and clocks in place of
+    /// `ops`. Some may not be in `ops`, because a pending local write to the same field wins.
+    pub remote: Option<&'a [Envelope]>,
 }
 
 /// One row of the change log, decoded.
@@ -81,6 +92,9 @@ pub struct ChangeRecord {
     pub batch: i64,
 
     pub op: proto::Op,
+
+    /// The host's sequence number, `None` until the operation is sequenced.
+    pub server_seq: Option<i64>,
 }
 
 /* === Enums === */
@@ -142,6 +156,10 @@ impl Store {
         let device = parse_id(&meta("device_id")?)?;
         let counter = meta("counter")?.parse().unwrap_or(0);
         let hlc = meta("hlc")?.parse().unwrap_or(0);
+        let hosting = connection
+            .query_row("SELECT value FROM sync_state WHERE key = 'role'", [], |row| row.get::<_, String>(0))
+            .is_ok_and(|role| role == "host");
+        let head = connection.query_row("SELECT COALESCE(MAX(server_seq), 0) FROM changes", [], |row| row.get(0))?;
         let mut store = Self {
             connection,
             mirror: Graph::default(),
@@ -149,6 +167,8 @@ impl Store {
             device,
             counter,
             hlc,
+            hosting,
+            head,
         };
         store.mirror = store.read()?;
         Ok(store)
@@ -248,17 +268,38 @@ impl Store {
                 transaction.execute("UPDATE blocks SET page = ?2 WHERE id = ?1", params![descendant.to_string(), page])?;
             }
         }
-        let (counter, hlc) = log(&transaction, self.device, (self.counter, self.hlc), context, at)?;
+        let mut clock = Clock {
+            counter: self.counter,
+            hlc: self.hlc,
+            head: self.head,
+            hosting: self.hosting,
+        };
+        log(&transaction, self.device, &mut clock, context, at)?;
         transaction.commit()?;
-        (self.counter, self.hlc) = (counter, hlc);
+        (self.counter, self.hlc, self.head) = (clock.counter, clock.hlc, clock.head);
         Ok(changed)
+    }
+
+    /// Logs remote operations without writing any node, in one transaction.
+    pub(crate) fn log_only(&mut self, remote: &[Envelope]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        let mut clock = Clock {
+            counter: self.counter,
+            hlc: self.hlc,
+            head: self.head,
+            hosting: self.hosting,
+        };
+        log_remote(&transaction, &mut clock, remote, now())?;
+        transaction.commit()?;
+        (self.counter, self.hlc, self.head) = (clock.counter, clock.hlc, clock.head);
+        Ok(())
     }
 
     /// Change-log rows after `seq`, oldest first; pass 0 for the whole log.
     pub fn changes_since(&self, seq: i64) -> Result<Vec<ChangeRecord>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT seq, at, device, counter, hlc, actor, cause, edit, batch, payload FROM changes WHERE seq > ?1 ORDER BY seq")?;
+        let mut statement = self.connection.prepare(
+            "SELECT seq, at, device, counter, hlc, actor, cause, edit, batch, payload, server_seq FROM changes WHERE seq > ?1 ORDER BY seq",
+        )?;
         let mut rows = statement.query([seq])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
@@ -274,6 +315,7 @@ impl Store {
                 edit: row.get(7)?,
                 batch: row.get(8)?,
                 op: kastalia_protocol::decode(&payload)?,
+                server_seq: row.get(10)?,
             });
         }
         Ok(out)
@@ -484,27 +526,43 @@ fn write_files(transaction: &Transaction<'_>, key: &str, node: &Node, at: i64) -
     Ok(())
 }
 
+/// The counters a commit advances: the device's operation counter and clock, and the log's latest
+/// sequence number.
+struct Clock {
+    counter: i64,
+    hlc: i64,
+    head: i64,
+    hosting: bool,
+}
+
 /// Appends one change-log row per operation, numbering them with this device's counter and
-/// stamping them with the hybrid logical clock, and stores both in `meta`; returns the new
-/// counter and clock.
-fn log(transaction: &Transaction<'_>, device: NodeId, clock: (i64, i64), context: Context<'_>, at: i64) -> Result<(i64, i64)> {
-    let (mut counter, mut hlc) = clock;
+/// stamping them with the hybrid logical clock, and stores both in `meta`. A host also gives each
+/// row its sequence number. Remote operations keep their own ids and clocks, and move this device's
+/// clock past theirs.
+fn log(transaction: &Transaction<'_>, device: NodeId, clock: &mut Clock, context: Context<'_>, at: i64) -> Result<()> {
+    if let Some(remote) = context.remote {
+        return log_remote(transaction, clock, remote, at);
+    }
     if context.ops.is_empty() {
-        return Ok(clock);
+        return Ok(());
     }
     let device = device.to_string();
-    let batch = counter + 1;
+    let batch = clock.counter + 1;
     for op in context.ops {
-        counter += 1;
+        clock.counter += 1;
         // The Clock's High Bits Are Milliseconds and Its Low 16 Bits Count Within One; It Never Goes Back.
-        hlc = (at << 16).max(hlc + 1);
+        clock.hlc = (at << 16).max(clock.hlc + 1);
+        let server_seq = clock.hosting.then(|| {
+            clock.head += 1;
+            clock.head
+        });
         transaction.execute(
-            "INSERT INTO changes (device, counter, hlc, at, actor, cause, edit, batch, node, op, payload)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO changes (device, counter, hlc, at, actor, cause, edit, batch, node, op, payload, server_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 device,
-                counter,
-                hlc,
+                clock.counter,
+                clock.hlc,
                 at,
                 context.actor,
                 context.cause.as_str(),
@@ -512,15 +570,64 @@ fn log(transaction: &Transaction<'_>, device: NodeId, clock: (i64, i64), context
                 batch,
                 op.node().to_string(),
                 op.name(),
-                encode_op(op).encode_to_vec()
+                encode_op(op).encode_to_vec(),
+                server_seq
             ],
         )?;
     }
+    save_clock(transaction, clock)
+}
+
+/// Logs operations from other replicas once each, by their ids. A host sequences them; a replica
+/// keeps the host's numbers and moves its cursor past them.
+fn log_remote(transaction: &Transaction<'_>, clock: &mut Clock, remote: &[Envelope], at: i64) -> Result<()> {
+    let mut cursor = None;
+    for envelope in remote {
+        let server_seq = match clock.hosting {
+            true => Some(clock.head + 1),
+            false => envelope.server_seq,
+        };
+        let (node, name) = crate::sync::decode_op(&envelope.op).map_or((String::new(), "unknown"), |op| (op.node().to_string(), op.name()));
+        let inserted = transaction.execute(
+            "INSERT OR IGNORE INTO changes (device, counter, hlc, at, actor, cause, edit, batch, node, op, payload, server_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                envelope.device.to_string(),
+                envelope.counter,
+                envelope.hlc,
+                if envelope.at > 0 { envelope.at } else { at },
+                envelope.actor,
+                envelope.cause,
+                envelope.edit,
+                envelope.batch,
+                node,
+                name,
+                envelope.op.encode_to_vec(),
+                server_seq
+            ],
+        )?;
+        match (clock.hosting, server_seq) {
+            (true, _) if inserted > 0 => clock.head += 1,
+            (true, _) | (false, None) => {}
+            (false, Some(seq)) => {
+                clock.head = clock.head.max(seq);
+                cursor = Some(cursor.unwrap_or(0).max(seq));
+            }
+        }
+        clock.hlc = clock.hlc.max(envelope.hlc);
+    }
+    if let Some(cursor) = cursor.filter(|_| !clock.hosting) {
+        crate::sync::advance(transaction, cursor)?;
+    }
+    save_clock(transaction, clock)
+}
+
+fn save_clock(transaction: &Transaction<'_>, clock: &Clock) -> Result<()> {
     transaction.execute(
         "UPDATE meta SET value = CASE key WHEN 'counter' THEN ?1 ELSE ?2 END WHERE key IN ('counter', 'hlc')",
-        params![counter.to_string(), hlc.to_string()],
+        params![clock.counter.to_string(), clock.hlc.to_string()],
     )?;
-    Ok((counter, hlc))
+    Ok(())
 }
 
 /// Whether two versions of a node store the same rows; children are not stored, order keys are.
@@ -637,7 +744,7 @@ fn property_key(key: &str, member: &str) -> String {
     if member.is_empty() { key.to_owned() } else { format!("{key}/{member}") }
 }
 
-const fn node_kind(kind: Kind) -> proto::NodeKind {
+pub(crate) const fn node_kind(kind: Kind) -> proto::NodeKind {
     match kind {
         Kind::Page => proto::NodeKind::Page,
         Kind::Block => proto::NodeKind::Block,
@@ -652,7 +759,7 @@ fn parse_date(text: &str) -> Option<proto::Date> {
     Some(proto::Date { year, month, day })
 }
 
-fn parse_id(text: &str) -> Result<NodeId> {
+pub(crate) fn parse_id(text: &str) -> Result<NodeId> {
     NodeId::parse(text).ok_or_else(|| Error::Corrupt {
         id: text.to_owned(),
         field: "id",
@@ -684,6 +791,7 @@ mod tests {
             cause: Cause::Edit,
             edit: "test",
             ops,
+            remote: None,
         }
     }
 

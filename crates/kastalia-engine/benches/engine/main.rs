@@ -41,6 +41,7 @@ fn calls(criterion: &mut Criterion) {
         ops: &[],
         cause: Cause::Edit,
         edit: "generate",
+        remote: None,
     };
     Store::open(&database).expect("open store").sync(&fixture.graph, context).expect("write fixture");
     let mut graph = Graph::open(&database).expect("open graph");

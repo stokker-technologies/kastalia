@@ -34,6 +34,7 @@ gpui_kit::actions!(
     [
         NewGraph,
         OpenGraph,
+        JoinSharedGraph,
         ManageGraphs,
         ImportLogseq,
         ExportPdf,
@@ -81,6 +82,7 @@ impl Menus {
         let file = Menu::new("File").items([
             MenuItem::action("New Graph…", NewGraph),
             MenuItem::action("Open Graph…", OpenGraph),
+            MenuItem::action("Join Shared Graph…", JoinSharedGraph),
             MenuItem::action("Manage Graphs…", ManageGraphs),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
