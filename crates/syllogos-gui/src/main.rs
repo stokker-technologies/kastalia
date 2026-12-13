@@ -26,6 +26,7 @@ mod menu;
 mod page;
 mod registry;
 mod settings;
+mod share;
 mod sidebar;
 mod system;
 mod text;

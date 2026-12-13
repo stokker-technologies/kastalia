@@ -49,10 +49,13 @@ use crate::theme::{MONO, Palette, SLAB};
 
 /// Opens a modal dialog titled `title` whose body `body` builds. The body runs again whenever the
 /// dialog redraws, so it should only read state, never create it.
-pub fn open(window: &mut Window, cx: &mut App, title: &'static str, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) {
+pub fn open(
+    window: &mut Window, cx: &mut App, title: impl Into<SharedString>, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) {
+    let title: SharedString = title.into();
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
-            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
             .w(px(440.))
             .overlay(true)
             .overlay_closable(true)
@@ -151,7 +154,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     .id(SharedString::from(format!("default-{name}")))
                     .gap_2()
                     .cursor_pointer()
-                    .child(icon("star", if default { palette.bronze } else { palette.faint }, 14.))
+                    .child(icon(if default { "star-fill" } else { "star" }, if default { palette.bronze } else { palette.faint }, 14.))
                     .child(name)
                     .on_click(move |_, _, cx| {
                         outliner.update(cx, |this, cx| this.set_default_graph(&target, cx)).ok();

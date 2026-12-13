@@ -97,6 +97,7 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
 | `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
+| `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |

@@ -102,6 +102,9 @@ pub struct Outliner {
     pub(crate) add_name: Entity<InputState>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
+    // The Share dialog's fields, and the server's sharing behind it.
+    pub(crate) share: crate::share::ShareForm,
+    pub(crate) sharing: Box<dyn crate::share::Sharing>,
     // The graph name typed to confirm deleting it.
     pub(crate) delete_confirm: Entity<InputState>,
     // Where settings and themes live; `None` keeps them in memory only.
@@ -168,6 +171,7 @@ impl Outliner {
         let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let share = crate::share::ShareForm::new(window, cx);
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -217,6 +221,8 @@ impl Outliner {
             add_location: PathBuf::new(),
             add_error: None,
             delete_confirm,
+            share,
+            sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
             themes,
@@ -1191,6 +1197,8 @@ mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
     use super::{Outliner, Route, Workspace, key};
     use gpui_kit::base::Root;
+    use gpui_kit::component::WindowExt as _;
+    use syllogos_registry::Auth;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
 
@@ -1241,6 +1249,28 @@ mod tests {
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
         });
+    }
+
+    #[gpui_kit::test]
+    fn share_offers_a_server_for_local_graphs_and_waits_for_one_for_remote_graphs(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Team", window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open_share(window, cx)));
+        cx.update_window(window.into(), |_, window, cx| assert!(window.has_active_dialog(cx))).unwrap();
+
+        // Connect to Server Leads to the Graph's Remote Form
+        act(window, cx, |window, cx| {
+            window.close_dialog(cx);
+            outliner.update(cx, |this, cx| {
+                this.registry.set_remote("Team", Some(syllogos_registry::Remote { url: "https://notes.example".into(), account: "me".into(), auth: Auth::Token })).unwrap();
+                this.open_share(window, cx);
+                this.share.invite.update(cx, |input, cx| input.set_value("dana", window, cx));
+                this.invite(window, cx);
+            })
+        });
+        outliner.read_with(cx, |this, _| assert_eq!(this.share.error.as_deref(), Some(crate::share::NOT_YET), "no server yet, so the invite is refused"));
     }
 
     #[gpui_kit::test]
