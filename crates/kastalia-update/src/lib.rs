@@ -223,9 +223,15 @@ mod tests {
         }
     }
 
+    /// A `file://` address for `path`, with forward slashes, so `C:\x` becomes `file:///C:/x`.
+    fn file_url(path: &Path) -> String {
+        let path = path.display().to_string().replace('\\', "/");
+        if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
+    }
+
     fn release(folder: &Path, name: &str, bytes: &[u8], signature: String) -> Release {
         std::fs::write(folder.join(name), bytes).unwrap();
-        let url = format!("file://{}", folder.join(name).display());
+        let url = file_url(&folder.join(name));
         Release {
             version: Version::new(0, 1, 1),
             notes: String::new(),
@@ -240,7 +246,7 @@ mod tests {
         let feed = folder.path().join(FEED_FILE);
         std::fs::write(&feed, r#"{ "version": "0.1.1", "page": "https://example.com" }"#).unwrap();
         let source = Source {
-            feed: format!("file://{}", feed.display()),
+            feed: file_url(&feed),
             key: None,
             agent: "test".into(),
         };

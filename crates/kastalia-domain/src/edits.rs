@@ -101,6 +101,8 @@ edits! {
     ImportPage,
     Patch,
     Rebase,
+    // New Edits Go Last, So Recorded Variants Keep Their Positions.
+    DeletePage,
 }
 
 /* === Type Aliases === */
@@ -174,6 +176,13 @@ pub struct MergeBlock {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteBlock {
     pub block: NodeId,
+}
+
+/// Deletes a page and its whole outline, leaving tombstones, so an undo brings it back. References to
+/// its title on other pages are text and stay as they are; following one creates a new, empty page.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeletePage {
+    pub page: NodeId,
 }
 
 /// Folds or unfolds a block's children.
@@ -586,6 +595,17 @@ impl Lower for DeleteBlock {
 
     fn ops(&self) -> Vec<Op> {
         vec![Op::Delete(DeleteNode { node: self.block })]
+    }
+}
+
+impl Lower for DeletePage {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let node = graph.require(self.page)?;
+        if node.kind == Kind::Page { Ok(()) } else { Err(Error::NotAPage(self.page)) }
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Delete(DeleteNode { node: self.page })]
     }
 }
 
@@ -1220,6 +1240,22 @@ mod tests {
         assert!(graph.tombstone(NodeId(3)).is_some());
         assert!(graph.node(NodeId(1)).unwrap().children.is_empty());
         assert_eq!(graph.require_free(NodeId(3)), Err(Error::NodeTaken(NodeId(3))));
+
+        commit(&mut graph, undo);
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn deleting_a_page_tombstones_its_outline_and_undo_restores_it() {
+        let mut graph = page();
+        let before = graph.clone();
+        assert_eq!(Edit::from(DeletePage { page: NodeId(2) }).check(&graph), Err(Error::NotAPage(NodeId(2))));
+
+        let undo = commit(&mut graph, DeletePage { page: NodeId(1) });
+        assert!(graph.node(NodeId(1)).is_none() && graph.node(NodeId(3)).is_none());
+        assert!(graph.tombstone(NodeId(1)).is_some() && graph.tombstone(NodeId(3)).is_some());
+        assert!(graph.pages().is_empty() && graph.find_page("Inbox").is_none());
+        assert_eq!(Edit::from(DeletePage { page: NodeId(1) }).check(&graph), Err(Error::UnknownNode(NodeId(1))));
 
         commit(&mut graph, undo);
         assert_eq!(graph, before);

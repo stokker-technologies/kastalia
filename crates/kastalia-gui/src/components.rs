@@ -21,11 +21,13 @@ use std::rc::Rc;
 
 // Third Party Imports
 
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 
+use crate::page_menu::MenuBuilder;
 use crate::theme::{MONO, Palette, SLAB, line_px};
 
 /* === Constants === */
@@ -57,6 +59,7 @@ pub struct NavRow {
     dimmed: bool,
     trailing: Option<AnyElement>,
     on_click: Option<Handler>,
+    menu: Option<Rc<MenuBuilder>>,
 }
 
 /// A titled sidebar group: a mono caption, its rows, and a hint when it has none.
@@ -153,6 +156,7 @@ impl NavRow {
             dimmed: false,
             trailing: None,
             on_click: None,
+            menu: None,
         }
     }
 
@@ -182,13 +186,19 @@ impl NavRow {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    /// The menu a right-click on the row opens.
+    pub fn context_menu(mut self, menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
 }
 
 impl RenderOnce for NavRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
         let active = self.active;
-        row(self.id, &palette, active)
+        let row = row(self.id, &palette, active)
             .group("nav")
             .when(self.dimmed, |row| row.opacity(0.5))
             .when_some(self.icon, |row, (name, color)| {
@@ -197,7 +207,11 @@ impl RenderOnce for NavRow {
             })
             .child(div().flex_1().truncate().child(self.label))
             .when_some(self.trailing, |row, trailing| row.child(trailing))
-            .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)))
+            .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)));
+        match self.menu {
+            Some(menu) => row.context_menu(move |popup, window, cx| menu(popup, window, cx)).into_any_element(),
+            None => row.into_any_element(),
+        }
     }
 }
 

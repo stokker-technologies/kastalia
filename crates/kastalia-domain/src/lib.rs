@@ -23,7 +23,7 @@ pub mod order;
 /* === Re-Exports === */
 
 pub use edits::{
-    AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DetachFile, Edit, EditBlock, Entry, ImportPage, ImportedBlock,
+    AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DeletePage, DetachFile, Edit, EditBlock, Entry, ImportPage, ImportedBlock,
     InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, Rebase, SetCollapsed, SetFile, SetFold, SetProperty,
     SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
 };
