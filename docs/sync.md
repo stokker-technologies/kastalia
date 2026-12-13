@@ -187,6 +187,9 @@ filesystem or in S3-compatible storage) syncs as follows:
 
 ## Real-Time Collaboration
 
+[collaboration.md](collaboration.md) details remote graphs as offline replicas, live editing,
+presence, latency targets and link sharing.
+
 Real time is the same log delivered sooner. `Subscribe` streams operations as they are
 sequenced, and Loro text updates are small enough to send on each keystroke batch (every
 50–100 ms). Presence (who is viewing which page, the cursor in a block, the selection) goes over

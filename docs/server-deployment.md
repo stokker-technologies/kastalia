@@ -4,6 +4,8 @@ Status: design. Nothing here is implemented. [sync.md](sync.md) decides how grap
 `syllogos-server` does. This document decides how the server ships and runs: one container image
 per release, deployed both by Stokker Technologies and by individuals, with many users on one
 volume who each see only the graphs they may see.
+[collaboration.md](collaboration.md) covers the client side: remote graphs as offline replicas,
+real-time editing and link sharing.
 
 ## Decision
 
