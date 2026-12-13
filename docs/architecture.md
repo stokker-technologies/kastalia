@@ -221,8 +221,9 @@ right-click menu always offers Download.
 A fenced block shows its diagram or code with a hover Copy button: a diagram copies as a PNG at
 twice its size, code as text. Right-click adds Copy Source or Copy Code, and Delete, which deletes
 the block as an undoable edit. Clicking it edits its source, where Enter writes a new line instead
-of splitting the block. While a D2 block is edited, its diagram follows the text a quarter second
-after typing pauses, below the editor, or beside it when the window is at least 1100 pixels wide;
+of splitting the block; Enter after the closing line, or Ctrl+Enter anywhere in the fence, ends the
+block there and starts a new one below. While a D2 block is edited, its diagram follows the text a quarter second
+after typing pauses, below the editor;
 the last good diagram stays, dimmed, under an error until the source draws again.
 
 Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2

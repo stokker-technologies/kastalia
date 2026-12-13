@@ -149,8 +149,6 @@ pub struct Outliner {
     pub(crate) preview: Option<String>,
     pub(crate) preview_task: Option<Task<()>>,
     pub(crate) last_preview: RefCell<Option<Shown>>,
-    /// Whether the window is wide enough for the preview to sit beside the editor.
-    pub(crate) wide: bool,
 
     /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
     pub(crate) slash: Option<crate::slash::Slash>,
@@ -283,7 +281,6 @@ impl Outliner {
             preview: None,
             preview_task: None,
             last_preview: RefCell::default(),
-            wide: false,
             slash: None,
             slash_dismissed: None,
             commands: crate::slash::Commands::default(),
@@ -551,6 +548,10 @@ impl Outliner {
                 if !self.run_slash(None, window, cx) {
                     self.split(window, cx);
                 }
+            }
+            // Enter After a Fence's Closing Line, or Ctrl+Enter Anywhere in It, Starts a New Block Below.
+            InputEvent::PressEnter { shift: false, secondary } if self.in_fence(cx) && (*secondary || self.after_fence(cx)) => {
+                self.leave_fence(window, cx)
             }
             InputEvent::Change => self.editor_changed(cx),
             InputEvent::Blur => {
@@ -862,6 +863,30 @@ impl Outliner {
         self.last_preview.replace(None);
         self.slash = None;
         self.slash_dismissed = None;
+    }
+
+    /// Whether Enter just wrote a new line after the closing line of the edited fence, with only
+    /// blank space after it.
+    fn after_fence(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let value = editor.value();
+        let cursor = editor.cursor().min(value.len());
+        let Some(before) = cursor.checked_sub(1).and_then(|end| value.get(..end)) else { return false };
+        value[..cursor].ends_with('\n')
+            && value[cursor..].trim().is_empty()
+            && before.trim_end_matches([' ', '\t']).ends_with("\n```")
+            && syllogos_domain::markup::fence(before).is_some_and(|fence| fence.closed)
+    }
+
+    /// Ends the edited fence block where its text ends and starts a new block below it.
+    fn leave_fence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.editor.read(cx).value().trim_end().to_owned();
+        let end = value.len();
+        self.editor.update(cx, |editor, cx| {
+            editor.set_value(value, window, cx);
+            editor.set_selected_range(end..end, cx);
+        });
+        self.split(window, cx);
     }
 
     fn in_fence(&self, cx: &App) -> bool {
@@ -1214,7 +1239,6 @@ impl Render for Outliner {
         let palette = self.palette;
         self.diagrams.set_scale(window.scale_factor());
         self.diagrams.release(window);
-        self.wide = window.viewport_size().width >= px(crate::fenced::SPLIT_WIDTH);
         if let Some(pressed) = self.pressed.take() {
             let render = pressed.elapsed();
             window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
@@ -1600,6 +1624,36 @@ mod tests {
         });
         // The Diagram Block Draws Without Waiting: a Placeholder or Its Error Shows First.
         cx.run_until_parked();
+
+        // Enter After the Closing Line Leaves the Fence for a New Block Below; Ctrl+Enter Does Anywhere
+        let next_block = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| {
+                this.workspace
+                    .read(|graph| graph.position(first).and_then(|(parent, index)| graph.node(parent)?.children.get(index + 1).copied()))
+            })
+        };
+        let blocks_before = next_block(&outliner, cx);
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::End, window, cx))
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        let created = next_block(&outliner, cx);
+        assert_ne!(created, blocks_before, "a new block follows the fence");
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, created, "the new block is edited");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
+        });
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::At(8), window, cx))
+        });
+        act(window, cx, |window, cx| window.press("secondary-enter", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_ne!(this.editing, Some(first), "ctrl+enter leaves the fence");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
 
         // Code Blocks Copy Their Code
         outliner.update(cx, |this, cx| {
