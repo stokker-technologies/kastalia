@@ -91,13 +91,24 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering, and the right sidebar |
-| `views` | All pages, tags, properties, the flashcards placeholder and the graph view |
+| `views` | All pages, tags, properties and the graph view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
+| `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 
 Rendered and edited blocks share one font, size and line height, and the editor's insets
 are cancelled, so text does not move when a block starts editing.
+
+Interface text is in Title Case: view and page headings, navigation and sidebar entries,
+buttons, menu items and file dialogs, such as "Graph View" or "Import Logseq Graph". Hints,
+placeholders and status messages are sentences, and user content is shown as written. The
+theme selector offers System, Light and Dark, then theme files by their own names.
+
+An empty block among siblings is a spacer: it is stored like any block, has no references,
+and is drawn without a bullet until hovered. Clicking a file opens a copy under its own name
+with the system's default app, or saves it to Downloads when no app handles its type; the
+right-click menu always offers Download.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Syllogos` on
 Windows, `$XDG_CONFIG_HOME/syllogos` elsewhere, or `SYLLOGOS_CONFIG`). User themes are
@@ -105,7 +116,8 @@ TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sam
 
 ## Next Steps
 
+Flashcards and spaced repetition are out of scope.
+
 - Expose the edit set to agents through Harmos operations or gRPC.
 - Group multi-step commands, such as split, into one undo step.
 - Add queries over properties and tags.
-- Flashcards: review blocks tagged as cards on a spaced schedule.

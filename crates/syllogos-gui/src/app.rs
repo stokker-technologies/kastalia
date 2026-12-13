@@ -29,11 +29,12 @@ use gpui_kit::*;
 // Local Imports
 use crate::derived::Derived;
 use crate::settings::{self, Choice, Settings};
+use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use syllogos_domain::graph::FAVORITE;
 use syllogos_domain::{
-    EditBlock, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty,
-    SplitBlock,
+    EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
+    SetProperty, SplitBlock,
 };
 use syllogos_runtime::{Result, Workspace};
 
@@ -115,7 +116,6 @@ pub enum Route {
     Pages,
     Tags,
     Properties,
-    Flashcards,
     Graph,
 }
 
@@ -211,7 +211,7 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Cycles System, then each theme by name.
+    /// Cycles System, Light, Dark, then each theme file by its own name.
     pub(crate) fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let names: Vec<_> = self.themes.iter().map(|theme| theme.name.clone()).collect();
         self.settings.theme = match &self.settings.theme {
@@ -227,7 +227,7 @@ impl Outliner {
 
     pub(crate) fn theme_label(&self) -> String {
         match &self.settings.theme {
-            Choice::System => format!("System, {}", if self.palette.dark { "dark" } else { "light" }),
+            Choice::System => "System".to_owned(),
             Choice::Named(name) => name.clone(),
         }
     }
@@ -410,7 +410,7 @@ impl Outliner {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach files".into()),
+            prompt: Some("Attach Files".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -440,6 +440,28 @@ impl Outliner {
             (1, false) => "Attached 1 file.".into(),
             (count, false) => format!("Attached {count} files.").into(),
             (count, true) => format!("Attached {count} files; folders are not attached.").into(),
+        });
+        cx.notify();
+    }
+
+    /// Opens a file with the system's default app, under its own name. With no app registered for its
+    /// type, it is saved to the Downloads folder instead.
+    pub(crate) fn open_file(&mut self, file: &File, cx: &mut Context<Self>) {
+        let opened = self.workspace.open_copy(file).map(|path| system::open(&path));
+        match opened {
+            Ok(Opening::Done) => self.status = None,
+            Ok(Opening::NoApp) => return self.download_file(file, cx),
+            Ok(Opening::Failed) => self.status = Some(format!("The system could not open {}.", file.name).into()),
+            Err(error) => self.status = Some(format!("Cannot open {}: {error}", file.name).into()),
+        }
+        cx.notify();
+    }
+
+    /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
+    pub(crate) fn download_file(&mut self, file: &File, cx: &mut Context<Self>) {
+        self.status = Some(match self.workspace.export(file, &system::downloads()) {
+            Ok(path) => format!("Saved to {}.", path.display()).into(),
+            Err(error) => format!("Cannot download {}: {error}", file.name).into(),
         });
         cx.notify();
     }
@@ -566,7 +588,7 @@ impl Outliner {
             files: true,
             directories: true,
             multiple: false,
-            prompt: Some("Import Logseq graph".into()),
+            prompt: Some("Import Logseq Graph".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = paths.await else { return };

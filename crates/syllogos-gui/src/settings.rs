@@ -75,7 +75,14 @@ pub enum Choice {
 impl Settings {
     /// Reads the settings, falling back to defaults when the file is missing or unreadable.
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+        let mut settings: Self = std::fs::read_to_string(path).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default();
+        // The Built-In Themes Were Once Named Stokker Light and Stokker Dark.
+        if let Choice::Named(name) = &mut settings.theme
+            && let Some(plain) = name.strip_prefix("Stokker ").filter(|plain| matches!(*plain, "Light" | "Dark"))
+        {
+            *name = plain.to_owned();
+        }
+        settings
     }
 
     pub fn save(&self, path: &Path) {
@@ -149,14 +156,14 @@ mod tests {
     #[::core::prelude::v1::test]
     fn settings_round_trip_and_recent_stays_bounded() {
         let mut settings = Settings {
-            theme: Choice::Named("Stokker Dark".into()),
+            theme: Choice::Named("Dark".into()),
             ..Settings::default()
         };
         for index in 0..20 {
             settings.visit("graph", &format!("Page {index}"));
         }
         settings.visit("graph", "page 3");
-        settings.hidden.insert("flashcards".into());
+        settings.hidden.insert("tags".into());
         let loaded: Settings = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
         assert_eq!(loaded, settings);
         assert_eq!(loaded.recent["graph"].len(), RECENT);

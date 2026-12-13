@@ -122,6 +122,7 @@ pub struct BlockRow {
     depth: usize,
     has_children: bool,
     collapsed: bool,
+    spacer: bool,
     on_toggle: Handler,
     body: AnyElement,
 }
@@ -441,6 +442,7 @@ impl BlockRow {
             depth,
             has_children: false,
             collapsed: false,
+            spacer: false,
             on_toggle: Rc::new(|_, _, _| {}),
             body: body.into_any_element(),
         }
@@ -451,6 +453,12 @@ impl BlockRow {
         self.has_children = true;
         self.collapsed = collapsed;
         self.on_toggle = Rc::new(on_toggle);
+        self
+    }
+
+    /// Marks an empty block used for spacing: its bullet shows only on hover, so it reads as a gap.
+    pub fn spacer(mut self, spacer: bool) -> Self {
+        self.spacer = spacer;
         self
     }
 }
@@ -492,6 +500,7 @@ impl RenderOnce for BlockRow {
                     .items_center()
                     .justify_center()
                     .when(collapsed, |halo| halo.bg(palette.plate))
+                    .when(self.spacer, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
                     .child(div().size(px(6.)).rounded_full().bg(if collapsed { palette.ink } else { palette.faint })),
             );
         div()

@@ -62,6 +62,7 @@ toml = { version = "1.1.2", default-features = false, features = ["parse", "serd
 # Filesystem
 notify = { version = "8.2.1", default-features = false }
 tempfile = { version = "3.27.0", default-features = false }
+windows-sys = { version = "0.61.2", default-features = false }
 
 # Parsing
 prost-build = { version = "0.14.4", default-features = false }

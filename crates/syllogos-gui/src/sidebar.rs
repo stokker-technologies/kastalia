@@ -36,10 +36,9 @@ use syllogos_domain::NodeId;
 const WIDTH: f32 = 252.;
 
 /// The navigation entries: settings key, label, icon and route.
-const NAVIGATION: [(&str, &str, &str, Route); 6] = [
+const NAVIGATION: [(&str, &str, &str, Route); 5] = [
     ("journals", "Journals", "calendar-days", Route::Journals),
-    ("flashcards", "Flashcards", "layers", Route::Flashcards),
-    ("graph", "Graph view", "waypoints", Route::Graph),
+    ("graph", "Graph View", "waypoints", Route::Graph),
     ("pages", "Pages", "file-text", Route::Pages),
     ("tags", "Tags", "hash", Route::Tags),
     ("properties", "Properties", "sliders-horizontal", Route::Properties),
@@ -255,11 +254,11 @@ impl Outliner {
                     .text_color(palette.ground)
                     .hover(|button| button.bg(palette.accent))
                     .child(icon("plus", palette.ground, 16.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Create page"))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Create Page"))
                     .on_click(cx.listener(|this, _, window, cx| this.create_page(window, cx))),
             )
             .child(
-                NavRow::new("import", "Import Logseq graph")
+                NavRow::new("import", "Import Logseq Graph")
                     .icon("import", Some(palette.muted))
                     .on_click(cx.listener(|this, _, window, cx| this.import_logseq(window, cx))),
             )

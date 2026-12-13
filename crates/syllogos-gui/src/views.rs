@@ -7,7 +7,7 @@
  * ***
  */
 
-// The sidebar's other destinations: all pages, tags, properties, a flashcards placeholder and a
+// The sidebar's other destinations: all pages, tags, properties and a
 // force-directed graph of pages and the references between them.
 
 /* === Modules === */
@@ -154,7 +154,7 @@ impl Outliner {
         let pages = self.derived.pages(&self.workspace);
         column()
             .pt_10()
-            .child(heading("All pages", &format!("{} pages", pages.len())))
+            .child(heading("All Pages", &format!("{} pages", pages.len())))
             .child(
                 h_stack()
                     .px_2()
@@ -248,14 +248,6 @@ impl Outliner {
             }))
     }
 
-    pub(crate) fn render_flashcards(&self) -> impl IntoElement {
-        let palette = self.palette;
-        column().pt_10().child(heading("Flashcards", "not yet available")).child(empty(
-            "Spaced-repetition review of blocks tagged #card will live here. Tag blocks now and they will be ready.",
-            &palette,
-        ))
-    }
-
     pub(crate) fn render_graph(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let layout = self.layout.clone().unwrap_or_default();
@@ -275,7 +267,7 @@ impl Outliner {
                     .max_w(px(GRAPH_WIDTH))
                     .mx_auto()
                     .w_full()
-                    .child(heading("Graph view", &format!("{} pages, {} links", layout.nodes.len(), layout.edges.len()))),
+                    .child(heading("Graph View", &format!("{} pages, {} links", layout.nodes.len(), layout.edges.len()))),
             )
             .child(
                 div()
@@ -348,7 +340,8 @@ fn heading(title: &str, caption: &str) -> Div {
     h_stack()
         .pb_6()
         .gap_3()
-        .items_baseline()
+        // Centered on the Title, Since Text Baselines of Two Sizes Do Not Line Up in a Flex Row Here.
+        .items_center()
         .child(div().font_family(SLAB).text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
         .child(div().font_family(MONO).text_size(px(12.)).opacity(0.6).child(caption.to_owned()))
 }

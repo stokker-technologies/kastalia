@@ -295,15 +295,15 @@ pub fn discover(directory: &Path) -> (Vec<Named>, Vec<String>) {
     (themes, problems)
 }
 
-/// The built-in Stokker themes.
+/// The built-in Stokker themes, under the standard labels Light and Dark.
 pub fn builtin() -> Vec<Named> {
     vec![
         Named {
-            name: "Stokker Light".into(),
+            name: "Light".into(),
             palette: Palette::light(),
         },
         Named {
-            name: "Stokker Dark".into(),
+            name: "Dark".into(),
             palette: Palette::dark(),
         },
     ]

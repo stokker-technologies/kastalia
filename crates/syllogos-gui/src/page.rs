@@ -23,6 +23,7 @@
 // Third Party Imports
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -66,7 +67,6 @@ impl Outliner {
             Route::Pages => self.render_all_pages(cx).into_any_element(),
             Route::Tags => self.render_tags(cx).into_any_element(),
             Route::Properties => self.render_properties(cx).into_any_element(),
-            Route::Flashcards => self.render_flashcards().into_any_element(),
             Route::Graph => self.render_graph(cx).into_any_element(),
         };
         v_stack()
@@ -100,7 +100,6 @@ impl Outliner {
             Route::Pages => "all pages".to_owned(),
             Route::Tags => "tags".to_owned(),
             Route::Properties => "properties".to_owned(),
-            Route::Flashcards => "flashcards".to_owned(),
             Route::Graph => "graph view".to_owned(),
         };
         h_stack()
@@ -227,9 +226,17 @@ impl Outliner {
         let shown = self.workspace.read(|graph| {
             let node = graph.node(id)?;
             let rendered = (!editing).then(|| Rendered::new(&node.content, &self.palette));
-            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone()))
+            // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
+            // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
+            let siblings = node.parent.and_then(|parent| graph.node(parent)).map_or(0, |parent| parent.children.len());
+            let spacer = siblings > 1
+                && node.content.trim().is_empty()
+                && node.children.is_empty()
+                && node.files.is_empty()
+                && node.properties.is_empty();
+            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer))
         });
-        let Some((rendered, parent, collapsed, files)) = shown else { return div().into_any_element() };
+        let Some((rendered, parent, collapsed, files, spacer)) = shown else { return div().into_any_element() };
         let text = match rendered {
             Some(rendered) => self.render_text(id, rendered, cx).into_any_element(),
             None => self.render_editor().into_any_element(),
@@ -244,19 +251,22 @@ impl Outliner {
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(id, paths.paths(), window, cx)))
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
+                    .spacer(spacer && !editing)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx)))),
             )
             .into_any_element()
     }
 
     /// A block's attached files: images shown inline, each file as a chip that opens it with the
-    /// system's viewer and detaches it from its cross.
+    /// system's default app, offers Open and Download on right-click, and detaches from its cross.
     fn render_files(&self, block: NodeId, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         v_stack().items_start().gap_1().pt_1().pb_1().children(files.into_iter().map(|file| {
             let path = self.workspace.blobs().local_path(&file.hash).ok();
             let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
-            let (id, open) = (file.id, path.clone());
+            let id = file.id;
+            let (opened, menu) = (file.clone(), file.clone());
+            let outliner = cx.entity().downgrade();
             let chip = h_stack()
                 .id(SharedString::from(format!("file-{id}")))
                 .group("file")
@@ -269,7 +279,11 @@ impl Outliner {
                 .cursor_pointer()
                 .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
                 .child(
-                    div().max_w(px(360.)).truncate().text_color(if path.is_some() { palette.ink } else { palette.faint }).child(file.name),
+                    div()
+                        .max_w(px(360.))
+                        .truncate()
+                        .text_color(if path.is_some() { palette.ink } else { palette.faint })
+                        .child(file.name.clone()),
                 )
                 .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(size_text(file.size)))
                 .child(
@@ -283,13 +297,18 @@ impl Outliner {
                             this.detach(block, id, cx);
                         })),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| match &open {
-                    Some(path) => cx.open_with_system(path),
-                    None => {
-                        this.status = Some("This file's bytes are not in the blob store.".into());
-                        cx.notify();
-                    }
-                }));
+                .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
+                .context_menu(move |popup, _, _| {
+                    let (open, download) = (outliner.clone(), outliner.clone());
+                    let (to_open, to_download) = (menu.clone(), menu.clone());
+                    popup
+                        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
+                            open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
+                        }))
+                        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
+                            download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
+                        }))
+                });
             v_stack()
                 .items_start()
                 .gap_1()

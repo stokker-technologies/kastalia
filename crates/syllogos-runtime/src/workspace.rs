@@ -18,7 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use harmos_runtime::Response;
@@ -318,6 +318,51 @@ impl Workspace {
         self.apply(DetachFile { node, file })
     }
 
+    /// Writes the file's bytes into `folder` under its own name, never over an existing file: a taken
+    /// name gets ` (1)`, ` (2)` and so on before its extension. Returns the path written.
+    pub fn export(&self, file: &File, folder: &Path) -> Result<PathBuf> {
+        let bytes = self.blobs.get(&file.hash)?;
+        std::fs::create_dir_all(folder).map_err(syllogos_blobs::Error::from)?;
+        let name = safe_name(&file.name);
+        let (stem, extension) = match name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
+            _ => (name.clone(), String::new()),
+        };
+        for copy in 0_u32.. {
+            let candidate = match copy {
+                0 => folder.join(&name),
+                copy => folder.join(format!("{stem} ({copy}){extension}")),
+            };
+            // Creating Only a New File Means a Name Taken Meanwhile Is Never Overwritten.
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                Ok(mut target) => {
+                    std::io::Write::write_all(&mut target, &bytes).map_err(syllogos_blobs::Error::from)?;
+                    return Ok(candidate);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(syllogos_blobs::Error::from(error).into()),
+            }
+        }
+        unreachable!("some numbered name is free")
+    }
+
+    /// A copy of the file under its own name and extension, for the system's default app: blobs are
+    /// named by hash, which no app opens. Copies live in the temporary folder, one folder per blob,
+    /// and are reused while they keep the file's size. The copy is not the blob, so an app that
+    /// changes it leaves the graph's bytes alone.
+    pub fn open_copy(&self, file: &File) -> Result<PathBuf> {
+        syllogos_blobs::check(&file.hash)?;
+        let folder = std::env::temp_dir().join("syllogos-open").join(&file.hash);
+        let path = folder.join(safe_name(&file.name));
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == file.size) {
+            return Ok(path);
+        }
+        let bytes = self.blobs.get(&file.hash)?;
+        std::fs::create_dir_all(&folder).map_err(syllogos_blobs::Error::from)?;
+        std::fs::write(&path, bytes).map_err(syllogos_blobs::Error::from)?;
+        Ok(path)
+    }
+
     /// The store that holds attached files' bytes, for viewers that need them or a local file.
     pub fn blobs(&self) -> &dyn BlobStore {
         self.blobs.as_ref()
@@ -363,6 +408,19 @@ pub fn mime(name: &str) -> &'static str {
 }
 
 /* === Private Functions === */
+
+/// A file name safe to create on every platform: no folders, no characters Windows refuses.
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').trim();
+    match cleaned {
+        "" | "." | ".." => "file".to_owned(),
+        cleaned => cleaned.to_owned(),
+    }
+}
 
 /// `InsertBlock` as `insert_block`, the change log's edit name.
 fn snake(name: &str) -> String {

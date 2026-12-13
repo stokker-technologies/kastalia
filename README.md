@@ -54,7 +54,7 @@ under its title, and star a page to pin it to Favorites.
 
 #### Themes
 
-The theme button at the bottom of the sidebar cycles System, Stokker Light, Stokker Dark
+The theme button at the bottom of the sidebar cycles System, Light, Dark
 and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
 (`%APPDATA%\Syllogos\themes` on Windows); copy `example.toml.sample` there to start.
 

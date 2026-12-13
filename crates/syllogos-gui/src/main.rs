@@ -21,6 +21,7 @@ mod error;
 mod page;
 mod settings;
 mod sidebar;
+mod system;
 mod text;
 mod theme;
 mod views;

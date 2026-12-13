@@ -261,3 +261,25 @@ fn attached_files_survive_reopening_and_undo_keeps_their_blobs() {
     let logged = reopened.store().changes_since(0).unwrap();
     assert!(logged.iter().any(|change| change.edit == "attach_file"), "attaching is logged as its own edit");
 }
+
+#[test]
+fn exported_files_keep_their_name_and_never_overwrite() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(directory.path().join("graph.db")).unwrap();
+    let page = workspace.page("Exports").unwrap();
+    let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    let id = workspace.attach(block, "report:final.pdf", b"%PDF-1.7").unwrap();
+    let file = workspace.read(|graph| graph.node(block).unwrap().file(id).cloned()).unwrap();
+
+    let downloads = directory.path().join("Downloads");
+    let first = workspace.export(&file, &downloads).unwrap();
+    let second = workspace.export(&file, &downloads).unwrap();
+    assert_eq!(first.file_name().unwrap(), "report_final.pdf", "characters Windows refuses are replaced");
+    assert_eq!(second.file_name().unwrap(), "report_final (1).pdf", "a taken name is numbered, not overwritten");
+    assert_eq!(std::fs::read(&second).unwrap(), b"%PDF-1.7");
+
+    let opened = workspace.open_copy(&file).unwrap();
+    assert_eq!(opened.extension().unwrap(), "pdf", "the default app sees the real extension");
+    assert_eq!(std::fs::read(&opened).unwrap(), b"%PDF-1.7");
+    assert_eq!(workspace.open_copy(&file).unwrap(), opened, "the copy is reused");
+}
