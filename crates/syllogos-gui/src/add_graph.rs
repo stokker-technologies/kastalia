@@ -263,7 +263,7 @@ impl Outliner {
         self.registry.set_remote(&name, Some(remote)).ok();
         self.finish_add(&name, window, cx);
         if let Some(Ok(Saved::Session)) = saved {
-            self.inform("No keychain is available, so the secret lasts until Syllogos quits.");
+            self.inform(concat!("No keychain is available, so the secret lasts until ", crate::product!(), " quits."));
         } else if let Some(Err(error)) = saved {
             self.status = Some(format!("The secret was not saved: {error}").into());
         }

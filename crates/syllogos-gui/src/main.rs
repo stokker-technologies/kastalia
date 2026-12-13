@@ -12,6 +12,17 @@
 // A Windows GUI app, so no console window opens beside it; logs go to a file instead.
 #![windows_subsystem = "windows"]
 
+/* === Product === */
+
+/// The product's name as people see it, in one place while it may still change. A macro, so
+/// constant strings can `concat!` it. Folder names on disk do not follow it.
+macro_rules! product {
+    () => {
+        "Syllogos"
+    };
+}
+pub(crate) use product;
+
 /* === Modules === */
 
 mod add_graph;
@@ -111,7 +122,7 @@ fn main() -> ExitCode {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Syllogos".into()),
+                title: Some(product!().into()),
                 ..Default::default()
             }),
             ..Default::default()
