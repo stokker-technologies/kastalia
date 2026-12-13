@@ -55,6 +55,11 @@ pub fn open(path: &Path) -> Opening {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{SE_ERR_NOASSOC, ShellExecuteW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // Asked to Open a Type With No App, Windows Shows Its App Picker and Reports Success, So the
+    // Association Is Checked First.
+    if !has_app(path) {
+        return Opening::NoApp;
+    }
     let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, file) = (wide("open".as_ref()), wide(path.as_os_str()));
     // SAFETY: Both Strings Are NUL-Terminated UTF-16 That Outlive the Call, and Null Means No Window,
@@ -111,8 +116,45 @@ pub fn downloads() -> PathBuf {
 
 /* === Private Functions === */
 
+/// Whether an app is registered to open files with `path`'s extension. The app's name is asked for,
+/// not its command, because Store apps such as Photos have no command.
+#[cfg(windows)]
+fn has_app(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    let Some(extension) = path.extension() else { return false };
+    let dotted: Vec<u16> = std::ffi::OsStr::new(".").encode_wide().chain(extension.encode_wide()).chain(Some(0)).collect();
+    let mut length = 0_u32;
+    // SAFETY: The Extension Is NUL-Terminated UTF-16 That Outlives the Call; a Null Output Buffer With a
+    // Length Pointer Asks Only for the App Name's Length, as AssocQueryStringW Documents.
+    #[allow(unsafe_code)]
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_INIT_IGNOREUNKNOWN,
+            ASSOCSTR_FRIENDLYAPPNAME,
+            dotted.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut length,
+        )
+    };
+    result >= 0 && length > 1
+}
+
 fn home() -> PathBuf {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn types_without_an_app_are_told_apart() {
+        assert!(super::has_app(std::path::Path::new("notes.txt")), "Notepad opens text files");
+        assert!(!super::has_app(std::path::Path::new("data.syllogos-no-such-type")));
+        assert!(!super::has_app(std::path::Path::new("README")), "a name with no extension has no app");
+        assert!(super::has_app(std::path::Path::new("archive.zip")), "Explorer opens zip files");
+    }
+}

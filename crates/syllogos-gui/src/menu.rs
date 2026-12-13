@@ -71,7 +71,7 @@ impl Menus {
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]);
-        Self(vec![
+        let mut menus = Self(vec![
             file,
             Menu::new("Edit").items([
                 MenuItem::action("Undo", UndoEdit),
@@ -98,7 +98,19 @@ impl Menus {
                 MenuItem::action("Graph View", GoGraph),
             ]),
             Menu::new("Help").items([MenuItem::action("About Syllogos", About)]),
-        ])
+        ]);
+        // macOS Takes the First Menu as the Application Menu, Named After the App.
+        if cfg!(target_os = "macos") {
+            menus.0.insert(
+                0,
+                Menu::new("Syllogos").items([
+                    MenuItem::action("About Syllogos", About),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Syllogos", Quit),
+                ]),
+            );
+        }
+        menus
     }
 
     /// Appends `items` to the menu called `name`, or adds that menu before Help.
@@ -169,6 +181,7 @@ mod tests {
     #[test]
     fn additions_join_their_menu_or_go_before_help() {
         let menus = Menus::standard(&Choice::System).add("Go", [MenuItem::separator()]).add("Plugins", []);
-        assert_eq!(menus.names(), ["File", "Edit", "View", "Go", "Plugins", "Help"]);
+        let expected = ["File", "Edit", "View", "Go", "Plugins", "Help"];
+        assert_eq!(menus.names().iter().rev().take(expected.len()).rev().collect::<Vec<_>>(), expected);
     }
 }
