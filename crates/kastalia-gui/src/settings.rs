@@ -70,6 +70,30 @@ pub struct Settings {
     /// Agents the person allowed to edit each graph, by graph name and principal.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, BTreeSet<String>>,
+
+    /// How the app looks for new releases.
+    #[serde(skip_serializing_if = "Updates::is_default")]
+    pub updates: Updates,
+}
+
+/// The `[updates]` table.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Whether to look for a new release on launch and once a day.
+    pub automatic: bool,
+
+    /// The release feed to ask, when not the project's own; `KASTALIA_UPDATE_FEED` wins over it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed: Option<String>,
+
+    /// A version the person chose to skip; automatic checks stay quiet about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip: Option<String>,
+
+    /// When the feed was last asked, in seconds since the Unix epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<u64>,
 }
 
 /* === Enums === */
@@ -116,6 +140,23 @@ impl Settings {
         recent.retain(|existing| !existing.eq_ignore_ascii_case(title));
         recent.insert(0, title.to_owned());
         recent.truncate(RECENT);
+    }
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            automatic: true,
+            feed: None,
+            skip: None,
+            checked: None,
+        }
+    }
+}
+
+impl Updates {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

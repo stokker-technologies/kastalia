@@ -56,7 +56,8 @@ gpui_kit::actions!(
         GoTags,
         GoProperties,
         GoGraph,
-        About
+        About,
+        CheckForUpdates
     ]
 );
 
@@ -124,7 +125,11 @@ impl Menus {
                 MenuItem::action("Properties", GoProperties),
                 MenuItem::action("Graph View", GoGraph),
             ]),
-            Menu::new("Help").items([MenuItem::action(concat!("About ", crate::product!()), About)]),
+            Menu::new("Help").items([
+                MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::separator(),
+                MenuItem::action(concat!("About ", crate::product!()), About),
+            ]),
         ]);
         // macOS Takes the First Menu as the Application Menu, Named After the App.
         if cfg!(target_os = "macos") {
@@ -132,6 +137,7 @@ impl Menus {
                 0,
                 Menu::new(crate::product!()).items([
                     MenuItem::action(concat!("About ", crate::product!()), About),
+                    MenuItem::action("Check for Updates…", CheckForUpdates),
                     MenuItem::action("Settings…", OpenSettings),
                     MenuItem::separator(),
                     MenuItem::action(concat!("Quit ", crate::product!()), Quit),

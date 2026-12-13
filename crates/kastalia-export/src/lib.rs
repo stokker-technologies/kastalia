@@ -284,19 +284,26 @@ mod tests {
     const DRAWING: &str = "```drawing\nsize 400 120\npen blue 3 10,10,0.5 200,100,0.7 390,20,0.4\nhighlighter amber 14 20,60 380,60\n```";
 
     #[::core::prelude::v1::test]
-    fn drawings_export_as_vector_images_without_falling_back() {
+    fn drawings_export_as_vector_images_over_their_pictures_without_falling_back() {
+        let blobs = Memory::default();
+        let png = blobs.put(PNG).unwrap();
         let mut graph = Graph::default();
         let page = NodeId::generate();
         let mut node = Node::page("Sketches", None);
         let block = NodeId::generate();
-        graph.nodes.insert(block, Node::block(page, DRAWING));
+        let content = DRAWING.replace("size 400 120\n", &format!("size 400 120\nimage blob:{png} 20 10 80 40\n"));
+        graph.nodes.insert(block, Node::block(page, &content));
         node.children.push(block);
         graph.nodes.insert(page, node);
         let mut document = document::write(&graph, page).unwrap();
-        assert!(document.source.contains("format: \"svg\", width: calc.min(300.0pt, size.width)"));
+        assert!(document.source.contains("let s = calc.min(1, size.width / 300.0pt)"));
+        assert!(document.source.contains(&format!("place(dx: 15.0pt * s, dy: 7.5pt * s, image(\"/files/{png}\"")));
+        assert!(document.source.contains("format: \"svg\", width: 100%"));
+        assert_eq!(document.images, vec![png.clone()]);
         // Without Fallbacks, a Drawing That Failed to Typeset Would Fail the Export.
         document.fallbacks.clear();
-        let pdf = Exporter::new().pdf(&document, &HashMap::new(), Standard::Pdf).unwrap();
+        let files = HashMap::from([(image_id(&png), Bytes::new(PNG.to_vec()))]);
+        let pdf = Exporter::new().pdf(&document, &files, Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 

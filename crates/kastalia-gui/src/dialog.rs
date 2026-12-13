@@ -70,7 +70,7 @@ pub fn open(
     });
 }
 
-/// The Settings dialog: theme, sidebar and graphs. Every change is saved to `settings.toml` at once.
+/// The Settings dialog: theme, sidebar, graphs and updates. Every change is saved to `settings.toml` at once.
 pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
     open(window, cx, "Settings", move |_, cx| {
         let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
@@ -196,6 +196,8 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     }
                 }),
             ))
+            .child(section("Updates"))
+            .child(crate::updates::settings_section(&entity, &palette, cx))
             .into_any_element()
     });
 }

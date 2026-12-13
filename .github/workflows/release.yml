@@ -218,12 +218,32 @@ jobs:
         persist-credentials: false
     - uses: ./.github/actions/setup
       with:
-        tools: rust git-cliff github:CycloneDX/cyclonedx-rust-cargo
+        tools: rust git-cliff github:CycloneDX/cyclonedx-rust-cargo cargo:cargo-packager
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         pattern: installers-*
         path: target/package
         merge-multiple: true
+    - name: Write the Release Notes
+      run: mise run release:notes -- --output target/NOTES.md
+    # Update Signing Runs Only When the Minisign Key Exists (docs/updates.md). Without It the Release
+    # Has No Feed, and Running Apps Keep Offering the Release They Last Saw.
+    - id: update-signing
+      name: Select Update Signing
+      env:
+        UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      run: echo "enabled=$([ -n "$UPDATE_SIGNING_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Sign the Updates and Write the Feed
+      if: steps.update-signing.outputs.enabled == 'true'
+      env:
+        CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
+      run: |-
+        # The Files That Update an Install in Place: the Windows Setup, the macOS App Archive and the AppImages.
+        for file in target/package/"$BINARY"-*-setup.exe target/package/"$BINARY"-*-macos-*.tar.gz target/package/"$BINARY"-*.AppImage; do
+          cargo packager signer sign "$file"
+        done
+        python3 tools/scripts/update_feed.py --tag "$TAG" --repository "$GITHUB_REPOSITORY" --binary "$BINARY" --notes target/NOTES.md
     - name: Write the Software Bill of Materials
       run: |-
         cargo cyclonedx --manifest-path crates/kastalia-gui/Cargo.toml --format json --spec-version 1.5 --override-filename sbom
@@ -235,7 +255,10 @@ jobs:
         done
     - name: List Every Digest
       working-directory: target/package
-      run: sha256sum "$BINARY"-* | tee SHA256SUMS
+      run: |-
+        files=("$BINARY"-*)
+        if [ -f latest.json ]; then files+=(latest.json); fi
+        sha256sum "${files[@]}" | tee SHA256SUMS
     - name: Attest Every Release Asset
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
       with:
@@ -244,7 +267,6 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |-
-        mise run release:notes -- --output target/NOTES.md
         if gh release view "$TAG" > /dev/null 2>&1; then
           gh release upload "$TAG" --clobber target/package/*
         else
