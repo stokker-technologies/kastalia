@@ -35,7 +35,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus,
-    NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -140,6 +141,8 @@ pub struct Outliner {
 
     /// The graph service for SDKs and agents, while the open graph is served.
     pub(crate) service: Option<crate::service::Hosted>,
+    /// Agents of the open graph: who may edit, where each last edited, and what it changed.
+    pub(crate) agents: crate::agents::Agents,
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
     pub(crate) diagrams: Diagrams,
@@ -288,11 +291,12 @@ impl Outliner {
             sketch: None,
             math: Math::new(),
             service: None,
+            agents: crate::agents::Agents::default(),
             pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
-        this.serve(cx);
+        this.serve(window, cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
         this
@@ -518,6 +522,17 @@ impl Outliner {
             self.settings.hidden.insert(entry.to_owned());
         }
         self.save_settings();
+        cx.notify();
+    }
+
+    /// Opens the right sidebar, where Agent Activity lists what agents changed.
+    pub(crate) fn show_agent_activity(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.right_sidebar {
+            self.toggle_right(cx);
+        }
+        if self.agents.is_empty() {
+            self.notice = Some("No agent has changed this graph since it opened.".into());
+        }
         cx.notify();
     }
 
@@ -1011,7 +1026,7 @@ impl Outliner {
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
         }
-        self.serve(cx);
+        self.serve(window, cx);
         self.graph_name = name.to_owned();
         self.settings.graph = Some(name.to_owned());
         self.save_settings();
@@ -1240,6 +1255,7 @@ impl Render for Outliner {
                 cx.quit();
             }))
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right(cx)))
+            .on_action(cx.listener(|this, _: &ShowAgentActivity, _, cx| this.show_agent_activity(cx)))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| this.set_theme(Choice::System, window, cx)))
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))

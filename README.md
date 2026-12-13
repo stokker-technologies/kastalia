@@ -32,7 +32,7 @@ SQLite file with a [documented format](docs/storage.md).
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
 - **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
-- **MCP Server**: `syllogos-mcp` gives AI agents search, reading and editing tools, with their own undo history.
+- **MCP Server**: `syllogos-mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in Agent Activity.
 - **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
 
 ## Interfaces

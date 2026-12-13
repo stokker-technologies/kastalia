@@ -228,6 +228,11 @@ jobs:
       run: |-
         cargo cyclonedx --manifest-path crates/syllogos-gui/Cargo.toml --format json --spec-version 1.5 --override-filename sbom
         mv crates/syllogos-gui/sbom.json "target/package/$BINARY-${TAG#v}-sbom.cdx.json"
+        for tool in engine:serve mcp:mcp; do
+          crate="${tool%%:*}" name="${tool##*:}"
+          cargo cyclonedx --manifest-path "crates/syllogos-$crate/Cargo.toml" --format json --spec-version 1.5 --override-filename sbom
+          mv "crates/syllogos-$crate/sbom.json" "target/package/$BINARY-${TAG#v}-$name-sbom.cdx.json"
+        done
     - name: List Every Digest
       working-directory: target/package
       run: sha256sum "$BINARY"-* | tee SHA256SUMS

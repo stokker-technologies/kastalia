@@ -23,7 +23,7 @@ use tempfile::TempDir;
 
 // Local Imports
 use syllogos::{Client, Error, Outline, Position, Value, properties, proto};
-use syllogos_engine::{Graph, Host, Server, ServerOptions};
+use syllogos_engine::{Access, Graph, Host, Server, ServerOptions};
 
 /* === Structs === */
 
@@ -230,7 +230,7 @@ async fn servers_check_tokens_and_principals() {
     let mut stranger = Client::builder().token("wrong").connect_to_url(url.clone()).await.unwrap();
     assert_eq!(stranger.pages().await.unwrap_err().code(), Some(tonic::Code::Unauthenticated));
     let mut impostor = Client::builder().principal("local").connect_to_graph(served.path()).await.unwrap();
-    assert_eq!(impostor.pages().await.unwrap_err().code(), Some(tonic::Code::PermissionDenied));
+    assert_eq!(impostor.pages().await.unwrap_err().code(), Some(syllogos::Code::PermissionDenied));
 }
 
 #[tokio::test]
@@ -240,7 +240,40 @@ async fn read_only_servers_refuse_edits() {
     assert!(graph.graph().await.unwrap().read_only);
     assert!(graph.pages().await.unwrap().is_empty());
     let refused = graph.create_page("Nope", &[]).await.unwrap_err();
-    assert_eq!(refused.code(), Some(tonic::Code::PermissionDenied));
+    assert_eq!(refused.code(), Some(syllogos::Code::PermissionDenied));
+}
+
+#[tokio::test]
+async fn owners_can_decline_writes() {
+    // An owner like the app: reads always run; writes from `agent:denied` are declined.
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_owned();
+    let server = std::thread::spawn(move || {
+        let graph = Graph::create(&path).unwrap();
+        let database = graph.path().unwrap().to_owned();
+        let (host, mut jobs) = Host::channel();
+        std::thread::spawn(move || {
+            let mut graph = graph;
+            while let Some(job) = jobs.blocking_next() {
+                match job.access() == Access::Write && job.principal() == "agent:denied" {
+                    true => job.decline(),
+                    false => job.run(&mut graph),
+                }
+            }
+        });
+        Server::start(host, Some(&database), ServerOptions::default()).unwrap()
+    })
+    .join()
+    .unwrap();
+    let connect = |principal: &'static str| Client::builder().principal(principal).connect_to_graph(folder.path());
+    let mut denied = connect("agent:denied").await.unwrap();
+    let error = denied.create_page("Nope", &[]).await.unwrap_err();
+    assert_eq!(error.code(), Some(syllogos::Code::PermissionDenied), "{error}");
+    assert!(denied.pages().await.unwrap().is_empty(), "reads still run");
+    let mut allowed = connect("agent:allowed").await.unwrap();
+    allowed.create_page("Yes", &[]).await.unwrap();
+    assert!(denied.page("Yes").await.unwrap().is_some());
+    server.stop();
 }
 
 #[tokio::test]

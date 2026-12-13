@@ -83,16 +83,22 @@ collaborators on a server (see [versioning](versioning.md)).
 ## Sources
 
 A source is a URL serving an index (`index.json`) of plugins: id, versions, download URL,
-SHA-256 and an Ed25519 signature over the package by the publisher key listed in the index. The
+SHA-256, an Ed25519 signature over the package by the publisher key listed in the index, and for
+a marketplace its countersignature over the publisher's. The
 app's settings hold a list of sources; the default list is empty until a hosted marketplace
 exists, and it can be replaced by an organisation's own. A local folder or a `.syllogos-plugin`
 file installs directly, for development. Packages are zip files with the manifest, the module
 and assets. Updates check sources on start, never install silently, and keep the previous version
 for rollback.
 
+## Decisions
+
+- Plugins run in the desktop app first; server-side plugins may follow with the same grants.
+- Packages are signed by their publisher, and a marketplace countersigns what it lists, so the app
+  checks both for marketplace installs and the publisher's signature alone for other sources.
+- A plugin shows in the graph like an agent (see [MCP](mcp.md#presence-and-agent-activity)): its
+  edits flash in its colour and appear in Agent Activity, where they can be undone.
+
 ## Open Questions
 
-- Whether plugins may run for graphs on a server (server-side WASM with the same grants), or only
-  in the desktop app.
-- Who signs marketplace packages: publishers only, or also the marketplace (countersigned).
 - Whether change observers may write (as their own principal) or only read.

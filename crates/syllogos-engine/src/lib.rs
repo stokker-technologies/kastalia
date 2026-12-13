@@ -31,5 +31,5 @@ pub mod service;
 pub use endpoint::Endpoint;
 pub use error::{Error, Result};
 pub use graph::{DEFAULT_PRINCIPAL, Graph, OpenOptions, Outline};
-pub use host::{Host, Job, Jobs};
+pub use host::{Access, Host, Job, Jobs, Outcome};
 pub use server::{Server, ServerOptions};

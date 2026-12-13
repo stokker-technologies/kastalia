@@ -62,6 +62,10 @@ pub struct Settings {
     /// The Graph Library: the folder new graphs are created in, when not the data folder's `graphs`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library: Option<PathBuf>,
+
+    /// Agents the person allowed to edit each graph, by graph name and principal.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, BTreeSet<String>>,
 }
 
 /* === Enums === */

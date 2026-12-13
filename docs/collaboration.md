@@ -145,6 +145,10 @@ Presence is short-lived and never logged:
   a heartbeat.
 - For an encrypted graph, presence payloads are encrypted with the graph key like operations. The
   server sees only that a device is connected.
+- Agents (MCP servers, SDK scripts, later plugins) appear the same way, in their own colour and
+  name. They send whole edits rather than keystrokes, so their cursor is the block they last
+  changed and each change flashes; the app derives this from the change log, so agents send no
+  presence messages (see [MCP](mcp.md#presence-and-agent-activity)).
 
 ### Latency Targets
 

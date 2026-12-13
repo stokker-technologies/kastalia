@@ -32,77 +32,125 @@ use crate::graph::Graph;
 
 /* === Type Aliases === */
 
-/// One call to run on the graph.
-pub type Job = Box<dyn for<'w> FnOnce(&mut Graph<'w>) + Send>;
+/// A call that runs on the graph, or answers that it was declined when given none.
+type Call = Box<dyn for<'w> FnOnce(Option<&mut Graph<'w>>) + Send>;
 
 /* === Structs === */
 
-/// The sending side: cheap to clone, shared by every service call.
+/// Sends calls to whoever owns the graph.
 #[derive(Clone)]
 pub struct Host {
     jobs: mpsc::UnboundedSender<Job>,
 }
 
-/// The receiving side, held by the graph's owner.
+/// The queue of calls the graph's owner runs, in order.
 pub struct Jobs {
     jobs: mpsc::UnboundedReceiver<Job>,
 }
 
+/// One call for the graph's owner: run it on the graph, or decline it, which answers the caller
+/// with [`Outcome::Declined`].
+pub struct Job {
+    principal: String,
+    access: Access,
+    call: Call,
+}
+
 /* === Enums === */
 
-/* === Traits === */
+/// Whether a call only reads the graph or may change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+/// How the graph's owner answered a call.
+#[derive(Debug)]
+pub enum Outcome<R> {
+    Ran(R),
+    /// The owner refused to run it, such as when the person declined an agent's edits.
+    Declined,
+}
 
 /* === Implementations === */
 
 impl Host {
-    /// A new queue: the host for the service, the jobs for the graph's owner.
     pub fn channel() -> (Host, Jobs) {
         let (sender, receiver) = mpsc::unbounded_channel();
         (Host { jobs: sender }, Jobs { jobs: receiver })
     }
 
-    /// Owns `graph` on a thread of its own and runs jobs on it until every host is dropped.
+    /// Runs every call on `graph` on a thread of its own, declining none; the thread ends, handing
+    /// the graph back, once every `Host` is dropped.
     pub fn spawn(graph: Graph<'static>) -> std::io::Result<(Host, JoinHandle<Graph<'static>>)> {
         let (host, mut jobs) = Self::channel();
         let thread = std::thread::Builder::new().name("syllogos-graph".into()).spawn(move || {
             let mut graph = graph;
             while let Some(job) = jobs.blocking_next() {
-                job(&mut graph);
+                job.run(&mut graph);
             }
             graph
         })?;
         Ok((host, thread))
     }
 
-    /// Runs `call` on the graph for `principal` and returns its result, or `None` when the owner
-    /// has stopped.
-    pub async fn run<R, F>(&self, principal: String, call: F) -> Option<R>
+    /// Runs `call` on the graph as `principal`. `None` when the owner has gone.
+    pub async fn run<R, F>(&self, principal: String, access: Access, call: F) -> Option<Outcome<R>>
     where
         R: Send + 'static,
         F: for<'w> FnOnce(&mut Graph<'w>) -> R + Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
-        let job: Job = Box::new(move |graph: &mut Graph<'_>| {
-            graph.set_principal(&principal);
-            let _ = reply.send(call(graph));
-        });
+        let job = Job {
+            principal: principal.clone(),
+            access,
+            call: Box::new(move |graph: Option<&mut Graph<'_>>| {
+                let outcome = match graph {
+                    Some(graph) => {
+                        graph.set_principal(&principal);
+                        Outcome::Ran(call(graph))
+                    }
+                    None => Outcome::Declined,
+                };
+                let _ = reply.send(outcome);
+            }),
+        };
         self.jobs.send(job).ok()?;
         answer.await.ok()
     }
 }
 
+impl Job {
+    /// Who asked.
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    pub fn access(&self) -> Access {
+        self.access
+    }
+
+    /// Runs the call on `graph` and answers the caller.
+    pub fn run(self, graph: &mut Graph<'_>) {
+        (self.call)(Some(graph));
+    }
+
+    /// Answers the caller that the call was declined, without running it.
+    pub fn decline(self) {
+        (self.call)(None);
+    }
+}
+
 impl Jobs {
-    /// The next job, waiting for one; `None` once every host is dropped.
     pub async fn next(&mut self) -> Option<Job> {
         self.jobs.recv().await
     }
 
-    /// The next job if one is waiting.
     pub fn try_next(&mut self) -> Option<Job> {
         self.jobs.try_recv().ok()
     }
 
-    /// The next job, blocking the thread; for an owner outside any async runtime.
     pub fn blocking_next(&mut self) -> Option<Job> {
         self.jobs.blocking_recv()
     }

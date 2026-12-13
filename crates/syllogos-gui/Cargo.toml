@@ -214,6 +214,8 @@ summary = "A local-first outliner and knowledge base for your notes"
 url = "https://github.com/stokker-technologies/syllogos"
 assets = [
   { source = "target/release/syllogos", dest = "/usr/bin/syllogos", mode = "755" },
+  { source = "target/release/syllogos-serve", dest = "/usr/bin/syllogos-serve", mode = "755" },
+  { source = "target/release/syllogos-mcp", dest = "/usr/bin/syllogos-mcp", mode = "755" },
   { source = "../../assets/linux/syllogos.desktop", dest = "/usr/share/applications/syllogos.desktop", mode = "644" },
   { source = "../../assets/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/syllogos.png", mode = "644" },
   { source = "../../assets/icons/icon.png", dest = "/usr/share/icons/hicolor/1024x1024/apps/syllogos.png", mode = "644" },
