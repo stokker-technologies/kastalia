@@ -21,6 +21,7 @@ mod components;
 mod derived;
 mod dialog;
 mod error;
+mod export;
 mod graphs;
 mod keymap;
 mod math;

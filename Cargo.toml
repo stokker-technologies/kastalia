@@ -30,6 +30,7 @@ publish = false
 # Local
 syllogos-blobs = { path = "crates/syllogos-blobs", version = "=0.1.0" }
 syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
+syllogos-export = { path = "crates/syllogos-export", version = "=0.1.0" }
 syllogos-import = { path = "crates/syllogos-import", version = "=0.1.0" }
 syllogos-math = { path = "crates/syllogos-math", version = "=0.1.0" }
 syllogos-protocol = { path = "crates/syllogos-protocol", version = "=0.1.0" }
@@ -71,6 +72,7 @@ windows-sys = { version = "0.61.2", default-features = false }
 # Typst Lays Out and Rasterizes Math Formulas.
 typst = { version = "0.15.1" }
 typst-layout = { version = "0.15.1" }
+typst-pdf = { version = "0.15.1" }
 typst-render = { version = "0.15.1" }
 prost-build = { version = "0.14.4", default-features = false }
 protoc-bin-vendored = { version = "3.3.0", default-features = false }
