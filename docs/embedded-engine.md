@@ -157,6 +157,47 @@ stays usable out of the box and independent of any one operator. A relay needs H
 traffic and, for the best hole-punching rates, UDP for address discovery, so a platform without
 public UDP can run a relay that relays but discovers less.
 
+## Settings
+
+Not every setting belongs to the server. Editors, IDEs and self-hosted apps (VS Code, Zed,
+Grafana, Gitea, Mattermost) settle on the same split, and Syllogos follows it: a setting lives
+where its effect lives.
+
+| Scope | Examples | Where it lives | Who edits it |
+| --- | --- | --- | --- |
+| **Personal preferences** | Theme, text zoom, keybindings, sidebar layout, recent pages, the graph to open on start | The desktop's `settings.toml`, per installation. Later, optionally synced per account | The person, in the Settings dialog, applied instantly and offline |
+| **Graph settings** | The graph's name, default page, journal options, sharing and link options | Inside the graph (`graph.db`), as operations, so they sync and appear in history | The owner (or editors, where a setting allows), in the graph's settings |
+| **Instance settings** | Library folder, blob store and bucket, sync and hosting, relays, auth mode and provider, retention, compliance, limits | The engine, through one typed schema shared by the desktop and `syllogos-server` | The desktop Settings dialog through the engine API, or a server's administrator |
+
+**One schema, layered.** Instance settings are a single typed structure in `syllogos-engine`,
+with documentation for every key, resolved in this order, later winning:
+
+1. built-in defaults,
+2. the config file (`config.toml` in the app's data folder, or `/data/config.toml` on a server),
+3. environment variables (`SYLLOGOS_<SECTION>_<KEY>`, for example `SYLLOGOS_AUTH_MODE=oidc`),
+   with `_FILE` variants for secrets, which is how a container is configured,
+4. on a server, overrides an administrator saves from the app, stored in `control.db` and audited.
+
+The Settings dialog never writes files itself: it calls the engine, which validates and saves the
+setting in the right layer. A value fixed by an environment variable shows as locked, with the
+variable's name, so nobody wonders why a change does not stick. `syllogos-server config show`
+prints the resolved settings and where each one came from.
+
+Personal preferences deliberately stay out of the engine and the server. They must apply in the
+same frame, work offline, and differ between a person's laptop and desktop, and a server
+administrator has no business setting someone's theme.
+
+**What changes for the current files.**
+
+- `settings.toml` keeps the personal preferences it holds today (theme, hidden navigation,
+  recent pages, right sidebar, zoom, keybindings, the graph to open). Its `library` key moves to
+  the engine's `config.toml`, because it decides where graphs live, and the engine reads the old
+  key once and migrates it.
+- `graphs.toml` (the registry) becomes engine state: the engine owns the list of graphs, their
+  folders and remotes. The file and its format can stay as they are, read and written only by the
+  engine, and remote secrets stay in the OS keychain.
+- New instance settings (sync, hosting, relays) go into `config.toml` from the start.
+
 ## What Changes in the Current Desktop Code
 
 The desktop code is being written in the MVP thread, so these are its changes to plan, in order:
@@ -169,7 +210,9 @@ The desktop code is being written in the MVP thread, so these are its changes to
    key (sync.md, Phase 0, item 1).
 3. The registry's `remote` grows a kind: a server URL with an account, or a peer host with its
    endpoint id. Its `auth` becomes `oidc`, `local` or `invite` instead of `password`.
-4. Settings gain a Sharing page: relays, and whether this PC may host.
+4. Instance settings move behind the engine as described under Settings: the `library` key leaves
+   `settings.toml` for `config.toml`, the registry becomes engine state, and the Settings dialog
+   gains a Sharing page (relays, whether this PC may host) backed by the engine.
 
 The `Edit` model, harmos usage, storage schema and the rule that every change is an `Edit`
 committed through the workspace stay as they are.

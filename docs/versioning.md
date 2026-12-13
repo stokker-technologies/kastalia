@@ -19,12 +19,18 @@ audit trail it can hand to an auditor. It builds on the operation log of
 - **A named version is a marker in the log**, not a copy: a name, a message, an author and the
   position in the sequence it stands for. Comparing and rolling back materialize states from the
   nearest checkpoint on demand.
-- **The server keeps a hash chain** over every sequenced operation and every audit event, signs
-  its head periodically, and replicas verify it as they pull. Rewriting history on the server
-  without every replica noticing becomes impossible, and an export can be verified offline.
-- **Retention is policy.** Fine-grained history can be thinned after a period, audit entries are
-  kept for as long as policy requires, and erasure removes content while keeping the chain
-  intact.
+- **History is compacted by default.** Full detail for 30 days, then merged into sessions, then
+  only checkpoints and named versions after a year, so a graph stays small. Sync and undo keep
+  everything they need. Named versions are always kept.
+- **Compliance is an optional feature, off by default** (decided 2026-12-13), for organizations
+  that need it. When an instance turns it on, the server keeps a hash chain over every sequenced
+  operation and every audit event, signs its head periodically, and replicas verify it as they
+  pull, so history cannot be rewritten without every replica noticing. It also adds retention
+  policies, legal holds and an export an auditor can verify offline.
+- **A basic access log is always on**, kept 90 days: sign-ins, shares, role changes, links,
+  ownership transfers and every read under the `org-reader` role, because members are promised
+  that such reads are visible. Erasure is always available, because privacy law does not depend
+  on a feature flag.
 - **Out of scope:** branches, merge requests and git mirrors. Audit compliance is the goal
   (decided 2026-12-13). Branches are sketched at the end as a future option.
 
@@ -98,6 +104,18 @@ A named version marks a state of the whole graph or of one page:
 
 ## Audit Log
 
+Everything in this section except the basic access log needs the compliance feature:
+
+```toml
+[compliance]
+enabled = true          # SYLLOGOS_COMPLIANCE_ENABLED=true
+```
+
+It is an instance setting (embedded-engine.md, "Settings"), so a server sets it in its config file
+or environment. It can be turned on at any time: the chain starts at the sequence number where it
+was enabled, and earlier history is covered by one signed checkpoint of the state at that point.
+Turning it off needs an operator, is itself recorded, and ends the chain without deleting it.
+
 ### What Is Recorded
 
 Two streams, both on the server:
@@ -135,22 +153,30 @@ its owner controls the file and can rewrite it. Compliance needs a server.
 `syllogos-server audit export --graph <id> | --organization <id> --from <date> --to <date>`
 writes JSON Lines (one entry per operation or event, with its chain value), the signed heads that
 cover the range, and the server's public key. `syllogos-server audit verify <export>` checks an
-export offline, with no access to the server, so an auditor can verify what they were given. An
+export offline, with no access to the server, so an auditor can verify what they were given. Without the
+compliance feature, owners can still export a graph's retained history, but without chain values
+or signatures. An
 export is itself an audit event. Owners can export their own graphs from the app. Organization
 exports need the `org-admin` role, and include content only for graphs the caller can read.
 
 ## Retention
 
-Retention is set per organization, with a per-graph override that can only be stricter:
+Without the compliance feature, compaction runs with fixed defaults that an instance can change in
+its settings. With it, retention is set per organization, with a per-graph override that can only
+be stricter:
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| Fine-grained history | Forever | After this period, consecutive changes by one actor to one field within a session are merged into the session's final value |
-| Content history | Forever | After this period, operations older than the oldest kept checkpoint lose their payloads |
-| Audit entries | 10 years | How long audit events and chain entries are kept |
-| Legal hold | Off | While on, nothing in scope is thinned, purged or erased, and versions cannot be deleted |
+| Setting | Default | With compliance | Meaning |
+| --- | --- | --- | --- |
+| Fine-grained history | 30 days | Organization policy | After this period, consecutive changes by one actor to one field within a session are merged into the session's final value |
+| Content history | 1 year | Organization policy, up to forever | After this period, operations older than the oldest kept checkpoint lose their payloads; checkpoints thin to one a month; named versions stay |
+| Access log | 90 days | Organization policy, for example 10 years | How long access and administration events are kept |
+| Legal hold | Not available | Off until set | While on, nothing in scope is thinned, purged or erased, and versions cannot be deleted |
 
-- **Thinning keeps the chain.** When payloads are dropped or merged, the chain entries stay, with
+Compaction never removes what sync needs: the server keeps every operation after the oldest
+checkpoint that a registered device still needs (sync.md, "Server storage"), and a device's
+local undo history is per session and unaffected.
+
+- **Thinning keeps the chain**, when compliance is on. When payloads are dropped or merged, the chain entries stay, with
   the payload hash, so the chain still verifies. The export marks those entries as compacted.
 - **Replicas thin on their own schedule.** A device may keep, for example, 90 days of
   fine-grained history locally and fetch older history from the server when someone scrolls back.
@@ -183,9 +209,9 @@ Retention is set per organization, with a per-graph override that can only be st
 | Restore and roll back | The device, as an edit that syncs |
 | Checkpoints | The device for its own use, and the server for bootstrapping and old history |
 | Named versions | Created anywhere as an operation; checkpoints for them on both |
-| Hash chain and signed heads | The server; verified by every replica |
+| Hash chain and signed heads (compliance) | The server; verified by every replica |
 | Access and administration audit | The server |
-| Retention, legal hold, erasure | Set and enforced on the server, applied by replicas |
+| Compaction, retention policies and legal hold (compliance), erasure | Set and enforced on the server, applied by replicas |
 | Compliance export and verification | The server's CLI and the app (for one's own graphs) |
 
 ## Speed and Size
@@ -211,17 +237,19 @@ Loro text updates are more frequent but small, and session thinning merges them.
 compressed snapshots, roughly the size of the graph file divided by five, written every 10,000
 operations, with old ones thinned to one per day and then one per month. The chain adds 32 bytes
 per operation on the server. A graph with a year of heavy use stays in the tens to low hundreds
-of megabytes before thinning.
+of megabytes before thinning. With the default compaction, a graph's history settles at roughly
+its own size plus monthly checkpoints, whatever its age. The compliance feature is the only thing
+that keeps the log growing with time, which is why it is opt-in.
 
 ## Phasing
 
 - **Now, with no sync:** the `changes(node, seq)` index, block and page history, diffs, restore,
   deleted items, local checkpoints and named versions. All local, so they help single users
   immediately.
-- **Phase 1:** checkpoints on the server for bootstrapping and old history, and history fetched
-  on demand by replicas.
-- **Phase 3:** the hash chain, signed heads, replica verification, the access audit, export and
-  verify, retention, legal hold and erasure.
+- **Phase 1:** checkpoints on the server for bootstrapping and old history, history fetched on
+  demand by replicas, and default compaction on the server and on devices.
+- **Phase 3:** the basic access log and erasure; then the compliance feature: the hash chain,
+  signed heads, replica verification, retention policies, legal hold, export and verify.
 - **Phase 4:** the E2EE interactions above.
 
 ## Future Option: Branches
@@ -234,8 +262,8 @@ rules of sync.md. Nothing in this design blocks that.
 
 ## Open Questions
 
-1. **Default retention.** Recommendation: keep everything by default, and let organizations set
-   thinning and audit periods when they need them.
+1. **Compaction defaults.** Recommendation: full detail for 30 days, sessions for a year, then
+   monthly checkpoints and named versions.
 2. **External anchoring.** Should signed heads go to a WORM bucket by default when the deployment
    has a bucket? Recommendation: yes where object lock is available, otherwise only the server's
    signatures.

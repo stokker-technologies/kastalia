@@ -99,6 +99,8 @@ HTTP edge or reverse proxy (TLS) -> syllogos-server (1 replica) -> /data (block 
 - **Configuration** comes from `/data/config.toml` (or `--config`), overridden by `SYLLOGOS_*`
   environment variables, with secrets readable from files so that any platform's secret mounts
   work. The repository documents every key, and `syllogos-server config check` validates a file.
+  The schema is the engine's instance settings, shared with the desktop app
+  ([embedded-engine.md](embedded-engine.md#settings)).
 - **Transport.** Native gRPC needs HTTP/2 end to end, including trailers. Some hosted edges and
   CDNs strip trailers or downgrade to HTTP/1.1, so the server also serves gRPC-Web on the same
   port (`tonic-web`), which carries status in the body and works through any HTTP proxy. The
