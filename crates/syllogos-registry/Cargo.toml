@@ -45,6 +45,7 @@ serde = { workspace = true }
 toml = { workspace = true }
 
 # Filesystem
+trash = { workspace = true }
 
 # Parsing
 

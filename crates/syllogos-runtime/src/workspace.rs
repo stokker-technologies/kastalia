@@ -376,10 +376,16 @@ impl Workspace {
 
 /* === Public Functions === */
 
-/// The folder beside a graph database that holds its attached files: `graph.files` for `graph.db`.
+/// The folder that holds a graph database's attached files: `files` in a graph folder, or `<name>.files`
+/// beside an older or loose database.
 pub fn files_folder(database: &Path) -> std::path::PathBuf {
     let stem = database.file_stem().map_or_else(|| "graph".into(), |stem| stem.to_string_lossy());
-    database.with_file_name(format!("{stem}.files"))
+    let beside = database.with_file_name(format!("{stem}.files"));
+    // A `graph.db` Is a Graph Folder's Database, With Its Files in `files`; Older Graphs Keep Theirs Beside It.
+    if database.file_name().is_some_and(|name| name == "graph.db") && !beside.exists() {
+        return database.with_file_name("files");
+    }
+    beside
 }
 
 /// The media type of a file named `name`, from its extension; unknown kinds are plain bytes.

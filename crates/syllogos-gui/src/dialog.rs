@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route};
-use crate::components::{h_stack, label, v_stack};
+use crate::components::{h_stack, icon, label, v_stack};
 use crate::settings::Choice;
 use crate::sidebar::NAVIGATION;
 use crate::theme::{MONO, Palette, SLAB};
@@ -78,6 +78,9 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
         let hidden = this.settings.hidden.clone();
         let right = this.settings.right_sidebar;
         let graph = this.graph_name.clone();
+        let library = this.library();
+        let graphs: Vec<(String, bool)> =
+            this.registry.graphs.iter().map(|entry| (entry.name.clone(), this.registry.is_default(&entry.name))).collect();
         let section = |title: &'static str| div().pt_2().child(label(title, &palette));
         let choices =
             std::iter::once(("System".to_owned(), Choice::System)).chain(names.into_iter().map(|name| (name.clone(), Choice::Named(name))));
@@ -109,7 +112,48 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                 })
             })
             .child(section("Graphs"))
-            .child(h_stack().gap_3().child(div().flex_1().child(format!("Current Graph: {graph}"))).child(
+            .child(div().text_size(px(13.)).text_color(palette.muted).child("Star the graph to open on start."))
+            .children(graphs.into_iter().map(|(name, default)| {
+                let outliner = entity.downgrade();
+                let target = name.clone();
+                h_stack()
+                    .id(SharedString::from(format!("default-{name}")))
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(icon("star", if default { palette.bronze } else { palette.faint }, 14.))
+                    .child(name)
+                    .on_click(move |_, _, cx| {
+                        outliner.update(cx, |this, cx| this.set_default_graph(&target, cx)).ok();
+                    })
+            }))
+            .child(section("Graph Library"))
+            .child(
+                h_stack()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(MONO)
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child(library.display().to_string()),
+                    )
+                    .child(Button::new("choose-library").label("Choose…").small().outline().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, window, cx| {
+                            outliner.update(cx, |this, cx| this.choose_library(window, cx)).ok();
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .child("New graphs are created here. Existing graphs stay where they are."),
+            )
+            .child(h_stack().gap_3().pt_1().child(div().flex_1().child(format!("Current Graph: {graph}"))).child(
                 Button::new("manage-graphs").label("Manage Graphs…").small().outline().on_click({
                     let outliner = entity.downgrade();
                     move |_, window, cx| {

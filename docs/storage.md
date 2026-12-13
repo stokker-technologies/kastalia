@@ -151,7 +151,8 @@ the node is undeleted. Two files with the same bytes share one blob.
 
 ### Blobs
 
-The app's blob store is a folder beside the database named after it: `graph.files` for `graph.db`.
+The app's blob store is the `files` folder of the graph's own folder, beside `graph.db`. A loose
+database keeps a folder named after it beside it, such as `notes.files` for `notes.db`.
 A blob is the file `<folder>/<first two hash characters>/<hash>`, holding the exact bytes, with no
 extension. Blobs are written to a temporary file and renamed into place, so a blob is always whole,
 and they are never changed. A reader can verify a blob by hashing it.
