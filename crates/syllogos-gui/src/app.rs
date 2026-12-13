@@ -30,6 +30,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::add_graph::AddMode;
 use crate::derived::Derived;
+use crate::math::Math;
 use crate::menu::{
     About, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme,
     OpenGraph, OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
@@ -132,6 +133,7 @@ pub struct Outliner {
     // The Graph View node under the pointer, by its index in the layout.
     pub(crate) graph_hover: Option<usize>,
     pub(crate) derived: Derived,
+    pub(crate) math: Math,
 
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
@@ -246,6 +248,7 @@ impl Outliner {
             layout: None,
             graph_hover: None,
             derived: Derived::default(),
+            math: Math::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
@@ -1109,6 +1112,8 @@ impl Render for Outliner {
             let render = pressed.elapsed();
             window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
         }
+        self.math.set_view(window.scale_factor(), theme::zoom(cx));
+        self.math.release(window);
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
             self.graph_hover = None;
@@ -1382,7 +1387,7 @@ mod tests {
         });
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
-            assert!(window.has_active_dialog(cx), "Ctrl+, opens Settings");
+            assert!(window.has_active_dialog(cx), "Ctrl+, or Cmd+, opens Settings");
         });
         outliner.read_with(cx, |this, _| {
             assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden)

@@ -23,6 +23,7 @@ mod dialog;
 mod error;
 mod graphs;
 mod keymap;
+mod math;
 mod menu;
 mod page;
 mod registry;
