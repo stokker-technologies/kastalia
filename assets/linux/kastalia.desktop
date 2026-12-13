@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kastalia
+Comment=A local-first outliner and knowledge base for your notes
+Exec=kastalia %F
+Icon=kastalia
+Terminal=false
+Categories=Office;Utility;
+Keywords=notes;outliner;knowledge;journal;
+StartupWMClass=kastalia

@@ -1,6 +1,6 @@
 /* ***
  *
- * syllogos
+ * kastalia
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,9 +20,9 @@
 use std::path::Path;
 
 // Third Party Imports
-use syllogos_protocol::graph::v1 as pb;
-use syllogos_protocol::graph::v1::graph_service_client::GraphServiceClient;
-use syllogos_protocol::model::v1::Date;
+use kastalia_protocol::graph::v1 as pb;
+use kastalia_protocol::graph::v1::graph_service_client::GraphServiceClient;
+use kastalia_protocol::model::v1::Date;
 use tonic::metadata::AsciiMetadataValue;
 use tonic::service::Interceptor;
 use tonic::service::interceptor::InterceptedService;
@@ -129,7 +129,7 @@ impl Interceptor for Headers {
         if let Some(authorization) = &self.authorization {
             metadata.insert("authorization", authorization.clone());
         }
-        metadata.insert("x-syllogos-principal", self.principal.clone());
+        metadata.insert("x-kastalia-principal", self.principal.clone());
         Ok(request)
     }
 }

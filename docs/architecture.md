@@ -1,23 +1,23 @@
 # Architecture
 
-Syllogos is fourteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is fourteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
-| `syllogos-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log) and the gRPC graph service |
-| `syllogos-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
-| `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
-| `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
-| `syllogos-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
-| `syllogos-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
-| `syllogos-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
-| `syllogos-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
-| `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
-| `syllogos-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
-| `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
-| `syllogos-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `syllogos-serve` binary |
-| `syllogos-mcp` | The `syllogos-mcp` binary: MCP tools and page resources for agents, as a client of the graph service over stdio or streamable HTTP |
-| `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
+| `kastalia-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log) and the gRPC graph service |
+| `kastalia-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
+| `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
+| `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
+| `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
+| `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
+| `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
+| `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
+| `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
+| `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
+| `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
+| `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
+| `kastalia-mcp` | The `kastalia-mcp` binary: MCP tools and page resources for agents, as a client of the graph service over stdio or streamable HTTP |
+| `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
 
 ## Graph
 
@@ -30,7 +30,7 @@ then commits the row as an `AttachFile` edit, so undo detaches it and redo finds
 
 ## Markup
 
-`syllogos_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,
+`kastalia_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,
 `_emph_`, `` `raw` `` and `$math$`, plus `[[Page]]` links and `#tag` / `#[[Multi Word]]`
 tags. `#` always starts a tag; Typst code mode is not supported and `\#` writes a literal
 hash. [Storage](storage.md#inline-markup) explains the choice.
@@ -42,7 +42,7 @@ ordinary block text, so they reach undo, SQLite, sync and import like any other 
 
 ## Diagrams
 
-`syllogos-diagram` draws ```` ```d2 ```` blocks with d2-rs, a pure-Rust port of D2 under the
+`kastalia-diagram` draws ```` ```d2 ```` blocks with d2-rs, a pure-Rust port of D2 under the
 MPL-2.0, used unmodified (its notice ships in `assets/licenses`). Some d2-rs failures end the
 process instead of returning an error, so the app never runs it in its own process: `Diagrams`
 starts the app's own executable with `--render-d2` as a worker, passes the source and theme as
@@ -52,8 +52,8 @@ source first, so mistakes come back as messages with line numbers.
 
 The SVG takes its colours from the app's palette through D2's theme overrides, so diagrams
 follow the light, dark and custom themes. Answers are cached in memory and as files in the cache
-folder (`%LOCALAPPDATA%\Syllogos\Cache\diagrams`, `$XDG_CACHE_HOME/syllogos/diagrams` or
-`SYLLOGOS_CACHE`), keyed by a SHA-256 of the renderer, the source and the theme, and drawn images
+folder (`%LOCALAPPDATA%\Kastalia\Cache\diagrams`, `$XDG_CACHE_HOME/kastalia/diagrams` or
+`KASTALIA_CACHE`), keyed by a SHA-256 of the renderer, the source and the theme, and drawn images
 are kept per window scale. The GUI asks for diagrams off the UI thread, at most four at a time,
 and draws a placeholder until one is ready, so typing and scrolling never wait for D2. Drawing a
 small diagram takes about 1.4 ms and a 30-node one about 6 ms in the worker; a worker start adds
@@ -62,7 +62,7 @@ about 15 ms, and turning the SVG into a HiDPI image 10 to 130 ms; a cached diagr
 
 ## Drawings
 
-`syllogos-ink` reads and writes ```` ```drawing ```` blocks. A drawing stays block text: a `size`
+`kastalia-ink` reads and writes ```` ```drawing ```` blocks. A drawing stays block text: a `size`
 line with the canvas size in logical pixels, then one line per stroke with its tool (`pen` or
 `highlighter`), a colour name (`ink`, `red`, `blue`, `green`, `amber`), its width and its points as
 `x,y,pressure`. Colours are names so drawings follow the theme; exports use the light colours.
@@ -84,7 +84,7 @@ drawing takes about 0.9 ms, outlining it 0.13 ms and copying it at 2x about 47 m
 
 ## Math
 
-`syllogos-math` lays out each formula with Typst and rasterizes it to a coverage mask at the
+`kastalia-math` lays out each formula with Typst and rasterizes it to a coverage mask at the
 window's scale. A space after the opening and before the closing `$` makes display math, as in
 Typst, which the view centres on a line of its own. Formulas are math only: an unescaped `#` is
 refused, so a formula cannot run code, read files or fetch packages, and always finishes. The
@@ -96,7 +96,7 @@ from the system.
 
 ## Export
 
-`syllogos-export` writes a page as Typst: the title in Roboto Slab, the page's properties, then
+`kastalia-export` writes a page as Typst: the title in Roboto Slab, the page's properties, then
 the block tree as a nested list, set in Roboto on A4 in the light theme's ink. Block text goes in as
 Typst string literals inside `#` expressions, so nothing a person typed becomes Typst syntax;
 formulas go in as math and attached images as `image` calls, each with a fallback. Compiling runs
@@ -146,9 +146,9 @@ brought back.
 
 The Logseq reader opens `db.sqlite` read-only and walks Datascript's entity index from its
 root record, then applies the datoms added since the tree was written, so only current
-values come over. Text is converted from Markdown to Syllogos markup, `[[uuid]]` references
+values come over. Text is converted from Markdown to Kastalia markup, `[[uuid]]` references
 become `[[Title]]`, favorites stay favorites, and hidden pages and view blocks are left out.
-Headings, queries, icons, assets and numbered lists have no Syllogos equivalent yet; the
+Headings, queries, icons, assets and numbered lists have no Kastalia equivalent yet; the
 import report counts them instead. The reader refuses schema majors it was not written for.
 
 ## Storage
@@ -165,9 +165,9 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 
 ## Graph Service
 
-`syllogos-engine` serves a graph over gRPC on a loopback port for scripts, agents and the SDKs
+`kastalia-engine` serves a graph over gRPC on a loopback port for scripts, agents and the SDKs
 (`sdk/rust`, `sdk/python`). Each call is a job for whoever owns the workspace: the app's GUI loop
-for the graph it has open, or the thread `syllogos-serve` runs. Edits commit through the workspace
+for the graph it has open, or the thread `kastalia-serve` runs. Edits commit through the workspace
 for the caller's principal, so they show in the app at once and only that principal's undo takes
 them back. A workspace opened for writing holds `graph.db.lock`, so one process writes a graph.
 [docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server
@@ -186,11 +186,11 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, and Copy |
-| `diagram` | Asking `syllogos-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
+| `diagram` | Asking `kastalia-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
 | `export` | File > Export: the save dialog and writing the shown page as PDF or PDF/A |
-| `math` | Formula images: typeset by `syllogos-math`, tinted with the theme's ink and cached |
+| `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
 | `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
@@ -252,7 +252,7 @@ id, then by words in the id or label, then by aliases such as `bold`, then by le
 insert, and Escape closes it and keeps the slash. A command replaces the slash and its filter, so
 undoing the typing takes it back.
 
-Graphs are registered in `graphs.toml` in the config directory, in `syllogos-registry`: each has a
+Graphs are registered in `graphs.toml` in the config directory, in `kastalia-registry`: each has a
 name, its database path and an optional remote of URL, account and password or token, and one graph
 is the default opened on start. Each graph is a folder of its own: `graph.db` with its journal
 files, `files` for attachments, and its migration backups. New graphs go in the Graph Library
@@ -262,16 +262,16 @@ database is copied to `<data>/backups` first, every move is a rename, and a fail
 Remote secrets are never written to the list; they go to the system keychain (Credential Manager,
 macOS Keychain or the Secret Service), or last only for the session when none is reachable.
 Removing a graph either forgets it, keeping its files, or, after its name is typed, moves its
-folder to the system trash. A database given as an argument or in `SYLLOGOS_DB` opens without
-being registered; `SYLLOGOS_DATA` moves the data folder, and it follows `SYLLOGOS_CONFIG` when only
+folder to the system trash. A database given as an argument or in `KASTALIA_DB` opens without
+being registered; `KASTALIA_DATA` moves the data folder, and it follows `KASTALIA_CONFIG` when only
 that is set.
 
 `dialog::open` shows a modal over a dimmed overlay that Esc, a click outside or Close dismisses.
 File > Settings uses it for the theme, sidebar entries, the open graph and the settings folder, and
 saves each change to `settings.toml` at once.
 
-Settings live in `settings.toml` in the config directory (`%APPDATA%\Syllogos` on
-Windows, `$XDG_CONFIG_HOME/syllogos` elsewhere, or `SYLLOGOS_CONFIG`). User themes are
+Settings live in `settings.toml` in the config directory (`%APPDATA%\Kastalia` on
+Windows, `$XDG_CONFIG_HOME/kastalia` elsewhere, or `KASTALIA_CONFIG`). User themes are
 TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`.
 
 ## Next Steps

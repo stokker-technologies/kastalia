@@ -1,6 +1,6 @@
 /* ***
  *
- * syllogos
+ * kastalia
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -22,8 +22,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 // Local Imports
-use syllogos::{Client, Error, Outline, Position, Value, properties, proto};
-use syllogos_engine::{Access, Graph, Host, Server, ServerOptions};
+use kastalia::{Client, Error, Outline, Position, Value, properties, proto};
+use kastalia_engine::{Access, Graph, Host, Server, ServerOptions};
 
 /* === Structs === */
 
@@ -199,7 +199,7 @@ async fn attachments_round_trip() {
 async fn journals_get_the_apps_ids() {
     let served = Served::start(false);
     let mut graph = served.client("agent:test").await;
-    let day = syllogos::Date { year: 2026, month: 12, day: 13 };
+    let day = kastalia::Date { year: 2026, month: 12, day: 13 };
     let page = graph.journal(day).await.unwrap();
     assert_eq!(graph.journal(day).await.unwrap(), page);
     let journals = graph.journals().await.unwrap();
@@ -230,7 +230,7 @@ async fn servers_check_tokens_and_principals() {
     let mut stranger = Client::builder().token("wrong").connect_to_url(url.clone()).await.unwrap();
     assert_eq!(stranger.pages().await.unwrap_err().code(), Some(tonic::Code::Unauthenticated));
     let mut impostor = Client::builder().principal("local").connect_to_graph(served.path()).await.unwrap();
-    assert_eq!(impostor.pages().await.unwrap_err().code(), Some(syllogos::Code::PermissionDenied));
+    assert_eq!(impostor.pages().await.unwrap_err().code(), Some(kastalia::Code::PermissionDenied));
 }
 
 #[tokio::test]
@@ -240,7 +240,7 @@ async fn read_only_servers_refuse_edits() {
     assert!(graph.graph().await.unwrap().read_only);
     assert!(graph.pages().await.unwrap().is_empty());
     let refused = graph.create_page("Nope", &[]).await.unwrap_err();
-    assert_eq!(refused.code(), Some(syllogos::Code::PermissionDenied));
+    assert_eq!(refused.code(), Some(kastalia::Code::PermissionDenied));
 }
 
 #[tokio::test]
@@ -268,7 +268,7 @@ async fn owners_can_decline_writes() {
     let connect = |principal: &'static str| Client::builder().principal(principal).connect_to_graph(folder.path());
     let mut denied = connect("agent:denied").await.unwrap();
     let error = denied.create_page("Nope", &[]).await.unwrap_err();
-    assert_eq!(error.code(), Some(syllogos::Code::PermissionDenied), "{error}");
+    assert_eq!(error.code(), Some(kastalia::Code::PermissionDenied), "{error}");
     assert!(denied.pages().await.unwrap().is_empty(), "reads still run");
     let mut allowed = connect("agent:allowed").await.unwrap();
     allowed.create_page("Yes", &[]).await.unwrap();
@@ -279,7 +279,7 @@ async fn owners_can_decline_writes() {
 #[tokio::test]
 async fn stopping_removes_the_endpoint() {
     let mut served = Served::start(false);
-    assert!(syllogos::Endpoint::find(served.path()).is_ok());
+    assert!(kastalia::Endpoint::find(served.path()).is_ok());
     served.server.take().unwrap().stop();
     assert!(matches!(Client::connect(served.path()).await, Err(Error::NotServed { .. })));
 }

@@ -1,6 +1,6 @@
 # ***
 #
-# syllogos
+# kastalia
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -40,11 +40,11 @@ from pathlib import Path
 
 # === Constants === #
 
-CRATE = "syllogos-gui"
+CRATE = "kastalia-gui"
 CRATE_DIR = Path("crates") / CRATE
 # Command-line tools shipped beside the app, by crate and binary: the headless graph service and the
 # MCP server for agents.
-TOOLS = [("syllogos-engine", "syllogos-serve"), ("syllogos-mcp", "syllogos-mcp")]
+TOOLS = [("kastalia-engine", "kastalia-serve"), ("kastalia-mcp", "kastalia-mcp")]
 PACKAGE = Path("target/package")
 NOTICES = PACKAGE / "notices"
 WORK = PACKAGE / "work"

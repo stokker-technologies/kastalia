@@ -1,0 +1,52 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Composes the Kastalia graph, its Harmos edit history and SQLite persistence into one workspace.
+
+/* === Modules === */
+
+pub mod application;
+pub mod error;
+pub mod journal;
+pub mod workspace;
+
+/* === Re-Exports === */
+
+pub use error::{Error, Result};
+pub use harmos_runtime::state::Reversals;
+pub use kastalia_blobs::{BlobStore, Folder, Memory};
+pub use workspace::{Workspace, files_folder, mime};
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+
+// Local Imports
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+/* === Tests === */

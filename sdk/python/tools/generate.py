@@ -1,6 +1,6 @@
 # ***
 #
-# Syllogos
+# Kastalia
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -26,13 +26,13 @@ from grpc_tools import protoc
 ROOT = Path(__file__).resolve().parents[1]
 PROTO = ROOT.parents[1] / "proto"
 PACKAGE = ROOT / "src"
-FILES = ["syllogos/model/v1/property.proto", "syllogos/graph/v1/graph.proto"]
+FILES = ["kastalia/model/v1/property.proto", "kastalia/graph/v1/graph.proto"]
 OUTPUTS = [
-    "syllogos/model/v1/property_pb2.py",
-    "syllogos/model/v1/property_pb2.pyi",
-    "syllogos/graph/v1/graph_pb2.py",
-    "syllogos/graph/v1/graph_pb2.pyi",
-    "syllogos/graph/v1/graph_pb2_grpc.py",
+    "kastalia/model/v1/property_pb2.py",
+    "kastalia/model/v1/property_pb2.pyi",
+    "kastalia/graph/v1/graph_pb2.py",
+    "kastalia/graph/v1/graph_pb2.pyi",
+    "kastalia/graph/v1/graph_pb2_grpc.py",
 ]
 
 # === Public Functions === #
@@ -62,7 +62,7 @@ def main() -> int:
                 continue
             current.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(generated, current)
-        for folder in ("syllogos/model", "syllogos/model/v1", "syllogos/graph", "syllogos/graph/v1"):
+        for folder in ("kastalia/model", "kastalia/model/v1", "kastalia/graph", "kastalia/graph/v1"):
             marker = PACKAGE / folder / "__init__.py"
             if not check and not marker.exists():
                 marker.write_text('"""Generated protobuf modules; see tools/generate.py."""\n')

@@ -1,0 +1,56 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Why a page could not be exported.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+
+// Local Imports
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/* === Structs === */
+
+/* === Enums === */
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("the page no longer exists")]
+    NoPage,
+
+    #[error("the page does not typeset: {0}")]
+    Typst(String),
+
+    #[error("the PDF cannot be written: {0}")]
+    Pdf(String),
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+/* === Tests === */

@@ -3,7 +3,7 @@
 Status: design. Nothing here is implemented. [sync.md](sync.md) decides the sync model and
 [server-deployment.md](server-deployment.md) how the server runs. This document decides what a
 remote graph is on a person's machine, how people edit one together in real time, how they share
-it by link, and what Syllogos takes from the Dokime sync engine.
+it by link, and what Kastalia takes from the Dokime sync engine.
 
 ## Decision
 
@@ -17,8 +17,8 @@ it by link, and what Syllogos takes from the Dokime sync engine.
 - **Links are capabilities issued by the server.** A link names a graph, a role (viewer or
   editor), an expiry and whether sign-in is required, and can be revoked. For an
   encrypted graph, the key travels in the URL fragment, which never reaches the server.
-- **Dokime and Syllogos share primitives, not engines.** Dokime syncs through a plain shared store
-  with no server, which suits its sealed, append-only records. Syllogos needs a sequencer for
+- **Dokime and Kastalia share primitives, not engines.** Dokime syncs through a plain shared store
+  with no server, which suits its sealed, append-only records. Kastalia needs a sequencer for
   live editing and access control. The hybrid logical clock, the field-version merge rule, the
   store transport contract and the resident sync service pattern should move into harmos so that
   both products use one implementation.
@@ -74,7 +74,7 @@ through states that the window shows in one place, next to the graph name:
 | Live | Nothing, or collaborators' avatars |
 | Catching up | "Syncing" with a count of changes to send and receive |
 | Offline | "Offline: 12 changes waiting", with the time of the last sync |
-| Needs attention | "Sign in again", "Update Syllogos to sync" or "Access removed", each with its action |
+| Needs attention | "Sign in again", "Update Kastalia to sync" or "Access removed", each with its action |
 
 On reconnect the engine pushes the outbox in order, then pulls from `last_seq`, then resumes the
 live stream. The rules in sync.md ("Pending local operations") keep this deterministic: a remote
@@ -186,12 +186,12 @@ https://<server>/s/<link id>#k=<secret>   encrypted graph
 Opening a link that requires sign-in creates a grant for that person (recorded with the link it
 came from), and from then on they are an ordinary member with a replica in their library.
 Revoking a link stops new joins, and the owner chooses whether the grants it created are revoked
-too. Syllogos is app-only: there is no browser rendering of graphs (decided 2026-12-13).
+too. Kastalia is app-only: there is no browser rendering of graphs (decided 2026-12-13).
 
-The desktop app registers a `syllogos://` scheme. The `https` link lands on a static page served
-by `syllogos-server` that opens the app, or links to the download. It never shows graph content.
+The desktop app registers a `kastalia://` scheme. The `https` link lands on a static page served
+by `kastalia-server` that opens the app, or links to the download. It never shows graph content.
 Deep links to a page or block
-(`syllogos://<server>/<graph id>/<node id>`) open the node for anyone who already has access, and
+(`kastalia://<server>/<graph id>/<node id>`) open the node for anyone who already has access, and
 offer "Request Access" otherwise.
 
 ### Role Enforcement
@@ -251,38 +251,38 @@ Dokime's sync, as built on its `dev` branch (PRs 853, 857, 858 and 860), works l
 
 ### How the Two Compare
 
-| Concern | Dokime | Syllogos |
+| Concern | Dokime | Kastalia |
 | --- | --- | --- |
 | Ordering | Hybrid logical clocks, no coordinator | Server sequence numbers; clocks only for display |
 | Unit of change | A field's newest value (state-based) | A field operation in a log (operation-based) |
 | Data shape | Mostly immutable archives plus a few mutable fields | A tree under constant concurrent editing |
 | Latency | Rounds every few seconds or more | Live, tens of milliseconds |
 | Access control | Whatever the store enforces | Per-graph roles, links, organization policy |
-| Infrastructure | Any store a plugin can reach | `syllogos-server` |
+| Infrastructure | Any store a plugin can reach | `kastalia-server` |
 
-The field ledger is the right tool for Dokime and the wrong one for Syllogos's tree. Without a
+The field ledger is the right tool for Dokime and the wrong one for Kastalia's tree. Without a
 sequencer, concurrent moves need clock-ordered undo and replay to stay free of cycles, text needs
 a CRDT regardless, and per-graph roles and links need something that can refuse a write. Those
-are exactly what sync.md rejected the coordinator-free option for. So Syllogos keeps the server
+are exactly what sync.md rejected the coordinator-free option for. So Kastalia keeps the server
 order for its graph log, and aligns with Dokime below that line.
 
 ### What Moves Into Harmos
 
 Harmos already gives both products a controllable clock, managed state with undo history, and
-resident services with status and restart. Five pieces should join it, so that Dokime, Syllogos
+resident services with status and restart. Five pieces should join it, so that Dokime, Kastalia
 and later apps share one implementation:
 
 | Piece | Where it is today | In harmos |
 | --- | --- | --- |
-| 1. Hybrid logical clock | Dokime's ledger, and Syllogos's `hlc` on each operation, written separately | One `Hlc` type and generator in harmos, driven by harmos's clock source, so simulations and tests stay deterministic and both products encode timestamps the same way |
-| 2. Field-version merge | Dokime's `sync/ledger.rs` (highest clock wins, host id breaks ties) | A small generic module: keyed field versions, merge, and a compact protobuf encoding. Dokime's ledger becomes its first user. Syllogos uses it for state with no tree and no access control: settings that follow a person across devices, and the graph registry |
-| 3. Store transport | Dokime's `dokime.plugin.v1.Sync` service (`Write`, `Read`, `List`, `Rename`, `Delete`) and its Fabric plugin | The contract moves to harmos's protocol and plugin layer, with filesystem and S3 backends built in. Syllogos's blob store and backups use it, so any store a harmos plugin offers (Dokime's OneLake plugin, for example) serves Syllogos too, with no second implementation |
-| 4. Touched keys and remote principals for managed state | Harmos already serves committed history by position and keeps undo per principal, which Syllogos's `Workspace` uses. But Syllogos still diffs a SQLite mirror to find what an edit touched, and has no convention for changes that came from elsewhere | Each committed transaction reports the keys it touched, so Syllogos can drop the mirror diff, and a documented remote-principal convention marks transactions applied from sync as observable but never undoable locally. With these, harmos is a complete sync-ready state layer |
+| 1. Hybrid logical clock | Dokime's ledger, and Kastalia's `hlc` on each operation, written separately | One `Hlc` type and generator in harmos, driven by harmos's clock source, so simulations and tests stay deterministic and both products encode timestamps the same way |
+| 2. Field-version merge | Dokime's `sync/ledger.rs` (highest clock wins, host id breaks ties) | A small generic module: keyed field versions, merge, and a compact protobuf encoding. Dokime's ledger becomes its first user. Kastalia uses it for state with no tree and no access control: settings that follow a person across devices, and the graph registry |
+| 3. Store transport | Dokime's `dokime.plugin.v1.Sync` service (`Write`, `Read`, `List`, `Rename`, `Delete`) and its Fabric plugin | The contract moves to harmos's protocol and plugin layer, with filesystem and S3 backends built in. Kastalia's blob store and backups use it, so any store a harmos plugin offers (Dokime's OneLake plugin, for example) serves Kastalia too, with no second implementation |
+| 4. Touched keys and remote principals for managed state | Harmos already serves committed history by position and keeps undo per principal, which Kastalia's `Workspace` uses. But Kastalia still diffs a SQLite mirror to find what an edit touched, and has no convention for changes that came from elsewhere | Each committed transaction reports the keys it touched, so Kastalia can drop the mirror diff, and a documented remote-principal convention marks transactions applied from sync as observable but never undoable locally. With these, harmos is a complete sync-ready state layer |
 | 5. Sync status | Dokime's `SyncStatus` in its backend overview | A shared status message (state, pending changes, last sync, the error that needs attention) for resident sync services, so both apps show sync the same way and tests assert on one shape |
 
-What stays in Syllogos: the server sequencer, its operation semantics and validation, Loro text,
+What stays in Kastalia: the server sequencer, its operation semantics and validation, Loro text,
 links, roles and E2EE keys. Those are specific to a live, shared tree. Pieces 1, 3 and 4 are the
-ones Syllogos needs for Phase 1, so they come first. Piece 4 is the largest and should be designed
+ones Kastalia needs for Phase 1, so they come first. Piece 4 is the largest and should be designed
 together with the harmos maintainers' view of managed state.
 
 One more option comes from Dokime and is worth keeping open: a **serverless mode** for a graph
@@ -305,7 +305,7 @@ These slot into the phases of sync.md:
 ## Open Questions
 
 Decided on 2026-12-13: no comments for now, so links are viewer or editor; sign-in is always
-required; Syllogos is app-only with no browser rendering. Still open:
+required; Kastalia is app-only with no browser rendering. Still open:
 
 1. **Harmos pieces:** agree on the five pieces above, starting with the clock, the store
    transport and the change feed.

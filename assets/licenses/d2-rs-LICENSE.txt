@@ -1,7 +1,7 @@
-D2 diagrams in Syllogos are drawn by d2-rs 0.1.14, a Rust port of D2.
+D2 diagrams in Kastalia are drawn by d2-rs 0.1.14, a Rust port of D2.
 
 d2-rs is a derivative work of D2, Copyright 2022 Terrastruct Inc., and is
-distributed under the Mozilla Public License, version 2.0. Syllogos uses it
+distributed under the Mozilla Public License, version 2.0. Kastalia uses it
 unmodified. Its source code, including every file under the MPL, is available at:
 
   https://github.com/nelsonjchen/d2-rs

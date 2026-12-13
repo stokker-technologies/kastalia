@@ -1,12 +1,12 @@
 # Sync
 
 Status: design. Phase 0 shipped as storage schema version 3 (see
-[storage.md](storage.md#sync-readiness)). The rest is not implemented. This document decides how a Syllogos graph syncs between
+[storage.md](storage.md#sync-readiness)). The rest is not implemented. This document decides how a Kastalia graph syncs between
 devices, people and agents, and what storage must change now so that sync is not blocked later.
 
 ## Decision
 
-Syllogos syncs an **operation log ordered by a server**. Each client keeps SQLite as its source
+Kastalia syncs an **operation log ordered by a server**. Each client keeps SQLite as its source
 of truth and records every committed `Edit` as a field-level operation. The server gives each
 operation a sequence number per graph and stores the log. Every replica applies operations in
 that order with the same deterministic rules, so all replicas converge.
@@ -47,7 +47,7 @@ more operations that touch single fields:
 | `delete` / `undelete` | tombstone | See deletes |
 | file put and delete (with the `files` table) | file row | LWW, blob fetched lazily |
 
-These are the `syllogos.model.v1.Op` variants in `proto/syllogos/model/v1/op.proto`, logged in
+These are the `kastalia.model.v1.Op` variants in `proto/kastalia/model/v1/op.proto`, logged in
 the `changes` table. Sync adds variants. It never changes existing ones.
 
 Every operation carries an envelope: `graph`, `op_id = (device, counter)` (globally unique, so a
@@ -105,7 +105,7 @@ writes, because the local one will be sequenced later and win anyway. It re-chec
 `place` operations for cycles. When the server acknowledges an operation, the client records its
 sequence number. Text merges in Loro need no special handling.
 
-## `syllogos-server`
+## `kastalia-server`
 
 A single binary that syncs many graphs for many users and devices.
 [server-deployment.md](server-deployment.md) covers how it ships as a container image, its volume
@@ -115,12 +115,12 @@ hosting a graph from a desktop for peers.
 [versioning.md](versioning.md) covers history, named versions, restore and the audit log.
 
 **Crates.**
-- `syllogos-protocol` (it already exists and holds the `model.v1` messages): add
-  `proto/syllogos/sync/v1/` for the gRPC services, generated through the harmos protobuf/tonic
+- `kastalia-protocol` (it already exists and holds the `model.v1` messages): add
+  `proto/kastalia/sync/v1/` for the gRPC services, generated through the harmos protobuf/tonic
   stack so they match the org's other services.
-- `syllogos-sync`: the client engine (outbox, pull, rebase, blob fetcher). Used by
-  `syllogos-runtime`, `syllogos-mcp` and tests.
-- `syllogos-server`: the service and its storage. It never depends on `syllogos-gui`.
+- `kastalia-sync`: the client engine (outbox, pull, rebase, blob fetcher). Used by
+  `kastalia-runtime`, `kastalia-mcp` and tests.
+- `kastalia-server`: the service and its storage. It never depends on `kastalia-gui`.
 
 **Protocol (tonic gRPC).**
 - `Auth`: device login and token refresh.
@@ -201,13 +201,13 @@ sequenced, and Loro text updates are small enough to send on each keystroke batc
 the same stream as short-lived messages that are never logged. Remote cursors in a block use
 Loro cursors, so they stay anchored while the text changes.
 
-## Agents and `syllogos-mcp`
+## Agents and `kastalia-mcp`
 
-- An agent is just another actor. `syllogos-mcp` commits `Edit`s through the workspace like the
+- An agent is just another actor. `kastalia-mcp` commits `Edit`s through the workspace like the
   GUI does, so agent changes go into the local log, sync, show attribution (`agent:<name>`) and
   can be reviewed or reverted per actor.
 - When the agent runs next to the desktop app, it uses the local workspace and needs no server.
-- When the agent runs headless, `syllogos-mcp --replica` keeps its own local replica and syncs
+- When the agent runs headless, `kastalia-mcp --replica` keeps its own local replica and syncs
   it through the server with an agent token. This works for E2EE graphs too, because the replica
   holds a wrapped key like any other device.
 - Later, for graphs without E2EE, the server can host an MCP endpoint that applies operations
@@ -240,9 +240,9 @@ cheap to do early and would have been costly to retrofit:
    meet two pages for the same day. Phase 1 resolves this by `journal_day`: it keeps the page
    with the lower id and moves the other page's blocks under it as ordinary operations.
 
-**Phase 1: single user, several devices.** The sync services in `syllogos-protocol`,
-`syllogos-sync`, the device id moved out of the graph file, and a
-`syllogos-server` MVP: Push and Pull, snapshots, LWW text, blob presigning and the static-token
+**Phase 1: single user, several devices.** The sync services in `kastalia-protocol`,
+`kastalia-sync`, the device id moved out of the graph file, and a
+`kastalia-server` MVP: Push and Pull, snapshots, LWW text, blob presigning and the static-token
 self-host mode. A test harness that replays shuffled concurrent histories to check that replicas
 converge.
 
@@ -250,14 +250,14 @@ converge.
 cursors.
 
 **Phase 3: sharing and agents.** OIDC login, per-graph roles, agent tokens, the
-`syllogos-mcp --replica` mode, and per-actor review and revert.
+`kastalia-mcp --replica` mode, and per-actor review and revert.
 
 **Phase 4: E2EE.** Device keys, wrapped graph keys, encrypted payloads, snapshots and blobs, and
 key rotation.
 
 ## Open Questions
 
-- Whether harmos's gRPC layer should host `syllogos-server` services directly or only supply the
+- Whether harmos's gRPC layer should host `kastalia-server` services directly or only supply the
   protobuf codegen. This depends on the harmos version pinned at that point.
 - How long to retain the log on the server by default (full history, or a window such as 90 days
   plus snapshots).

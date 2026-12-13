@@ -1,0 +1,725 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Pages: a centred column with a large title, the page's properties, the outline with nesting guides
+// and hover arrows, then collapsible linked and unlinked references. The journals stream and the
+// right sidebar reuse the same outline. A block renders and edits with the same font, size, line
+// height and insets, so starting to edit never moves its text.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+use std::time::Instant;
+
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+// Local Imports
+use crate::agents::Identity;
+use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
+use crate::components::{
+    BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack,
+};
+use crate::fenced::Fenced;
+use crate::math::Shown;
+use crate::text::{self, Body, Hit, Rendered, Segment};
+use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, zoom};
+use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::{File, NodeId};
+
+/* === Constants === */
+
+/// The readable column width of a page.
+const COLUMN: f32 = 780.;
+
+const RIGHT_WIDTH: f32 = 400.;
+/// Horizontal text inset of a medium gpui-component multi-line editor.
+const EDITOR_INSET_X: f32 = 10.;
+/// Vertical text inset of a medium gpui-component multi-line editor.
+const EDITOR_INSET_Y: f32 = 8.;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Outliner {
+    pub(crate) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let body: AnyElement = match self.route {
+            Route::Journals => self.render_journals(cx).into_any_element(),
+            Route::Page(page) => self.render_page(page, cx).into_any_element(),
+            Route::Pages => self.render_all_pages(cx).into_any_element(),
+            Route::Tags => self.render_tags(cx).into_any_element(),
+            Route::Properties => self.render_properties(cx).into_any_element(),
+            Route::Graph => self.render_graph(cx).into_any_element(),
+            Route::Graphs => self.render_graphs(cx).into_any_element(),
+        };
+        v_stack()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.render_toolbar(cx))
+            .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .when_some(
+                self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false))),
+                |main, (status, problem)| {
+                    main.child(
+                        h_stack()
+                            .px_4()
+                            .py_1p5()
+                            .gap_2()
+                            .border_t_1()
+                            .border_color(palette.rule)
+                            .text_size(px(13.))
+                            // Problems in the Danger Color; Reports in the Muted One.
+                            .text_color(if problem { palette.danger } else { palette.muted })
+                            .child(label(if problem { "Problem" } else { "Note" }, &palette))
+                            .child(status_text(status)),
+                    )
+                },
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let (undoable, redoable) = self.derived.reversals(&self.workspace);
+        let where_ = match self.route {
+            Route::Journals => "Journals".to_owned(),
+            Route::Page(page) => self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default()),
+            Route::Pages => "All Pages".to_owned(),
+            Route::Tags => "Tags".to_owned(),
+            Route::Properties => "Properties".to_owned(),
+            Route::Graph => "Graph View".to_owned(),
+            Route::Graphs => "Graphs".to_owned(),
+        };
+        h_stack()
+            .h(px(40.))
+            .px_4()
+            .gap_1()
+            .flex_shrink_0()
+            .child(div().flex_1().truncate().child(label(&format!("{} / {where_}", self.graph_name), &palette)))
+            .child(
+                ToolButton::new("undo", "undo-2")
+                    .enabled(undoable)
+                    .on_click(cx.listener(|this, _, window, cx| this.history(true, window, cx))),
+            )
+            .child(
+                ToolButton::new("redo", "redo-2")
+                    .enabled(redoable)
+                    .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
+            )
+            .child(ToolButton::new("share", "share-2").on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx))))
+            .child(ToolButton::new("right-toggle", "panel-right").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx))))
+    }
+
+    /// One page in the main column.
+    fn render_page(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let shown = self.workspace.read(|graph| {
+            let node = graph.node(page)?;
+            let properties: Vec<_> = node
+                .properties
+                .iter()
+                .filter(|(key, _)| key.as_str() != FAVORITE)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            Some((node.title.clone(), properties))
+        });
+        let Some((title, properties)) = shown else { return column().child("This page no longer exists.") };
+        let favorite = self.derived.favorites(&self.workspace).contains(&page);
+        column()
+            .pt_10()
+            .child(
+                h_stack()
+                    .group("title")
+                    .gap_3()
+                    .pb_2()
+                    .child(
+                        div()
+                            .font_family(SLAB)
+                            .text_size(px(34. * zoom(cx)))
+                            .line_height(px(44. * zoom(cx)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id("favorite")
+                            .cursor_pointer()
+                            .when(!favorite, |star| star.opacity(0.).group_hover("title", |style| style.opacity(1.)))
+                            .child(icon("star", if favorite { palette.bronze } else { palette.faint }, 18.))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(page, cx))),
+                    ),
+            )
+            .child(
+                v_stack()
+                    .pb_4()
+                    .gap_0p5()
+                    .children(properties.into_iter().map(|(name, property)| {
+                        let removed = name.clone();
+                        PropertyRow::new(
+                            name,
+                            property.value,
+                            cx.listener(move |this, _, _, cx| this.remove_property(page, removed.clone(), cx)),
+                        )
+                    }))
+                    .child(div().w(px(320.)).pt_1().child(Input::new(&self.new_property).small().appearance(false).text_size(px(13.)))),
+            )
+            .child(div().h_px().bg(palette.rule).mb_3())
+            .child(self.render_outline(page, cx))
+            .child(self.render_references(page, cx))
+    }
+
+    /// Today and earlier journal days, newest first, as one stream.
+    fn render_journals(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let journals = self.derived.journals(&self.workspace);
+        let days: Vec<(NodeId, String)> = self
+            .workspace
+            .read(|graph| journals.iter().take(JOURNAL_DAYS).filter_map(|page| Some((*page, graph.node(*page)?.title.clone()))).collect());
+        column().pt_10().children(days.into_iter().enumerate().map(|(index, (page, title))| {
+            v_stack()
+                .id(("journal", key(page)))
+                .when(index > 0, |day| day.mt_8().pt_8().border_t_1().border_color(palette.rule))
+                .child(
+                    div()
+                        .id("title")
+                        .pb_3()
+                        .font_family(SLAB)
+                        .text_size(px(26. * zoom(cx)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .hover(|title| title.text_color(palette.link))
+                        .child(title)
+                        .on_click(self.opener(page, cx)),
+                )
+                .child(self.render_outline(page, cx))
+        }))
+    }
+
+    /// The blocks of `page`, or a prompt to add the first one.
+    pub(crate) fn render_outline(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let visible = self.workspace.read(|graph| graph.visible(page));
+        if visible.is_empty() {
+            return v_stack().id(("outline", key(page))).child(
+                div()
+                    .id("add")
+                    .pl(px(TEXT_OFFSET))
+                    .text_size(text_px(cx))
+                    .line_height(line_px(cx))
+                    .text_color(palette.faint)
+                    .cursor_text()
+                    .child("Click to write")
+                    .on_click(cx.listener(move |this, _, window, cx| this.append_block(page, window, cx))),
+            );
+        }
+        v_stack().id(("outline", key(page))).children(visible.into_iter().map(|(id, depth)| self.render_block(id, depth, cx)))
+    }
+
+    /// One block: its text, or the editor while it is being edited, in the block chrome.
+    pub(crate) fn render_block(&self, id: NodeId, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+        let editing = self.editing == Some(id);
+        // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
+        let shown = self.workspace.read(|graph| {
+            let node = graph.node(id)?;
+            // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup, with Formulas
+            // Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
+            let rendered = (!editing).then(|| match Fenced::of(&node.content) {
+                Some(fenced) => Err(fenced),
+                None => Ok(text::body(&node.content, &self.palette, &self.math)),
+            });
+            // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
+            // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
+            let siblings = node.parent.and_then(|parent| graph.node(parent)).map_or(0, |parent| parent.children.len());
+            let spacer = siblings > 1
+                && node.content.trim().is_empty()
+                && node.children.is_empty()
+                && node.files.is_empty()
+                && node.properties.is_empty();
+            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer))
+        });
+        let Some((rendered, parent, collapsed, files, spacer)) = shown else { return div().into_any_element() };
+        let text = match rendered {
+            Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
+            Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
+            None => {
+                // The Slash Palette Opens Under the Editor, Painted Above the Blocks That Follow.
+                let top = line_px(cx) + px(6.);
+                let editor = div()
+                    .relative()
+                    .w_full()
+                    .when(self.coding.is_some(), |editor| editor.child(self.render_code_editor(cx)))
+                    .when(self.coding.is_none(), |editor| editor.child(self.render_editor(cx)))
+                    .when_some(self.render_slash(cx), |editor, palette| {
+                        editor.child(deferred(div().absolute().top(top).left_0().child(palette)).with_priority(1))
+                    })
+                    .into_any_element();
+                self.render_diagram_editor(editor, cx)
+            }
+        };
+        let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
+        let palette = self.palette;
+        // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
+        let now = Instant::now();
+        let (flash, cursor) = match self.agents.is_empty() {
+            true => (None, None),
+            false => (self.agents.flash(id, now), self.agents.cursor_at(id, now)),
+        };
+        // Files Dropped on a Block Are Attached to It.
+        div()
+            .id(("drop", key(id)))
+            .relative()
+            .rounded_md()
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.plate))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(id, paths.paths(), window, cx)))
+            .when_some(flash, |row, (color, seq)| row.child(agent_flash(id, color, seq)))
+            .child(
+                BlockRow::new(("block", key(id)), depth, body.into_any_element())
+                    .spacer(spacer && !editing)
+                    .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx)))),
+            )
+            .when_some(cursor, |row, (identity, seq)| row.child(agent_cursor(id, depth, &identity, seq)))
+            .into_any_element()
+    }
+
+    /// A block's attached files: images shown inline, each file as a chip that opens it with the
+    /// system's default app, offers Open and Download on right-click, and detaches from its cross.
+    fn render_files(&self, block: NodeId, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        v_stack().items_start().gap_1().pt_1().pb_1().children(files.into_iter().map(|file| {
+            let path = self.workspace.blobs().local_path(&file.hash).ok();
+            let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
+            let id = file.id;
+            let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
+            let outliner = cx.entity().downgrade();
+            let image_outliner = outliner.clone();
+            let chip = h_stack()
+                .id(SharedString::from(format!("file-{id}")))
+                .group("file")
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .bg(palette.plate)
+                .text_size(px(13.))
+                .cursor_pointer()
+                .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
+                .child(
+                    div()
+                        .max_w(px(360.))
+                        .truncate()
+                        .text_color(if path.is_some() { palette.ink } else { palette.faint })
+                        .child(file.name.clone()),
+                )
+                .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(size_text(file.size)))
+                .child(
+                    div()
+                        .id("detach")
+                        .opacity(0.)
+                        .group_hover("file", |cross| cross.opacity(1.))
+                        .child(icon("x", palette.muted, 12.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.detach(block, id, cx);
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
+                .context_menu(move |popup, _, _| file_menu(popup, &outliner, block, &menu));
+            v_stack()
+                .items_start()
+                .gap_1()
+                .when_some(path.filter(|_| image), |stack, path| {
+                    stack.child(
+                        div()
+                            .id(SharedString::from(format!("image-{id}")))
+                            .child(
+                                HoverTools::new(
+                                    SharedString::from(format!("image-tools-{id}")),
+                                    img(path).max_w(px(480.)).max_h(px(360.)).rounded_md(),
+                                )
+                                .tool(
+                                    ToolButton::new("copy", "copy")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.copy_file(&copied, cx))),
+                                ),
+                            )
+                            .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, block, &image_menu)),
+                    )
+                })
+                .child(chip)
+        }))
+    }
+
+    /// The block editor, its text placed exactly where the rendered text sits.
+    fn render_editor(&self, cx: &App) -> impl IntoElement {
+        div()
+            .key_context("BlockEditor")
+            .w_full()
+            // The multi-line editor pads its text by the medium input insets
+            // (10 horizontal, 8 vertical) inside its own layout, so negative
+            // margins put the caret line exactly where the rendered text sits.
+            .child(
+                div()
+                    .mx(px(-EDITOR_INSET_X))
+                    .my(px(-EDITOR_INSET_Y))
+                    .child(Textarea::new(&self.editor).appearance(false).p_0().text_size(text_px(cx)).line_height(line_px(cx))),
+            )
+    }
+
+    /// A block's rendered markup; a click opens a reference or starts editing at the caret.
+    fn render_text(&self, id: NodeId, body: Body, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = div().w_full().cursor_text().text_size(text_px(cx)).line_height(line_px(cx));
+        match body {
+            Body::Text(rendered) => row.child(self.render_run(id, rendered, cx).w_full()),
+            Body::Segments(segments) => {
+                // Words and Formulas Share One Baseline: Each Word Is a Line Tall and Bottom-Aligned,
+                // So a Formula Sits as Far Above the Row's Bottom as the Text's Baseline Does.
+                let (size, line) = (TEXT_SIZE * zoom(cx), LINE_HEIGHT * zoom(cx));
+                let system = cx.text_system();
+                let font_id = system.resolve_font(&font(SANS));
+                let (ascent, descent) = (system.ascent(font_id, px(size)), system.descent(font_id, px(size)));
+                // Line Layout Centres Ascent Plus Descent in the Line; Some Platforms Report Descent as Negative.
+                let below = (line - f32::from(ascent) - f32::from(descent).abs()) / 2. + f32::from(descent).abs();
+                row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().map(|(index, segment)| match segment {
+                    Segment::Text(rendered) => self.render_run(id, rendered, cx).into_any_element(),
+                    Segment::Formula { shown, caret } => self.render_formula(id, index, shown, caret, below, cx).into_any_element(),
+                }))
+            }
+        }
+    }
+
+    /// One styled text run of a block, mapping clicks back to the source.
+    fn render_run(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> Div {
+        let styled = text::element(&rendered);
+        let layout = styled.layout().clone();
+        div().child(styled).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let hit = match layout.index_for_position(event.position) {
+                    Ok(index) => rendered.hit(index),
+                    Err(index) => match rendered.hit(index) {
+                        Hit::Reference(_) => Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len()))),
+                        caret => caret,
+                    },
+                };
+                match hit {
+                    Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
+                    Hit::Caret(offset) => this.edit(id, Caret::At(offset), window, cx),
+                }
+            }),
+        )
+    }
+
+    /// A typeset formula: inline on the text's baseline, or display math centred on its own line.
+    /// A click edits the block with the caret inside the formula's source.
+    fn render_formula(&self, id: NodeId, index: usize, shown: Shown, caret: usize, below: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let image = img(shown.image).flex_none().w(px(shown.width)).h(px(shown.height));
+        let edit = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.edit(id, Caret::At(caret), window, cx);
+        });
+        let formula = div().id(("formula", index)).flex_none().on_mouse_down(MouseButton::Left, edit);
+        if shown.display {
+            return formula.w_full().flex().justify_center().py_1().child(image);
+        }
+        formula.mb(px(below - (shown.height - shown.baseline))).child(image)
+    }
+
+    /// Linked references, open by default, and unlinked references, computed only when opened.
+    fn render_references(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let linked = self.derived.linked(&self.workspace, page);
+        let linked_count: usize = linked.iter().map(|(_, blocks)| blocks.len()).sum();
+        let unlinked = self.unlinked_open.then(|| self.derived.unlinked(&self.workspace, page));
+        let unlinked_title = match &unlinked {
+            Some(groups) => format!("{} Unlinked References", groups.iter().map(|(_, blocks)| blocks.len()).sum::<usize>()),
+            None => "Unlinked References".to_owned(),
+        };
+        v_stack()
+            .pt_12()
+            .pb_16()
+            .gap_6()
+            .child(
+                v_stack()
+                    .gap_3()
+                    .child(Disclosure::new("linked", self.linked_open, format!("{linked_count} Linked References")).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.linked_open = !this.linked_open;
+                            cx.notify();
+                        },
+                    )))
+                    .when(self.linked_open, |section| {
+                        section.children(linked.iter().map(|(source, blocks)| self.render_group(*source, blocks, cx)))
+                    }),
+            )
+            .child(
+                v_stack()
+                    .gap_3()
+                    .child(Disclosure::new("unlinked", self.unlinked_open, unlinked_title).on_click(cx.listener(|this, _, _, cx| {
+                        this.unlinked_open = !this.unlinked_open;
+                        cx.notify();
+                    })))
+                    .children(
+                        unlinked.iter().flat_map(|groups| groups.iter()).map(|(source, blocks)| self.render_group(*source, blocks, cx)),
+                    ),
+            )
+    }
+
+    /// The referencing blocks of one source page, each with its open children.
+    fn render_group(&self, source: NodeId, blocks: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+        let (title, shown) = self.workspace.read(|graph| {
+            let title = graph.node(source).map(|node| node.title.clone()).unwrap_or_default();
+            let mut shown = Vec::new();
+            for &block in blocks {
+                shown.push((block, 0));
+                if !graph.node(block).is_some_and(|node| node.collapsed) {
+                    shown.extend(graph.visible(block).into_iter().map(|(child, depth)| (child, depth + 1)));
+                }
+            }
+            (title, shown)
+        });
+        let rows: Vec<_> = shown.into_iter().map(|(block, depth)| self.render_block(block, depth, cx)).collect();
+        Card::new(("group", key(source)), title).on_title(self.opener(source, cx)).children(rows).into_any_element()
+    }
+
+    /// Opens `page` on click, or beside the main column on shift-click.
+    pub(crate) fn opener(&self, page: NodeId, cx: &mut Context<Self>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.modifiers().shift {
+                this.open_aside(page, cx);
+            } else {
+                this.open(page, window, cx);
+            }
+        })
+    }
+
+    /// Pages opened side by side; the page open in the main column is left out.
+    /// Agent Activity: each agent with its recent changes, newest first. A change opens its page;
+    /// Undo Last takes back that agent's latest edit, and Stop Allowing asks again next time.
+    fn render_agent_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let now = Instant::now();
+        let titles =
+            |page: Option<NodeId>| page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone())));
+        Card::new("agent-activity", "Agent Activity").children(self.agents.by_agent().into_iter().enumerate().map(
+            |(index, (identity, changes))| {
+                let principal = identity.principal.clone();
+                let allowed = self.agents.approved().contains(&principal);
+                let header = h_stack()
+                    .gap_2()
+                    .pt_1()
+                    .child(agent_badge(&identity))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(identity.name.clone()))
+                    .child(Button::new(("agent-undo", index)).label("Undo Last").xsmall().ghost().on_click(cx.listener({
+                        let principal = principal.clone();
+                        move |this, _, _, cx| this.undo_agent(&principal, cx)
+                    })))
+                    .when(allowed, |row| {
+                        row.child(Button::new(("agent-revoke", index)).label("Stop Allowing").xsmall().ghost().on_click(cx.listener({
+                            let principal = principal.clone();
+                            move |this, _, _, cx| this.revoke_agent(&principal, cx)
+                        })))
+                    });
+                let rows = changes.into_iter().take(12).enumerate().map(|(row, change)| {
+                    let page = change.page;
+                    let place = titles(page).filter(|title| !title.is_empty()).map(|title| format!(" on {title}")).unwrap_or_default();
+                    let text = change.text.lines().next().unwrap_or("").chars().take(80).collect::<String>();
+                    v_stack()
+                        .id(SharedString::from(format!("agent-change-{index}-{row}")))
+                        .pl(px(26.))
+                        .py_0p5()
+                        .rounded_md()
+                        .when(page.is_some(), |item| item.cursor_pointer().hover(|style| style.bg(palette.plate)))
+                        .child(div().text_size(px(13.)).text_color(palette.ink).truncate().child(if text.is_empty() {
+                            format!("{} a block{place}", change.what)
+                        } else {
+                            format!("{} \u{201c}{text}\u{201d}{place}", change.what)
+                        }))
+                        .child(div().text_size(px(11.)).text_color(palette.faint).child(crate::agents::ago(change.at, now)))
+                        .when_some(page, |item, page| item.on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx))))
+                });
+                v_stack().gap_0p5().child(header).children(rows)
+            },
+        ))
+    }
+
+    pub(crate) fn render_right(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let shown: Vec<(NodeId, String)> = self.workspace.read(|graph| {
+            let open = self.right.iter().copied().filter(|page| self.route != Route::Page(*page));
+            open.filter_map(|page| Some((page, graph.node(page)?.title.clone()))).collect()
+        });
+        v_stack()
+            .id("right")
+            .w(px(RIGHT_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .bg(palette.sidebar)
+            .border_l_1()
+            .border_color(palette.rule)
+            .child(
+                h_stack()
+                    .h(px(40.))
+                    .px_4()
+                    .child(div().flex_1().child(label("Sidebar", &palette)))
+                    .child(ToolButton::new("right-close", "x").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx)))),
+            )
+            .child(
+                v_stack()
+                    .id("right-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_4()
+                    .gap_4()
+                    .when(!self.agents.is_empty(), |stack| stack.child(self.render_agent_activity(cx)))
+                    .when(shown.is_empty() && self.agents.is_empty(), |stack| {
+                        stack.child(
+                            div().text_size(px(13.)).text_color(palette.faint).child("Shift-click a page or a reference to open it here."),
+                        )
+                    })
+                    .children(shown.into_iter().map(|(page, title)| {
+                        Card::new(("aside", key(page)), title)
+                            .page()
+                            .on_title(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
+                            .action(ToolButton::new("close", "x").on_click(cx.listener(move |this, _, _, cx| {
+                                this.right.retain(|open| *open != page);
+                                cx.notify();
+                            })))
+                            .child(self.render_outline(page, cx))
+                    })),
+            )
+    }
+}
+
+/* === Public Functions === */
+
+/// An agent's badge: its initials on its colour.
+pub fn agent_badge(identity: &Identity) -> Div {
+    div()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px_1()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .bg(identity.color)
+        .text_color(white())
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .child(identity.badge.clone())
+}
+
+/// A changed block's flash in the agent's colour, fading out.
+fn agent_flash(id: NodeId, color: Hsla, seq: i64) -> impl IntoElement {
+    div().absolute().inset_0().rounded_md().bg(color.opacity(0.18)).with_animation(
+        ElementId::Name(format!("agent-flash-{}-{seq}", key(id)).into()),
+        Animation::new(crate::agents::FLASH).with_easing(ease_in_out),
+        |flash, delta| flash.opacity(1. - delta),
+    )
+}
+
+/// An agent's cursor on the block it last changed: a caret before the text and its name above the
+/// row's end. It slides in when the agent arrives, standing in for typing an agent never does.
+fn agent_cursor(id: NodeId, depth: usize, identity: &Identity, seq: i64) -> impl IntoElement {
+    let left = depth as f32 * INDENT + TEXT_OFFSET - 5.;
+    let caret = div().absolute().top(px(3.)).bottom(px(3.)).left(px(left)).w(px(2.)).rounded_full().bg(identity.color);
+    let tag = h_stack()
+        .absolute()
+        .top(px(-9.))
+        .right(px(4.))
+        .px_2()
+        .h(px(18.))
+        .rounded_full()
+        .bg(identity.color)
+        .text_color(white())
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(identity.name.clone());
+    div().absolute().inset_0().child(caret).child(tag).with_animation(
+        ElementId::Name(format!("agent-cursor-{}-{seq}", key(id)).into()),
+        Animation::new(std::time::Duration::from_millis(280)).with_easing(ease_in_out),
+        |cursor, delta| cursor.opacity(delta).top(px(8. * (1. - delta))),
+    )
+}
+
+/// The centred, width-limited page column.
+pub fn column() -> Div {
+    div().flex().flex_col().w_full().max_w(px(COLUMN)).mx_auto().px_12().pb_16()
+}
+
+/* === Private Functions === */
+
+/// An attached file's right-click menu: Open, Download, Copy for images, and Delete, which detaches
+/// it as an undoable edit; its blob is freed the next time the graph opens.
+fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, file: &File) -> PopupMenu {
+    let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+    let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
+    popup
+        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
+            open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
+            download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
+        }))
+        .when(crate::clipboard::is_image(&file.mime), |popup| {
+            popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
+                copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
+            }))
+        })
+        .separator()
+        .item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
+            delete.update(cx, |this, cx| this.detach(block, id, cx)).ok();
+        }))
+}
+
+/// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.
+fn size_text(size: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    let mut value = size as f64 / 1024.;
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < UNITS.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    match value < 10. {
+        true => format!("{value:.1} {}", UNITS[unit]),
+        false => format!("{value:.0} {}", UNITS[unit]),
+    }
+}
+
+fn status_text(status: SharedString) -> Div {
+    div().flex_1().truncate().child(status)
+}
+
+/* === Tests === */

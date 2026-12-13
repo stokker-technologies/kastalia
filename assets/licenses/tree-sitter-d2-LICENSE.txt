@@ -1,4 +1,4 @@
-tree-sitter-d2 (https://github.com/ravsii/tree-sitter-d2), its grammar linked into Syllogos and its
+tree-sitter-d2 (https://github.com/ravsii/tree-sitter-d2), its grammar linked into Kastalia and its
 queries/highlights.scm copied unmodified into assets/syntax/d2/highlights.scm.
 
 MIT License

@@ -227,7 +227,7 @@ wheels = [
 ]
 
 [[package]]
-name = "syllogos"
+name = "kastalia"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

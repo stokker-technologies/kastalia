@@ -5,7 +5,7 @@
 # === === Languages === === #
 
 [languages.rust]
-generated = ["crates/syllogos-protocol/src/model/v1.rs"]
+generated = ["crates/kastalia-protocol/src/model/v1.rs"]
 
 # === === Agents === === #
 

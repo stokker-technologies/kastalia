@@ -1,6 +1,6 @@
 /* ***
  *
- * syllogos
+ * kastalia
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -20,9 +20,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 // Third Party Imports
-use syllogos_protocol::graph::v1 as pb;
-use syllogos_protocol::model::v1::property_value::Value as Variant;
-use syllogos_protocol::model::v1::{Date, PropertyValue};
+use kastalia_protocol::graph::v1 as pb;
+use kastalia_protocol::model::v1::property_value::Value as Variant;
+use kastalia_protocol::model::v1::{Date, PropertyValue};
 
 // Local Imports
 

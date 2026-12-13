@@ -1,0 +1,125 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Content-addressed blob stores for the files attached to a Kastalia graph.
+
+/* === Modules === */
+
+pub mod error;
+pub mod folder;
+pub mod memory;
+#[cfg(feature = "s3")]
+pub mod s3;
+
+/* === Re-Exports === */
+
+pub use error::{Error, Result};
+pub use folder::Folder;
+pub use memory::Memory;
+#[cfg(feature = "s3")]
+pub use s3::S3;
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::PathBuf;
+
+// Third Party Imports
+use sha2::{Digest, Sha256};
+
+// Local Imports
+
+/* === Constants === */
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/* === Traits === */
+
+/// Bytes stored under their SHA-256, so equal files share one blob and a blob never changes.
+///
+/// The calls block: the workspace calls them from the UI thread, as it does Harmos.
+pub trait BlobStore: Send + Sync {
+    /// Stores `bytes` and returns their hash. Storing bytes the store already has does nothing.
+    fn put(&self, bytes: &[u8]) -> Result<String>;
+
+    /// The bytes stored under `hash`.
+    fn get(&self, hash: &str) -> Result<Vec<u8>>;
+
+    /// Whether the store holds `hash`.
+    fn has(&self, hash: &str) -> Result<bool>;
+
+    /// A local file holding the blob, for image views and the system's opener. A remote store
+    /// downloads the blob into its local cache first.
+    fn local_path(&self, hash: &str) -> Result<PathBuf>;
+
+    /// Every hash the store holds, for collecting blobs nothing references. A store that cannot
+    /// list its blobs returns none, so nothing is collected from it.
+    fn list(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes the blob stored under `hash`; a missing blob is not an error.
+    fn remove(&self, hash: &str) -> Result<()> {
+        check(hash)
+    }
+}
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+/// The lowercase hexadecimal SHA-256 of `bytes`: a blob's address.
+pub fn hash(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0xf)]));
+    }
+    out
+}
+
+/// Refuses anything but a lowercase hexadecimal SHA-256, so a hash can name a path safely.
+pub fn check(hash: &str) -> Result<()> {
+    match hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
+        true => Ok(()),
+        false => Err(Error::InvalidHash(hash.to_owned())),
+    }
+}
+
+/// The blob's path below a store's root: `ab/abcdef…`, so no folder grows past 256 entries of folders.
+pub fn relative(hash: &str) -> Result<PathBuf> {
+    check(hash)?;
+    Ok(PathBuf::from(&hash[..2]).join(hash))
+}
+
+/* === Private Functions === */
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_are_sha256_in_lowercase_hex() {
+        assert_eq!(hash(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(check(&hash(b"")).is_ok());
+        assert!(check("../etc/passwd").is_err(), "a hash never names another path");
+        assert!(check(&"A".repeat(64)).is_err());
+    }
+}
