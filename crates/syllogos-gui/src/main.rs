@@ -16,15 +16,18 @@
 
 mod add_graph;
 mod app;
+mod clipboard;
 mod components;
 mod derived;
 mod dialog;
 mod error;
 mod graphs;
+mod keymap;
 mod menu;
 mod page;
 mod registry;
 mod settings;
+mod share;
 mod sidebar;
 mod system;
 mod text;
@@ -66,11 +69,22 @@ use syllogos_runtime::Workspace;
 
 /* === Private Functions === */
 
+/// Frees the space of files deleted in an earlier session: with no undo history yet, nothing can
+/// bring their blobs back.
+pub(crate) fn collect(workspace: &Workspace) {
+    match workspace.collect_blobs() {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(removed, "deleted blobs no file uses"),
+        Err(error) => tracing::warn!(%error, "cannot collect unused blobs"),
+    }
+}
+
 fn open(path: PathBuf) -> Result<Workspace, Error> {
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
     let workspace = Workspace::open(&path).map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    collect(&workspace);
     tracing::info!(path = %path.display(), "opened graph");
     Ok(workspace)
 }
@@ -90,8 +104,7 @@ fn main() -> ExitCode {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
-        app::bind(cx);
-        menu::bind(cx);
+        keymap::bind(Some(&settings::config_dir().join("keybindings")), cx);
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -50,6 +50,13 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `Ctrl+Alt+B` | Show or hide the right sidebar |
 | `Ctrl+,` (`Cmd+,` on macOS) | Settings |
 | `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
+| `Ctrl+K` or `Ctrl+P` | Search pages |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Larger text / smaller text / normal size, also in View and Settings |
+
+Keybindings are editable: the config folder's `keybindings/default.toml` lists the shipped ones, a
+mix of Logseq and VS Code conventions, and a binding in `keybindings/user.toml` replaces the same
+keys (`""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart
+after editing; a binding that cannot be read is named in the status bar.
 
 Import a Logseq graph from File > Import > Logseq Graph. File > New Graph, Open Graph and Manage Graphs
 add, open and forget graphs; a graph can carry a sync remote, whose password or token is kept in

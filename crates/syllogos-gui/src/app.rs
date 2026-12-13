@@ -31,8 +31,8 @@ use gpui_kit::*;
 use crate::add_graph::AddMode;
 use crate::derived::Derived;
 use crate::menu::{
-    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph,
-    OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
+    About, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme,
+    OpenGraph, OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -56,7 +56,7 @@ pub const OUTLINER: &str = "Outliner";
 
 /// Bindings that override the text area's own while it edits a block. A binding naming the input
 /// inside the block editor matches as deep as the input's own bindings and, registered later, wins.
-const BLOCK_INPUT: &str = "BlockEditor > Input";
+pub const BLOCK_INPUT: &str = "BlockEditor > Input";
 
 /// How many journal days the journals stream shows.
 pub const JOURNAL_DAYS: usize = 30;
@@ -102,6 +102,9 @@ pub struct Outliner {
     pub(crate) add_name: Entity<InputState>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
+    // The Share dialog's fields, and the server's sharing behind it.
+    pub(crate) share: crate::share::ShareForm,
+    pub(crate) sharing: Box<dyn crate::share::Sharing>,
     // The graph name typed to confirm deleting it.
     pub(crate) delete_confirm: Entity<InputState>,
     // Where settings and themes live; `None` keeps them in memory only.
@@ -168,6 +171,7 @@ impl Outliner {
         let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let share = crate::share::ShareForm::new(window, cx);
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -189,6 +193,8 @@ impl Outliner {
         let (themes, problems) =
             config_dir.as_ref().map_or_else(|| (theme::builtin(), Vec::new()), |dir| theme::discover(&dir.join("themes")));
         let status = status.or_else(|| problems.first().map(|problem| SharedString::from(format!("Theme skipped: {problem}"))));
+        let keymap = cx.try_global::<crate::keymap::Problems>().and_then(|problems| problems.0.first().cloned());
+        let status = status.or_else(|| keymap.map(|problem| SharedString::from(format!("Keybindings: {problem}"))));
         let focus = cx.focus_handle();
         window.on_window_should_close(cx, {
             let this = cx.entity().downgrade();
@@ -215,6 +221,8 @@ impl Outliner {
             add_location: PathBuf::new(),
             add_error: None,
             delete_confirm,
+            share,
+            sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
             themes,
@@ -259,7 +267,25 @@ impl Outliner {
         }
     }
 
+    /// Sets the zoom, kept within its range in steps, and saves it.
+    pub(crate) fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let (low, high) = theme::ZOOM_RANGE;
+        let percent = ((zoom.clamp(low, high) / theme::ZOOM_STEP).round() * theme::ZOOM_STEP * 100.).round() as u16;
+        self.settings.zoom = (percent != 100).then_some(percent);
+        self.save_settings();
+        self.apply_zoom(window, cx);
+    }
+
+    fn apply_zoom(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = f32::from(self.settings.zoom.unwrap_or(100)) / 100.;
+        cx.set_global(theme::Zoom(zoom));
+        // Components Sized in Rems, Such as Inputs, Menus and Dialogs, Grow With the Page Text.
+        window.set_rem_size(px(16. * zoom));
+        cx.notify();
+    }
+
     pub(crate) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_zoom(window, cx);
         self.refresh_menus(cx);
         self.palette = self.chosen_palette(window);
         theme::install(&self.palette, cx);
@@ -657,6 +683,21 @@ impl Outliner {
     }
 
     /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
+    /// Copies an attached image to the clipboard, as PNG, for pasting into chats and documents.
+    pub(crate) fn copy_file(&mut self, file: &File, cx: &mut Context<Self>) {
+        let copied = self
+            .workspace
+            .blobs()
+            .get(&file.hash)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| crate::clipboard::copy(crate::clipboard::Copy::Image { bytes, kind: file.mime.clone() }, cx));
+        match copied {
+            Ok(()) => self.inform(format!("Copied {}.", file.name)),
+            Err(error) => self.status = Some(error.into()),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn download_file(&mut self, file: &File, cx: &mut Context<Self>) {
         match self.workspace.export(file, &system::downloads()) {
             Ok(path) => self.inform(format!("Saved to {}.", path.display())),
@@ -869,6 +910,7 @@ impl Outliner {
             cx.notify();
             return;
         };
+        crate::collect(&workspace);
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }
@@ -1099,6 +1141,10 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.cycle_theme(window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.set_zoom(theme::zoom(cx) + theme::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.set_zoom(theme::zoom(cx) - theme::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.set_zoom(1., window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.finder.update(cx, |input, cx| input.focus(window, cx))))
             .on_action(cx.listener(|this, _: &GoJournals, window, cx| this.navigate(Route::Journals, window, cx)))
             .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
             .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
@@ -1127,27 +1173,6 @@ impl Render for Outliner {
 }
 
 /* === Public Functions === */
-
-/// Registers the outliner's key bindings; call after the component library's own.
-pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("tab", IndentBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("shift-tab", OutdentBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("alt-shift-up", MoveBlockUp, Some(BLOCK_INPUT)),
-        KeyBinding::new("alt-shift-down", MoveBlockDown, Some(BLOCK_INPUT)),
-        KeyBinding::new("up", PreviousBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("down", NextBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("backspace", BackspaceBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("escape", StopEditing, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-z", UndoEdit, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-shift-z", RedoEdit, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-y", RedoEdit, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-shift-a", AttachToBlock, Some(BLOCK_INPUT)),
-        KeyBinding::new("ctrl-z", UndoEdit, Some(OUTLINER)),
-        KeyBinding::new("ctrl-shift-z", RedoEdit, Some(OUTLINER)),
-        KeyBinding::new("ctrl-y", RedoEdit, Some(OUTLINER)),
-    ]);
-}
 
 /// A 64-bit element key for a node; GPUI element ids take `u64`.
 pub fn key(id: NodeId) -> u64 {
@@ -1188,14 +1213,15 @@ mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
     use super::{Outliner, Route, Workspace, key};
     use gpui_kit::base::Root;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
+    use syllogos_registry::Auth;
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            super::bind(cx);
-            crate::menu::bind(cx);
+            crate::keymap::bind(None, cx);
         });
         let mut content = None;
         let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
@@ -1238,6 +1264,58 @@ mod tests {
             assert!(!format!("{:?}", this.registry).contains("hunter2"), "the secret stays out of the list");
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn share_offers_a_server_for_local_graphs_and_waits_for_one_for_remote_graphs(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Team", window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open_share(window, cx)));
+        cx.update_window(window.into(), |_, window, cx| assert!(window.has_active_dialog(cx))).unwrap();
+
+        // Connect to Server Leads to the Graph's Remote Form
+        act(window, cx, |window, cx| {
+            window.close_dialog(cx);
+            outliner.update(cx, |this, cx| {
+                this.registry
+                    .set_remote(
+                        "Team",
+                        Some(syllogos_registry::Remote {
+                            url: "https://notes.example".into(),
+                            account: "me".into(),
+                            auth: Auth::Token,
+                        }),
+                    )
+                    .unwrap();
+                this.open_share(window, cx);
+                this.share.invite.update(cx, |input, cx| input.set_value("dana", window, cx));
+                this.invite(window, cx);
+            })
+        });
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.share.error.as_deref(), Some(crate::share::NOT_YET), "no server yet, so the invite is refused")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shipped_keybindings_load_and_zoom_steps_and_resets(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        cx.read(|cx| assert!(cx.global::<crate::keymap::Problems>().0.is_empty(), "{:?}", cx.global::<crate::keymap::Problems>().0));
+        let zoom = if cfg!(target_os = "macos") { ["cmd-=", "cmd--", "cmd-0"] } else { ["ctrl-=", "ctrl--", "ctrl-0"] };
+        cx.simulate_keystrokes(window.into(), &format!("{} {}", zoom[0], zoom[0]));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.settings.zoom, Some(120), "two steps up, saved in percent");
+            assert!((crate::theme::zoom(cx) - 1.2).abs() < 1e-4);
+        });
+        cx.simulate_keystrokes(window.into(), zoom[1]);
+        outliner.read_with(cx, |this, _| assert_eq!(this.settings.zoom, Some(110)));
+        cx.simulate_keystrokes(window.into(), zoom[2]);
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.settings.zoom, None, "normal size is not written");
+            assert!((crate::theme::zoom(cx) - 1.).abs() < 1e-4);
         });
     }
 

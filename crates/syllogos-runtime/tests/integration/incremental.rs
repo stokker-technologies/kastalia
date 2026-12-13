@@ -283,3 +283,25 @@ fn exported_files_keep_their_name_and_never_overwrite() {
     assert_eq!(std::fs::read(&opened).unwrap(), b"%PDF-1.7");
     assert_eq!(workspace.open_copy(&file).unwrap(), opened, "the copy is reused");
 }
+
+#[test]
+fn deleted_files_free_their_blobs_only_when_the_graph_opens_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Files").unwrap();
+    let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    let kept = workspace.attach(block, "kept.png", b"kept bytes").unwrap();
+    let gone = workspace.attach(block, "gone.png", b"gone bytes").unwrap();
+    let hash = |workspace: &Workspace, file| workspace.read(|graph| graph.node(block).unwrap().file(file).unwrap().hash.clone());
+    let (kept_hash, gone_hash) = (hash(&workspace, kept), hash(&workspace, gone));
+    workspace.detach(block, gone).unwrap();
+    assert!(workspace.blobs().has(&gone_hash).unwrap(), "an undo could still bring it back");
+    workspace.close().unwrap();
+
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.collect_blobs().unwrap(), 1);
+    assert!(!reopened.blobs().has(&gone_hash).unwrap());
+    assert!(reopened.blobs().has(&kept_hash).unwrap(), "a file still attached keeps its blob");
+    assert_eq!(reopened.collect_blobs().unwrap(), 0);
+}

@@ -23,15 +23,15 @@
 // Third Party Imports
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
-use crate::components::{BlockRow, Card, Disclosure, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
+use crate::components::{BlockRow, Card, Disclosure, HoverTools, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
 use crate::text::{self, Hit, Rendered};
-use crate::theme::{LINE_HEIGHT, MONO, SLAB, TEXT_SIZE};
+use crate::theme::{MONO, SLAB, line_px, text_px, zoom};
 use syllogos_domain::graph::FAVORITE;
 use syllogos_domain::{File, NodeId};
 
@@ -124,6 +124,7 @@ impl Outliner {
                     .enabled(redoable)
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
+            .child(ToolButton::new("share", "share-2").on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx))))
             .child(ToolButton::new("right-toggle", "panel-right").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx))))
     }
 
@@ -149,7 +150,14 @@ impl Outliner {
                     .group("title")
                     .gap_3()
                     .pb_2()
-                    .child(div().font_family(SLAB).text_size(px(34.)).line_height(px(44.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .font_family(SLAB)
+                            .text_size(px(34. * zoom(cx)))
+                            .line_height(px(44. * zoom(cx)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .child(
                         div()
                             .id("favorite")
@@ -194,7 +202,7 @@ impl Outliner {
                         .id("title")
                         .pb_3()
                         .font_family(SLAB)
-                        .text_size(px(26.))
+                        .text_size(px(26. * zoom(cx)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|title| title.text_color(palette.link))
@@ -214,8 +222,8 @@ impl Outliner {
                 div()
                     .id("add")
                     .pl(px(TEXT_OFFSET))
-                    .text_size(px(TEXT_SIZE))
-                    .line_height(px(LINE_HEIGHT))
+                    .text_size(text_px(cx))
+                    .line_height(line_px(cx))
                     .text_color(palette.faint)
                     .cursor_text()
                     .child("Click to write")
@@ -245,7 +253,7 @@ impl Outliner {
         let Some((rendered, parent, collapsed, files, spacer)) = shown else { return div().into_any_element() };
         let text = match rendered {
             Some(rendered) => self.render_text(id, rendered, cx).into_any_element(),
-            None => self.render_editor().into_any_element(),
+            None => self.render_editor(cx).into_any_element(),
         };
         let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
         let palette = self.palette;
@@ -271,8 +279,9 @@ impl Outliner {
             let path = self.workspace.blobs().local_path(&file.hash).ok();
             let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
             let id = file.id;
-            let (opened, menu) = (file.clone(), file.clone());
+            let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
             let outliner = cx.entity().downgrade();
+            let image_outliner = outliner.clone();
             let chip = h_stack()
                 .id(SharedString::from(format!("file-{id}")))
                 .group("file")
@@ -304,27 +313,33 @@ impl Outliner {
                         })),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
-                .context_menu(move |popup, _, _| {
-                    let (open, download) = (outliner.clone(), outliner.clone());
-                    let (to_open, to_download) = (menu.clone(), menu.clone());
-                    popup
-                        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
-                            open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
-                        }))
-                        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
-                            download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
-                        }))
-                });
+                .context_menu(move |popup, _, _| file_menu(popup, &outliner, block, &menu));
             v_stack()
                 .items_start()
                 .gap_1()
-                .when_some(path.filter(|_| image), |stack, path| stack.child(img(path).max_w(px(480.)).max_h(px(360.)).rounded_md()))
+                .when_some(path.filter(|_| image), |stack, path| {
+                    stack.child(
+                        div()
+                            .id(SharedString::from(format!("image-{id}")))
+                            .child(
+                                HoverTools::new(
+                                    SharedString::from(format!("image-tools-{id}")),
+                                    img(path).max_w(px(480.)).max_h(px(360.)).rounded_md(),
+                                )
+                                .tool(
+                                    ToolButton::new("copy", "copy")
+                                        .on_click(cx.listener(move |this, _, _, cx| this.copy_file(&copied, cx))),
+                                ),
+                            )
+                            .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, block, &image_menu)),
+                    )
+                })
                 .child(chip)
         }))
     }
 
     /// The block editor, its text placed exactly where the rendered text sits.
-    fn render_editor(&self) -> impl IntoElement {
+    fn render_editor(&self, cx: &App) -> impl IntoElement {
         div()
             .key_context("BlockEditor")
             .w_full()
@@ -335,7 +350,7 @@ impl Outliner {
                 div()
                     .mx(px(-EDITOR_INSET_X))
                     .my(px(-EDITOR_INSET_Y))
-                    .child(Textarea::new(&self.editor).appearance(false).p_0().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT))),
+                    .child(Textarea::new(&self.editor).appearance(false).p_0().text_size(text_px(cx)).line_height(line_px(cx))),
             )
     }
 
@@ -343,7 +358,7 @@ impl Outliner {
     fn render_text(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> impl IntoElement {
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
-        div().w_full().cursor_text().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT)).child(styled).on_mouse_down(
+        div().w_full().cursor_text().text_size(text_px(cx)).line_height(line_px(cx)).child(styled).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -487,6 +502,29 @@ pub fn column() -> Div {
 }
 
 /* === Private Functions === */
+
+/// An attached file's right-click menu: Open, Download, Copy for images, and Delete, which detaches
+/// it as an undoable edit; its blob is freed the next time the graph opens.
+fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, file: &File) -> PopupMenu {
+    let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+    let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
+    popup
+        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
+            open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
+            download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
+        }))
+        .when(crate::clipboard::is_image(&file.mime), |popup| {
+            popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
+                copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
+            }))
+        })
+        .separator()
+        .item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
+            delete.update(cx, |this, cx| this.detach(block, id, cx)).ok();
+        }))
+}
 
 /// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.
 fn size_text(size: u64) -> String {

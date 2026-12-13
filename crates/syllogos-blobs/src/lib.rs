@@ -65,6 +65,17 @@ pub trait BlobStore: Send + Sync {
     /// A local file holding the blob, for image views and the system's opener. A remote store
     /// downloads the blob into its local cache first.
     fn local_path(&self, hash: &str) -> Result<PathBuf>;
+
+    /// Every hash the store holds, for collecting blobs nothing references. A store that cannot
+    /// list its blobs returns none, so nothing is collected from it.
+    fn list(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes the blob stored under `hash`; a missing blob is not an error.
+    fn remove(&self, hash: &str) -> Result<()> {
+        check(hash)
+    }
 }
 
 /* === Implementations === */
