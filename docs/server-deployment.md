@@ -5,7 +5,8 @@ Status: design. Nothing here is implemented. [sync.md](sync.md) decides how grap
 per release that anyone can deploy, with many users on one volume who each see only the graphs
 they may see.
 [collaboration.md](collaboration.md) covers the client side: remote graphs as offline replicas,
-real-time editing and link sharing.
+real-time editing and link sharing. [embedded-engine.md](embedded-engine.md) covers the engine
+the server shares with the desktop app, which can also host a graph for peers without a server.
 
 Syllogos is a standalone, open-source product. Nothing in it depends on Stokker infrastructure:
 it speaks standard OIDC to any identity provider, owns its permission model, and keeps data on a

@@ -110,6 +110,8 @@ sequence number. Text merges in Loro need no special handling.
 A single binary that syncs many graphs for many users and devices.
 [server-deployment.md](server-deployment.md) covers how it ships as a container image, its volume
 layout, tenancy and admin roles, authentication, backups and upgrades.
+[embedded-engine.md](embedded-engine.md) covers the engine it shares with the desktop app, and
+hosting a graph from a desktop for peers.
 
 **Crates.**
 - `syllogos-protocol` (it already exists and holds the `model.v1` messages): add
