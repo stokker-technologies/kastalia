@@ -76,7 +76,16 @@ hover Copy button (a PNG at twice the canvas size on the page background) and a 
 eraser, five colours, Undo and Done above it and a grip below that changes its height. Each
 finished stroke, erase gesture or resize is one `EditBlock`, so undo takes back one stroke and the
 op log and SQLite see one change per stroke; while the pointer moves only the stroke in progress
-grows. The eraser removes whole strokes. GPUI does not deliver pen pressure yet, so a pen draws as
+grows. The eraser removes whole strokes.
+
+Expand opens the drawing as a whiteboard over the whole window, for lessons and long sketches. The
+canvas is fitted to the window and shown as a page on the board; strokes may run past its edges,
+and on release the canvas grows to hold them (`Drawing::grow_to_fit`, shifting strokes right or down
+when they pass the left or top edge) while the view shifts with them, so nothing moves on screen.
+The board adds the hand tool and zoom out, zoom in, Fit and Exit. The middle button, or the left one
+with the hand, pans; the wheel pans and zooms around the pointer with Ctrl (Cmd on macOS). The view
+lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
+again. Escape closes the board, then the drawing. GPUI does not deliver pen pressure yet, so a pen draws as
 a mouse and the width follows the speed; points keep a pressure value so real pressure can replace
 the estimate. Two people drawing in the same block at once conflict like text edits until sync
 merges strokes as a set. PDF export places each drawing as vector SVG. Reading a 200-stroke
@@ -185,7 +194,7 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
-| `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, and Copy |
+| `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |
 | `diagram` | Asking `kastalia-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |

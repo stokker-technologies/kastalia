@@ -1275,6 +1275,7 @@ impl Render for Outliner {
             self.graph_hover = None;
         }
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1337,6 +1338,7 @@ impl Render for Outliner {
                     .child(self.render_main(cx))
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
+            .children(self.render_whiteboard(cx))
     }
 }
 
@@ -1736,7 +1738,30 @@ mod tests {
         assert_eq!(Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes.len(), 1);
         outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "undo keeps the drawing open"));
 
-        // Escape Closes the Drawing, and Copy Puts an Image on the Clipboard
+        // Expand Opens the Whiteboard, Where a Stroke Past the Canvas Grows It and the View Keeps Still
+        outliner.update(cx, |this, cx| this.expand_sketch(cx));
+        cx.run_until_parked();
+        let view = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        assert!(view.fitted, "the first paint fits the canvas to the board");
+        outliner.update(cx, |this, cx| {
+            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
+            this.sketch_press(at(-30., 50.), cx);
+            this.sketch_drag(at(Drawing::new().width + 200., 60.), px(0.), cx);
+            this.sketch_release(cx);
+        });
+        let grown = Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
+        assert_eq!(grown.strokes.len(), 2);
+        assert!(grown.width > Drawing::new().width + 200., "the canvas grows to hold the stroke");
+        assert!(grown.strokes.iter().flat_map(|stroke| &stroke.points).all(|point| point.x > 0.));
+        let moved = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        assert!(moved.offset.0 < view.offset.0, "the view follows the strokes it shifted");
+        outliner.update(cx, |this, cx| this.zoom_board(Some(2.), cx));
+        let zoomed = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        assert!((zoomed.zoom - moved.zoom * 2.).abs() < 1e-3);
+
+        // Escape Closes the Whiteboard First, Then the Drawing; Copy Puts an Image on the Clipboard
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.as_ref().is_some_and(|sketch| sketch.board.is_none())));
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| assert!(this.sketch.is_none()));
         let body = kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body.to_owned();
