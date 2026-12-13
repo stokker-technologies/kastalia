@@ -32,6 +32,7 @@ path = "src/main.rs"
 # Local
 syllogos-domain = { workspace = true }
 syllogos-import = { workspace = true }
+syllogos-math = { workspace = true }
 syllogos-registry = { workspace = true }
 syllogos-runtime = { workspace = true }
 
@@ -67,6 +68,7 @@ toml = { workspace = true }
 
 # UI
 gpui-kit = { workspace = true }
+image = { workspace = true }
 
 # Testing
 

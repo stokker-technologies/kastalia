@@ -224,7 +224,7 @@ Block text uses Typst-style markup:
 | `*strong*` | Strong |
 | `_emph_` | Emphasis, only at word boundaries, so `snake_case` stays literal |
 | `` `raw` `` | Raw text; nothing inside is markup or a reference |
-| `$math$` | Math, shown in a math style; nothing inside is markup or a reference |
+| `$math$` | Typst math, typeset; spaces inside both dollars make display math; nothing inside is markup or a reference, and `#` code is refused |
 | `[[Page]]` | Link to a page |
 | `#tag`, `#[[Multi Word]]` | Tag, a reference to the page of that name |
 | `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\\` | The literal character |

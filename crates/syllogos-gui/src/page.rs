@@ -30,8 +30,9 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{BlockRow, Card, Disclosure, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack};
-use crate::text::{self, Hit, Rendered};
-use crate::theme::{LINE_HEIGHT, MONO, SLAB, TEXT_SIZE};
+use crate::math::Shown;
+use crate::text::{self, Body, Hit, Rendered, Segment};
+use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE};
 use syllogos_domain::graph::FAVORITE;
 use syllogos_domain::{File, NodeId};
 
@@ -227,7 +228,8 @@ impl Outliner {
         // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
         let shown = self.workspace.read(|graph| {
             let node = graph.node(id)?;
-            let rendered = (!editing).then(|| Rendered::new(&node.content, &self.palette));
+            // Formulas Are Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
+            let rendered = (!editing).then(|| text::body(&node.content, &self.palette, &self.math));
             // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
             // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
             let siblings = node.parent.and_then(|parent| graph.node(parent)).map_or(0, |parent| parent.children.len());
@@ -336,10 +338,31 @@ impl Outliner {
     }
 
     /// A block's rendered markup; a click opens a reference or starts editing at the caret.
-    fn render_text(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_text(&self, id: NodeId, body: Body, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = div().w_full().cursor_text().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT));
+        match body {
+            Body::Text(rendered) => row.child(self.render_run(id, rendered, cx).w_full()),
+            Body::Segments(segments) => {
+                // Words and Formulas Share One Baseline: Each Word Is a Line Tall and Bottom-Aligned,
+                // So a Formula Sits as Far Above the Row's Bottom as the Text's Baseline Does.
+                let system = cx.text_system();
+                let font_id = system.resolve_font(&font(SANS));
+                let (ascent, descent) = (system.ascent(font_id, px(TEXT_SIZE)), system.descent(font_id, px(TEXT_SIZE)));
+                // Line Layout Centres Ascent Plus Descent in the Line; Some Platforms Report Descent as Negative.
+                let below = (LINE_HEIGHT - f32::from(ascent) - f32::from(descent).abs()) / 2. + f32::from(descent).abs();
+                row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().map(|(index, segment)| match segment {
+                    Segment::Text(rendered) => self.render_run(id, rendered, cx).into_any_element(),
+                    Segment::Formula { shown, caret } => self.render_formula(id, index, shown, caret, below, cx).into_any_element(),
+                }))
+            }
+        }
+    }
+
+    /// One styled text run of a block, mapping clicks back to the source.
+    fn render_run(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> Div {
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
-        div().w_full().cursor_text().text_size(px(TEXT_SIZE)).line_height(px(LINE_HEIGHT)).child(styled).on_mouse_down(
+        div().child(styled).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -356,6 +379,21 @@ impl Outliner {
                 }
             }),
         )
+    }
+
+    /// A typeset formula: inline on the text's baseline, or display math centred on its own line.
+    /// A click edits the block with the caret inside the formula's source.
+    fn render_formula(&self, id: NodeId, index: usize, shown: Shown, caret: usize, below: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let image = img(shown.image).flex_none().w(px(shown.width)).h(px(shown.height));
+        let edit = cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.edit(id, Caret::At(caret), window, cx);
+        });
+        let formula = div().id(("formula", index)).flex_none().on_mouse_down(MouseButton::Left, edit);
+        if shown.display {
+            return formula.w_full().flex().justify_center().py_1().child(image);
+        }
+        formula.mb(px(below - (shown.height - shown.baseline))).child(image)
     }
 
     /// Linked references, open by default, and unlinked references, computed only when opened.

@@ -29,6 +29,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::derived::Derived;
+use crate::math::Math;
 use crate::menu::{
     About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph,
     OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
@@ -117,6 +118,7 @@ pub struct Outliner {
     pub(crate) graph_menu: bool,
     pub(crate) layout: Option<crate::views::GraphLayout>,
     pub(crate) derived: Derived,
+    pub(crate) math: Math,
 
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
@@ -217,6 +219,7 @@ impl Outliner {
             graph_menu: false,
             layout: None,
             derived: Derived::default(),
+            math: Math::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
@@ -1013,6 +1016,8 @@ impl Render for Outliner {
             let render = pressed.elapsed();
             window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
         }
+        self.math.set_scale(window.scale_factor());
+        self.math.release(window);
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
         }

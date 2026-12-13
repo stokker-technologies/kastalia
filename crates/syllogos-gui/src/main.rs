@@ -20,6 +20,7 @@ mod derived;
 mod dialog;
 mod error;
 mod graphs;
+mod math;
 mod menu;
 mod page;
 mod registry;
