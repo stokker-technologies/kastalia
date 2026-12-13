@@ -1220,7 +1220,7 @@ mod tests {
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
             assert!(!window.has_active_dialog(cx), "Escape closes it");
-            window.press("ctrl-,", cx);
+            window.press(if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, cx);
         });
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
