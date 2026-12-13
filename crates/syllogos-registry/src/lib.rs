@@ -167,9 +167,25 @@ impl Registry {
     /// Registers a new graph in its own folder under `data`, as `<data>/graphs/<name>/graph.db`. The
     /// folder is created; the database is created when the graph is first opened.
     pub fn create(&mut self, name: &str, data: &Path) -> Result<&Graph> {
-        let folder = data.join("graphs").join(folder_name(name.trim()));
+        self.create_in(name, &data.join("graphs"))
+    }
+
+    /// Registers a new graph in a folder of its own inside `location`, as `<location>/<name>/graph.db`.
+    pub fn create_in(&mut self, name: &str, location: &Path) -> Result<&Graph> {
+        if name.trim().is_empty() {
+            return Err(Error::EmptyName);
+        }
+        if self.get(name.trim()).is_some() {
+            return Err(Error::NameTaken(name.trim().to_owned()));
+        }
+        let folder = location.join(folder_name(name.trim()));
         std::fs::create_dir_all(&folder)?;
         self.add(name, &folder.join(DATABASE))
+    }
+
+    /// The database a chosen path stands for: the path itself, or the `graph.db` inside a folder.
+    pub fn database_at(path: &Path) -> PathBuf {
+        if path.is_dir() { path.join(DATABASE) } else { path.to_owned() }
     }
 
     /// Forgets a graph. Its database and files stay where they are.
@@ -232,17 +248,13 @@ impl Remote {
 
 /* === Public Functions === */
 
-/// A graph's name for a database opened by path: the file's stem, or its folder's name for a
-/// `graph.db` in a folder of its own.
+/// A graph's name for a database opened by path: its folder's name for a `graph.db`, which lives in
+/// a folder of its own, or else the file's stem.
 pub fn name_for(path: &Path) -> String {
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph");
-    match path.parent().and_then(Path::file_name).and_then(|folder| folder.to_str()) {
-        Some(folder)
-            if path.file_name().is_some_and(|file| file == DATABASE)
-                && path.parent().and_then(Path::parent).and_then(Path::file_name).is_some_and(|parent| parent == "graphs") =>
-        {
-            folder.to_owned()
-        }
+    let folder = path.parent().and_then(Path::file_name).and_then(|folder| folder.to_str());
+    match folder {
+        Some(folder) if path.file_name().is_some_and(|file| file == DATABASE) => folder.to_owned(),
         _ => stem.to_owned(),
     }
 }

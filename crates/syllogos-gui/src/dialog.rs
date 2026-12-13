@@ -22,7 +22,6 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
@@ -68,7 +67,7 @@ pub fn open(window: &mut Window, cx: &mut App, title: &'static str, body: impl F
     });
 }
 
-/// The Settings dialog. Every change is saved to `settings.toml` at once.
+/// The Settings dialog: theme, sidebar and graphs. Every change is saved to `settings.toml` at once.
 pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
     open(window, cx, "Settings", move |_, cx| {
         let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
@@ -79,14 +78,13 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
         let hidden = this.settings.hidden.clone();
         let right = this.settings.right_sidebar;
         let graph = this.graph_name.clone();
-        let folder = this.config_dir.clone();
         let section = |title: &'static str| div().pt_2().child(label(title, &palette));
         let choices =
             std::iter::once(("System".to_owned(), Choice::System)).chain(names.into_iter().map(|name| (name.clone(), Choice::Named(name))));
         v_stack()
             .gap_2()
             .text_size(px(14.))
-            .child(section("appearance"))
+            .child(section("Appearance"))
             .child(h_stack().flex_wrap().gap_2().children(choices.enumerate().map(|(index, (name, choice))| {
                 let (outliner, selected) = (entity.downgrade(), choice == theme);
                 Button::new(("theme", index)).label(name).small().outline().selected(selected).on_click(move |_, window, cx| {
@@ -94,7 +92,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     outliner.update(cx, |this, cx| this.set_theme(choice, window, cx)).ok();
                 })
             })))
-            .child(section("sidebar"))
+            .child(section("Sidebar"))
             .children(NAVIGATION.iter().map(|&(key, title, ..)| {
                 let outliner = entity.downgrade();
                 Checkbox::new(SharedString::from(format!("show-{key}")))
@@ -110,8 +108,8 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     outliner.update(cx, |this, cx| this.toggle_right(cx)).ok();
                 })
             })
-            .child(section("graphs"))
-            .child(h_stack().gap_3().child(div().flex_1().child(format!("Open graph: {graph}"))).child(
+            .child(section("Graphs"))
+            .child(h_stack().gap_3().child(div().flex_1().child(format!("Current Graph: {graph}"))).child(
                 Button::new("manage-graphs").label("Manage Graphs…").small().outline().on_click({
                     let outliner = entity.downgrade();
                     move |_, window, cx| {
@@ -120,29 +118,6 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     }
                 }),
             ))
-            .when_some(folder, |body, folder| {
-                body.child(section("files")).child(
-                    h_stack()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(MONO)
-                                .text_size(px(12.))
-                                .text_color(palette.muted)
-                                .child(folder.display().to_string()),
-                        )
-                        .child(
-                            Button::new("settings-folder")
-                                .label("Open Settings Folder")
-                                .small()
-                                .outline()
-                                .on_click(move |_, _, cx| cx.open_with_system(&folder)),
-                        ),
-                )
-            })
             .into_any_element()
     });
 }

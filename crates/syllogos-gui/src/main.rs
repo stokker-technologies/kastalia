@@ -14,6 +14,7 @@
 
 /* === Modules === */
 
+mod add_graph;
 mod app;
 mod components;
 mod derived;

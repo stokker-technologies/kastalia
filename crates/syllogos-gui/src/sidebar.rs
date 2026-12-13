@@ -27,7 +27,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{NavRow, Section, h_stack, icon, label, v_stack};
-use crate::theme::{MONO, SLAB};
+use crate::theme::SLAB;
 use syllogos_domain::NodeId;
 
 /* === Constants === */
@@ -121,7 +121,7 @@ impl Outliner {
                             .child(
                                 div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(self.graph_name.clone()),
                             )
-                            .child(label("graph", &palette)),
+                            .child(label("Graph", &palette)),
                     )
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, palette.faint, 14.))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -264,7 +264,7 @@ impl Outliner {
             .child(
                 NavRow::new("theme", self.theme_label())
                     .icon("sun-moon", Some(palette.muted))
-                    .trailing(div().font_family(MONO).text_xs().text_color(palette.faint).child("theme"))
+                    .trailing(div().text_xs().text_color(palette.faint).child("Theme"))
                     .on_click(cx.listener(|this, _, window, cx| this.cycle_theme(window, cx))),
             )
     }

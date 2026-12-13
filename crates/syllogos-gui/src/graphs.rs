@@ -26,6 +26,7 @@ use gpui_kit::*;
 use syllogos_registry::Auth;
 
 // Local Imports
+use crate::add_graph::AddMode;
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::page::column;
@@ -52,8 +53,18 @@ impl Outliner {
         let graphs = self.registry.graphs.clone();
         column()
             .pt_10()
-            .child(heading("Graphs", &format!("{} graphs", graphs.len())))
-            .when(graphs.is_empty(), |page| page.child(empty("Add a graph from File > New Graph or File > Open Graph.", &palette)))
+            .child(
+                h_stack().child(div().flex_1().child(heading("Graphs", &count(graphs.len(), "graph", "graphs")))).child(
+                    div().pb_6().child(
+                        Button::new("add-graph")
+                            .label("Add Graph…")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_add_graph(AddMode::Create, window, cx))),
+                    ),
+                ),
+            )
+            .when(graphs.is_empty(), |page| page.child(empty("Add a graph with Add Graph.", &palette)))
             .children(graphs.into_iter().enumerate().map(|(index, graph)| {
                 let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
                 let editing = self.remote_of.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&graph.name));
@@ -71,7 +82,7 @@ impl Outliner {
                         h_stack()
                             .gap_3()
                             .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))
-                            .when(current, |row| row.child(label("open", &palette)))
+                            .when(current, |row| row.child(label("Open", &palette)))
                             .child(
                                 Button::new(("graph-open", index))
                                     .label("Open")
@@ -155,6 +166,11 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// `1 graph`, `2 graphs`: a count with its noun in the right number.
+pub fn count(value: usize, one: &str, many: &str) -> String {
+    format!("{value} {}", if value == 1 { one } else { many })
+}
 
 /* === Private Functions === */
 
