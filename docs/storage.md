@@ -210,7 +210,7 @@ under the old parent or a `text` with the old content.
 | `node` | TEXT | The node the operation is about |
 | `op` | TEXT | `create`, `place`, `text`, `title`, `fold`, `value`, `delete`, `undelete` or `file` |
 | `payload` | BLOB | `kastalia.model.v1.Op`, protobuf, with the operation's new values |
-| `server_seq` | INTEGER NULL | The sync server's sequence number, once sync exists; `NULL` until then |
+| `server_seq` | INTEGER NULL | The host's sequence number. A hosting store fills it when it logs; a replica fills it when the host acknowledges or sends the row; `NULL` means not yet sequenced (a replica's outbox, or a graph that was never shared). Snapshot rows a replica starts from have `0` |
 
 To follow a graph live, remember the last `seq` you processed and poll
 `SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `batch`
@@ -220,8 +220,25 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
 
 ### `sync_state`
 
-Key-value state for sync (the server URL, the last server sequence, the outbox cursor). It is empty
-until sync exists.
+Key-value state for sync. Keys in use:
+
+| Key | Meaning |
+| --- | --- |
+| `role` | `host` while this graph is shared from this PC |
+| `cursor` | On a replica, the last host sequence number applied |
+| `remote` | On a replica, the host's endpoint id (public key) |
+| `remote_addresses` | Last known direct addresses and relay of the host |
+| `remote_host_name` | The host's display name, such as "Dana's PC" |
+| `remote_role` | This device's role on the host: `viewer`, `editor` or `owner` |
+
+### `peers` and `invites`
+
+A shared graph's access list. `peers` holds each admitted device key (`key`), its display
+`name`, `role` (`viewer`, `editor` or `owner`), the `invite` it joined with and `joined_at`.
+`invites` holds `id`, the SHA-256 `secret_hash` (never the secret), `role` (`viewer` or
+`editor`), `created_at`, `expires_at`, `uses_left` (NULL for unlimited) and `revoked_at`.
+Revoking an invite also removes the peers it admitted. Both tables are created when missing and
+stay empty for a graph that was never shared.
 
 ## Inline Markup
 

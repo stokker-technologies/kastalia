@@ -23,10 +23,11 @@
 // Third Party Imports
 use std::time::Instant;
 
+use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -135,6 +136,9 @@ impl Outliner {
                     .enabled(redoable)
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
+            .when_some(self.sharing_line(), |bar, line| {
+                bar.child(div().px_2().text_size(px(12.)).text_color(palette.muted).flex_shrink_0().child(line))
+            })
             .when_some(self.update_badge(), |bar, badge| {
                 bar.child(
                     Button::new("update-badge")
@@ -173,11 +177,13 @@ impl Outliner {
                     .pb_2()
                     .child(
                         div()
+                            .id("page-title")
                             .font_family(SLAB)
                             .text_size(px(34. * zoom(cx)))
                             .line_height(px(44. * zoom(cx)))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(title)
+                            .context_menu(self.page_menu(page, cx)),
                     )
                     .child(
                         div()
@@ -186,6 +192,14 @@ impl Outliner {
                             .when(!favorite, |star| star.opacity(0.).group_hover("title", |style| style.opacity(1.)))
                             .child(icon("star", if favorite { palette.bronze } else { palette.faint }, 18.))
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(page, cx))),
+                    )
+                    .child(
+                        Button::new("page-more")
+                            .icon(Icon::empty().path("icons/ellipsis.svg"))
+                            .ghost()
+                            .small()
+                            .tooltip("More")
+                            .dropdown_menu_with_anchor(Anchor::TopLeft, self.page_menu(page, cx)),
                     ),
             )
             .child(
@@ -228,7 +242,8 @@ impl Outliner {
                         .cursor_pointer()
                         .hover(|title| title.text_color(palette.link))
                         .child(title)
-                        .on_click(self.opener(page, cx)),
+                        .on_click(self.opener(page, cx))
+                        .context_menu(self.page_menu(page, cx)),
                 )
                 .child(self.render_outline(page, cx))
         }))

@@ -647,6 +647,12 @@ impl<'w> Graph<'w> {
         Ok(workspace.redo_as(principal)?)
     }
 
+    /// The writable workspace, for the sync host and replica, which apply remote operations and
+    /// keep sync state through it. Fails for a read-only graph.
+    pub fn workspace_mut(&mut self) -> Result<&mut Workspace> {
+        Ok(self.writer()?.0)
+    }
+
     // --- Internals ---
 
     fn workspace(&self) -> Option<&Workspace> {

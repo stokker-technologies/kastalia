@@ -66,6 +66,7 @@ impl Outliner {
                 ),
             )
             .when(graphs.is_empty(), |page| page.child(empty("Add a graph with Add Graph.", &palette)))
+            .child(self.render_library(cx))
             .children(graphs.into_iter().enumerate().map(|(index, graph)| {
                 let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
                 let default = self.registry.is_default(&graph.name);
@@ -130,6 +131,42 @@ impl Outliner {
                     .child(div().text_size(px(13.)).text_color(palette.faint).child(where_))
                     .when(editing, |card| card.child(self.render_remote_form(cx)))
             }))
+    }
+
+    /// Where Add Graph creates new graphs, with a button to choose another folder.
+    fn render_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        v_stack()
+            .gap_1()
+            .pb_6()
+            .child(label("Graph Library", &palette))
+            .child(
+                h_stack()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(MONO)
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child(self.library().display().to_string()),
+                    )
+                    .child(
+                        Button::new("choose-library")
+                            .label("Choose…")
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_library(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(palette.muted)
+                    .child("New graphs are created here. Existing graphs stay where they are."),
+            )
     }
 
     /// Asks how to remove a graph: forget it, or delete it with all its data after typing its name.

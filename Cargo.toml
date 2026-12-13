@@ -40,6 +40,7 @@ kastalia-protocol = { path = "crates/kastalia-protocol", version = "=0.1.0" }
 kastalia-registry = { path = "crates/kastalia-registry", version = "=0.1.0" }
 kastalia-runtime = { path = "crates/kastalia-runtime", version = "=0.1.0" }
 kastalia-storage = { path = "crates/kastalia-storage", version = "=0.1.0" }
+kastalia-transport = { path = "crates/kastalia-transport", version = "=0.1.0" }
 kastalia-update = { path = "crates/kastalia-update", version = "=0.1.0" }
 kastalia = { path = "sdk/rust", version = "=0.1.0" }
 
@@ -111,6 +112,10 @@ tonic-prost-build = { version = "=0.14.8", default-features = false }
 tokio-stream = { version = "=0.1.19", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+# Peer Connections for Hosting From the Desktop: QUIC Dialled by Public Key, With Hole Punching and Relays.
+iroh = { version = "1.7.0", default-features = false, features = ["tls-ring", "portmapper", "fast-apple-datapath"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # Model Context Protocol; chrono Stays Off (RUSTSEC-2026-0543), So Default Features Are Listed.
 rmcp = { version = "=3.13.0", default-features = false, features = ["base64", "macros", "server"] }
 

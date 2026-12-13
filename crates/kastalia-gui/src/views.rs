@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 // Third Party Imports
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -205,6 +206,7 @@ impl Outliner {
                     .child(numeral(page.blocks, &palette))
                     .child(numeral(page.references, &palette))
                     .on_click(self.opener(id, cx))
+                    .context_menu(self.page_menu(id, cx))
             }))
     }
 

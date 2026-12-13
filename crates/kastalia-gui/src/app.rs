@@ -35,8 +35,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, CheckForUpdates, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
-    ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem,
-    ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight,
+    ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -127,7 +127,6 @@ pub struct Outliner {
     pub(crate) coding: Option<crate::code::Coding>,
     pub(crate) code_language: Entity<InputState>,
     pub(crate) finder: Entity<InputState>,
-    pub(crate) new_graph: Entity<InputState>,
     pub(crate) new_property: Entity<InputState>,
     pub(crate) focus: FocusHandle,
     // The in-window menu bar; macOS shows the menus in the system bar instead.
@@ -149,6 +148,8 @@ pub struct Outliner {
     pub(crate) service: Option<crate::service::Hosted>,
     /// Agents of the open graph: who may edit, where each last edited, and what it changed.
     pub(crate) agents: crate::agents::Agents,
+    /// Sharing from this PC and following a shared graph's host.
+    pub(crate) peers: crate::peers::Peers,
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
     pub(crate) diagrams: Diagrams,
@@ -218,7 +219,6 @@ impl Outliner {
         let code = Self::code_editor(window, cx);
         let code_language = Self::language_field(window, cx);
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
-        let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let share = crate::share::ShareForm::new(window, cx);
@@ -236,7 +236,6 @@ impl Outliner {
             cx.subscribe_in(&code, window, Self::on_code),
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&finder, window, Self::on_finder),
-            cx.subscribe_in(&new_graph, window, Self::on_new_graph),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
@@ -288,7 +287,6 @@ impl Outliner {
             coding: None,
             code_language,
             finder,
-            new_graph,
             new_property,
             focus,
             menu_bar: None,
@@ -320,12 +318,14 @@ impl Outliner {
             math: Math::new(),
             service: None,
             agents: crate::agents::Agents::default(),
+            peers: crate::peers::Peers::default(),
             updates: crate::updates::Updates::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
         this.serve(window, cx);
+        this.connect_peers(window, cx);
         this.schedule_updates(cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
@@ -614,18 +614,6 @@ impl Outliner {
         }
     }
 
-    fn on_new_graph(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let InputEvent::PressEnter { .. } = event {
-            let typed = self.new_graph.read(cx).value().to_string();
-            let name: String = typed.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ')).collect();
-            if name.trim().is_empty() {
-                return;
-            }
-            self.new_graph.update(cx, |input, cx| input.set_value("", window, cx));
-            self.switch_graph(name.trim(), window, cx);
-        }
-    }
-
     fn on_new_property(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let InputEvent::PressEnter { .. } = event else { return };
         let Route::Page(page) = self.route else { return };
@@ -867,6 +855,10 @@ impl Outliner {
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        if self.peers.read_only() {
+            self.notice = Some("You can view this graph but not change it.".into());
+            return cx.notify();
+        }
         self.sketch = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
@@ -884,6 +876,7 @@ impl Outliner {
             self.stop_editing();
         }
         self.editing = Some(block);
+        self.present_here();
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content.clone(), window, cx);
             editor.set_selected_range(offset..offset, cx);
@@ -957,6 +950,7 @@ impl Outliner {
         }
         self.route = route;
         self.graph_menu = false;
+        self.present_here();
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -994,7 +988,6 @@ impl Outliner {
         }
     }
 
-    /// Creates a page from the search text, or an untitled one, opens it and edits its first block.
     /// Asks for a Logseq DB graph, its folder or `db.sqlite`, imports it and says what came over.
     pub(crate) fn import_logseq(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
@@ -1018,24 +1011,6 @@ impl Outliner {
             .ok();
         })
         .detach();
-    }
-
-    pub(crate) fn create_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.finder.read(cx).value().trim().to_owned();
-        let title = if typed.is_empty() {
-            self.workspace.read(|graph| {
-                (1..).map(|index| format!("Untitled {index}")).find(|title| graph.find_page(title).is_none()).unwrap_or_default()
-            })
-        } else {
-            typed
-        };
-        self.finder.update(cx, |finder, cx| finder.set_value("", window, cx));
-        self.open_title(&title, false, window, cx);
-        if let Route::Page(page) = self.route
-            && let Some(first) = self.workspace.read(|graph| graph.node(page).and_then(|node| node.children.first().copied()))
-        {
-            self.edit(first, Caret::End, window, cx);
-        }
     }
 
     pub(crate) fn toggle_favorite(&mut self, page: NodeId, cx: &mut Context<Self>) {
@@ -1092,14 +1067,16 @@ impl Outliner {
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }
-        // The Service Runs Calls on the Open Workspace, So It Stops Before the Graph Changes.
+        // The Service and the Sync Run Calls on the Open Workspace, So They Stop Before the Graph Changes.
         self.service = None;
+        self.peers.stop();
         let previous = std::mem::replace(&mut self.workspace, workspace);
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
         }
         self.serve(window, cx);
         self.graph_name = name.to_owned();
+        self.connect_peers(window, cx);
         self.settings.graph = Some(name.to_owned());
         self.save_settings();
         self.right.clear();
@@ -1320,6 +1297,7 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
+            .on_action(cx.listener(|this, _: &JoinSharedGraph, window, cx| this.open_join(window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export_page(Standard::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.export_page(Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
@@ -1414,6 +1392,7 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
+    use kastalia_domain::EditBlock;
     use kastalia_registry::Auth;
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
@@ -1957,5 +1936,36 @@ mod tests {
         // The Tasks View Lists It
         act(window, cx, |window, cx| window.press("alt-6", cx));
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tasks));
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_page_asks_first_leaves_its_view_and_undo_brings_it_back(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let page = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            let block = this.workspace.read(|graph| graph.node(today).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block, content: "see [[Project]]".into() }).unwrap();
+            this.workspace.page("Project").unwrap()
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.confirm_delete_page(page, window, cx)));
+        outliner.read_with(cx, |this, _| {
+            let impact = this.deletion_impact(page).unwrap();
+            assert_eq!((impact.blocks, impact.references, impact.referencing_pages, impact.today), (1, 1, 1, false));
+            assert!(this.workspace.read(|graph| graph.node(page).is_some()), "nothing is deleted before the user confirms");
+        });
+        act(window, cx, |window, cx| {
+            assert!(window.has_active_dialog(cx), "deleting a page asks first");
+            window.close_dialog(cx);
+        });
+
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.delete_page(page, window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.read(|graph| graph.node(page).is_none() && graph.tombstone(page).is_some()));
+            assert_eq!(this.route, Route::Journals, "the deleted page's view closes");
+            assert!(this.workspace.index().find_page("Project").is_none(), "Recent and Favorites list only live pages");
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
+        outliner.read_with(cx, |this, _| assert!(this.workspace.read(|graph| graph.node(page).is_some()), "undo brings the page back"));
     }
 }

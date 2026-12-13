@@ -10,6 +10,10 @@
 // The engine's graph access on real graph folders: the writer lock, readers beside a writer, one-edit
 // outlines, positions and principals.
 
+/* === Modules === */
+
+mod sharing;
+
 /* === Imports === */
 
 // Local Imports

@@ -77,8 +77,8 @@ macro_rules! edits {
             }
 
             fn apply(&self, graph: &mut Graph) {
-                for op in self.ops() {
-                    op.apply(graph);
+                match self {
+                    $(Self::$variant(value) => value.apply_to(graph),)*
                 }
             }
         }
@@ -100,6 +100,9 @@ edits! {
     DetachFile,
     ImportPage,
     Patch,
+    Rebase,
+    // New Edits Go Last, So Recorded Variants Keep Their Positions.
+    DeletePage,
     SetProperties,
 }
 
@@ -174,6 +177,13 @@ pub struct MergeBlock {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteBlock {
     pub block: NodeId,
+}
+
+/// Deletes a page and its whole outline, leaving tombstones, so an undo brings it back. References to
+/// its title on other pages are text and stay as they are; following one creates a new, empty page.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeletePage {
+    pub page: NodeId,
 }
 
 /// Folds or unfolds a block's children.
@@ -262,6 +272,21 @@ pub struct Patch {
     pub ops: Vec<Op>,
 }
 
+/// Puts nodes into the states given, for a replica whose pending local operations must be replayed
+/// after operations sequenced before them. It lowers to no operations: what it stands for is in the
+/// change log already, as the remote and pending operations it reorders.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Rebase {
+    pub nodes: Vec<Settled>,
+}
+
+/// One node of a [`Rebase`] and the state it ends in.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Settled {
+    pub id: NodeId,
+    pub slot: Slot,
+}
+
 /// Creates one node, live, replacing a tombstone with the same id.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct CreateNode {
@@ -330,6 +355,14 @@ pub struct UndeleteNode {
 
 /* === Enums === */
 
+/// The state a [`Rebase`] puts one node into.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum Slot {
+    Live(Node),
+    Deleted(Node),
+    Absent,
+}
+
 /// One field-level operation: the unit the change log stores and sync will exchange.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum Op {
@@ -350,6 +383,13 @@ pub enum Op {
 trait Lower {
     fn check(&self, graph: &Graph) -> Result<(), Error>;
     fn ops(&self) -> Vec<Op>;
+
+    /// Applies the edit, which is applying its operations in order for every edit but [`Rebase`].
+    fn apply_to(&self, graph: &mut Graph) {
+        for op in self.ops() {
+            op.apply(graph);
+        }
+    }
 }
 
 /* === Implementations === */
@@ -367,6 +407,9 @@ impl Edit {
     /// The nodes this edit changes when applied to `graph`, live or tombstoned.
     pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
         let mut ids = Vec::new();
+        if let Self::Rebase(rebase) = self {
+            return rebase.nodes.iter().map(|settled| settled.id).collect();
+        }
         for op in self.ops() {
             for id in op.touched(graph) {
                 if !ids.contains(&id) {
@@ -571,6 +614,17 @@ impl Lower for DeleteBlock {
     }
 }
 
+impl Lower for DeletePage {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let node = graph.require(self.page)?;
+        if node.kind == Kind::Page { Ok(()) } else { Err(Error::NotAPage(self.page)) }
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        vec![Op::Delete(DeleteNode { node: self.page })]
+    }
+}
+
 impl Lower for SetCollapsed {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         graph.require_block(self.block).map(|_| ())
@@ -727,6 +781,28 @@ impl Lower for ImportPage {
     }
 }
 
+impl Lower for Rebase {
+    fn check(&self, _: &Graph) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        Vec::new()
+    }
+
+    fn apply_to(&self, graph: &mut Graph) {
+        for Settled { id, slot } in &self.nodes {
+            graph.nodes.remove(id);
+            graph.tombstones.remove(id);
+            match slot {
+                Slot::Live(node) => graph.nodes.insert(*id, node.clone()),
+                Slot::Deleted(node) => graph.tombstones.insert(*id, node.clone()),
+                Slot::Absent => None,
+            };
+        }
+    }
+}
+
 impl Lower for Patch {
     /// A patch is made by inverting an accepted edit, so it applies to the graph it was made for.
     fn check(&self, _: &Graph) -> Result<(), Error> {
@@ -804,22 +880,22 @@ impl Op {
                 }
             }
             Self::Text(op) => {
-                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                if let Some(node) = graph.node_or_tombstone_mut(op.node) {
                     node.content.clone_from(&op.text);
                 }
             }
             Self::Title(op) => {
-                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                if let Some(node) = graph.node_or_tombstone_mut(op.node) {
                     node.title.clone_from(&op.title);
                 }
             }
             Self::Fold(op) => {
-                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                if let Some(node) = graph.node_or_tombstone_mut(op.node) {
                     node.collapsed = op.collapsed;
                 }
             }
             Self::Value(op) => {
-                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                if let Some(node) = graph.node_or_tombstone_mut(op.node) {
                     match &op.value {
                         Some(value) => node.properties.insert(op.key.clone(), value.clone()),
                         None => node.properties.remove(&op.key),
@@ -827,7 +903,7 @@ impl Op {
                 }
             }
             Self::File(op) => {
-                if let Some(node) = graph.nodes.get_mut(&op.node) {
+                if let Some(node) = graph.node_or_tombstone_mut(op.node) {
                     match &op.entry {
                         Some(entry) => node.put_file(File { id: op.file, ..entry.clone() }),
                         None => node.remove_file(op.file),
@@ -889,6 +965,79 @@ impl Op {
 /// The Harmos state catalog: one reversible transaction carrying any edit.
 pub fn catalog() -> StateCatalog<Graph, Edit> {
     StateCatalog::new().transaction(Edit::ENTRY, wrap, project)
+}
+
+/// Operations that build `graph` from nothing, tombstones included, so a new replica can start
+/// from them: every live node in tree order with its fold, properties and files, then every deleted
+/// subtree, created and deleted again so it keeps its shape and the root it was deleted with.
+pub fn snapshot(graph: &Graph) -> Vec<Op> {
+    fn emit(graph: &Graph, id: NodeId, node: &Node, ops: &mut Vec<Op>) {
+        ops.push(Op::Create(CreateNode {
+            id,
+            kind: node.kind,
+            parent: node.parent,
+            order: node.order.clone(),
+            title: node.title.clone(),
+            content: node.content.clone(),
+            journal: node.journal,
+        }));
+        if node.collapsed {
+            ops.push(Op::Fold(SetFold { node: id, collapsed: true }));
+        }
+        for (key, value) in &node.properties {
+            ops.push(Op::Value(SetValue {
+                node: id,
+                key: key.clone(),
+                value: Some(value.clone()),
+            }));
+        }
+        for file in &node.files {
+            ops.push(Op::File(SetFile {
+                node: id,
+                file: file.id,
+                entry: Some(file.clone()),
+            }));
+        }
+        for child in &node.children {
+            if let Some(found) = graph.nodes.get(child).or_else(|| graph.tombstones.get(child)) {
+                emit(graph, *child, found, ops);
+            }
+        }
+    }
+    let mut ops = Vec::new();
+    for (id, node) in graph.nodes.iter().filter(|(_, node)| node.parent.is_none()) {
+        emit(graph, *id, node, &mut ops);
+    }
+    // A Deletion's Root Is a Tombstone Its Parent No Longer Lists; Parents Come First, Deletes Deepest First.
+    let depth = |mut id: NodeId| {
+        let mut depth = 0_usize;
+        while let Some(parent) = graph.node(id).or_else(|| graph.tombstone(id)).and_then(|node| node.parent) {
+            depth += 1;
+            id = parent;
+            if depth > graph.nodes.len() + graph.tombstones.len() {
+                break;
+            }
+        }
+        depth
+    };
+    let mut roots: Vec<(usize, NodeId)> = graph
+        .tombstones
+        .iter()
+        .filter(|(id, node)| {
+            node.parent.is_none_or(|parent| {
+                graph.node(parent).or_else(|| graph.tombstone(parent)).is_none_or(|parent| !parent.children.contains(id))
+            })
+        })
+        .map(|(id, _)| (depth(*id), *id))
+        .collect();
+    roots.sort();
+    for (_, id) in &roots {
+        emit(graph, *id, &graph.tombstones[id], &mut ops);
+    }
+    for (_, id) in roots.iter().rev() {
+        ops.push(Op::Delete(DeleteNode { node: *id }));
+    }
+    ops
 }
 
 /// The operations that undo `ops` applied to `before`, in the order to apply them.
@@ -984,6 +1133,27 @@ fn tombstoned_subtree(graph: &Graph, id: NodeId) -> Vec<NodeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_rebuilds_the_graph_with_its_tombstones() {
+        let mut graph = crate::fixture::generate(crate::fixture::Shape::SMALL).graph;
+        let blocks: Vec<NodeId> = graph
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.kind == Kind::Block && !node.children.is_empty())
+            .map(|(id, _)| *id)
+            .take(2)
+            .collect();
+        let inner = graph.nodes[&blocks[0]].children[0];
+        Op::Delete(DeleteNode { node: inner }).apply(&mut graph);
+        Op::Delete(DeleteNode { node: blocks[0] }).apply(&mut graph);
+        Op::Fold(SetFold { node: blocks[1], collapsed: true }).apply(&mut graph);
+        let mut copy = Graph::default();
+        for op in snapshot(&graph) {
+            op.apply(&mut copy);
+        }
+        assert_eq!(copy, graph);
+    }
 
     /// Checks and applies an edit and returns the edit that undoes it.
     fn commit(graph: &mut Graph, edit: impl Into<Edit>) -> Edit {
@@ -1105,6 +1275,22 @@ mod tests {
         assert!(graph.tombstone(NodeId(3)).is_some());
         assert!(graph.node(NodeId(1)).unwrap().children.is_empty());
         assert_eq!(graph.require_free(NodeId(3)), Err(Error::NodeTaken(NodeId(3))));
+
+        commit(&mut graph, undo);
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn deleting_a_page_tombstones_its_outline_and_undo_restores_it() {
+        let mut graph = page();
+        let before = graph.clone();
+        assert_eq!(Edit::from(DeletePage { page: NodeId(2) }).check(&graph), Err(Error::NotAPage(NodeId(2))));
+
+        let undo = commit(&mut graph, DeletePage { page: NodeId(1) });
+        assert!(graph.node(NodeId(1)).is_none() && graph.node(NodeId(3)).is_none());
+        assert!(graph.tombstone(NodeId(1)).is_some() && graph.tombstone(NodeId(3)).is_some());
+        assert!(graph.pages().is_empty() && graph.find_page("Inbox").is_none());
+        assert_eq!(Edit::from(DeletePage { page: NodeId(1) }).check(&graph), Err(Error::UnknownNode(NodeId(1))));
 
         commit(&mut graph, undo);
         assert_eq!(graph, before);

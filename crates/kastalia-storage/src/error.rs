@@ -47,6 +47,9 @@ pub enum Error {
     #[error(transparent)]
     Protocol(#[from] kastalia_protocol::Error),
 
+    #[error("the graph already has content, so it cannot take another graph's id")]
+    NotEmpty,
+
     #[error("stored node {id} has unknown {field} {value:?}")]
     Corrupt { id: String, field: &'static str, value: String },
 }

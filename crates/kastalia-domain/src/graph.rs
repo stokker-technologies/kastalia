@@ -269,7 +269,15 @@ impl Graph {
         if self.nodes.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
     }
 
-    /// A deleted node, as it was when deleted.
+    /// A node's fields to change, live or tombstoned: a field write from another replica reaches a
+    /// deleted node too, so an undelete brings back what every replica has.
+    pub fn node_or_tombstone_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        match self.nodes.get_mut(&id) {
+            Some(node) => Some(node),
+            None => self.tombstones.get_mut(&id),
+        }
+    }
+
     pub fn tombstone(&self, id: NodeId) -> Option<&Node> {
         self.tombstones.get(&id)
     }

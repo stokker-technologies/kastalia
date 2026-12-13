@@ -30,6 +30,8 @@ const FILES: [&str; 3] = ["kastalia/model/v1/change.proto", "kastalia/model/v1/o
 const OUTPUT: &str = "kastalia.model.v1.rs";
 const GRAPH: &str = "kastalia/graph/v1/graph.proto";
 const GRAPH_OUTPUT: &str = "kastalia.graph.v1.rs";
+const SYNC: &str = "kastalia/sync/v1/sync.proto";
+const SYNC_OUTPUT: &str = "kastalia.sync.v1.rs";
 
 /* === Macros === */
 
@@ -68,11 +70,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .build_transport(false)
         .out_dir(services.path())
         .extern_path(".kastalia.model.v1", "crate::model::v1")
-        .compile_with_config(config, &[proto.join(GRAPH)], std::slice::from_ref(&proto))?;
+        .compile_with_config(config, &[proto.join(GRAPH), proto.join(SYNC)], std::slice::from_ref(&proto))?;
 
     let mut stale = Vec::new();
-    for (folder, generated, destination) in [(output.path(), OUTPUT, "src/model/v1.rs"), (services.path(), GRAPH_OUTPUT, "src/graph/v1.rs")]
-    {
+    for (folder, generated, destination) in [
+        (output.path(), OUTPUT, "src/model/v1.rs"),
+        (services.path(), GRAPH_OUTPUT, "src/graph/v1.rs"),
+        (services.path(), SYNC_OUTPUT, "src/sync/v1.rs"),
+    ] {
         let generated = fs::read_to_string(folder.join(generated))?;
         let destination = crate_root.join(destination);
         if check {

@@ -75,6 +75,14 @@ pub enum Error {
 
     #[error(transparent)]
     Runtime(kastalia_runtime::Error),
+
+    /// Syncing with a shared graph's host failed, such as when it cannot be reached.
+    #[error("sync: {0}")]
+    Sync(String),
+
+    /// The host of a shared graph refused this device.
+    #[error("the host refused: {0}")]
+    Denied(String),
 }
 
 /* === Traits === */

@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ops: &[],
         cause: Cause::Edit,
         edit: "generate",
+        remote: None,
     };
     let written = store.sync(&fixture.graph, context)?;
     println!("wrote {written} nodes to {path}");

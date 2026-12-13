@@ -8,7 +8,7 @@
  */
 
 // The left sidebar: the graph switcher, search and create, navigation entries the user can hide,
-// favorites, recent pages and the theme toggle.
+// favorites, recent pages, Settings and the theme toggle.
 
 /* === Modules === */
 
@@ -147,7 +147,6 @@ impl Outliner {
                                 .active(current)
                                 .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&target, window, cx)))
                         }))
-                        .child(div().pt_1().child(Input::new(&self.new_graph).small()))
                         .child(
                             NavRow::new("manage-graphs", "Manage Graphs…")
                                 .icon("settings-2", Some(palette.faint))
@@ -223,20 +222,25 @@ impl Outliner {
         Section::new("Recent").hint("Pages you open appear here.").rows(rows)
     }
 
-    /// A row that opens `page`, or opens it beside the main column on shift-click.
+    /// A row that opens `page`, or opens it beside the main column on shift-click; a right-click opens
+    /// the page menu.
     fn page_row(
         &self, kind: &'static str, page: NodeId, glyph: &'static str, color: Option<Hsla>, cx: &mut Context<Self>,
     ) -> Option<NavRow> {
         let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()))?;
-        Some(NavRow::new((kind, key(page)), title).icon(glyph, color).active(self.route == Route::Page(page)).on_click(cx.listener(
-            move |this, event: &ClickEvent, window, cx| {
-                if event.modifiers().shift {
-                    this.open_aside(page, cx);
-                } else {
-                    this.open(page, window, cx);
-                }
-            },
-        )))
+        Some(
+            NavRow::new((kind, key(page)), title)
+                .icon(glyph, color)
+                .active(self.route == Route::Page(page))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.modifiers().shift {
+                        this.open_aside(page, cx);
+                    } else {
+                        this.open(page, window, cx);
+                    }
+                }))
+                .context_menu(self.page_menu(page, cx)),
+        )
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -247,21 +251,10 @@ impl Outliner {
             .gap_1()
             .border_t_1()
             .border_color(palette.rule)
-            .child(
-                h_stack()
-                    .id("create")
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(px(2.))
-                    .cursor_pointer()
-                    .bg(palette.ink)
-                    .text_color(palette.ground)
-                    .hover(|button| button.bg(palette.accent))
-                    .child(icon("plus", palette.ground, 16.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Create Page"))
-                    .on_click(cx.listener(|this, _, window, cx| this.create_page(window, cx))),
-            )
+            .child(NavRow::new("settings", "Settings").icon("settings", Some(palette.muted)).on_click(cx.listener(|_, _, window, cx| {
+                let outliner = cx.entity().downgrade();
+                crate::dialog::settings(window, cx, outliner);
+            })))
             .child(
                 NavRow::new("theme", self.theme_label())
                     .icon("sun-moon", Some(palette.muted))

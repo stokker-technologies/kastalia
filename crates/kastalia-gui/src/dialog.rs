@@ -22,11 +22,12 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route};
-use crate::components::{h_stack, icon, label, v_stack};
+use crate::components::{h_stack, label, v_stack};
 use crate::settings::Choice;
 use crate::sidebar::NAVIGATION;
 use crate::theme::{MONO, Palette, SLAB};
@@ -70,7 +71,45 @@ pub fn open(
     });
 }
 
-/// The Settings dialog: theme, sidebar, graphs and updates. Every change is saved to `settings.toml` at once.
+/// Asks before an action that removes something, such as deleting a page: the dialog says what will
+/// happen in `paragraphs`, and only its `action` button, styled as dangerous, goes ahead. Cancel, Esc
+/// and a click outside leave everything as it was.
+pub fn confirm(
+    window: &mut Window, cx: &mut App, title: impl Into<SharedString>, paragraphs: Vec<SharedString>, action: impl Into<SharedString>,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let (title, action): (SharedString, SharedString) = (title.into(), action.into());
+    let on_confirm = std::rc::Rc::new(on_confirm);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let palette = Palette::get(cx);
+        let on_confirm = on_confirm.clone();
+        dialog
+            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+            .w(px(440.))
+            .overlay(true)
+            .overlay_closable(true)
+            .keyboard(true)
+            .child(v_stack().gap_2().text_size(px(14.)).children(paragraphs.iter().enumerate().map(|(index, paragraph)| {
+                div().when(index > 0, |text| text.text_size(px(13.)).text_color(palette.muted)).child(paragraph.clone())
+            })))
+            .footer(
+                h_stack()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("confirm-cancel").label("Cancel").small().outline().on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("confirm-action").label(action.clone()).small().danger().on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        on_confirm(window, cx);
+                    })),
+            )
+    });
+}
+
+/// The Settings dialog: personal, app-level settings (theme, text size, sidebar and updates). Graph settings
+/// live in Manage Graphs. Every change is saved to `settings.toml` at once.
 pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
     open(window, cx, "Settings", move |_, cx| {
         let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
@@ -80,11 +119,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
         let names: Vec<String> = this.themes.iter().map(|theme| theme.name.clone()).collect();
         let hidden = this.settings.hidden.clone();
         let right = this.settings.right_sidebar;
-        let graph = this.graph_name.clone();
-        let library = this.library();
         let zoom = crate::theme::zoom(cx);
-        let graphs: Vec<(String, bool)> =
-            this.registry.graphs.iter().map(|entry| (entry.name.clone(), this.registry.is_default(&entry.name))).collect();
         let section = |title: &'static str| div().pt_2().child(label(title, &palette));
         let choices =
             std::iter::once(("System".to_owned(), Choice::System)).chain(names.into_iter().map(|name| (name.clone(), Choice::Named(name))));
@@ -146,56 +181,24 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                 })
             })
             .child(section("Graphs"))
-            .child(div().text_size(px(13.)).text_color(palette.muted).child("Star the graph to open on start."))
-            .children(graphs.into_iter().map(|(name, default)| {
-                let outliner = entity.downgrade();
-                let target = name.clone();
-                h_stack()
-                    .id(SharedString::from(format!("default-{name}")))
-                    .gap_2()
-                    .cursor_pointer()
-                    .child(icon(if default { "star-fill" } else { "star" }, if default { palette.bronze } else { palette.faint }, 14.))
-                    .child(name)
-                    .on_click(move |_, _, cx| {
-                        outliner.update(cx, |this, cx| this.set_default_graph(&target, cx)).ok();
-                    })
-            }))
-            .child(section("Graph Library"))
             .child(
                 h_stack()
                     .gap_3()
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(MONO)
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(palette.muted)
-                            .child(library.display().to_string()),
+                            .child("Each graph's settings, the default graph and the graph library are in Manage Graphs."),
                     )
-                    .child(Button::new("choose-library").label("Choose…").small().outline().on_click({
+                    .child(Button::new("manage-graphs").label("Manage Graphs…").small().outline().on_click({
                         let outliner = entity.downgrade();
                         move |_, window, cx| {
-                            outliner.update(cx, |this, cx| this.choose_library(window, cx)).ok();
+                            window.close_dialog(cx);
+                            outliner.update(cx, |this, cx| this.navigate(Route::Graphs, window, cx)).ok();
                         }
                     })),
             )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .child("New graphs are created here. Existing graphs stay where they are."),
-            )
-            .child(h_stack().gap_3().pt_1().child(div().flex_1().child(format!("Current Graph: {graph}"))).child(
-                Button::new("manage-graphs").label("Manage Graphs…").small().outline().on_click({
-                    let outliner = entity.downgrade();
-                    move |_, window, cx| {
-                        window.close_dialog(cx);
-                        outliner.update(cx, |this, cx| this.navigate(Route::Graphs, window, cx)).ok();
-                    }
-                }),
-            ))
             .child(section("Updates"))
             .child(crate::updates::settings_section(&entity, &palette, cx))
             .into_any_element()
