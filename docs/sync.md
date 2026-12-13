@@ -108,6 +108,11 @@ sequence number. Text merges in Loro need no special handling.
 ## `syllogos-server`
 
 A single binary that syncs many graphs for many users and devices.
+[server-deployment.md](server-deployment.md) covers how it ships as a container image, its volume
+layout, tenancy and admin roles, authentication, backups and upgrades.
+[embedded-engine.md](embedded-engine.md) covers the engine it shares with the desktop app, and
+hosting a graph from a desktop for peers.
+[versioning.md](versioning.md) covers history, named versions, restore and the audit log.
 
 **Crates.**
 - `syllogos-protocol` (it already exists and holds the `model.v1` messages): add
@@ -122,8 +127,10 @@ A single binary that syncs many graphs for many users and devices.
 - `Graphs`: list, create, share and archive a graph, and register a device for a graph.
 - `Sync.Push(ops) -> acks`: idempotent by `op_id`, and returns the assigned sequence numbers.
 - `Sync.Pull(graph, since_seq) -> stream ops`: catch-up in pages.
-- `Sync.Subscribe(graph, since_seq) <-> stream`: a bidirectional stream for real time. It
-  carries new operations, acknowledgements and short-lived presence.
+- `Sync.Subscribe(graph, since_seq) -> stream`: a server stream for real time. It carries new
+  operations, acknowledgements and other devices' presence. Pushes and presence updates go up as
+  unary calls, so the protocol works over gRPC-Web through proxies that break native gRPC
+  ([server-deployment.md](server-deployment.md#deployment-shape)).
 - `Snapshots.Get / Put`: bootstrap a new device without replaying the whole log.
 - `Blobs.Has / UploadUrl / DownloadUrl`: presigned URLs for S3, or proxied bytes for the
   filesystem backend.
@@ -184,6 +191,9 @@ filesystem or in S3-compatible storage) syncs as follows:
   graph. That is why it is opt-in, and why validation already runs on the clients.
 
 ## Real-Time Collaboration
+
+[collaboration.md](collaboration.md) details remote graphs as offline replicas, live editing,
+presence, latency targets and link sharing.
 
 Real time is the same log delivered sooner. `Subscribe` streams operations as they are
 sequenced, and Loro text updates are small enough to send on each keystroke batch (every
