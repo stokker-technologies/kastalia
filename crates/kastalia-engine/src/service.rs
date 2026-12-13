@@ -225,6 +225,16 @@ impl GraphService for GraphServer {
         .await
     }
 
+    async fn list_tasks(&self, request: Request<pb::ListTasksRequest>) -> CallResult<pb::ListTasksResponse> {
+        let statuses: Vec<_> = request.get_ref().statuses().filter_map(convert::status_from).collect();
+        self.call(&request, move |graph| {
+            Ok(pb::ListTasksResponse {
+                blocks: graph.tasks(&statuses).iter().map(convert::block_info).collect(),
+            })
+        })
+        .await
+    }
+
     async fn list_backlinks(&self, request: Request<pb::ListBacklinksRequest>) -> CallResult<pb::ListBacklinksResponse> {
         let page = request.get_ref().page.clone();
         self.call(&request, move |graph| {
@@ -427,6 +437,16 @@ impl GraphService for GraphServer {
                 None => graph.remove_property(node, &key)?,
             }
             Ok(pb::SetPropertyResponse {})
+        })
+        .await
+    }
+
+    async fn set_task_status(&self, request: Request<pb::SetTaskStatusRequest>) -> CallResult<pb::SetTaskStatusResponse> {
+        let block = request.get_ref().block.clone();
+        let status = convert::status_from(request.get_ref().status());
+        self.edit(&request, move |graph| {
+            graph.set_task_status(convert::id(&block)?, status)?;
+            Ok(pb::SetTaskStatusResponse {})
         })
         .await
     }

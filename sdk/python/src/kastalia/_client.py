@@ -32,6 +32,8 @@ from kastalia.model.v1 import property_pb2 as model_pb
 
 __all__ = [
     "DEFAULT_PRINCIPAL",
+    "TASK_STATUSES",
+    "Clock",
     "Endpoint",
     "Graph",
     "Outline",
@@ -48,6 +50,9 @@ __all__ = [
 DEFAULT_PRINCIPAL = "agent:sdk"
 """The principal a client edits for unless ``connect`` names another."""
 
+TASK_STATUSES = ("todo", "doing", "done", "canceled")
+"""The task statuses, as ``status`` properties hold them."""
+
 MESSAGE_LIMIT = 256 * 1024 * 1024
 """The largest message either side accepts, the same as the server's limit."""
 
@@ -61,6 +66,20 @@ class Ref:
     id: str
 
 
+@dataclass(frozen=True)
+class Clock:
+    """One time log entry of a task, a member of its ``logbook`` property; times are UTC."""
+
+    start: datetime.datetime
+    end: datetime.datetime | None
+    principal: str
+
+    def duration(self, now: datetime.datetime | None = None) -> datetime.timedelta:
+        """How long the entry lasted, or has lasted by ``now`` while it runs."""
+        end = self.end or now or datetime.datetime.now(datetime.UTC)
+        return max(end - self.start, datetime.timedelta())
+
+
 @dataclass
 class Outline:
     """One block of an outline to create: its text, properties and children."""
@@ -71,7 +90,7 @@ class Outline:
     collapsed: bool = False
 
 
-PropertyValue: TypeAlias = "str | int | float | bool | datetime.date | Ref"
+PropertyValue: TypeAlias = "str | int | float | bool | datetime.date | Ref | Clock"
 OutlineItem: TypeAlias = "str | Outline"
 
 
@@ -189,6 +208,15 @@ class Graph:
         """Every tag used in block text, with its use count."""
         return list(self._call("ListTags", pb.ListTagsRequest()).tags)
 
+    def tasks(self, statuses: Iterable[str] = ()) -> list[pb.BlockInfo]:
+        """Tasks in page and outline order, only those with one of ``statuses`` unless it is empty.
+
+        Each block's ``status``, ``priority``, ``scheduled``, ``deadline`` and ``logbook/<entry>``
+        properties describe the task; :func:`properties` reads the time log entries as :class:`Clock`.
+        """
+        request = pb.ListTasksRequest(statuses=[_status(status) for status in statuses])
+        return list(self._call("ListTasks", request).blocks)
+
     def tagged(self, tag: str) -> list[pb.BlockInfo]:
         """Blocks that use ``tag``, written with or without its ``#``."""
         return list(self._call("ListTagged", pb.ListTaggedRequest(tag=tag)).blocks)
@@ -301,6 +329,12 @@ class Graph:
         """Delete a block with its children; undo brings them back."""
         self._call("DeleteBlock", pb.DeleteBlockRequest(block=block))
 
+    def set_task_status(self, block: str, status: str | None) -> None:
+        """Move a block to a task status (``todo``, ``doing``, ``done`` or ``canceled``), or make it a
+        plain block again with ``None``. Doing starts a time log entry for this client's principal and
+        leaving it stops the running one, all as one undoable edit."""
+        self._call("SetTaskStatus", pb.SetTaskStatusRequest(block=block, status=_status(status)))
+
     def set_collapsed(self, block: str, collapsed: bool) -> None:
         """Fold or unfold a block."""
         self._call("SetCollapsed", pb.SetCollapsedRequest(block=block, collapsed=collapsed))
@@ -383,6 +417,9 @@ def value(value: model_pb.PropertyValue) -> PropertyValue | None:
         return datetime.date(value.date.year, value.date.month, value.date.day)
     if kind == "node":
         return Ref(value.node)
+    if kind == "clock":
+        end = _time(value.clock.end_ms) if value.clock.end_ms else None
+        return Clock(_time(value.clock.start_ms), end, value.clock.principal)
     return None
 
 
@@ -396,6 +433,11 @@ def properties(values: Mapping[str, model_pb.PropertyValue]) -> dict[str, Proper
 
 
 def _value(item: PropertyValue) -> model_pb.PropertyValue:
+    if isinstance(item, Clock):
+        end = _ms(item.end) if item.end else 0
+        return model_pb.PropertyValue(
+            clock=model_pb.Clock(start_ms=_ms(item.start), end_ms=end, principal=item.principal)
+        )
     if isinstance(item, Ref):
         return model_pb.PropertyValue(node=item.id)
     if isinstance(item, bool):
@@ -407,6 +449,22 @@ def _value(item: PropertyValue) -> model_pb.PropertyValue:
     if isinstance(item, datetime.date) and not isinstance(item, datetime.datetime):
         return model_pb.PropertyValue(date=_date(item))
     raise TypeError("a property value is a str, int, float, bool, datetime.date or Ref")
+
+
+def _status(status: str | None) -> int:
+    if status is None:
+        return pb.TASK_STATUS_UNSPECIFIED
+    if status.lower() not in TASK_STATUSES:
+        raise ValueError(f"{status!r} is not a status; use todo, doing, done or canceled")
+    return pb.TaskStatus.Value(f"TASK_STATUS_{status.upper()}")
+
+
+def _time(ms: int) -> datetime.datetime:
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.UTC)
+
+
+def _ms(time: datetime.datetime) -> int:
+    return int(time.timestamp() * 1000)
 
 
 def _date(date: datetime.date) -> model_pb.Date:

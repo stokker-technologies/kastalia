@@ -232,8 +232,10 @@ impl Outliner {
             let mut keys: BTreeMap<String, Vec<PropertyUse>> = BTreeMap::new();
             for (id, node) in &graph.nodes {
                 let page = graph.page_of(*id).and_then(|page| Some((page, graph.node(page)?.title.clone())));
+                // A Member of a Multi-Valued Property, Such as One Time Log Entry, Is Listed Under Its Key.
                 for (name, property) in &node.properties {
-                    keys.entry(name.clone()).or_default().push((*id, page.clone(), property.value.clone()));
+                    let name = name.split_once('/').map_or(name.as_str(), |(key, _)| key);
+                    keys.entry(name.to_owned()).or_default().push((*id, page.clone(), property.value.clone()));
                 }
             }
             keys

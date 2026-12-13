@@ -42,6 +42,7 @@ use crate::math::Shown;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, zoom};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
@@ -76,6 +77,7 @@ impl Outliner {
             Route::Pages => self.render_all_pages(cx).into_any_element(),
             Route::Tags => self.render_tags(cx).into_any_element(),
             Route::Properties => self.render_properties(cx).into_any_element(),
+            Route::Tasks => self.render_tasks(cx).into_any_element(),
             Route::Graph => self.render_graph(cx).into_any_element(),
             Route::Graphs => self.render_graphs(cx).into_any_element(),
         };
@@ -114,6 +116,7 @@ impl Outliner {
             Route::Pages => "All Pages".to_owned(),
             Route::Tags => "Tags".to_owned(),
             Route::Properties => "Properties".to_owned(),
+            Route::Tasks => "Tasks".to_owned(),
             Route::Graph => "Graph View".to_owned(),
             Route::Graphs => "Graphs".to_owned(),
         };
@@ -286,9 +289,9 @@ impl Outliner {
                 && node.children.is_empty()
                 && node.files.is_empty()
                 && node.properties.is_empty();
-            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer))
+            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node)))
         });
-        let Some((rendered, parent, collapsed, files, spacer)) = shown else { return div().into_any_element() };
+        let Some((rendered, parent, collapsed, files, spacer, task)) = shown else { return div().into_any_element() };
         let text = match rendered {
             Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
             Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
@@ -307,7 +310,25 @@ impl Outliner {
                 self.render_diagram_editor(editor, cx)
             }
         };
-        let body = v_stack().w_full().child(text).when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
+        // A Task Shows Its Status Marker Before the Text, Its Chips and Time Log Under It, and Fades Once Closed.
+        let closed = task.as_ref().is_some_and(|task| task.status.closed()) && !editing;
+        let text = match &task {
+            Some(task) => h_stack()
+                .items_start()
+                .w_full()
+                .child(self.render_task_marker(id, task.status, cx))
+                .child(div().flex_1().min_w_0().when(closed, |text| text.opacity(0.55)).child(text))
+                .into_any_element(),
+            None => text,
+        };
+        let chips = task.as_ref().and_then(|task| self.render_task_chips(id, task, cx));
+        let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));
+        let body = v_stack()
+            .w_full()
+            .child(text)
+            .when_some(chips, |body, chips| body.child(div().pl(px(22.)).child(chips)))
+            .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
+            .when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
         let palette = self.palette;
         // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
         let now = Instant::now();

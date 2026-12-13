@@ -120,3 +120,37 @@ fn search_finds_pages_then_blocks() {
     assert_eq!(graph.search("odyssey", 1).len(), 1);
     assert!(graph.search("", 10).is_empty());
 }
+
+#[test]
+fn task_status_logs_time_that_survives_reopening() {
+    use kastalia_engine::model::Status;
+    let folder = tempfile::tempdir().unwrap();
+    let mut graph = Graph::options().create(true).principal("agent:timer").open(folder.path()).unwrap();
+    let page = graph.create_page("Work", &[Outline::new("write the report"), Outline::new("plain")]).unwrap();
+    let block = graph.children(page).unwrap()[0].id;
+    graph.set_task_status(block, Some(Status::Doing)).unwrap();
+    assert_eq!(graph.tasks(&[]).len(), 1);
+    assert_eq!(graph.tasks(&[Status::Done]).len(), 0);
+    graph.set_task_status(block, Some(Status::Done)).unwrap();
+    let clocks = |graph: &Graph<'_>| -> Vec<kastalia_engine::model::Clock> {
+        graph
+            .block(block)
+            .unwrap()
+            .properties
+            .into_iter()
+            .filter_map(|(key, value)| match value {
+                Value::Clock(clock) if key.starts_with("logbook/") => Some(clock),
+                _ => None,
+            })
+            .collect()
+    };
+    let logged = clocks(&graph);
+    assert_eq!(logged.len(), 1);
+    assert!(logged[0].end.is_some(), "done stops the clock");
+    assert_eq!(logged[0].principal, "agent:timer");
+    graph.close().unwrap();
+
+    let graph = Graph::open(folder.path()).unwrap();
+    assert_eq!(clocks(&graph), logged, "the time log is stored as typed values");
+    assert_eq!(graph.block(block).unwrap().properties["status"], Value::Text("done".into()));
+}

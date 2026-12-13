@@ -14,6 +14,14 @@ class NodeKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     NODE_KIND_PAGE: _ClassVar[NodeKind]
     NODE_KIND_BLOCK: _ClassVar[NodeKind]
 
+class TaskStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    TASK_STATUS_UNSPECIFIED: _ClassVar[TaskStatus]
+    TASK_STATUS_TODO: _ClassVar[TaskStatus]
+    TASK_STATUS_DOING: _ClassVar[TaskStatus]
+    TASK_STATUS_DONE: _ClassVar[TaskStatus]
+    TASK_STATUS_CANCELED: _ClassVar[TaskStatus]
+
 class ChangeCause(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     CHANGE_CAUSE_UNSPECIFIED: _ClassVar[ChangeCause]
@@ -36,6 +44,11 @@ class OpKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
 NODE_KIND_UNSPECIFIED: NodeKind
 NODE_KIND_PAGE: NodeKind
 NODE_KIND_BLOCK: NodeKind
+TASK_STATUS_UNSPECIFIED: TaskStatus
+TASK_STATUS_TODO: TaskStatus
+TASK_STATUS_DOING: TaskStatus
+TASK_STATUS_DONE: TaskStatus
+TASK_STATUS_CANCELED: TaskStatus
 CHANGE_CAUSE_UNSPECIFIED: ChangeCause
 CHANGE_CAUSE_EDIT: ChangeCause
 CHANGE_CAUSE_UNDO: ChangeCause
@@ -172,6 +185,18 @@ class ListTaggedRequest(_message.Message):
     def __init__(self, tag: _Optional[str] = ...) -> None: ...
 
 class ListTaggedResponse(_message.Message):
+    __slots__ = ("blocks",)
+    BLOCKS_FIELD_NUMBER: _ClassVar[int]
+    blocks: _containers.RepeatedCompositeFieldContainer[BlockInfo]
+    def __init__(self, blocks: _Optional[_Iterable[_Union[BlockInfo, _Mapping]]] = ...) -> None: ...
+
+class ListTasksRequest(_message.Message):
+    __slots__ = ("statuses",)
+    STATUSES_FIELD_NUMBER: _ClassVar[int]
+    statuses: _containers.RepeatedScalarFieldContainer[TaskStatus]
+    def __init__(self, statuses: _Optional[_Iterable[_Union[TaskStatus, str]]] = ...) -> None: ...
+
+class ListTasksResponse(_message.Message):
     __slots__ = ("blocks",)
     BLOCKS_FIELD_NUMBER: _ClassVar[int]
     blocks: _containers.RepeatedCompositeFieldContainer[BlockInfo]
@@ -362,6 +387,18 @@ class SetCollapsedRequest(_message.Message):
     def __init__(self, block: _Optional[str] = ..., collapsed: _Optional[bool] = ...) -> None: ...
 
 class SetCollapsedResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class SetTaskStatusRequest(_message.Message):
+    __slots__ = ("block", "status")
+    BLOCK_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    block: str
+    status: TaskStatus
+    def __init__(self, block: _Optional[str] = ..., status: _Optional[_Union[TaskStatus, str]] = ...) -> None: ...
+
+class SetTaskStatusResponse(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 

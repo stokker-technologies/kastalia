@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 // Third Party Imports
 
 // Local Imports
+pub use kastalia_domain::task::{Clock, Priority, Status};
 use kastalia_domain::{Graph as Model, Node, Property, PropertyKind};
 
 /* === Constants === */
@@ -187,6 +188,9 @@ pub enum Value {
 
     /// A reference to a page or block.
     Node(NodeId),
+
+    /// One time log entry of a task.
+    Clock(Clock),
 }
 
 /// Where a block goes among a parent's children.
@@ -245,6 +249,7 @@ impl Value {
             PropertyKind::Checkbox => Self::Checkbox(property.value.trim() == "true"),
             PropertyKind::Date => parse_date(&property.value).map_or_else(text, Self::Date),
             PropertyKind::Node => NodeId::parse(property.value.trim()).map_or_else(text, Self::Node),
+            PropertyKind::Clock => Clock::parse(&property.value).map_or_else(text, Self::Clock),
         }
     }
 
@@ -255,6 +260,7 @@ impl Value {
             Self::Checkbox(checked) => (PropertyKind::Checkbox, checked.to_string()),
             Self::Date(date) => (PropertyKind::Date, format!("{:04}-{:02}-{:02}", date.year(), u8::from(date.month()), date.day())),
             Self::Node(id) => (PropertyKind::Node, id.to_string()),
+            Self::Clock(clock) => (PropertyKind::Clock, clock.to_text()),
         };
         Property { kind, value }
     }
@@ -414,9 +420,18 @@ mod tests {
     #[test]
     fn values_round_trip_through_properties() {
         let date = Date::from_calendar_date(2026, Month::December, 13).unwrap();
-        for value in
-            [Value::Text("hello".into()), Value::Number(2.5), Value::Checkbox(true), Value::Date(date), Value::Node(NodeId::generate())]
-        {
+        for value in [
+            Value::Text("hello".into()),
+            Value::Number(2.5),
+            Value::Checkbox(true),
+            Value::Date(date),
+            Value::Node(NodeId::generate()),
+            Value::Clock(Clock {
+                start: 1,
+                end: Some(2),
+                principal: "local".into(),
+            }),
+        ] {
             assert_eq!(Value::from_property(&value.to_property()), value);
         }
     }

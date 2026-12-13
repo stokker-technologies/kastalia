@@ -138,7 +138,7 @@ impl NodeKind {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PropertyValue {
     /// The value; the set variant is the property's type.
-    #[prost(oneof = "property_value::Value", tags = "1, 2, 3, 4, 5")]
+    #[prost(oneof = "property_value::Value", tags = "1, 2, 3, 4, 5, 6")]
     pub value: ::core::option::Option<property_value::Value>,
 }
 /// Nested message and enum types in `PropertyValue`.
@@ -161,7 +161,23 @@ pub mod property_value {
         /// The UUID of another node, in its canonical hyphenated form.
         #[prost(string, tag = "5")]
         Node(::prost::alloc::string::String),
+        /// One time log entry of a task, a member of its `logbook` property.
+        #[prost(message, tag = "6")]
+        Clock(super::Clock),
     }
+}
+/// One time log entry: when work on a task started and stopped, and who did it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Clock {
+    /// When the clock started, in Unix milliseconds.
+    #[prost(int64, tag = "1")]
+    pub start_ms: i64,
+    /// When it stopped, in Unix milliseconds; 0 while it runs.
+    #[prost(int64, tag = "2")]
+    pub end_ms: i64,
+    /// The principal that started it, such as `local` or `agent:mcp`.
+    #[prost(string, tag = "3")]
+    pub principal: ::prost::alloc::string::String,
 }
 /// A proleptic Gregorian calendar date.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

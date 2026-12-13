@@ -1,0 +1,94 @@
+# Tasks and Time Logs
+
+Kastalia's tasks follow Logseq's: a block becomes a task when it has a status, a click or a shortcut
+moves it on, and Doing runs a clock. As in Logseq 2's database graphs, a task is described by typed
+properties rather than markers in its text, so tasks sync, import, undo and query like any other
+property. `kastalia_domain::task` owns the model and the edits; this document is the contract for
+the GUI, the graph service, the SDKs, MCP and future plugins.
+
+## Model
+
+| Property | Type | Values |
+| --- | --- | --- |
+| `status` | text | `todo`, `doing`, `done`, `canceled`; its presence makes a block a task |
+| `priority` | text | `urgent`, `high`, `medium`, `low` |
+| `scheduled` | date | `YYYY-MM-DD`, when the task is planned for |
+| `deadline` | date | `YYYY-MM-DD`, when it is due |
+| `logbook/<entry>` | clock | One time log entry per member |
+
+Only blocks are tasks; a page's `status` property is an ordinary property. Logseq's `LATER` and
+`NOW` read as `todo` and `doing`; its database statuses Backlog and Waiting read as `todo` and In
+Review as `doing`. When tags become classes, Task becomes a built-in class whose schema is this
+table, and these keys stay as they are.
+
+### Time Log Entries
+
+Each entry is one member of the multi-valued `logbook` property, keyed by a UUIDv7 entry id, so it
+is one row in `properties` (`key = 'logbook'`, `member = <entry id>`) and one `value` operation in
+the change log. Two devices that each log time keep both entries, and changing one entry never
+touches another.
+
+The value is the protobuf `kastalia.model.v1.Clock`: `start_ms`, `end_ms` (0 while the clock runs)
+and the `principal` that started it, such as `local`, `agent:mcp` or `import:logseq`. Its
+`value_text` projection, and the domain's canonical text, is `<start>/<end> <principal>` in Unix
+milliseconds with nothing after the slash while it runs, so SQL can read entries directly:
+
+```sql
+SELECT node, value_text FROM properties WHERE key = 'logbook' AND value IS NOT NULL;
+```
+
+## Status Changes
+
+`task::set_status` turns a status change into one `SetProperties` edit, so one undo takes back the
+status together with the clock it started or stopped:
+
+- Entering Doing starts a new entry for the caller's principal, unless one is already running.
+- Leaving Doing, for any status or none, stops every running entry at that moment.
+- Removing the status keeps the time log and the dates, so time stays on record.
+
+The entry id and the time are chosen by the caller and carried in the edit, so applying an edit is
+deterministic, as undo, redo and sync require.
+
+## In the App
+
+- Typing a marker at the start of a block (`TODO `, `DOING `, `DONE `, `LATER `, `NOW `,
+  `CANCELED `) makes it a task and removes the marker, as in Logseq.
+- Ctrl+Enter (Cmd+Enter on macOS) while editing cycles: plain, Todo, Doing, Done, plain. Inside a
+  fence it still leaves the fence. The binding is `CycleTask` in `keybindings/default.toml`.
+- The slash commands `/todo`, `/doing`, `/done` and `/canceled` set a status.
+- The marker before a task's text moves it Todo, Doing, Done and back to Todo on a click. A
+  right-click offers every status, the priorities, scheduling and deadlines for today or tomorrow,
+  and Remove Task.
+- Chips under the text show the priority, the dates (an open task past its deadline in the danger
+  colour) and the logged time, which ticks while the clock runs; a click on it opens the time log.
+  Done and Canceled tasks fade.
+- Go > Tasks (Alt+6), also in the sidebar, lists tasks across the graph, Doing first, filtered by
+  Open, a status or All. Each task is its own block, editable in place, under its page's title.
+
+## Import
+
+The Logseq reader maps the database's status, priority, scheduled and deadline properties to these
+values, and rebuilds the time log from Logseq's status history: each stretch in Doing becomes an
+entry, still running if the block is still Doing. Text that carries Markdown task syntax, from
+graphs converted from Markdown files, is read too: the leading marker, a `[#A]` priority,
+`SCHEDULED:` and `DEADLINE:` lines and the `:LOGBOOK:` drawer's `CLOCK:` lines. Imported entries
+are attributed to `import:logseq` and keyed by the block and start time, so importing again adds
+nothing twice.
+
+## Graph Service, SDKs and MCP
+
+`ListTasks` lists task blocks, optionally only some statuses, with their properties, and
+`SetTaskStatus` applies the rules above for the caller's principal, so an agent's clock is its own
+and only its undo takes it back. Clock values travel as `PropertyValue.clock`. The Rust SDK has
+`Client::tasks` and `Client::set_task_status` and reads entries as `Value::Clock`; the Python SDK
+has `Graph.tasks`, `Graph.set_task_status` and the `Clock` dataclass. MCP offers `list_tasks`
+(open tasks unless statuses are given, with priority, dates, logged seconds and the log) and
+`set_task_status`.
+
+## Integrations
+
+Time tracking services connect through plugins, not through Kastalia itself. A plugin sees time log
+entries as `value` operations on `logbook/<entry>` keys in the change stream (`WatchChanges` today,
+plugin change observers per [plugins](plugins.md)), with the entry's `Clock` as the value, and can
+write entries back through `SetProperty` with a clock value under its own principal. Kastalia keeps
+no knowledge of any particular service.

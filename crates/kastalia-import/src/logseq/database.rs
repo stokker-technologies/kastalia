@@ -30,8 +30,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::error::{Error, Result};
 use crate::markup;
 use crate::outline::{Block, Outline, Page};
+use crate::task;
 use crate::transit::{self, Value};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::task::{STATUS, Status};
 use kastalia_domain::{Entry, Property, PropertyKind};
 
 /* === Constants === */
@@ -93,6 +95,8 @@ struct Database {
     by_uuid: HashMap<u128, i64>,
     by_ident: HashMap<String, i64>,
     skipped: BTreeMap<String, usize>,
+    /// Status changes by block, gathered on first use.
+    history: Option<HashMap<i64, Vec<(i64, Status)>>>,
 }
 
 /* === Enums === */
@@ -127,6 +131,7 @@ impl Database {
             by_uuid,
             by_ident,
             skipped: BTreeMap::new(),
+            history: None,
         }
     }
 
@@ -252,12 +257,13 @@ impl Database {
             if INTERNAL_BLOCKS.iter().any(|attribute| self.has(entity, attribute)) {
                 continue;
             }
-            let content = self.content(entity);
+            let source = self.source(entity);
+            let (content, planned) = self.content(entity, &source);
             let collapsed = self.one(entity, "block/collapsed?").and_then(Value::as_bool) == Some(true);
-            let properties = self.properties(entity);
+            let properties = self.task_properties(entity, &source, planned);
             let children = self.blocks(entity, children);
             blocks.push(Block {
-                source: self.source(entity),
+                source,
                 content,
                 collapsed,
                 properties,
@@ -269,9 +275,11 @@ impl Database {
 
     /// The block's text in Kastalia markup, with references to other blocks and pages resolved to
     /// titles and its tags written after it.
-    fn content(&mut self, entity: i64) -> String {
+    /// The block's text in Kastalia markup, and the task properties its Markdown task syntax gave.
+    fn content(&mut self, entity: i64, source: &str) -> (String, Vec<Entry>) {
         let title = self.title(entity).unwrap_or_default().to_owned();
-        let mut text = markup::from_markdown(&self.resolve(&title));
+        let parsed = task::from_markdown(&self.resolve(&title), source);
+        let mut text = markup::from_markdown(&parsed.text);
         // Built-in Classes Such as Task or Query Are Logseq Features, Not Tags People Wrote.
         let tags: Vec<String> = self
             .many(entity, "block/tags")
@@ -283,7 +291,54 @@ impl Database {
             let simple = !tag.is_empty() && tag.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
             text.push_str(&if simple { format!(" #{tag}") } else { format!(" #[[{tag}]]") });
         }
-        text
+        (text, parsed.properties)
+    }
+
+    /// The block's properties with Logseq's status and priority in Kastalia's values, the task syntax
+    /// its text held where the database has no value, and time log entries from its status history.
+    fn task_properties(&mut self, entity: i64, source: &str, planned: Vec<Entry>) -> Vec<Entry> {
+        let mut properties: Vec<Entry> = self.properties(entity).into_iter().map(task::normalize).collect();
+        for entry in planned {
+            if !properties.iter().any(|existing| existing.key == entry.key) {
+                properties.push(entry);
+            }
+        }
+        let current = properties.iter().find(|entry| entry.key == STATUS).and_then(|entry| Status::parse(&entry.value.value));
+        if current.is_some() && !properties.iter().any(|entry| entry.key.starts_with("logbook/")) {
+            let history = self.status_history(entity);
+            properties.extend(task::clocks_from_history(source, history, current));
+        }
+        properties.sort_by(|left, right| left.key.cmp(&right.key));
+        properties
+    }
+
+    /// The status changes Logseq recorded for a block, as `(Unix milliseconds, status)`.
+    fn status_history(&mut self, entity: i64) -> Vec<(i64, Status)> {
+        if self.history.is_none() {
+            let mut history: HashMap<i64, Vec<(i64, Status)>> = HashMap::new();
+            let status_property = self.by_ident.get("logseq.property/status").copied();
+            for attributes in self.entities.values() {
+                let (Some(Value::Int(block)), Some(Value::Int(property))) =
+                    (latest(attributes, "logseq.property.history/block"), latest(attributes, "logseq.property.history/property"))
+                else {
+                    continue;
+                };
+                if Some(*property) != status_property {
+                    continue;
+                }
+                let Some(Value::Int(at)) = latest(attributes, "block/created-at") else { continue };
+                let Some(Value::Int(value)) = latest(attributes, "logseq.property.history/ref-value") else { continue };
+                let status = self
+                    .title(*value)
+                    .and_then(Status::parse)
+                    .or_else(|| self.ident(*value).and_then(|ident| ident.rsplit('.').next()).and_then(Status::parse));
+                if let Some(status) = status {
+                    history.entry(*block).or_default().push((*at, status));
+                }
+            }
+            self.history = Some(history);
+        }
+        self.history.as_ref().and_then(|history| history.get(&entity)).cloned().unwrap_or_default()
     }
 
     /// Replaces `[[uuid]]` references with `[[Title]]`.

@@ -103,6 +103,7 @@ edits! {
     Rebase,
     // New Edits Go Last, So Recorded Variants Keep Their Positions.
     DeletePage,
+    SetProperties,
 }
 
 /* === Type Aliases === */
@@ -196,6 +197,21 @@ pub struct SetCollapsed {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct SetProperty {
     pub node: NodeId,
+    pub key: String,
+    pub value: Option<Property>,
+}
+
+/// Sets or removes several properties of one node as one step, such as a task's status together with
+/// the time log entry the status starts or stops.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SetProperties {
+    pub node: NodeId,
+    pub changes: Vec<PropertyChange>,
+}
+
+/// One property of a [`SetProperties`] edit; no value removes it.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PropertyChange {
     pub key: String,
     pub value: Option<Property>,
 }
@@ -633,6 +649,25 @@ impl Lower for SetProperty {
             key: self.key.clone(),
             value: self.value.clone(),
         })]
+    }
+}
+
+impl Lower for SetProperties {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require(self.node).map(|_| ())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.changes
+            .iter()
+            .map(|change| {
+                Op::Value(SetValue {
+                    node: self.node,
+                    key: change.key.clone(),
+                    value: change.value.clone(),
+                })
+            })
+            .collect()
     }
 }
 

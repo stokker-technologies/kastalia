@@ -28,11 +28,13 @@ use std::time::{Duration, Instant};
 // Local Imports
 use crate::error::{Error, Result};
 use crate::model::{
-    self, Backlinks, BlockInfo, Cause, Change, Date, File, FileId, Hit, NodeId, NodeKind, OpKind, Page, PageInfo, Position, Tag, Value,
+    self, Backlinks, BlockInfo, Cause, Change, Date, File, FileId, Hit, NodeId, NodeKind, OpKind, Page, PageInfo, Position, Status, Tag,
+    Value,
 };
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{normalize, plain};
+use kastalia_domain::task;
 use kastalia_domain::{
     DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, SetCollapsed,
     SetProperty,
@@ -407,6 +409,20 @@ impl<'w> Graph<'w> {
         self.view(|graph, index| index.tagged(tag).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
     }
 
+    /// Every task, in page and outline order, optionally only those with one of `statuses`. A task's
+    /// status, priority, dates and time log are its `status`, `priority`, `scheduled`, `deadline` and
+    /// `logbook/<entry>` properties.
+    pub fn tasks(&self, statuses: &[Status]) -> Vec<BlockInfo> {
+        self.view(|graph, _| {
+            graph
+                .tasks()
+                .into_iter()
+                .filter(|(_, task)| statuses.is_empty() || statuses.contains(&task.status))
+                .filter_map(|(id, _)| model::block_info(graph, id))
+                .collect()
+        })
+    }
+
     /// Blocks on other pages that reference `page` by `[[link]]` or `#tag`, grouped by page.
     pub fn backlinks(&self, page: NodeId) -> Vec<Backlinks> {
         self.view(|graph, index| group(graph, index.backlinks(graph, page)))
@@ -574,6 +590,18 @@ impl<'w> Graph<'w> {
     pub fn remove_property(&mut self, node: NodeId, key: &str) -> Result<()> {
         let key = property_key(key)?;
         self.commit(SetProperty { node, key, value: None })
+    }
+
+    /// Moves a block to a task status, or with `None` makes it a plain block again, as one undoable
+    /// step. Entering Doing starts a time log entry for this graph's principal; leaving it stops the
+    /// running entry.
+    pub fn set_task_status(&mut self, block: NodeId, status: Option<Status>) -> Result<()> {
+        self.require_block(block)?;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        let principal = self.principal.clone();
+        let edit = self.view(|graph, _| task::set_status(graph, block, status, now, &principal, NodeId::generate()))?;
+        self.commit(edit)
     }
 
     /// Pins a page to the sidebar's Favorites, or unpins it.

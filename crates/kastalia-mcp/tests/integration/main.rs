@@ -121,10 +121,21 @@ async fn read_only_servers_offer_only_reading_tools() {
     let reader = served.agent(Scope::Read).await;
     let all = writer.tools().await;
     let reading = reader.tools().await;
-    assert_eq!(all.len(), 18);
+    assert_eq!(all.len(), 20);
     assert_eq!(
         reading,
-        ["get_backlinks", "get_block", "get_journal", "get_page", "get_tagged", "list_journals", "list_pages", "list_tags", "search"]
+        [
+            "get_backlinks",
+            "get_block",
+            "get_journal",
+            "get_page",
+            "get_tagged",
+            "list_journals",
+            "list_pages",
+            "list_tags",
+            "list_tasks",
+            "search"
+        ]
     );
     assert!(reader.call("create_page", json!({ "title": "Nope" })).await.is_err());
     assert!(served.client("agent:check").await.page("Nope").await.unwrap().is_none());
@@ -318,4 +329,23 @@ async fn post(address: std::net::SocketAddr, body: &str, token: Option<&str>, or
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
     String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn agents_track_tasks_and_their_time() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    let page = agent.ok("create_page", json!({ "title": "Chores", "blocks": [{ "content": "water the plants" }] })).await;
+    let page = page["id"].as_str().unwrap().to_owned();
+    let block = served.client("agent:check").await.children(&page).await.unwrap()[0].id.clone();
+    agent.ok("set_task_status", json!({ "id": block, "status": "doing" })).await;
+    let open = agent.ok("list_tasks", json!({})).await;
+    assert_eq!(open["tasks"][0]["status"], "doing");
+    assert_eq!(open["tasks"][0]["running"], true);
+    agent.ok("set_task_status", json!({ "id": block, "status": "done" })).await;
+    assert_eq!(agent.ok("list_tasks", json!({})).await["tasks"].as_array().unwrap().len(), 0, "done tasks are not open");
+    let all = agent.ok("list_tasks", json!({ "statuses": [] })).await;
+    assert_eq!(all["tasks"][0]["running"], false);
+    assert_eq!(all["tasks"][0]["log"][0]["principal"], "agent:mcp");
+    assert!(agent.call("set_task_status", json!({ "id": block, "status": "someday" })).await.is_err());
 }

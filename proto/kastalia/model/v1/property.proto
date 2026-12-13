@@ -35,7 +35,19 @@ message PropertyValue {
     Date date = 4;
     // The UUID of another node, in its canonical hyphenated form.
     string node = 5;
+    // One time log entry of a task, a member of its `logbook` property.
+    Clock clock = 6;
   }
+}
+
+// One time log entry: when work on a task started and stopped, and who did it.
+message Clock {
+  // When the clock started, in Unix milliseconds.
+  int64 start_ms = 1;
+  // When it stopped, in Unix milliseconds; 0 while it runs.
+  int64 end_ms = 2;
+  // The principal that started it, such as `local` or `agent:mcp`.
+  string principal = 3;
 }
 
 // A proleptic Gregorian calendar date.

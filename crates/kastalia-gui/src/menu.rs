@@ -55,6 +55,7 @@ gpui_kit::actions!(
         GoPages,
         GoTags,
         GoProperties,
+        GoTasks,
         GoGraph,
         About,
         CheckForUpdates
@@ -123,6 +124,7 @@ impl Menus {
                 MenuItem::action("Pages", GoPages),
                 MenuItem::action("Tags", GoTags),
                 MenuItem::action("Properties", GoProperties),
+                MenuItem::action("Tasks", GoTasks),
                 MenuItem::action("Graph View", GoGraph),
             ]),
             Menu::new("Help").items([

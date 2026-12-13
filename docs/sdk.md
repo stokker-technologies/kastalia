@@ -65,13 +65,14 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Pages | `ListPages`, `GetPage` (by title or id), `GetTree`, `ListJournals`, `ListFavorites` |
 | Blocks | `GetBlock`, `ListChildren` |
 | Search and links | `Search` (pages first, then blocks), `ListTags`, `ListTagged`, `ListBacklinks`, `ListUnlinkedReferences`, `ListReferences` |
+| Tasks | `ListTasks` (optionally by status), `SetTaskStatus` (starts or stops the caller's time log entry; see [tasks](tasks.md)) |
 | Files | `ReadFile` (bytes by hash) |
 | Changes | `ListChanges(after)`, `WatchChanges(after)` (server stream of change batches) |
 | Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `EnsureJournal`, `AppendOutline`, `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `AttachFile`, `DetachFile` |
 | History | `Undo`, `Redo` |
 
 Positions are `first`, `last`, an index, or `before`/`after` a sibling. Property values reuse the
-storage format's `kastalia.model.v1.PropertyValue` (text, number, checkbox, date, node). Errors map
+storage format's `kastalia.model.v1.PropertyValue` (text, number, checkbox, date, node, clock). Errors map
 to gRPC codes: `NOT_FOUND` for missing graphs, pages, blocks or files; `FAILED_PRECONDITION` for
 edits the graph refuses (a cycle, a deleted parent); `PERMISSION_DENIED` for writes to a read-only
 graph and the `local` principal; `INVALID_ARGUMENT`; `UNAVAILABLE` when the graph is locked;

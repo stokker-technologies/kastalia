@@ -31,6 +31,7 @@ use crate::app::{AttachToBlock, Outliner};
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::MONO;
 use kastalia_domain::markup::fence;
+use kastalia_domain::task::Status;
 use kastalia_runtime::journal;
 
 /* === Constants === */
@@ -85,6 +86,7 @@ pub struct Slash {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     Diagrams,
+    Tasks,
     Insert,
     Format,
 }
@@ -103,6 +105,9 @@ pub enum Action {
 
     /// Writes an empty drawing and opens it for drawing.
     Drawing,
+
+    /// Makes the block a task with this status, or a plain block again.
+    Task(Option<Status>),
 }
 
 /* === Traits === */
@@ -113,6 +118,7 @@ impl Group {
     pub fn title(self) -> &'static str {
         match self {
             Self::Diagrams => "Diagrams",
+            Self::Tasks => "Tasks",
             Self::Insert => "Insert",
             Self::Format => "Format",
         }
@@ -163,6 +169,24 @@ impl Default for Commands {
                     &["sketch", "canvas", "handwriting", "ink", "pen", "annotate"],
                     "Draw by Hand",
                     Action::Drawing,
+                ),
+                command("todo", "Todo", Group::Tasks, &["task", "later", "checkbox"], "Make a Task", Action::Task(Some(Status::Todo))),
+                command(
+                    "doing",
+                    "Doing",
+                    Group::Tasks,
+                    &["task", "start", "clock", "timer"],
+                    "Start the Clock",
+                    Action::Task(Some(Status::Doing)),
+                ),
+                command("done", "Done", Group::Tasks, &["task", "finish", "complete"], "Stop the Clock", Action::Task(Some(Status::Done))),
+                command(
+                    "canceled",
+                    "Canceled",
+                    Group::Tasks,
+                    &["task", "cancel", "drop"],
+                    "Set Aside",
+                    Action::Task(Some(Status::Canceled)),
                 ),
                 command(
                     "code-block",
@@ -249,7 +273,7 @@ impl Outliner {
                 let length = link.len();
                 (link, length)
             }
-            Action::Attach => (String::new(), 0),
+            Action::Attach | Action::Task(_) => (String::new(), 0),
             Action::Drawing => {
                 let fence = kastalia_ink::Drawing::new().fence();
                 let length = fence.len();
@@ -264,6 +288,11 @@ impl Outliner {
         self.editor_changed(cx);
         if command.action == Action::Attach {
             window.dispatch_action(Box::new(AttachToBlock), cx);
+        }
+        if let Action::Task(status) = command.action
+            && let Some(block) = self.editing
+        {
+            self.set_task_status(block, status, window, cx);
         }
         // A Block That Is Now a Code or Diagram Fence Moves Into the Code Box, With the Caret Inside.
         if let Action::Wrap { before, .. } = command.action
@@ -430,7 +459,8 @@ mod tests {
         assert_eq!(names("ref")[0], "Page Reference");
         assert_eq!(names("bold"), vec!["Strong"]);
         assert_eq!(names("dgm"), vec!["D2 Diagram"]);
-        assert_eq!(names("t")[..2], ["Tag", "Today"]);
+        assert_eq!(names("t")[..3], ["Todo", "Tag", "Today"]);
+        assert_eq!(names("timer"), vec!["Doing"]);
         assert_eq!(names("").len(), Commands::default().matching("").len());
         assert!(names("zzz").is_empty());
     }

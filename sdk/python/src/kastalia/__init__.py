@@ -23,6 +23,8 @@ the app at once, and :meth:`Graph.undo` takes back only them.
 
 from kastalia._client import (
     DEFAULT_PRINCIPAL,
+    TASK_STATUSES,
+    Clock,
     Endpoint,
     Graph,
     Outline,
@@ -49,7 +51,9 @@ from kastalia.graph.v1 import graph_pb2 as proto
 
 __all__ = [
     "DEFAULT_PRINCIPAL",
+    "TASK_STATUSES",
     "AuthenticationError",
+    "Clock",
     "DeniedError",
     "Endpoint",
     "Error",

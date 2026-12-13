@@ -35,10 +35,11 @@ use kastalia_domain::NodeId;
 const WIDTH: f32 = 252.;
 
 /// The navigation entries: settings key, label, icon and route.
-pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 5] = [
+pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 6] = [
     ("journals", "Journals", "calendar-days", Route::Journals),
     ("graph", "Graph View", "waypoints", Route::Graph),
     ("pages", "Pages", "file-text", Route::Pages),
+    ("tasks", "Tasks", "list-todo", Route::Tasks),
     ("tags", "Tags", "hash", Route::Tags),
     ("properties", "Properties", "sliders-horizontal", Route::Properties),
 ];
