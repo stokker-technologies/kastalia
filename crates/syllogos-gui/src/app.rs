@@ -152,6 +152,10 @@ pub struct Outliner {
     pub(crate) slash_dismissed: Option<usize>,
     pub(crate) commands: crate::slash::Commands,
 
+    /// Drawings at rest, outlined, and the drawing open for drawing.
+    pub(crate) inks: crate::drawing::Inks,
+    pub(crate) sketch: Option<crate::drawing::Sketch>,
+
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -278,6 +282,8 @@ impl Outliner {
             slash: None,
             slash_dismissed: None,
             commands: crate::slash::Commands::default(),
+            inks: crate::drawing::Inks::default(),
+            sketch: None,
             math: Math::new(),
             pressed: None,
             _subscriptions: subscriptions,
@@ -657,7 +663,7 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_slash(cx) {
+        if self.dismiss_slash(cx) || self.stop_sketch(cx) {
             return;
         }
         self.commit_text(window, cx);
@@ -801,6 +807,7 @@ impl Outliner {
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        self.sketch = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
         }
@@ -846,6 +853,7 @@ impl Outliner {
         self.commit_text(window, cx);
         self.notice = None;
         self.editing = None;
+        self.sketch = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
             if let Some(title) = title {
@@ -1116,6 +1124,7 @@ impl Outliner {
         let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
         self.report(result);
         self.layout = None;
+        self.reload_sketch();
         self.editing = self.editing.filter(|block| self.workspace.read(|graph| graph.node(*block).is_some()));
         if let Some(block) = self.editing {
             let caret = self.editor.read(cx).cursor();
@@ -1569,6 +1578,61 @@ mod tests {
             this.copy_text("fn main() {}".into(), "code", cx);
         });
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("fn main() {}"));
+    }
+
+    #[gpui_kit::test]
+    fn drawings_store_each_stroke_as_one_edit_that_undo_takes_back(cx: &mut TestAppContext) {
+        use syllogos_ink::{Drawing, Point};
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+
+        // `/drawing` Writes an Empty Drawing and Opens It for Drawing
+        act(window, cx, |window, cx| window.input("/drawing", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        let content = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).unwrap().content.clone()))
+        };
+        assert_eq!(content(&outliner, cx), Drawing::new().fence());
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None, "the text editor closes");
+            assert_eq!(this.sketch.as_ref().map(|sketch| sketch.block), Some(first));
+        });
+
+        // A Press, Drags and a Release Store One Stroke
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        outliner.update(cx, |this, cx| {
+            this.sketch_press(at(10., 10.), cx);
+            for step in 1..=20 {
+                this.sketch_drag(at(10. + step as f32 * 5., 10. + step as f32 * 2.), px(0.), cx);
+            }
+            this.sketch_release(cx);
+        });
+        let drawn = Drawing::parse(syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
+        assert_eq!(drawn.strokes.len(), 1);
+        assert_eq!(drawn.strokes[0].points.len(), 21);
+        assert!(drawn.strokes[0].points[20].pressure < 0.75, "movement thins the line");
+
+        // The Eraser Removes It as One More Edit, and Undo Brings It Back Into the Open Drawing
+        outliner.update(cx, |this, cx| {
+            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Eraser;
+            this.sketch_press(at(60., 30.), cx);
+            this.sketch_release(cx);
+        });
+        assert_eq!(content(&outliner, cx), Drawing::new().fence());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(Drawing::parse(syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes.len(), 1);
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "undo keeps the drawing open"));
+
+        // Escape Closes the Drawing, and Copy Puts an Image on the Clipboard
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_none()));
+        let body = syllogos_domain::markup::fence(&content(&outliner, cx)).unwrap().body.to_owned();
+        outliner.update(cx, |this, cx| this.copy_drawing(&body, cx));
+        cx.run_until_parked();
     }
 
     #[gpui_kit::test]

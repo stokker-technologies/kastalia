@@ -9227,6 +9227,7 @@ dependencies = [
  "criterion",
  "syllogos-blobs",
  "syllogos-domain",
+ "syllogos-ink",
  "thiserror 2.0.21",
  "time",
  "typst",
@@ -9246,6 +9247,7 @@ dependencies = [
  "syllogos-domain",
  "syllogos-export",
  "syllogos-import",
+ "syllogos-ink",
  "syllogos-math",
  "syllogos-registry",
  "syllogos-runtime",
@@ -9269,6 +9271,14 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tracing",
+]
+
+[[package]]
+name = "syllogos-ink"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "tiny-skia",
 ]
 
 [[package]]

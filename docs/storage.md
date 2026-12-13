@@ -230,7 +230,7 @@ Block text uses Typst-style markup:
 | `[[Page]]` | Link to a page |
 | `#tag`, `#[[Multi Word]]` | Tag, a reference to the page of that name |
 | `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\\` | The literal character |
-| ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram; any other language is shown as code |
+| ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram and a `drawing` block as a handwritten drawing (one line per stroke; see the architecture notes); any other language is shown as code |
 
 **Why `#` is a tag and not Typst code.** In Typst, `#` enters code mode, as in `#let` or
 `#link(...)`. Syllogos block text is notes, not a Typst document. Tags are the main way an outliner

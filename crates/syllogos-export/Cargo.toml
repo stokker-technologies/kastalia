@@ -29,6 +29,7 @@ publish.workspace = true
 # Local
 syllogos-blobs = { workspace = true }
 syllogos-domain = { workspace = true }
+syllogos-ink = { workspace = true }
 
 # Git
 
