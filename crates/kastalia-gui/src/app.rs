@@ -1741,7 +1741,7 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone())));
-        act(window, cx, |window, cx| window.press("ctrl-v", cx));
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
         let drawing = drawn(&outliner, cx);
         assert_eq!(drawing.pictures.len(), 1);
         let picture = drawing.pictures[0].clone();
