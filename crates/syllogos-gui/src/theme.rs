@@ -65,6 +65,18 @@ base = "dark"   # "light" or "dark"
 # journal = "#b89a5e"      # Graph View: journal days
 # page = "#c9714f"         # Graph View: pages
 # tag = "#8dae8f"          # Graph View: tags
+
+[syntax]
+# Code highlighting in code and diagram blocks.
+# keyword = "#d08463"
+# string = "#9dbf95"
+# number = "#c8a86a"       # numbers, booleans and constants
+# comment = "#7a776d"
+# function = "#86a9d6"
+# type = "#b89bcb"         # types, constructors and enums
+# property = "#ddd9c8"     # properties and labels
+# punctuation = "#9e9b8f"  # operators, brackets and delimiters
+# tag = "#dc7770"          # markup tags and attributes
 "##;
 
 /* === Macros === */
@@ -92,6 +104,23 @@ pub struct Palette {
     pub journal: Hsla,
     pub page: Hsla,
     pub tag: Hsla,
+    /// Code colours, for syntax highlighting.
+    pub syntax: Syntax,
+}
+
+/// The colours code is highlighted in. Each names a group of tree-sitter captures; captures it does
+/// not name keep the text colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Syntax {
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+    pub comment: Hsla,
+    pub function: Hsla,
+    pub kind: Hsla,
+    pub property: Hsla,
+    pub punctuation: Hsla,
+    pub tag: Hsla,
 }
 
 /// A named palette the user can pick.
@@ -111,6 +140,23 @@ struct File {
 
     #[serde(default)]
     colors: Overrides,
+
+    #[serde(default)]
+    syntax: SyntaxOverrides,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SyntaxOverrides {
+    keyword: Option<String>,
+    string: Option<String>,
+    number: Option<String>,
+    comment: Option<String>,
+    function: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    property: Option<String>,
+    punctuation: Option<String>,
+    tag: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -178,6 +224,17 @@ impl Palette {
             journal: hex(0x8C6F3F),
             page: hex(0xB0563A),
             tag: hex(0x5B7A5E),
+            syntax: Syntax {
+                keyword: hex(0x8F4128),
+                string: hex(0x3C6E40),
+                number: hex(0x8C6F3F),
+                comment: hex(0x161616).blend(hex(0xEFECDF).opacity(0.5)),
+                function: hex(0x2F5A96),
+                kind: hex(0x6B4F8A),
+                property: hex(0x161616),
+                punctuation: hex(0x161616).blend(hex(0xEFECDF).opacity(0.38)),
+                tag: hex(0xA6463F),
+            },
         }
     }
 
@@ -199,10 +256,21 @@ impl Palette {
             journal: hex(0xB89A5E),
             page: hex(0xC9714F),
             tag: hex(0x8DAE8F),
+            syntax: Syntax {
+                keyword: hex(0xD08463),
+                string: hex(0x9DBF95),
+                number: hex(0xC8A86A),
+                comment: hex(0xDDD9C8).blend(hex(0x111111).opacity(0.52)),
+                function: hex(0x86A9D6),
+                kind: hex(0xB89BCB),
+                property: hex(0xDDD9C8),
+                punctuation: hex(0xDDD9C8).blend(hex(0x111111).opacity(0.4)),
+                tag: hex(0xDC7770),
+            },
         }
     }
 
-    fn apply(mut self, overrides: &Overrides) -> Result<Self, String> {
+    fn apply(mut self, overrides: &Overrides, syntax: &SyntaxOverrides) -> Result<Self, String> {
         let fields: [(&Option<String>, &mut Hsla); 14] = [
             (&overrides.ground, &mut self.ground),
             (&overrides.sidebar, &mut self.sidebar),
@@ -219,7 +287,18 @@ impl Palette {
             (&overrides.page, &mut self.page),
             (&overrides.tag, &mut self.tag),
         ];
-        for (text, slot) in fields {
+        let code: [(&Option<String>, &mut Hsla); 9] = [
+            (&syntax.keyword, &mut self.syntax.keyword),
+            (&syntax.string, &mut self.syntax.string),
+            (&syntax.number, &mut self.syntax.number),
+            (&syntax.comment, &mut self.syntax.comment),
+            (&syntax.function, &mut self.syntax.function),
+            (&syntax.kind, &mut self.syntax.kind),
+            (&syntax.property, &mut self.syntax.property),
+            (&syntax.punctuation, &mut self.syntax.punctuation),
+            (&syntax.tag, &mut self.syntax.tag),
+        ];
+        for (text, slot) in fields.into_iter().chain(code) {
             if let Some(text) = text {
                 *slot = parse_color(text).ok_or_else(|| format!("bad color {text:?}"))?;
             }
@@ -272,6 +351,7 @@ pub fn install(palette: &Palette, cx: &mut App) {
         theme.radius = px(2.);
         theme.radius_lg = px(2.);
         theme.shadow = false;
+        theme.highlight_theme = crate::syntax::theme(&palette);
         let colors = &mut theme.colors;
         colors.background = palette.ground;
         colors.foreground = palette.ink;
@@ -374,7 +454,7 @@ fn parse(text: &str, extension: &str) -> Result<Named, String> {
     };
     Ok(Named {
         name: file.name,
-        palette: base.apply(&file.colors)?,
+        palette: base.apply(&file.colors, &file.syntax)?,
     })
 }
 
@@ -410,5 +490,9 @@ mod tests {
         assert_eq!(day.palette.ink, Hsla::from(rgb(0x000000)));
         assert!(parse("name = ", "toml").is_err());
         assert!(parse("name = \"Bad\"\n[colors]\nink = \"red\"\n", "toml").is_err(), "colors are hex");
+        let code = parse("name = \"Code\"\n[syntax]\nkeyword = \"#00ff00\"\ntype = \"#0000ff\"\n", "toml").unwrap();
+        assert_eq!(code.palette.syntax.keyword, Hsla::from(rgb(0x00FF00)));
+        assert_eq!(code.palette.syntax.kind, Hsla::from(rgb(0x0000FF)));
+        assert_eq!(code.palette.syntax.string, Palette::light().syntax.string, "unnamed code colours come from the base");
     }
 }

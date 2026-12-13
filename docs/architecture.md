@@ -182,6 +182,8 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 | `page` | Page, journal and reference rendering, and the right sidebar |
 | `views` | All pages, tags, properties and the graph view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
+| `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
+| `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, and Copy |
 | `diagram` | Asking `syllogos-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
@@ -220,11 +222,27 @@ right-click menu always offers Download.
 
 A fenced block shows its diagram or code with a hover Copy button: a diagram copies as a PNG at
 twice its size, code as text. Right-click adds Copy Source or Copy Code, and Delete, which deletes
-the block as an undoable edit. Clicking it edits its source, where Enter writes a new line instead
-of splitting the block; Enter after the closing line, or Ctrl+Enter anywhere in the fence, ends the
-block there and starts a new one below. While a D2 block is edited, its diagram follows the text a quarter second
-after typing pauses, below the editor;
-the last good diagram stays, dimmed, under an error until the source draws again.
+the block as an undoable edit. Clicking it, or a slash command that writes a fence, edits it in the
+code box (`code`): gpui-kit's code editor holding only the body, highlighted for its language, under
+a field naming the language. Each change is mirrored into the block editor as the whole fence, so
+commits, undo and the preview work as for any block. Enter writes a new line and Tab indents;
+Enter on an empty last line, or Ctrl+Enter anywhere, ends the block and starts a new one below;
+Up on the first line and Down on the last move to the neighbouring blocks; Escape stops editing.
+While a D2 block is edited, its diagram follows the text a quarter second after typing pauses,
+below the code box; the last good diagram stays, dimmed, under an error until the source draws
+again.
+
+## Syntax Highlighting
+
+`syntax` registers D2's tree-sitter grammar (tree-sitter-d2, MIT, its highlight query vendored in
+`assets/syntax/d2`) beside the grammars gpui-kit's `tree-sitter-*` features bring: Bash, C, C++,
+CSS, Go, HTML, Java, JavaScript, JSON, Markdown, Python, Rust, SQL, TOML, TypeScript and YAML,
+reached through the usual short names (`rs`, `py`, `ts`, `sh`, `yml`, …). Colours are the palette's
+`syntax` group (keyword, string, number, comment, function, type, property, punctuation, tag),
+which theme files override in a `[syntax]` table; `syntax::theme` maps them onto the capture names,
+and `theme::install` hands that to gpui-kit so the code editor uses it. The code box reparses
+incrementally as it edits; blocks at rest are highlighted once per language, text and theme and
+cached (`Highlights`), and blocks over 64 KB stay plain.
 
 Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2
 Diagram, Drawing), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File) and

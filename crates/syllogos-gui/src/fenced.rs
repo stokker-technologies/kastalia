@@ -173,7 +173,7 @@ impl Outliner {
             State::Failed(message) => v_stack()
                 .w_full()
                 .gap_1()
-                .child(code_box(source.clone(), String::from(D2), cx))
+                .child(code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx))
                 .child(div().text_size(px(13.)).text_color(palette.danger).child(message))
                 .into_any_element(),
         };
@@ -254,7 +254,7 @@ impl Outliner {
             .id(("code", key(id)))
             .w_full()
             .cursor_text()
-            .child(code_box(body, language, cx))
+            .child(code_box(body.clone(), language.clone(), self.highlights.styles(&language, &body), cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -288,8 +288,9 @@ impl Outliner {
 /* === Private Functions === */
 
 /// Code in the monospace font on a plate, its language named above it.
-fn code_box(body: String, language: String, cx: &App) -> impl IntoElement {
+fn code_box(body: String, language: String, styles: crate::syntax::Styles, cx: &App) -> impl IntoElement {
     let palette = crate::theme::Palette::get(cx);
+    let text = if body.is_empty() { SharedString::from(" ") } else { SharedString::from(body) };
     v_stack()
         .w_full()
         .my_0p5()
@@ -305,7 +306,7 @@ fn code_box(body: String, language: String, cx: &App) -> impl IntoElement {
                 .text_size(text_px(cx) * 0.9)
                 .line_height(line_px(cx))
                 .text_color(palette.ink)
-                .child(if body.is_empty() { SharedString::from(" ") } else { SharedString::from(body) }),
+                .child(StyledText::new(text).with_highlights(styles.iter().cloned())),
         )
 }
 

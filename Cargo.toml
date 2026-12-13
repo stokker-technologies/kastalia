@@ -111,7 +111,26 @@ rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"
 
 # UI
 resvg = { version = "0.49.0", default-features = false, features = ["raster-images", "text"] }
-gpui-kit = { version = "=0.13.0" }
+# Code Highlighting Uses gpui-kit's Tree-sitter Highlighter With These Grammars (All MIT), Plus D2's.
+gpui-kit = { version = "=0.13.0", features = [
+    "tree-sitter-bash",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-css",
+    "tree-sitter-go",
+    "tree-sitter-html",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-markdown",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-toml",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
+] }
+tree-sitter = { version = "0.27.2", default-features = false }
+tree-sitter-d2 = { version = "=0.7.2", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
