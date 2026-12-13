@@ -28,6 +28,7 @@ SQLite file with a [documented format](docs/storage.md).
 - **Themes**: Stokker light and dark that follow the system, plus your own TOML or JSON themes.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
+- **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
 - **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
 
 ## Interfaces
@@ -74,6 +75,22 @@ under its title, and star a page to pin it to Favorites.
 The theme button at the bottom of the sidebar, or View > Theme, cycles System, Light, Dark
 and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
 (`%APPDATA%\Syllogos\themes` on Windows); copy `example.toml.sample` there to start.
+
+### SDKs
+
+The app serves the graph it has open to scripts and agents over gRPC, and `syllogos-serve <graph>`
+does the same without the app. Clients for [Rust](sdk/rust) and [Python](sdk/python) read pages,
+search, follow backlinks, watch changes and make edits that show in the app at once and undo
+separately from yours:
+
+```python
+import syllogos
+
+with syllogos.connect("path/to/graph", principal="agent:notes") as graph:
+    page = graph.create_page("Reading List", [syllogos.Outline("Books", ["The Odyssey"])])
+```
+
+See [docs/sdk.md](docs/sdk.md).
 
 ## Quick Start
 

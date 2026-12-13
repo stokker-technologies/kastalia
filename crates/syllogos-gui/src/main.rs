@@ -39,6 +39,7 @@ mod math;
 mod menu;
 mod page;
 mod registry;
+mod service;
 mod settings;
 mod share;
 mod sidebar;

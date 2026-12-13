@@ -1,0 +1,131 @@
+# SDKs
+
+Scripts, agents and other tools read and edit graphs through the **graph service**, a gRPC API
+(`syllogos.graph.v1.GraphService`, in `proto/syllogos/graph/v1/graph.proto`). The SDKs are thin
+clients of it, as in dokime: the Rust crate `syllogos` in `sdk/rust` and the Python package
+`syllogos` in `sdk/python`. Neither links the engine, opens SQLite or holds graph state. Any other
+language can generate a client from the proto files.
+
+```
+ Python SDK ─┐                       ┌─ desktop app (GUI thread owns the Workspace)
+ Rust SDK  ──┼─ gRPC, loopback ──▶ GraphServer ──▶ host queue ──┤
+ grpcurl   ──┘   bearer token                    └─ syllogos-serve (a thread owns the Workspace)
+```
+
+## Engine and Service
+
+`syllogos-engine` owns the service. Its `Graph` is the call-level API over a `Workspace`: reads by
+page, title, tree, tag, reference and search, and edits that each commit one `Edit` through the
+workspace, so they enter the undo history and reach SQLite like the app's own. A `Graph` either
+owns a workspace (headless), borrows the app's (`Graph::borrowed`), or wraps a read-only store.
+
+`Server::start` binds a loopback port and serves `GraphServer`. The server never touches the graph
+itself: each call becomes a job on a `Host` queue, and whoever owns the workspace runs the jobs.
+
+- **The app** hosts the service for the graph it has open (`syllogos-gui`'s `service` module). Its
+  GUI loop runs each job on its own workspace, then redraws, so an SDK edit shows at once. Switching
+  graphs stops the old service and starts a new one. `SYLLOGOS_NO_SERVICE=1` turns it off.
+- **`syllogos-serve <graph>`** hosts it without the app, on a thread that owns the workspace. Flags:
+  `--create`, `--read-only`, `--address`, `--token`, `--no-endpoint-file`. It prints the URL and
+  stops on Ctrl+C.
+
+Only one process writes a graph: opening it for writing takes `graph.db.lock` (an OS file lock,
+released when the process ends), and a second writer gets `Locked`. So while the app has a graph
+open, a script reaches it through the app's service rather than a second `syllogos-serve`.
+`--read-only` opens the database read-only beside a writer and refreshes when SQLite's
+`data_version` moves; it refuses databases that need a migration.
+
+## Discovery and Authentication
+
+A server writes `graph.db.endpoint` beside the database: TOML with `url`, `token` and `pid`,
+readable only by the owner on Unix, and removed when the server stops. `connect(graph)` in either
+SDK reads it, so a client needs only the graph folder (or its `graph.db`). Every call carries
+`authorization: Bearer <token>`; the token is 256 random bits, fresh per start unless `--token`
+gives one, and compared in constant time. The server listens on `127.0.0.1` only by default, and
+connections use TCP no-delay.
+
+The service is plain HTTP/2 without TLS, because it is local. Reaching a graph on another machine
+belongs to `syllogos-server` (see [sync](sync.md) and [server deployment](server-deployment.md)),
+which will serve the same API with TLS and OIDC, so the SDKs gain remote graphs by `url` and a token
+without changing shape.
+
+## Principals and Undo
+
+Each call runs for a **principal** from the `x-syllogos-principal` header, `agent:sdk` by default,
+such as `agent:notes` or `script:backup`. The principal is the actor in the change log and owns its
+own undo history: `Undo` and `Redo` take back only that principal's edits, never the person's or
+another agent's. The person's principal, `local`, is refused, so a client cannot undo what the
+person did. Harmos keeps per-principal history; see [architecture](architecture.md#edits-and-history).
+
+## Calls
+
+| Group | Calls |
+| --- | --- |
+| Graph | `GetGraph` (id, path, principal, read-only, last change) |
+| Pages | `ListPages`, `GetPage` (by title or id), `GetTree`, `ListJournals`, `ListFavorites` |
+| Blocks | `GetBlock`, `ListChildren` |
+| Search and links | `Search` (pages first, then blocks), `ListTags`, `ListTagged`, `ListBacklinks`, `ListUnlinkedReferences`, `ListReferences` |
+| Files | `ReadFile` (bytes by hash) |
+| Changes | `ListChanges(after)`, `WatchChanges(after)` (server stream of change batches) |
+| Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `EnsureJournal`, `AppendOutline`, `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `AttachFile`, `DetachFile` |
+| History | `Undo`, `Redo` |
+
+Positions are `first`, `last`, an index, or `before`/`after` a sibling. Property values reuse the
+storage format's `syllogos.model.v1.PropertyValue` (text, number, checkbox, date, node). Errors map
+to gRPC codes: `NOT_FOUND` for missing graphs, pages, blocks or files; `FAILED_PRECONDITION` for
+edits the graph refuses (a cycle, a deleted parent); `PERMISSION_DENIED` for writes to a read-only
+graph and the `local` principal; `INVALID_ARGUMENT`; `UNAVAILABLE` when the graph is locked;
+`UNAUTHENTICATED` without the token.
+
+The service streams changes rather than pushing over a bidirectional stream, so it also works
+behind gRPC-Web proxies, as [collaboration](collaboration.md) requires of the server.
+
+## Rust SDK
+
+```rust
+let mut graph = syllogos::Client::builder().principal("agent:notes").connect_to_graph("graphs/default").await?;
+let page = graph.create_page("Reading List", &[Outline::new("Books").child("The Odyssey".into())]).await?;
+graph.set_property(&page, "due", Value::date(2026, 12, 24)).await?;
+```
+
+Async on tokio and tonic; results are the generated messages, re-exported as `syllogos::proto`.
+`examples/tour.rs` and `examples/watch.rs` show a full session; `benches/client` measures loopback
+round trips (about 0.2 ms for `GetGraph`, 0.6 ms for a 400-block tree, 0.9 ms for an insert with
+its SQLite write in a small cloud container), and `syllogos-engine`'s bench the same calls without the
+network.
+
+## Python SDK
+
+```python
+with syllogos.connect("graphs/default", principal="agent:notes") as graph:
+    page = graph.create_page("Reading List", [Outline("Books", ["The Odyssey"])])
+    for batch in graph.watch():
+        ...
+```
+
+Pure Python on `grpcio` and `protobuf`, synchronous, Python 3.11 or later, with the generated
+stubs and type hints checked in (`tools/generate.py`, checked by `mise run sdk:python:check`). Its
+tests start `syllogos-serve` on a fresh graph. Typed errors (`NotFoundError`, `RefusedError`,
+`DeniedError` and so on) wrap the gRPC codes.
+
+## Departures From Dokime
+
+- The service is hosted by the app's own GUI loop, not a separate daemon, because the workspace is
+  single-owner; `syllogos-serve` is the daemon for headless use.
+- Discovery is a per-graph endpoint file rather than a fixed port, so several graphs can be served
+  at once.
+
+## Naming
+
+The crate and package are both `syllogos` and neither is published yet. The product name is not
+final, so the names live only in `sdk/rust/Cargo.toml`, `sdk/python/pyproject.toml` and the
+`syllogos` Python module folder; renaming touches those and the docs. The proto package
+(`syllogos.graph.v1`) is part of the wire format and should be renamed before the first release.
+
+## Next Steps
+
+- An MCP server for agents over the same service.
+- Plugins calling the service through Harmos operations.
+- `syllogos-server` serving the API remotely with TLS, OIDC tokens and graph roles.
+- A full-text index for `Search`, which scans every block today (about 30 ms over 20,000 blocks).
+- A settings toggle for the app's service.

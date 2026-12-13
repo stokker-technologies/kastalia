@@ -34,15 +34,16 @@ use syllogos_storage::{Cause, Context, Store};
 
 /* === Constants === */
 
-/// The principal every local edit is attributed to; undo and redo act on its history.
-const LOCAL: &str = "local";
+/// The principal every edit of the desktop user is attributed to; undo and redo act on its history.
+pub const LOCAL: &str = "local";
 
 /* === Macros === */
 
 /* === Type Aliases === */
 
-/// One followed transaction for the change log: its cause, its edit name and its operations.
-type Logged = (Cause, String, Vec<Op>);
+/// One followed transaction for the change log: its cause, its edit name, its operations and the
+/// principal that made it.
+type Logged = (Cause, String, Vec<Op>, String);
 
 /* === Structs === */
 
@@ -51,6 +52,10 @@ pub struct Workspace {
     runtime: Runtime,
     editor: StateManager,
     principal: PrincipalId,
+
+    /// The principal's name, written as the change log's actor.
+    actor: String,
+
     store: Store,
     blobs: Box<dyn BlobStore>,
     index: Index,
@@ -64,6 +69,12 @@ pub struct Workspace {
     /// The logged transactions of a write to SQLite that failed. The next write compares the whole
     /// graph and logs these first, so the change log loses nothing.
     pending: Vec<Logged>,
+
+    /// The database file, or `None` in memory.
+    path: Option<PathBuf>,
+
+    /// Held while the workspace is open, so one process at a time writes a graph; see [`Workspace::open`].
+    _lock: Option<std::fs::File>,
 }
 
 /* === Enums === */
@@ -75,26 +86,55 @@ pub struct Workspace {
 impl Workspace {
     /// Opens the graph database at `path`, creating it when missing. Attached files are kept in the
     /// folder beside it named after it, such as `graph.files` for `graph.db`.
+    ///
+    /// The workspace is the graph's only writer while it is open: it holds an exclusive lock on
+    /// `<database>.lock` beside the database, and a second workspace on the same graph, in this or
+    /// another process, gets [`Error::Locked`]. Readers that open the database read-only are not
+    /// affected.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_as(path, LOCAL)
+    }
+
+    /// Opens the graph like [`Workspace::open`], with edits attributed to `principal`, such as
+    /// `agent:indexer`: the change log records it as the actor, and undo and redo act only on its
+    /// edits.
+    pub fn open_as(path: impl AsRef<Path>, principal: &str) -> Result<Self> {
         let path = path.as_ref();
-        Self::open_with(path, Box::new(Folder::new(files_folder(path))))
+        Self::open_with_as(path, Box::new(Folder::new(files_folder(path))), principal)
     }
 
     /// Opens the graph database at `path` with attached files kept in `blobs`, such as a bucket.
     pub fn open_with(path: impl AsRef<Path>, blobs: Box<dyn BlobStore>) -> Result<Self> {
-        Self::with(Store::open(path)?, blobs)
+        Self::open_with_as(path, blobs, LOCAL)
+    }
+
+    /// Opens the graph database at `path` with attached files in `blobs` and edits attributed to
+    /// `principal`.
+    pub fn open_with_as(path: impl AsRef<Path>, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
+        let path = path.as_ref();
+        let lock = lock(path)?;
+        let mut workspace = Self::with(Store::open(path)?, blobs, principal)?;
+        workspace.path = Some(path.to_owned());
+        workspace._lock = Some(lock);
+        Ok(workspace)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::with(Store::open_in_memory()?, Box::new(Memory::default()))
+        Self::open_in_memory_as(LOCAL)
     }
 
-    fn with(store: Store, blobs: Box<dyn BlobStore>) -> Result<Self> {
+    /// An empty graph in memory, with edits attributed to `principal`.
+    pub fn open_in_memory_as(principal: &str) -> Result<Self> {
+        Self::with(Store::open_in_memory()?, Box::new(Memory::default()), principal)
+    }
+
+    fn with(store: Store, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
         let graph = store.graph().clone();
         let index = Index::build(&graph);
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("syllogos-harmos").enable_all().build()?;
         let runtime = executor.block_on(Runtime::start(graph, ())).map_err(Error::history)?;
-        let principal = PrincipalId::new(LOCAL);
+        let actor = principal.to_owned();
+        let principal = PrincipalId::new(principal);
         let editor = runtime.state.as_principal(principal.clone());
         let seen = runtime.state.applied();
         Ok(Self {
@@ -102,13 +142,26 @@ impl Workspace {
             runtime,
             editor,
             principal,
+            actor,
             store,
             blobs,
             index,
             seen,
             revision: 0,
             pending: Vec::new(),
+            path: None,
+            _lock: None,
         })
+    }
+
+    /// The database file, or `None` for a graph in memory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The principal edits are attributed to, such as `local`.
+    pub fn principal(&self) -> &str {
+        &self.actor
     }
 
     /// Counts accepted changes, so views can cache what they derive from the graph.
@@ -155,22 +208,45 @@ impl Workspace {
         self.follow()
     }
 
-    /// Undoes the latest local edit; returns whether there was one.
+    /// Applies an edit on behalf of `principal`, such as an agent connected to the app: the change
+    /// log records it as the actor, and only that principal's undo takes it back.
+    pub fn apply_as(&mut self, principal: &str, edit: impl Into<Edit>) -> Result<()> {
+        if principal == self.actor {
+            return self.apply(edit);
+        }
+        let edit = edit.into();
+        self.read(|graph| edit.check(graph))?;
+        let editor = self.runtime.state.as_principal(PrincipalId::new(principal));
+        editor.blocking_commit_owned(Response::new(edit)).map_err(Error::history)?;
+        self.follow()
+    }
+
+    /// Undoes the latest edit of the workspace's principal; returns whether there was one.
     pub fn undo(&mut self) -> Result<bool> {
-        if !self.reversals()?.undoable {
+        self.undo_as(&self.actor.clone())
+    }
+
+    /// Redoes the latest undone edit of the workspace's principal; returns whether there was one.
+    pub fn redo(&mut self) -> Result<bool> {
+        self.redo_as(&self.actor.clone())
+    }
+
+    /// Undoes the latest edit of `principal`, leaving every other principal's edits in place.
+    pub fn undo_as(&mut self, principal: &str) -> Result<bool> {
+        if !self.reversals_of(principal)?.undoable {
             return Ok(false);
         }
-        self.runtime.state.blocking_undo(self.principal.clone(), Focus::all()).map_err(Error::history)?;
+        self.runtime.state.blocking_undo(PrincipalId::new(principal), Focus::all()).map_err(Error::history)?;
         self.follow()?;
         Ok(true)
     }
 
-    /// Redoes the latest undone local edit; returns whether there was one.
-    pub fn redo(&mut self) -> Result<bool> {
-        if !self.reversals()?.redoable {
+    /// Redoes the latest undone edit of `principal`.
+    pub fn redo_as(&mut self, principal: &str) -> Result<bool> {
+        if !self.reversals_of(principal)?.redoable {
             return Ok(false);
         }
-        self.runtime.state.blocking_redo(self.principal.clone(), Focus::all()).map_err(Error::history)?;
+        self.runtime.state.blocking_redo(PrincipalId::new(principal), Focus::all()).map_err(Error::history)?;
         self.follow()?;
         Ok(true)
     }
@@ -180,15 +256,35 @@ impl Workspace {
         Ok(at.value)
     }
 
+    /// What `principal` can undo and redo.
+    pub fn reversals_of(&self, principal: &str) -> Result<Reversals> {
+        let at = self.runtime.state.blocking_reversals(PrincipalId::new(principal), Focus::all()).map_err(Error::history)?;
+        Ok(at.value)
+    }
+
     /// The page titled `title`, created with one empty block when missing.
     pub fn page(&mut self, title: &str) -> Result<NodeId> {
-        self.ensure_page(title, None)
+        self.page_as(&self.actor.clone(), title)
+    }
+
+    /// The page titled `title`, created on behalf of `principal` when missing.
+    pub fn page_as(&mut self, principal: &str, title: &str) -> Result<NodeId> {
+        self.ensure_page(principal, title, None)
     }
 
     /// Today's journal page, created when missing. Its ids derive from the graph and the day, so two
     /// devices that each open the day offline create the same page.
     pub fn today(&mut self) -> Result<NodeId> {
-        let date = journal::today();
+        self.journal(journal::today())
+    }
+
+    /// The journal page of `date`, created when missing, with ids derived as for [`Workspace::today`].
+    pub fn journal(&mut self, date: time::Date) -> Result<NodeId> {
+        self.journal_as(&self.actor.clone(), date)
+    }
+
+    /// The journal page of `date`, created on behalf of `principal` when missing.
+    pub fn journal_as(&mut self, principal: &str, date: time::Date) -> Result<NodeId> {
         let (title, day) = (journal::title(date), journal::key(date));
         let id = self.store.graph_id();
         let (page, block) = (NodeId::derive(id, &format!("journal/{day}")), NodeId::derive(id, &format!("journal/{day}/block")));
@@ -198,9 +294,9 @@ impl Workspace {
             return Ok(page);
         }
         if !free {
-            return self.ensure_page(&title, Some(day));
+            return self.ensure_page(principal, &title, Some(day));
         }
-        self.apply(CreatePage { page, title, journal: Some(day), block })?;
+        self.apply_as(principal, CreatePage { page, title, journal: Some(day), block })?;
         Ok(page)
     }
 
@@ -210,18 +306,21 @@ impl Workspace {
         Ok(())
     }
 
-    fn ensure_page(&mut self, title: &str, journal: Option<u32>) -> Result<NodeId> {
+    fn ensure_page(&mut self, principal: &str, title: &str, journal: Option<u32>) -> Result<NodeId> {
         if let Some(page) = self.read(|graph| graph.find_page(title)) {
             return Ok(page);
         }
         let page = self.allocate();
         let block = self.allocate();
-        self.apply(CreatePage {
-            page,
-            title: title.trim().to_owned(),
-            journal,
-            block,
-        })?;
+        self.apply_as(
+            principal,
+            CreatePage {
+                page,
+                title: title.trim().to_owned(),
+                journal,
+                block,
+            },
+        )?;
         Ok(page)
     }
 
@@ -240,7 +339,8 @@ impl Workspace {
                 Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
                 None => (Cause::Edit, snake(entry.value.name())),
             };
-            (cause, name, entry.value.ops())
+            let actor = entry.metadata.principal.as_ref().map_or_else(|| self.actor.clone(), |principal| principal.as_str().to_owned());
+            (cause, name, entry.value.ops(), actor)
         }));
         let touched = (logged.len() == 1).then(|| entries[0].value.touched(self.store.graph()));
         let (index, store) = (&mut self.index, &mut self.store);
@@ -251,27 +351,18 @@ impl Workspace {
             .blocking_read(|graph| match touched {
                 Some(touched) => {
                     index.update(graph, touched.iter().copied());
-                    let (cause, name, ops) = &logged[0];
-                    store.sync_nodes(
-                        graph,
-                        touched,
-                        Context {
-                            actor: LOCAL,
-                            cause: *cause,
-                            edit: name,
-                            ops,
-                        },
-                    )
+                    let (cause, name, ops, actor) = &logged[0];
+                    store.sync_nodes(graph, touched, Context { actor, cause: *cause, edit: name, ops })
                 }
                 // Several Transactions at Once, or a Store Behind After a Failed Write: Compare Everything.
                 None => {
                     *index = Index::build(graph);
-                    let ops: Vec<Op> = logged.iter().flat_map(|(_, _, ops)| ops.iter().cloned()).collect();
-                    let (cause, name, _) = &logged[logged.len() - 1];
+                    let ops: Vec<Op> = logged.iter().flat_map(|(_, _, ops, _)| ops.iter().cloned()).collect();
+                    let (cause, name, _, actor) = &logged[logged.len() - 1];
                     store.sync(
                         graph,
                         Context {
-                            actor: LOCAL,
+                            actor,
                             cause: *cause,
                             edit: name,
                             ops: &ops,
@@ -292,6 +383,11 @@ impl Workspace {
     /// Attaches `bytes` to `node` as a file named `name`: the bytes go to the blob store first, then
     /// the file row is committed as one edit, so an undo detaches it and a redo finds the blob again.
     pub fn attach(&mut self, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
+        self.attach_as(&self.actor.clone(), node, name, bytes)
+    }
+
+    /// Attaches `bytes` to `node` like [`Workspace::attach`], on behalf of `principal`.
+    pub fn attach_as(&mut self, principal: &str, node: NodeId, name: &str, bytes: &[u8]) -> Result<FileId> {
         let hash = self.blobs.put(bytes)?;
         let file = File {
             id: FileId::generate(),
@@ -301,7 +397,7 @@ impl Workspace {
             size: bytes.len() as u64,
         };
         let id = file.id;
-        self.apply(AttachFile { node, file })?;
+        self.apply_as(principal, AttachFile { node, file })?;
         Ok(id)
     }
 
@@ -430,6 +526,20 @@ pub fn mime(name: &str) -> &'static str {
 }
 
 /* === Private Functions === */
+
+/// Takes the exclusive writer lock beside the database at `path`. The lock is advisory and ends
+/// with the process, so a crash never leaves a graph locked.
+fn lock(path: &Path) -> Result<std::fs::File> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".lock");
+    let lock_path = path.with_file_name(name);
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(Error::Lock)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::Locked { path: path.to_owned() }),
+        Err(std::fs::TryLockError::Error(error)) => Err(Error::Lock(error)),
+    }
+}
 
 /// A file name safe to create on every platform: no folders, no characters Windows refuses.
 fn safe_name(name: &str) -> String {

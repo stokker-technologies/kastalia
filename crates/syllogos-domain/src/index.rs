@@ -147,6 +147,21 @@ impl Index {
         group(graph, page, blocks)
     }
 
+    /// Blocks whose text tags `tag` (`#tag` or `#[[Multi Word]]`), ignoring case, in id order.
+    pub fn tagged(&self, tag: &str) -> Vec<NodeId> {
+        let key = normalize(tag.trim_start_matches('#'));
+        let Some(blocks) = self.targets.get(&key) else { return Vec::new() };
+        blocks
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.entries
+                    .get(id)
+                    .is_some_and(|entry| entry.references.iter().any(|(k, _, kind)| *k == key && *kind == ReferenceKind::Tag))
+            })
+            .collect()
+    }
+
     /// Every tag in block text, by normalized name, with its display title and use count.
     pub fn tags(&self) -> Vec<(String, usize)> {
         let mut counts: BTreeMap<&str, (String, usize)> = BTreeMap::new();

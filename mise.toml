@@ -87,6 +87,34 @@ run = "cargo run --locked -q -p syllogos-protocol --example generate{% if usage.
 description = "Test Every Crate"
 run = "cargo nextest run --locked --workspace"
 
+[tasks.serve]
+description = "Serve a Graph to the SDKs Without the App"
+usage = 'arg "<graph>" help="Graph Folder or Database"'
+run = "cargo run --locked -q -p syllogos-engine --bin syllogos-serve -- {{usage.graph}}"
+
+[tasks."sdk:python:test"]
+description = "Test the Python SDK Against syllogos-serve"
+dir = "sdk/python"
+run = [
+  "cargo build --locked -q -p syllogos-engine --bin syllogos-serve",
+  "uv run --locked --group test pytest -q",
+]
+
+[tasks."sdk:python:check"]
+description = "Check the Python SDK's Formatting, Lint and Generated Stubs"
+dir = "sdk/python"
+run = [
+  "uv run --locked --group dev ruff format --check",
+  "uv run --locked --group dev ruff check",
+  "uv run --locked --group generate python tools/generate.py --check",
+]
+
+[tasks."sdk:python:generate"]
+hide = true
+description = "Generate the Python SDK's Checked-In Protobuf and gRPC Modules"
+dir = "sdk/python"
+run = "uv run --locked --group generate python tools/generate.py"
+
 # === Internal Steps === #
 
 [tasks."check:conventions"]

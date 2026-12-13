@@ -1,10 +1,10 @@
 # Architecture
 
-Syllogos is ten crates with dependencies pointing down the list.
+Syllogos is eleven crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
-| `syllogos-protocol` | Protobuf messages for the evolving parts of the format: property values and the change log |
+| `syllogos-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log) and the gRPC graph service |
 | `syllogos-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
@@ -13,6 +13,7 @@ Syllogos is ten crates with dependencies pointing down the list.
 | `syllogos-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
+| `syllogos-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `syllogos-serve` binary |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
 
 ## Graph
@@ -112,6 +113,15 @@ logical clock.
 Opening a database migrates it to the current schema, then reads the graph back into
 Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 
+## Graph Service
+
+`syllogos-engine` serves a graph over gRPC on a loopback port for scripts, agents and the SDKs
+(`sdk/rust`, `sdk/python`). Each call is a job for whoever owns the workspace: the app's GUI loop
+for the graph it has open, or the thread `syllogos-serve` runs. Edits commit through the workspace
+for the caller's principal, so they show in the app at once and only that principal's undo takes
+them back. A workspace opened for writing holds `graph.db.lock`, so one process writes a graph.
+[docs/sdk.md](sdk.md) describes the service and the SDKs.
+
 ## GUI
 
 | Module | Owns |
@@ -131,6 +141,7 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
+| `service` | Hosting the graph service for the open graph and running its jobs on the GUI's workspace |
 | `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 
@@ -176,6 +187,6 @@ TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sam
 
 Flashcards and spaced repetition are out of scope.
 
-- Expose the edit set to agents through Harmos operations or gRPC.
+- Expose the graph service to agents over MCP, and to plugins through Harmos operations.
 - Group multi-step commands, such as split, into one undo step.
 - Add queries over properties and tags.

@@ -41,6 +41,9 @@ pub enum Error {
     #[error("graph database version {found} is newer than this build supports ({supported})")]
     UnsupportedVersion { found: i64, supported: i64 },
 
+    #[error("graph database version {found} must be opened for writing once to reach version {supported}")]
+    NeedsMigration { found: i64, supported: i64 },
+
     #[error(transparent)]
     Protocol(#[from] syllogos_protocol::Error),
 
