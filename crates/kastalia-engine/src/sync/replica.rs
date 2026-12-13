@@ -54,8 +54,12 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The database file in a joined graph's folder.
 const DATABASE: &str = "graph.db";
 
-/// The sync state key that records a replica's host.
+/// The sync state keys that record a replica's host: its key, its relay and direct addresses, its
+/// name, and the role it granted.
 pub const REMOTE_KEY: &str = "remote";
+pub const ADDRESSES_KEY: &str = "remote_addresses";
+pub const HOST_NAME_KEY: &str = "remote_host_name";
+pub const ROLE_KEY: &str = "remote_role";
 
 /* === Type Aliases === */
 
@@ -193,7 +197,8 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
     for hash in hashes {
         fetch_blob(&mut client, &graph, &files, &hash).await?;
     }
-    let (id, head, remote) = (invite.graph, snapshot.head, invite.host.id.to_string());
+    let (id, head, remote, addresses) = (invite.graph, snapshot.head, invite.host.id.to_string(), addresses(&invite.host));
+    let (host_name, role_name) = (joined.host_name.clone(), role.as_str());
     let envelopes = snapshot_envelopes(id, head, snapshot.ops);
     let target = database.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
@@ -202,7 +207,11 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
         workspace.store_mut().adopt_graph_id(id)?;
         workspace.apply_remote(&envelopes)?;
         workspace.store_mut().advance(head)?;
-        workspace.store_mut().set_sync_value(REMOTE_KEY, &remote)?;
+        let store = workspace.store_mut();
+        store.set_sync_value(REMOTE_KEY, &remote)?;
+        store.set_sync_value(ADDRESSES_KEY, &addresses)?;
+        store.set_sync_value(HOST_NAME_KEY, &host_name)?;
+        store.set_sync_value(ROLE_KEY, role_name)?;
         workspace.close()?;
         Ok(())
     })
@@ -215,6 +224,29 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
         role,
         database,
     })
+}
+
+/// Where a replica's host is, from its sync state; `None` for a graph that follows no host.
+pub fn host_address(store: &kastalia_storage::Store) -> Option<EndpointAddr> {
+    let host = store.sync_value(REMOTE_KEY).ok().flatten()?;
+    let addresses = store.sync_value(ADDRESSES_KEY).ok().flatten().unwrap_or_default();
+    parse_address(&host, &addresses)
+}
+
+/// The relay URLs and direct addresses of `addr`, space-separated.
+pub fn addresses(addr: &EndpointAddr) -> String {
+    addr.relay_urls().map(ToString::to_string).chain(addr.ip_addrs().map(ToString::to_string)).collect::<Vec<_>>().join(" ")
+}
+
+/// A host's address from its key and the addresses [`addresses`] wrote.
+pub fn parse_address(host: &str, addresses: &str) -> Option<EndpointAddr> {
+    use kastalia_transport::{RelayUrl, TransportAddr};
+    let id: kastalia_transport::EndpointId = host.parse().ok()?;
+    let addrs = addresses.split_whitespace().filter_map(|text| match text.parse() {
+        Ok(ip) => Some(TransportAddr::Ip(ip)),
+        Err(_) => text.parse::<RelayUrl>().ok().map(TransportAddr::Relay),
+    });
+    Some(EndpointAddr::from_parts(id, addrs))
 }
 
 /* === Private Functions === */
@@ -396,4 +428,18 @@ async fn push(client: &mut Client, host: &Host, graph: &str, files: &Folder, rol
 
 fn status_error(status: tonic::Status) -> Error {
     self::status(status)
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_addresses_round_trip() {
+        let key = kastalia_transport::SecretKey::generate();
+        let addr = EndpointAddr::new(key.public()).with_ip_addr("10.0.0.2:5000".parse().unwrap());
+        assert_eq!(parse_address(&key.public().to_string(), &addresses(&addr)), Some(addr));
+    }
 }

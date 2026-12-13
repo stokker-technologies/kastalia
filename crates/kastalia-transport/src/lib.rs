@@ -333,7 +333,9 @@ mod tests {
             Err(tonic::Status::unimplemented("pull"))
         }
 
-        async fn subscribe(&self, _: tonic::Request<sync::SubscribeRequest>) -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
+        async fn subscribe(
+            &self, _: tonic::Request<sync::SubscribeRequest>,
+        ) -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
             Ok(tonic::Response::new(tokio_stream::empty()))
         }
 

@@ -1,6 +1,7 @@
 # Embedded Engine and Hosting From the Desktop
 
-Status: design. Nothing here is implemented. [sync.md](sync.md) decides the sync model,
+Status: hosting from the desktop is implemented in a first version (see
+[Implemented So Far](#implemented-so-far)); the rest is design. [sync.md](sync.md) decides the sync model,
 [server-deployment.md](server-deployment.md) the standalone server, and
 [collaboration.md](collaboration.md) remote graphs, live editing and links. This document decides
 how the desktop app and the server share one engine, and how a person shares a graph straight
@@ -228,6 +229,46 @@ These fit into the phases of sync.md:
   Hosting depends on `Subscribe` and Loro text, because people who join a session expect to type
   together.
 - **Phase 3:** promote to a server, hand over hosting, and linking invite identities to accounts.
+
+## Implemented So Far
+
+Hosting from the desktop came ahead of the server, on the same op log:
+
+- **Sequencing.** A hosted graph's store is its own sequencer: `start_hosting` numbers the
+  existing log from 1 in `seq` order, and every later commit fills `server_seq` in the same
+  transaction. Remote operations are logged with their original envelopes (device, counter,
+  clock, actor) and are idempotent on `(device, counter)`.
+- **Replicas.** A joiner receives a snapshot (sequence 0) and the log, adopts the host's graph
+  id, and keeps unsent operations as rows with `server_seq IS NULL`. Remote operations commit
+  through the workspace under the `sync` principal, so they never enter anyone's undo. Field
+  writes are last writer wins in sequence order with pending local writes on top; when local
+  structural changes are pending, the replica replays the log in sequence order and commits the
+  difference as one `rebase` edit, so every replica converges (property-tested over shuffled
+  concurrent histories, cycles included).
+- **Transport.** `kastalia-transport` runs gRPC (`kastalia.sync.v1.SyncService`) over iroh QUIC
+  streams dialled by public key, with n0 relays and DNS lookup by default. The protocol keeps to
+  unary calls and one server stream, as gRPC-Web needs.
+- **Access.** `peers` and `invites` tables in `graph.db`; invites hold only the SHA-256 of their
+  secret, expire after 7 days by default and can be single use. Viewers cannot push; pushed
+  operations are attributed to `peer:<name>`.
+- **App.** File > Join Shared Graph…, the Share dialog's Share From This PC (people, roles,
+  invites, revoke, Stop Sharing), a status line in the top bar ("Shared · 2 Others Here",
+  "Waiting for Dana's PC"), and peers' cursors through the agents' presence. The device key is
+  `device.key` in the app's data folder.
+
+Known limits of this first version:
+
+- Hosting runs only while the app is open; promote to a server and hand over hosting are not
+  built.
+- Block text is last writer wins per block until Loro text lands, so two people typing in the
+  same block keep the later commit, and a remote edit to the block being typed in is overwritten
+  when the local edit commits.
+- The host trusts the device id inside pushed envelopes from an admitted peer; a malicious editor
+  could write under another device's id. Envelopes should be bound to the caller's key.
+- A viewer's local edits are refused in the app; the operation log could still hold unsent rows
+  written by other tools, which the host refuses.
+- Agent Activity undo does not cover a peer's changes, which arrive under `sync`.
+- `meta.device_id` still lives in the graph file; the transport identity is per installation.
 
 ## Open Questions
 

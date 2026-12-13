@@ -132,6 +132,9 @@ impl Outliner {
                     .enabled(redoable)
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
+            .when_some(self.sharing_line(), |bar, line| {
+                bar.child(div().px_2().text_size(px(12.)).text_color(palette.muted).flex_shrink_0().child(line))
+            })
             .child(ToolButton::new("share", "share-2").on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx))))
             .child(ToolButton::new("right-toggle", "panel-right").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx))))
     }

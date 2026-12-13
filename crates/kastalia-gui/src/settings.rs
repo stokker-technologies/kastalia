@@ -63,6 +63,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library: Option<PathBuf>,
 
+    /// The name people see when this person shares a graph or joins one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
     /// Agents the person allowed to edit each graph, by graph name and principal.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, BTreeSet<String>>,
