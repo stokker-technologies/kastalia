@@ -77,6 +77,15 @@ pub struct ToolButton {
     on_click: Option<Handler>,
 }
 
+/// Content with a small toolbar in its top-right corner that shows on hover, such as Copy on an
+/// image, a diagram or a code block.
+#[derive(IntoElement)]
+pub struct HoverTools {
+    id: ElementId,
+    content: AnyElement,
+    tools: Vec<AnyElement>,
+}
+
 /// A heading with a chevron that opens or closes the content below it.
 #[derive(IntoElement)]
 pub struct Disclosure {
@@ -269,6 +278,43 @@ impl RenderOnce for ToolButton {
             .when_some(self.on_click.filter(|_| enabled), |tool, handler| {
                 tool.on_click(move |event, window, cx| handler(event, window, cx))
             })
+    }
+}
+
+impl HoverTools {
+    pub fn new(id: impl Into<ElementId>, content: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            content: content.into_any_element(),
+            tools: Vec::new(),
+        }
+    }
+
+    /// Adds a tool, usually a [`ToolButton`], to the toolbar.
+    pub fn tool(mut self, tool: impl IntoElement) -> Self {
+        self.tools.push(tool.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for HoverTools {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        div().id(self.id).relative().group("hover-tools").child(self.content).child(
+            h_stack()
+                .absolute()
+                .top_1()
+                .right_1()
+                .gap_0p5()
+                .p_0p5()
+                .rounded_md()
+                .bg(palette.ground)
+                .border_1()
+                .border_color(palette.rule)
+                .opacity(0.)
+                .group_hover("hover-tools", |tools| tools.opacity(1.))
+                .children(self.tools),
+        )
     }
 }
 

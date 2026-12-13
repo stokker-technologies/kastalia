@@ -97,6 +97,36 @@ impl BlobStore for Folder {
         Ok(self.root.join(relative(hash)?).is_file())
     }
 
+    fn list(&self) -> Result<Vec<String>> {
+        let mut hashes = Vec::new();
+        let shards = match fs::read_dir(&self.root) {
+            Ok(shards) => shards,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(hashes),
+            Err(error) => return Err(error.into()),
+        };
+        for shard in shards {
+            let shard = shard?.path();
+            if !shard.is_dir() {
+                continue;
+            }
+            for blob in fs::read_dir(&shard)? {
+                let name = blob?.file_name().to_string_lossy().into_owned();
+                // Only Names Shaped Like a Hash Are Blobs; Temporary Files Are Left Alone.
+                if check(&name).is_ok() && name.starts_with(&*shard.file_name().unwrap_or_default().to_string_lossy()) {
+                    hashes.push(name);
+                }
+            }
+        }
+        Ok(hashes)
+    }
+
+    fn remove(&self, hash: &str) -> Result<()> {
+        match fs::remove_file(self.root.join(relative(hash)?)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
     fn local_path(&self, hash: &str) -> Result<PathBuf> {
         check(hash)?;
         let path = self.root.join(relative(hash)?);

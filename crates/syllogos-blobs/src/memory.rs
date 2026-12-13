@@ -64,6 +64,16 @@ impl BlobStore for Memory {
         Ok(self.blobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(hash))
     }
 
+    fn list(&self) -> Result<Vec<String>> {
+        Ok(self.blobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect())
+    }
+
+    fn remove(&self, hash: &str) -> Result<()> {
+        check(hash)?;
+        self.blobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(hash);
+        Ok(())
+    }
+
     fn local_path(&self, hash: &str) -> Result<PathBuf> {
         let bytes = self.get(hash)?;
         let folder = Folder::new(std::env::temp_dir().join("syllogos-blobs"));

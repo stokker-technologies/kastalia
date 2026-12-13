@@ -329,7 +329,7 @@ impl Outliner {
                             .map(|remote| this.sharing.create_link(&remote, this.share.link));
                         this.share.error = match result {
                             Some(Ok(link)) => {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.url));
+                                crate::clipboard::copy(crate::clipboard::Copy::Text(link.url), cx).ok();
                                 this.inform("Link copied.");
                                 None
                             }

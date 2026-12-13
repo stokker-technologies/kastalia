@@ -16,6 +16,7 @@
 
 mod add_graph;
 mod app;
+mod clipboard;
 mod components;
 mod derived;
 mod dialog;
@@ -68,11 +69,22 @@ use syllogos_runtime::Workspace;
 
 /* === Private Functions === */
 
+/// Frees the space of files deleted in an earlier session: with no undo history yet, nothing can
+/// bring their blobs back.
+pub(crate) fn collect(workspace: &Workspace) {
+    match workspace.collect_blobs() {
+        Ok(0) => {}
+        Ok(removed) => tracing::info!(removed, "deleted blobs no file uses"),
+        Err(error) => tracing::warn!(%error, "cannot collect unused blobs"),
+    }
+}
+
 fn open(path: PathBuf) -> Result<Workspace, Error> {
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
     let workspace = Workspace::open(&path).map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    collect(&workspace);
     tracing::info!(path = %path.display(), "opened graph");
     Ok(workspace)
 }

@@ -683,6 +683,21 @@ impl Outliner {
     }
 
     /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
+    /// Copies an attached image to the clipboard, as PNG, for pasting into chats and documents.
+    pub(crate) fn copy_file(&mut self, file: &File, cx: &mut Context<Self>) {
+        let copied = self
+            .workspace
+            .blobs()
+            .get(&file.hash)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| crate::clipboard::copy(crate::clipboard::Copy::Image { bytes, kind: file.mime.clone() }, cx));
+        match copied {
+            Ok(()) => self.inform(format!("Copied {}.", file.name)),
+            Err(error) => self.status = Some(error.into()),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn download_file(&mut self, file: &File, cx: &mut Context<Self>) {
         match self.workspace.export(file, &system::downloads()) {
             Ok(path) => self.inform(format!("Saved to {}.", path.display())),
@@ -895,6 +910,7 @@ impl Outliner {
             cx.notify();
             return;
         };
+        crate::collect(&workspace);
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }
@@ -1198,9 +1214,9 @@ mod tests {
     use super::{Outliner, Route, Workspace, key};
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
-    use syllogos_registry::Auth;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
+    use syllogos_registry::Auth;
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
         cx.update(|cx| {
@@ -1264,13 +1280,24 @@ mod tests {
         act(window, cx, |window, cx| {
             window.close_dialog(cx);
             outliner.update(cx, |this, cx| {
-                this.registry.set_remote("Team", Some(syllogos_registry::Remote { url: "https://notes.example".into(), account: "me".into(), auth: Auth::Token })).unwrap();
+                this.registry
+                    .set_remote(
+                        "Team",
+                        Some(syllogos_registry::Remote {
+                            url: "https://notes.example".into(),
+                            account: "me".into(),
+                            auth: Auth::Token,
+                        }),
+                    )
+                    .unwrap();
                 this.open_share(window, cx);
                 this.share.invite.update(cx, |input, cx| input.set_value("dana", window, cx));
                 this.invite(window, cx);
             })
         });
-        outliner.read_with(cx, |this, _| assert_eq!(this.share.error.as_deref(), Some(crate::share::NOT_YET), "no server yet, so the invite is refused"));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.share.error.as_deref(), Some(crate::share::NOT_YET), "no server yet, so the invite is refused")
+        });
     }
 
     #[gpui_kit::test]
