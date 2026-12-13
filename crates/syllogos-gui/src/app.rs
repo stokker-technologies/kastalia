@@ -1296,11 +1296,12 @@ mod tests {
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
             assert!(!window.has_active_dialog(cx), "Escape closes it");
-            window.press("ctrl-,", cx);
+            // Settings Is Cmd+, on macOS and Ctrl+, Elsewhere, as the Key Binding Says.
+            window.press(if cfg!(target_os = "macos") { "cmd-," } else { "ctrl-," }, cx);
         });
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
-            assert!(window.has_active_dialog(cx), "Ctrl+, opens Settings");
+            assert!(window.has_active_dialog(cx), "Ctrl+, or Cmd+, opens Settings");
         });
         outliner.read_with(cx, |this, _| {
             assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden)
