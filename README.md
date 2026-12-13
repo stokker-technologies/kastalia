@@ -1,8 +1,8 @@
-# Syllogos
+# Kastalia
 
-[![Release](https://img.shields.io/github/v/release/stokker-technologies/syllogos)](https://github.com/stokker-technologies/syllogos/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/stokker-technologies/syllogos/ci.yml?branch=dev&label=CI)](https://github.com/stokker-technologies/syllogos/actions/workflows/ci.yml)
-[![CI / Nightly](https://img.shields.io/github/actions/workflow/status/stokker-technologies/syllogos/nightly.yml?branch=dev&label=CI%20%2F%20Nightly)](https://github.com/stokker-technologies/syllogos/actions/workflows/nightly.yml)
+[![Release](https://img.shields.io/github/v/release/stokker-technologies/kastalia)](https://github.com/stokker-technologies/kastalia/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/stokker-technologies/kastalia/ci.yml?branch=dev&label=CI)](https://github.com/stokker-technologies/kastalia/actions/workflows/ci.yml)
+[![CI / Nightly](https://img.shields.io/github/actions/workflow/status/stokker-technologies/kastalia/nightly.yml?branch=dev&label=CI%20%2F%20Nightly)](https://github.com/stokker-technologies/kastalia/actions/workflows/nightly.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 <img src="https://stokkertechnologies.ch/logo.svg" height="256" alt="Stokker Technologies Mark">
@@ -11,10 +11,14 @@
 
 **A local-first outliner and knowledge base for your notes, written in Rust.**
 
-Syllogos keeps every page and block in one graph. Write in nested blocks with
+Kastalia keeps every page and block in one graph. Write in nested blocks with
 Typst-style markup, link pages with `[[Page]]` or `#tag`, and see every reference
 to a page under it. Each edit can be undone, and everything is saved to a single
 SQLite file with a [documented format](docs/storage.md).
+
+The name comes from the Castalian spring at Delphi, where poets went for inspiration, and from
+the Castalia of Hesse's *The Glass Bead Game*, whose scholars link every field of knowledge into
+one game. The project was called Syllogos until December 2026.
 
 ## Features
 
@@ -32,7 +36,7 @@ SQLite file with a [documented format](docs/storage.md).
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
 - **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
-- **MCP Server**: `syllogos-mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in Agent Activity.
+- **MCP Server**: `kastalia-mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in Agent Activity.
 - **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
 
 ## Interfaces
@@ -79,11 +83,11 @@ under its title, and star a page to pin it to Favorites.
 
 The theme button at the bottom of the sidebar, or View > Theme, cycles System, Light, Dark
 and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
-(`%APPDATA%\Syllogos\themes` on Windows); copy `example.toml.sample` there to start.
+(`%APPDATA%\Kastalia\themes` on Windows); copy `example.toml.sample` there to start.
 
 ## Install
 
-Each [release](https://github.com/stokker-technologies/syllogos/releases) ships installers for
+Each [release](https://github.com/stokker-technologies/kastalia/releases) ships installers for
 every desktop platform, plus a portable archive:
 
 | Platform | Installers |
@@ -97,21 +101,21 @@ attestation; see [SECURITY.md](SECURITY.md#verifying-releases) to check a downlo
 
 ## SDKs
 
-The app serves the graph it has open to scripts and agents over gRPC, and `syllogos-serve <graph>`
+The app serves the graph it has open to scripts and agents over gRPC, and `kastalia-serve <graph>`
 does the same without the app. Clients for [Rust](sdk/rust) and [Python](sdk/python) read pages,
 search, follow backlinks, watch changes and make edits that show in the app at once and undo
 separately from yours:
 
 ```python
-import syllogos
+import kastalia
 
-with syllogos.connect("path/to/graph", principal="agent:notes") as graph:
-    page = graph.create_page("Reading List", [syllogos.Outline("Books", ["The Odyssey"])])
+with kastalia.connect("path/to/graph", principal="agent:notes") as graph:
+    page = graph.create_page("Reading List", [kastalia.Outline("Books", ["The Odyssey"])])
 ```
 
 See [docs/sdk.md](docs/sdk.md).
 
-AI agents use the graph through `syllogos-mcp --graph <folder>`, an MCP server over stdio or
+AI agents use the graph through `kastalia-mcp --graph <folder>`, an MCP server over stdio or
 streamable HTTP; see [docs/mcp.md](docs/mcp.md).
 
 ## Quick Start
@@ -123,15 +127,16 @@ mise install
 mise run run
 ```
 
-Graphs live in the graph library, `%APPDATA%\Syllogos\graphs` on Windows and
-`$XDG_DATA_HOME/syllogos/graphs` elsewhere, one folder per graph with its `graph.db` and
-attachments. Pass a database path to open another file without registering it:
+Graphs live in the graph library, `%APPDATA%\Kastalia\graphs` on Windows and
+`$XDG_DATA_HOME/kastalia/graphs` elsewhere, one folder per graph with its `graph.db` and
+attachments. The first launch after the rename copies an existing Syllogos folder into the
+Kastalia one and leaves the old folder as a backup. Pass a database path to open another file without registering it:
 
 ```sh
 mise run run ./scratch.db
 ```
 
-The `SYLLOGOS_DB` environment variable selects the file as well. `mise run package` builds this
+The `KASTALIA_DB` environment variable selects the file as well. `mise run package` builds this
 platform's installers into `target/package`.
 
 ## Contributing
@@ -140,7 +145,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and contribution ro
 
 ## About
 
-Syllogos is built by [Stokker Technologies](https://stokkertechnologies.ch) as a local-first
+Kastalia is built by [Stokker Technologies](https://stokkertechnologies.ch) as a local-first
 outliner in the spirit of Logseq. It is written from scratch and licensed under
 [Apache-2.0](LICENSE); see [NOTICE](NOTICE) for trademarks and bundled assets. Report security
 issues as described in [SECURITY.md](SECURITY.md), and follow the

@@ -1,11 +1,11 @@
 # Storage Format
 
-A Syllogos graph is one SQLite file, plus a folder of attached files' bytes beside it. The schema is plain, documented and versioned, so agents,
+A Kastalia graph is one SQLite file, plus a folder of attached files' bytes beside it. The schema is plain, documented and versioned, so agents,
 scripts and other tools can read a graph directly, including while the app has it open. This
 document is the contract for those readers. The source of truth is
-`crates/syllogos-storage/src/schema.rs`.
+`crates/kastalia-storage/src/schema.rs`.
 
-Syllogos does not store its graph as an opaque key-value log, as Datascript-based outliners do.
+Kastalia does not store its graph as an opaque key-value log, as Datascript-based outliners do.
 Every page, block, property and reference is a row you can query with ordinary SQL.
 
 ## Opening a Graph
@@ -59,7 +59,7 @@ All times are Unix milliseconds (UTC).
 | Key | Value |
 | --- | --- |
 | `schema_version` | The schema version |
-| `application` | `syllogos` |
+| `application` | `kastalia` |
 | `graph_id` | The graph's UUIDv7, minted once and the same on every device that holds the graph |
 | `device_id` | This device's UUIDv7, the first half of every operation ID it writes |
 | `counter` | The last operation counter this device used |
@@ -121,7 +121,7 @@ keeps the `page` it had when deleted.
 | `member` | TEXT | One member of a multi-valued property, such as a tag's ID; empty for a single value |
 | `type` | TEXT NULL | `text`, `number`, `checkbox`, `date` or `node` |
 | `value_text` | TEXT NULL | A readable projection: `3`, `true`, `2026-12-12`, a UUID |
-| `value` | BLOB NULL | `syllogos.model.v1.PropertyValue`, protobuf |
+| `value` | BLOB NULL | `kastalia.model.v1.PropertyValue`, protobuf |
 
 The primary key is `(node, key, member)`. A removed property or member keeps its row with `type`,
 `value_text` and `value` set to `NULL`, as a tombstone; readers filter `value IS NOT NULL`. A
@@ -164,7 +164,7 @@ and they are never changed. A reader can verify a blob by hashing it.
 Blobs are never deleted when a file is detached or its attach is undone, because a redo or an
 undelete needs them again. When a graph opens, before any undo history exists, the app deletes
 the blobs no live row references, including rows on deleted nodes; a detached file's tombstone row
-stays. A store that cannot list its blobs, such as a bucket, collects nothing yet. Builds with the `s3` feature of `syllogos-blobs` can keep blobs in
+stays. A store that cannot list its blobs, such as a bucket, collects nothing yet. Builds with the `s3` feature of `kastalia-blobs` can keep blobs in
 an S3-compatible bucket under `<prefix>/<first two hash characters>/<hash>`, with a local cache
 laid out like the folder.
 
@@ -207,7 +207,7 @@ under the old parent or a `text` with the old content.
 | `batch` | INTEGER | The `counter` of the first operation of the same commit |
 | `node` | TEXT | The node the operation is about |
 | `op` | TEXT | `create`, `place`, `text`, `title`, `fold`, `value`, `delete`, `undelete` or `file` |
-| `payload` | BLOB | `syllogos.model.v1.Op`, protobuf, with the operation's new values |
+| `payload` | BLOB | `kastalia.model.v1.Op`, protobuf, with the operation's new values |
 | `server_seq` | INTEGER NULL | The sync server's sequence number, once sync exists; `NULL` until then |
 
 To follow a graph live, remember the last `seq` you processed and poll
@@ -237,16 +237,16 @@ Block text uses Typst-style markup:
 | ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram and a `drawing` block as a handwritten drawing (one line per stroke; see the architecture notes); any other language is shown as code |
 
 **Why `#` is a tag and not Typst code.** In Typst, `#` enters code mode, as in `#let` or
-`#link(...)`. Syllogos block text is notes, not a Typst document. Tags are the main way an outliner
+`#link(...)`. Kastalia block text is notes, not a Typst document. Tags are the main way an outliner
 files those notes, and they are typed far more often than code would be. So `#` followed by a word is
 a tag, and Typst code mode isn't supported. A `#` inside a word (`issue#42`), inside raw or math, or
-escaped as `\#` is literal. If Syllogos later evaluates a subset of Typst, it will use a syntax that
+escaped as `\#` is literal. If Kastalia later evaluates a subset of Typst, it will use a syntax that
 can't collide with existing tags.
 
 ## Protobuf Messages
 
 The parts of the format that need to evolve compatibly are protobuf, defined in
-`proto/syllogos/model/v1/`:
+`proto/kastalia/model/v1/`:
 
 - `property.proto`: `PropertyValue` and `Date`.
 - `op.proto`: `Op`, one field-level operation, and its variants.
@@ -255,7 +255,7 @@ The parts of the format that need to evolve compatibly are protobuf, defined in
 
 These are the same types the agent and plugin API will exchange, through Harmos operations, so a
 tool that reads the log and a plugin that receives events decode the same messages. Rust bindings
-are checked in at `crates/syllogos-protocol/src/model/v1.rs`. `mise run generate` rewrites them, and
+are checked in at `crates/kastalia-protocol/src/model/v1.rs`. `mise run generate` rewrites them, and
 `mise run generate --check` fails if they drift from the proto files.
 
 ## Compatibility Rules

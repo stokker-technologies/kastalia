@@ -2,7 +2,7 @@
 
 ## Our Pledge
 
-We want Syllogos to be a welcoming project for everyone, whatever their age, body, disability,
+We want Kastalia to be a welcoming project for everyone, whatever their age, body, disability,
 ethnicity, sex characteristics, gender identity and expression, level of experience, education,
 socio-economic status, nationality, appearance, race, religion or sexual identity and
 orientation.
@@ -10,7 +10,7 @@ orientation.
 ## Our Standards
 
 Be kind and patient, assume good intent, give and take constructive feedback gracefully, and
-focus on what is best for the people who use Syllogos. Harassment, insults, personal or political
+focus on what is best for the people who use Kastalia. Harassment, insults, personal or political
 attacks, sexualized language or imagery, and publishing someone's private information without
 their permission are not acceptable.
 

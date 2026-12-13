@@ -1,0 +1,160 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The operating system's file opener and Downloads folder.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::{Path, PathBuf};
+
+// Third Party Imports
+
+// Local Imports
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/* === Enums === */
+
+/// What opening a file with the system's default app did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// The default app took the file.
+    Done,
+    /// No app is registered for the file's type.
+    NoApp,
+    /// The system refused for another reason.
+    Failed,
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+/// Opens `path` with the default app for its type, and says whether one took it.
+#[cfg(windows)]
+pub fn open(path: &Path) -> Opening {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{SE_ERR_NOASSOC, ShellExecuteW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // Asked to Open a Type With No App, Windows Shows Its App Picker and Reports Success, So the
+    // Association Is Checked First.
+    if !has_app(path) {
+        return Opening::NoApp;
+    }
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open".as_ref()), wide(path.as_os_str()));
+    // SAFETY: Both Strings Are NUL-Terminated UTF-16 That Outlive the Call, and Null Means No Window,
+    // Parameters or Working Folder, as ShellExecuteW Documents.
+    #[allow(unsafe_code)]
+    let result =
+        unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // ShellExecuteW Returns a Value Above 32 on Success and an Error Code Otherwise.
+    match result as usize {
+        code if code > 32 => Opening::Done,
+        code if code == SE_ERR_NOASSOC as usize => Opening::NoApp,
+        _ => Opening::Failed,
+    }
+}
+
+/// Opens `path` with the default app for its type, and says whether one took it.
+#[cfg(not(windows))]
+pub fn open(path: &Path) -> Opening {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    match std::process::Command::new(opener).arg(path).status() {
+        Ok(status) if status.success() => Opening::Done,
+        Ok(_) => Opening::NoApp,
+        Err(_) => Opening::Failed,
+    }
+}
+
+/// The user's Downloads folder.
+#[cfg(windows)]
+pub fn downloads() -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: The Folder Id Is a Static GUID and `raw` Receives a Shell-Allocated, NUL-Terminated
+    // String, Read Up to Its NUL and Then Freed With CoTaskMemFree, as the Function Documents.
+    #[allow(unsafe_code)]
+    let found = unsafe {
+        let result = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut raw);
+        let path = (result >= 0 && !raw.is_null()).then(|| {
+            let length = (0..).take_while(|index| *raw.add(*index) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, length)))
+        });
+        CoTaskMemFree(raw.cast());
+        path
+    };
+    found.unwrap_or_else(|| home().join("Downloads"))
+}
+
+/// The user's Downloads folder.
+#[cfg(not(windows))]
+pub fn downloads() -> PathBuf {
+    std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from).unwrap_or_else(|| home().join("Downloads"))
+}
+
+/* === Private Functions === */
+
+/// Whether an app is registered to open files with `path`'s extension. The app's name is asked for,
+/// not its command, because Store apps such as Photos have no command.
+#[cfg(windows)]
+fn has_app(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    let Some(extension) = path.extension() else { return false };
+    let dotted: Vec<u16> = std::ffi::OsStr::new(".").encode_wide().chain(extension.encode_wide()).chain(Some(0)).collect();
+    let mut length = 0_u32;
+    // SAFETY: The Extension Is NUL-Terminated UTF-16 That Outlives the Call; a Null Output Buffer With a
+    // Length Pointer Asks Only for the App Name's Length, as AssocQueryStringW Documents.
+    #[allow(unsafe_code)]
+    let result = unsafe {
+        AssocQueryStringW(
+            ASSOCF_INIT_IGNOREUNKNOWN,
+            ASSOCSTR_FRIENDLYAPPNAME,
+            dotted.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut length,
+        )
+    };
+    result >= 0 && length > 1
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    #[::core::prelude::v1::test]
+    fn types_without_an_app_are_told_apart() {
+        // Which Types Have an App Depends on the Machine (CI Runners Have Few), So Only Types No
+        // Machine Can Open Are Checked.
+        assert!(!super::has_app(std::path::Path::new("data.kastalia-no-such-type")));
+        assert!(!super::has_app(std::path::Path::new("README")), "a name with no extension has no app");
+    }
+}

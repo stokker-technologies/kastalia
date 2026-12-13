@@ -1,31 +1,31 @@
 # MCP Server
 
-`syllogos-mcp` gives AI agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
+`kastalia-mcp` gives AI agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
 It is a client of the [graph service](sdk.md), like the SDKs, so it reaches the graph the app has
-open, or one `syllogos-serve` serves, and never opens SQLite itself.
+open, or one `kastalia-serve` serves, and never opens SQLite itself.
 
 ```
- agent (Claude, an IDE, ...) ──MCP──▶ syllogos-mcp ──gRPC──▶ graph service ──▶ workspace
-            stdio or streamable HTTP      principal agent:mcp     app or syllogos-serve
+ agent (Claude, an IDE, ...) ──MCP──▶ kastalia-mcp ──gRPC──▶ graph service ──▶ workspace
+            stdio or streamable HTTP      principal agent:mcp     app or kastalia-serve
 ```
 
 ## Running It
 
-The installers ship `syllogos-mcp` and `syllogos-serve` beside the app: in the app bundle on macOS,
+The installers ship `kastalia-mcp` and `kastalia-serve` beside the app: in the app bundle on macOS,
 the install folder on Windows, and `/usr/bin` in the Linux packages; the portable archives carry
 them at the top level.
 
 ```sh
-syllogos-mcp --graph ~/.local/share/syllogos/graphs/default            # stdio
-syllogos-mcp --graph <folder> --http 127.0.0.1:8765                     # streamable HTTP at /mcp
-syllogos-mcp --url http://127.0.0.1:50211 --token <token> --read-only   # a service elsewhere
+kastalia-mcp --graph ~/.local/share/kastalia/graphs/default            # stdio
+kastalia-mcp --graph <folder> --http 127.0.0.1:8765                     # streamable HTTP at /mcp
+kastalia-mcp --url http://127.0.0.1:50211 --token <token> --read-only   # a service elsewhere
 ```
 
 A client configuration for stdio is the command and its arguments, for example in a
 `.mcp.json` or the agent's settings:
 
 ```json
-{ "mcpServers": { "notes": { "command": "syllogos-mcp", "args": ["--graph", "/path/to/graph"] } } }
+{ "mcpServers": { "notes": { "command": "kastalia-mcp", "args": ["--graph", "/path/to/graph"] } } }
 ```
 
 `--graph` finds the service from `graph.db.endpoint` (see [SDKs](sdk.md#discovery-and-authentication)).
@@ -49,7 +49,7 @@ graph (`agents` in the app's `settings.toml`); Don't Allow, or closing the dialo
 calls with `PERMISSION_DENIED` and refuses the agent's later writes until the app restarts. Reads
 never ask. Agent Activity's Stop Allowing forgets an approval. The engine marks each call as a read
 or a write (`Access`), and the graph's owner decides (`Job::run` or `Job::decline`), so
-`syllogos-serve`, which the person starts on purpose, runs every call.
+`kastalia-serve`, which the person starts on purpose, runs every call.
 
 ### Presence and Agent Activity
 
@@ -108,8 +108,8 @@ content updates) so clients can ask the person before running them.
 
 ## Resources
 
-Each page is a resource, `syllogos://page/{id}`, listed with its title, and readable as a Markdown
-outline with its properties. `syllogos://journal/today` is today's journal. Resources are read-only
+Each page is a resource, `kastalia://page/{id}`, listed with its title, and readable as a Markdown
+outline with its properties. `kastalia://journal/today` is today's journal. Resources are read-only
 views; edits go through tools.
 
 ## Performance
@@ -125,5 +125,5 @@ named by title is looked up first, and `get_journal` and `append_blocks` first f
 - Grants in graph settings enforced by the service, so approvals travel with the graph.
 - Reverting all of one agent's edits since a point, and diffs in Agent Activity.
 - Several graphs per server, one tool argument choosing among the granted graphs.
-- Remote graphs through `syllogos-server` with OAuth for streamable HTTP.
+- Remote graphs through `kastalia-server` with OAuth for streamable HTTP.
 - Prompts (daily review, summarize page) once the tools settle.

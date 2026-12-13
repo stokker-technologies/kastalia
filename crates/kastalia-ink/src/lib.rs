@@ -1,0 +1,606 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Handwritten drawings written in ```` ```drawing ```` blocks.
+//
+// A drawing is text, one line per stroke, so it stays ordinary block content: each finished stroke
+// is one edit, which undo takes back, SQLite stores and sync carries like any other text. The first
+// line gives the canvas size in logical pixels; each stroke line names its tool, its colour and its
+// width, then its points as `x,y,pressure`:
+//
+//     size 720 240
+//     pen ink 2.5 10.0,20.0,0.50 12.5,21.0,0.55
+//     highlighter amber 14 40.0,60.0,0.50 90.0,62.0,0.50
+//
+// Colours are names, not values, so a drawing follows the light, dark and custom themes: the app
+// maps each name to its palette, and exports use the light theme's colours.
+//
+// `outline` turns a stroke into the closed shape that is filled to draw it: the points smoothed,
+// then offset on both sides by a radius that follows the pressure, with round ends. The same shape
+// is painted by the app, rasterized by `png` and written as SVG by `svg`, so a drawing looks the
+// same on screen, on the clipboard and on paper. The shape is self-overlapping at sharp turns, so it
+// is filled with the non-zero rule.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::fmt::Write as _;
+
+// Third Party Imports
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+
+// Local Imports
+
+/* === Constants === */
+
+/// The fence language that draws a block as a drawing.
+pub const LANGUAGE: &str = "drawing";
+
+/// The size of a new canvas, in logical pixels.
+pub const WIDTH: f32 = 720.;
+pub const HEIGHT: f32 = 240.;
+
+/// The heights a canvas can be resized to.
+pub const MIN_HEIGHT: f32 = 80.;
+pub const MAX_HEIGHT: f32 = 2400.;
+
+/// How opaque highlighter strokes are, so the strokes under them show through.
+pub const HIGHLIGHTER_ALPHA: f32 = 0.35;
+
+/// How far each point moves toward the next while smoothing, from 0 (no move) to 1.
+const SMOOTHING: f32 = 0.5;
+
+/// How many segments draw each round end of a stroke.
+const CAP_SEGMENTS: usize = 8;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// A drawing: its canvas size and its strokes, oldest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub width: f32,
+    pub height: f32,
+    pub strokes: Vec<Stroke>,
+}
+
+/// One stroke of a pen or highlighter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub tool: Tool,
+    pub colour: Colour,
+
+    /// The stroke's width at middle pressure, in logical pixels.
+    pub width: f32,
+    pub points: Vec<Point>,
+}
+
+/// A point of a stroke, in the canvas's logical pixels, with the pen pressure from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+}
+
+/* === Enums === */
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tool {
+    /// An opaque line whose width follows the pressure.
+    Pen,
+
+    /// A wide, even, see-through line.
+    Highlighter,
+}
+
+/// The colours a stroke can have, named so they follow the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Colour {
+    Ink,
+    Red,
+    Blue,
+    Green,
+    Amber,
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Drawing {
+    /// An empty canvas of the default size.
+    pub fn new() -> Self {
+        Self {
+            width: WIDTH,
+            height: HEIGHT,
+            strokes: Vec::new(),
+        }
+    }
+
+    /// Reads the body of a drawing fence. Lines that do not read are skipped, so a hand-edited or
+    /// newer drawing still shows what this version understands.
+    pub fn parse(body: &str) -> Self {
+        let mut drawing = Self::new();
+        for line in body.lines() {
+            let mut words = line.split_whitespace();
+            match words.next() {
+                Some("size") => {
+                    let mut number = || words.next().and_then(|word| word.parse::<f32>().ok()).filter(|value| value.is_finite());
+                    if let (Some(width), Some(height)) = (number(), number()) {
+                        drawing.width = width.clamp(1., 100_000.);
+                        drawing.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                    }
+                }
+                Some(tool) => {
+                    if let Some(stroke) = Stroke::parse(tool, words) {
+                        drawing.strokes.push(stroke);
+                    }
+                }
+                None => {}
+            }
+        }
+        drawing
+    }
+
+    /// The fence body that reads back as this drawing.
+    pub fn body(&self) -> String {
+        let mut body = format!("size {} {}", number(self.width), number(self.height));
+        for stroke in &self.strokes {
+            body.push('\n');
+            stroke.write(&mut body);
+        }
+        body
+    }
+
+    /// The whole block text: the body inside a drawing fence.
+    pub fn fence(&self) -> String {
+        format!("```{LANGUAGE}\n{}\n```", self.body())
+    }
+
+    /// Removes the strokes that pass within `radius` of `at`; true when any was removed.
+    pub fn erase(&mut self, at: Point, radius: f32) -> bool {
+        let before = self.strokes.len();
+        self.strokes.retain(|stroke| !stroke.touches(at, radius));
+        self.strokes.len() != before
+    }
+
+    /// Grows the canvas so every stroke lies inside it with `margin` to spare, moving the strokes
+    /// right and down when some reach past the top or left edge. Returns how far they moved, so
+    /// a view can follow them. The canvas never shrinks.
+    pub fn grow_to_fit(&mut self, margin: f32) -> (f32, f32) {
+        let mut points = self.strokes.iter().flat_map(|stroke| stroke.points.iter().map(move |point| (point, stroke.max_radius())));
+        let Some((first, radius)) = points.next() else { return (0., 0.) };
+        let (mut left, mut top, mut right, mut bottom) = (first.x - radius, first.y - radius, first.x + radius, first.y + radius);
+        for (point, radius) in points {
+            left = left.min(point.x - radius);
+            top = top.min(point.y - radius);
+            right = right.max(point.x + radius);
+            bottom = bottom.max(point.y + radius);
+        }
+        let shift = ((margin - left).max(0.).ceil(), (margin - top).max(0.).ceil());
+        if shift != (0., 0.) {
+            for point in self.strokes.iter_mut().flat_map(|stroke| stroke.points.iter_mut()) {
+                point.x += shift.0;
+                point.y += shift.1;
+            }
+        }
+        self.width = (self.width + shift.0).max((right + shift.0 + margin).ceil()).min(100_000.);
+        self.height = (self.height + shift.1).max((bottom + shift.1 + margin).ceil()).min(MAX_HEIGHT);
+        shift
+    }
+
+    /// Sets the canvas height, kept within `MIN_HEIGHT` and `MAX_HEIGHT`.
+    pub fn set_height(&mut self, height: f32) {
+        self.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
+    }
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Stroke {
+    fn parse<'a>(tool: &str, mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let tool = Tool::named(tool)?;
+        let colour = Colour::named(words.next()?)?;
+        let width = words.next()?.parse::<f32>().ok().filter(|width| width.is_finite() && *width > 0.)?.min(200.);
+        let points: Vec<Point> = words
+            .filter_map(|word| {
+                let mut parts = word.split(',').map(|part| part.parse::<f32>().ok().filter(|value| value.is_finite()));
+                let (x, y) = (parts.next()??, parts.next()??);
+                let pressure = parts.next().flatten().unwrap_or(0.5).clamp(0., 1.);
+                Some(Point { x, y, pressure })
+            })
+            .collect();
+        (!points.is_empty()).then_some(Self { tool, colour, width, points })
+    }
+
+    fn write(&self, out: &mut String) {
+        let _ = write!(out, "{} {} {}", self.tool.name(), self.colour.name(), number(self.width));
+        for point in &self.points {
+            let _ = write!(out, " {:.1},{:.1},{:.2}", point.x, point.y, point.pressure);
+        }
+    }
+
+    /// The radius of the stroke at `pressure`: the half width at middle pressure, thinner below it
+    /// and thicker above it; a highlighter is even.
+    pub fn radius(&self, pressure: f32) -> f32 {
+        match self.tool {
+            Tool::Pen => self.width / 2. * (0.4 + 1.2 * pressure.clamp(0., 1.)),
+            Tool::Highlighter => self.width / 2.,
+        }
+    }
+
+    /// The widest the stroke gets, for hit tests.
+    fn max_radius(&self) -> f32 {
+        self.points.iter().map(|point| self.radius(point.pressure)).fold(0., f32::max)
+    }
+
+    /// Whether the stroke passes within `radius` of `at`.
+    fn touches(&self, at: Point, radius: f32) -> bool {
+        let reach = radius + self.max_radius();
+        let reach_squared = reach * reach;
+        match self.points.as_slice() {
+            [only] => distance_squared(*only, at) <= reach_squared,
+            points => points.windows(2).any(|pair| segment_distance_squared(at, pair[0], pair[1]) <= reach_squared),
+        }
+    }
+}
+
+impl Tool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pen => "pen",
+            Self::Highlighter => "highlighter",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "pen" => Some(Self::Pen),
+            "highlighter" => Some(Self::Highlighter),
+            _ => None,
+        }
+    }
+
+    /// How opaque the tool's strokes are.
+    pub fn alpha(self) -> f32 {
+        match self {
+            Self::Pen => 1.,
+            Self::Highlighter => HIGHLIGHTER_ALPHA,
+        }
+    }
+}
+
+impl Colour {
+    /// Every colour, in the order a palette lists them.
+    pub const ALL: [Self; 5] = [Self::Ink, Self::Red, Self::Blue, Self::Green, Self::Amber];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ink => "ink",
+            Self::Red => "red",
+            Self::Blue => "blue",
+            Self::Green => "green",
+            Self::Amber => "amber",
+        }
+    }
+
+    /// The colour's label in the interface, in Title Case.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ink => "Ink",
+            Self::Red => "Red",
+            Self::Blue => "Blue",
+            Self::Green => "Green",
+            Self::Amber => "Amber",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|colour| colour.name() == name)
+    }
+
+    /// The colour on paper and in the light theme, as RGB.
+    pub fn light(self) -> [u8; 3] {
+        match self {
+            Self::Ink => [0x16, 0x16, 0x16],
+            Self::Red => [0xc2, 0x3b, 0x22],
+            Self::Blue => [0x2f, 0x5f, 0xa8],
+            Self::Green => [0x3c, 0x7d, 0x3f],
+            Self::Amber => [0xe0, 0xa1, 0x1b],
+        }
+    }
+}
+
+/* === Public Functions === */
+
+/// The closed shape that draws `stroke`, as points to join in order: the smoothed path offset to
+/// its left, a round end, the path offset to its right going back, and a round start.
+pub fn outline(stroke: &Stroke) -> Vec<(f32, f32)> {
+    let points = smooth(&stroke.points);
+    let Some(first) = points.first().copied() else { return Vec::new() };
+    if points.len() == 1 {
+        let radius = stroke.radius(first.pressure);
+        return (0..CAP_SEGMENTS * 2)
+            .map(|step| {
+                let angle = step as f32 / (CAP_SEGMENTS * 2) as f32 * std::f32::consts::TAU;
+                (first.x + radius * angle.cos(), first.y + radius * angle.sin())
+            })
+            .collect();
+    }
+    let count = points.len();
+    let mut left = Vec::with_capacity(count);
+    let mut right = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(count);
+    for index in 0..count {
+        let before = points[index.saturating_sub(1)];
+        let after = points[(index + 1).min(count - 1)];
+        let (dx, dy) = (after.x - before.x, after.y - before.y);
+        let length = (dx * dx + dy * dy).sqrt();
+        // A Point That Does Not Move Keeps the Last Direction.
+        let normal = if length > f32::EPSILON { (-dy / length, dx / length) } else { normals.last().copied().unwrap_or((0., 1.)) };
+        normals.push(normal);
+        let point = points[index];
+        let radius = stroke.radius(point.pressure);
+        left.push((point.x + normal.0 * radius, point.y + normal.1 * radius));
+        right.push((point.x - normal.0 * radius, point.y - normal.1 * radius));
+    }
+    let mut shape = Vec::with_capacity(count * 2 + CAP_SEGMENTS * 2);
+    shape.extend_from_slice(&left);
+    // The End Turns From the Left Side Through the Direction of Travel to the Right Side.
+    let last = points[count - 1];
+    cap(&mut shape, last, stroke.radius(last.pressure), normals[count - 1]);
+    shape.extend(right.iter().rev());
+    // The Start Turns From the Right Side Back Through the Opposite Direction to the Left Side.
+    let (nx, ny) = normals[0];
+    cap(&mut shape, first, stroke.radius(first.pressure), (-nx, -ny));
+    shape
+}
+
+/// The drawing as a PNG at `scale` times its size: strokes in the colours `colour` gives, on
+/// `background` or on a transparent canvas.
+pub fn png(drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>) -> Option<Vec<u8>> {
+    let width = (drawing.width * scale).ceil().max(1.) as u32;
+    let height = (drawing.height * scale).ceil().max(1.) as u32;
+    let mut pixmap = Pixmap::new(width, height)?;
+    if let Some([r, g, b]) = background {
+        pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+    }
+    let transform = Transform::from_scale(scale, scale);
+    for stroke in &drawing.strokes {
+        let shape = outline(stroke);
+        let mut path = PathBuilder::new();
+        let mut points = shape.iter();
+        let Some(&(x, y)) = points.next() else { continue };
+        path.move_to(x, y);
+        for &(x, y) in points {
+            path.line_to(x, y);
+        }
+        path.close();
+        let Some(path) = path.finish() else { continue };
+        let [r, g, b] = colour(stroke.colour);
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(r, g, b, (stroke.tool.alpha() * 255.).round() as u8);
+        paint.anti_alias = true;
+        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
+    pixmap.encode_png().ok()
+}
+
+/// The drawing as an SVG document in the light theme's colours, for exports.
+pub fn svg(drawing: &Drawing) -> String {
+    let (width, height) = (number(drawing.width), number(drawing.height));
+    let mut out =
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">");
+    for stroke in &drawing.strokes {
+        let shape = outline(stroke);
+        if shape.is_empty() {
+            continue;
+        }
+        let [r, g, b] = stroke.colour.light();
+        out.push_str("<path d=\"");
+        for (index, (x, y)) in shape.iter().enumerate() {
+            let _ = write!(out, "{}{:.2} {:.2}", if index == 0 { "M" } else { "L" }, x, y);
+        }
+        let _ = write!(out, "Z\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-rule=\"nonzero\"");
+        if stroke.tool.alpha() < 1. {
+            let _ = write!(out, " fill-opacity=\"{}\"", stroke.tool.alpha());
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</svg>");
+    out
+}
+
+/* === Private Functions === */
+
+/// The points eased toward their neighbours, so a hand's jitter does not show; the first and last
+/// points stay where they are, so a stroke starts and ends where the pen did.
+fn smooth(points: &[Point]) -> Vec<Point> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut smoothed = Vec::with_capacity(points.len());
+    smoothed.push(points[0]);
+    for window in points.windows(3) {
+        let (before, point, after) = (window[0], window[1], window[2]);
+        let middle = |a: f32, b: f32, c: f32| b + ((a + c) / 2. - b) * SMOOTHING;
+        smoothed.push(Point {
+            x: middle(before.x, point.x, after.x),
+            y: middle(before.y, point.y, after.y),
+            pressure: middle(before.pressure, point.pressure, after.pressure),
+        });
+    }
+    smoothed.push(points[points.len() - 1]);
+    smoothed
+}
+
+/// A half circle of `radius` around `centre`, from the side `normal` points to, through the side
+/// it turns to clockwise in screen space, to the opposite side; the end points are left out.
+fn cap(shape: &mut Vec<(f32, f32)>, centre: Point, radius: f32, normal: (f32, f32)) {
+    let start = normal.1.atan2(normal.0);
+    for step in 1..CAP_SEGMENTS {
+        let angle = start - step as f32 / CAP_SEGMENTS as f32 * std::f32::consts::PI;
+        shape.push((centre.x + radius * angle.cos(), centre.y + radius * angle.sin()));
+    }
+}
+
+fn distance_squared(a: Point, b: Point) -> f32 {
+    (a.x - b.x).powi(2) + (a.y - b.y).powi(2)
+}
+
+/// The squared distance from `at` to the segment from `a` to `b`.
+fn segment_distance_squared(at: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let length = dx * dx + dy * dy;
+    let t = if length > 0. { (((at.x - a.x) * dx + (at.y - a.y) * dy) / length).clamp(0., 1.) } else { 0. };
+    let closest = Point {
+        x: a.x + t * dx,
+        y: a.y + t * dy,
+        pressure: 0.,
+    };
+    distance_squared(at, closest)
+}
+
+/// A number written briefly: whole numbers without a fraction, others with up to two decimals.
+fn number(value: f32) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(x: f32, y: f32) -> Point {
+        Point { x, y, pressure: 0.5 }
+    }
+
+    fn line(tool: Tool, from: (f32, f32), to: (f32, f32)) -> Stroke {
+        Stroke {
+            tool,
+            colour: Colour::Blue,
+            width: 4.,
+            points: (0..=10)
+                .map(|step| {
+                    let t = step as f32 / 10.;
+                    point(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+                })
+                .collect(),
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn drawings_read_back_as_written() {
+        let mut drawing = Drawing::new();
+        drawing.set_height(300.);
+        drawing.strokes.push(line(Tool::Pen, (10., 10.), (100., 40.)));
+        drawing.strokes.push(Stroke {
+            tool: Tool::Highlighter,
+            colour: Colour::Amber,
+            width: 14.,
+            points: vec![Point { x: 5.25, y: 6.5, pressure: 0.75 }],
+        });
+        let body = drawing.body();
+        assert!(body.starts_with("size 720 300\npen blue 4 10.0,10.0,0.50 "));
+        assert!(body.ends_with("\nhighlighter amber 14 5.2,6.5,0.75") || body.ends_with("\nhighlighter amber 14 5.3,6.5,0.75"));
+        let read = Drawing::parse(&body);
+        assert_eq!(read.height, 300.);
+        assert_eq!(read.strokes.len(), 2);
+        assert_eq!(read.strokes[0].points.len(), 11);
+        assert_eq!(read.body(), body);
+        assert!(drawing.fence().starts_with("```drawing\nsize 720 300\n"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn unreadable_lines_are_skipped_and_sizes_kept_in_range() {
+        let read =
+            Drawing::parse("size 400 5\nbrush ink 2 1,1\npen purple 2 1,1\npen ink nan 1,1\npen ink 2 x,y\npen red 3 1,2 3,4,0.9 5,6,7\n");
+        assert_eq!((read.width, read.height), (400., MIN_HEIGHT));
+        assert_eq!(read.strokes.len(), 1);
+        assert_eq!(read.strokes[0].points[2].pressure, 1.);
+        assert_eq!(Drawing::parse(""), Drawing::new());
+    }
+
+    #[::core::prelude::v1::test]
+    fn canvases_grow_to_hold_their_strokes() {
+        let mut drawing = Drawing::new();
+        assert_eq!(drawing.grow_to_fit(20.), (0., 0.));
+        drawing.strokes.push(line(Tool::Pen, (100., 100.), (200., 120.)));
+        assert_eq!(drawing.grow_to_fit(20.), (0., 0.));
+        assert_eq!((drawing.width, drawing.height), (WIDTH, HEIGHT), "strokes inside leave the size alone");
+        drawing.strokes.push(line(Tool::Pen, (-50., 200.), (900., 400.)));
+        let shift = drawing.grow_to_fit(20.);
+        assert!(shift.0 >= 72. && shift.1 == 0., "{shift:?}");
+        assert!(drawing.width >= 900. + shift.0 + 20.);
+        assert!(drawing.height >= 420.);
+        assert!(drawing.strokes.iter().flat_map(|stroke| &stroke.points).all(|point| point.x >= 20.));
+        assert_eq!(drawing.strokes[0].points[0].x, 100. + shift.0, "every stroke moves together");
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_eraser_removes_only_strokes_it_touches() {
+        let mut drawing = Drawing::new();
+        drawing.strokes.push(line(Tool::Pen, (0., 0.), (100., 0.)));
+        drawing.strokes.push(line(Tool::Pen, (0., 50.), (100., 50.)));
+        assert!(!drawing.erase(point(50., 25.), 5.));
+        assert!(drawing.erase(point(50., 47.), 2.));
+        assert_eq!(drawing.strokes.len(), 1);
+        assert_eq!(drawing.strokes[0].points[0].y, 0.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn outlines_surround_the_stroke_with_round_ends() {
+        let stroke = line(Tool::Pen, (0., 0.), (100., 0.));
+        let shape = outline(&stroke);
+        assert_eq!(shape.len(), 11 * 2 + (CAP_SEGMENTS - 1) * 2);
+        let radius = stroke.radius(0.5);
+        assert!((radius - 2.).abs() < 1e-4);
+        let (min_x, max_x) = shape.iter().fold((f32::MAX, f32::MIN), |(low, high), (x, _)| (low.min(*x), high.max(*x)));
+        let (min_y, max_y) = shape.iter().fold((f32::MAX, f32::MIN), |(low, high), (_, y)| (low.min(*y), high.max(*y)));
+        assert!(min_x < -1.5 && max_x > 101.5, "the ends are round: {min_x} {max_x}");
+        assert!((min_y + radius).abs() < 1e-3 && (max_y - radius).abs() < 1e-3);
+        // A Single Point Is a Dot.
+        let dot = Stroke {
+            points: vec![point(5., 5.)],
+            ..stroke.clone()
+        };
+        assert_eq!(outline(&dot).len(), CAP_SEGMENTS * 2);
+        // Pressure Thins and Thickens a Pen but Not a Highlighter.
+        assert!(stroke.radius(0.1) < stroke.radius(0.9));
+        let highlighter = line(Tool::Highlighter, (0., 0.), (1., 1.));
+        assert_eq!(highlighter.radius(0.1), highlighter.radius(0.9));
+    }
+
+    #[::core::prelude::v1::test]
+    fn drawings_rasterize_and_write_svg() {
+        let mut drawing = Drawing::new();
+        drawing.strokes.push(line(Tool::Pen, (10., 10.), (200., 100.)));
+        drawing.strokes.push(line(Tool::Highlighter, (10., 100.), (200., 10.)));
+        let png = png(&drawing, 2., Colour::light, Some([255, 255, 255])).expect("rasterizes");
+        assert_eq!(&png[1..4], b"PNG");
+        let svg = svg(&drawing);
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"240\""));
+        assert_eq!(svg.matches("<path").count(), 2);
+        assert!(svg.contains("fill=\"#2f5fa8\" fill-rule=\"nonzero\" fill-opacity=\"0.35\""));
+    }
+}

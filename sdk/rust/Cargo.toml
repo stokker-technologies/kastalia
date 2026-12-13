@@ -1,6 +1,6 @@
 # ***
 #
-# Syllogos
+# Kastalia
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -9,8 +9,8 @@
 # === Package === #
 
 [package]
-name = "syllogos"
-description = "Rust client for the Syllogos graph service: read and edit graphs open in the app or served by syllogos-serve."
+name = "kastalia"
+description = "Rust client for the Kastalia graph service: read and edit graphs open in the app or served by kastalia-serve."
 readme = "README.md"
 keywords = ["outliner", "notes", "graph", "sdk"]
 categories = ["api-bindings"]
@@ -29,7 +29,7 @@ publish.workspace = true
 
 [dependencies]
 # Local
-syllogos-protocol = { workspace = true }
+kastalia-protocol = { workspace = true }
 
 # Git
 
@@ -70,7 +70,7 @@ tonic = { workspace = true, features = ["channel", "codegen"] }
 
 [dev-dependencies]
 # Local
-syllogos-engine = { workspace = true }
+kastalia-engine = { workspace = true }
 
 # Git
 

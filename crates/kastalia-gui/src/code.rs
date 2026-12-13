@@ -1,0 +1,293 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The code box: a fence block edited in a highlighted code editor instead of the block's text area.
+//
+// While a fence is edited, its body is in gpui-kit's code editor, highlighted for its language as it
+// changes, under a caption naming the language; the fence lines themselves are not shown. Every
+// change is mirrored into the block editor as the whole fence text, so committing, undo, the D2
+// preview and leaving the block work exactly as for any other block. Tab indents inside the box;
+// Escape stops editing; Up on the first line and Down on the last line move to the neighbouring
+// blocks; Ctrl+Enter ends the block and starts a new one below.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::*;
+
+// Local Imports
+use crate::app::{Caret, Outliner};
+use crate::components::v_stack;
+use crate::theme::{MONO, line_px, text_px};
+use kastalia_domain::markup::fence;
+
+/* === Constants === */
+
+/// The fewest and most lines the box shows before it scrolls.
+const MIN_LINES: usize = 3;
+const MAX_LINES: usize = 30;
+
+/// The editor's own vertical padding, in pixels.
+const PADDING: f32 = 16.;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// The fence being edited in the code box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coding {
+    pub language: String,
+}
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Coding {
+    /// The bytes before the body in the fence text: the opening fence and its language.
+    fn header(&self) -> usize {
+        3 + self.language.len() + 1
+    }
+
+    /// The whole block text for `body`.
+    fn fence(&self, body: &str) -> String {
+        format!("```{}\n{body}\n```", self.language)
+    }
+}
+
+impl Outliner {
+    /// The code editor fence blocks are edited in.
+    pub(crate) fn code_editor(window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
+        cx.new(|cx| EditorState::new(window, cx).line_number(false).folding(false))
+    }
+
+    /// The field naming the code box's language.
+    pub(crate) fn language_field(window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        cx.new(|cx| InputState::new(window, cx).placeholder("Language"))
+    }
+
+    /// Moves editing of a fence block, whose text is `content`, into the code box with the caret
+    /// at `offset` in that text; false when `content` is not a fence.
+    pub(crate) fn start_coding(&mut self, content: &str, offset: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(fenced) = fence(content) else {
+            self.coding = None;
+            return false;
+        };
+        let coding = Coding { language: fenced.language.to_owned() };
+        let body = fenced.body.to_owned();
+        let mut caret = offset.saturating_sub(coding.header()).min(body.len());
+        while !body.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        let language = crate::syntax::grammar(&coding.language).unwrap_or("text");
+        let named = coding.language.clone();
+        self.code_language.update(cx, |field, cx| field.set_value(named, window, cx));
+        self.code.update(cx, |code, cx| {
+            code.set_highlighter(language, cx);
+            code.set_value(body, window, cx);
+            code.set_selected_range(caret..caret, cx);
+        });
+        self.coding = Some(coding);
+        true
+    }
+
+    /// Follows the code box: its text is mirrored into the block editor, Ctrl+Enter leaves the
+    /// block, and leaving the box stops editing.
+    pub(crate) fn on_code(&mut self, _: &Entity<EditorState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.coding.is_none() {
+            return;
+        }
+        match event {
+            InputEvent::Change => self.mirror_code(window, cx),
+            InputEvent::PressEnter { secondary: true, .. } => self.leave_code(None, window, cx),
+            // Enter on an Empty Last Line Leaves the Box, Dropping That Line, as in Other Notes Apps.
+            InputEvent::PressEnter { secondary: false, shift: false } => {
+                let (value, cursor) = {
+                    let code = self.code.read(cx);
+                    (code.value().to_string(), code.cursor())
+                };
+                let before = value[..cursor.min(value.len())].trim_end_matches([' ', '\t']);
+                if before.ends_with("\n\n") && value[cursor.min(value.len())..].trim().is_empty() {
+                    self.leave_code(Some(before.trim_end_matches('\n').len()), window, cx);
+                }
+            }
+            InputEvent::Blur => self.left_code_box(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Follows the language field: the fence takes the typed language and the box highlights it.
+    pub(crate) fn on_code_language(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(coding) = &mut self.coding else { return };
+        match event {
+            InputEvent::Change => {
+                let typed: String = self.code_language.read(cx).value().chars().filter(|c| !c.is_whitespace() && *c != '`').collect();
+                if typed == coding.language {
+                    return;
+                }
+                coding.language = typed;
+                let language = crate::syntax::grammar(&coding.language).unwrap_or("text");
+                self.code.update(cx, |code, cx| code.set_highlighter(language, cx));
+                self.mirror_code(window, cx);
+            }
+            InputEvent::PressEnter { .. } => {
+                let code = self.code.clone();
+                window.defer(cx, move |window, cx| code.update(cx, |code, cx| code.focus(window, cx)));
+            }
+            InputEvent::Blur => self.left_code_box(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Stops editing once focus has left both the code and its language field, not when it moves
+    /// between them.
+    fn left_code_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let block = self.editing;
+        cx.defer_in(window, move |this, window, cx| {
+            let inside = this.code.focus_handle(cx).is_focused(window) || this.code_language.focus_handle(cx).is_focused(window);
+            if inside || this.coding.is_none() || this.editing != block {
+                return;
+            }
+            this.commit_text(window, cx);
+            this.stop_editing();
+            cx.notify();
+        });
+    }
+
+    /// Ends the block, its code cut at `keep` bytes when given, and starts a new block below.
+    fn leave_code(&mut self, keep: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(keep) = keep {
+            let body = self.code.read(cx).value()[..keep].to_owned();
+            self.code.update(cx, |code, cx| code.set_value(body, window, cx));
+        }
+        self.mirror_code(window, cx);
+        self.coding = None;
+        self.leave_fence(window, cx);
+    }
+
+    /// Writes the code box's text into the block editor as the whole fence.
+    fn mirror_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(coding) = &self.coding else { return };
+        let (body, cursor) = {
+            let code = self.code.read(cx);
+            (code.value().to_string(), code.cursor())
+        };
+        let text = coding.fence(&body);
+        let caret = (coding.header() + cursor).min(text.len());
+        self.editor.update(cx, |editor, cx| {
+            editor.set_value(text, window, cx);
+            editor.set_selected_range(caret..caret, cx);
+        });
+        self.editor_changed(cx);
+        cx.notify();
+    }
+
+    /// Escape, and Up and Down at the box's first and last lines, before the code editor sees them.
+    fn code_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(block) = self.editing else { return };
+        let (first_line, last_line) = {
+            let code = self.code.read(cx);
+            let value = code.value();
+            let cursor = code.cursor().min(value.len());
+            (!value[..cursor].contains('\n'), !value[cursor..].contains('\n'))
+        };
+        match keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                self.commit_text(window, cx);
+                self.stop_editing();
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            "up" if first_line => {
+                cx.stop_propagation();
+                self.step(block, -1, Caret::End, window, cx);
+            }
+            "down" if last_line => {
+                cx.stop_propagation();
+                self.step(block, 1, Caret::Start, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// The code box: the language caption over the highlighted editor, sized to its lines.
+    pub(crate) fn render_code_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let lines = self.code.read(cx).value().lines().count().max(1) + 1;
+        let height = line_px(cx) * lines.clamp(MIN_LINES, MAX_LINES) as f32 + px(PADDING);
+        v_stack()
+            .key_context("CodeBlock")
+            .w_full()
+            .my_0p5()
+            .px_1()
+            .py_1()
+            .gap_0p5()
+            .rounded_md()
+            .bg(palette.plate)
+            .capture_key_down(cx.listener(Self::code_key))
+            .child(
+                div()
+                    .id("code-language")
+                    .w(px(140.))
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.code_language.update(cx, |field, cx| field.focus(window, cx));
+                        }),
+                    )
+                    .font_family(MONO)
+                    .text_size(px(11.))
+                    .text_color(palette.faint)
+                    .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
+            )
+            .child(
+                Editor::new(&self.code).appearance(false).h(height).font_family(MONO).text_size(text_px(cx) * 0.9).line_height(line_px(cx)),
+            )
+            .into_any_element()
+    }
+}
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn fences_round_trip_through_the_code_box() {
+        let coding = Coding { language: "d2".into() };
+        assert_eq!(coding.header(), 6);
+        assert_eq!(coding.fence("a -> b"), "```d2\na -> b\n```");
+        assert_eq!(&coding.fence("a -> b")[coding.header()..][..6], "a -> b");
+    }
+}

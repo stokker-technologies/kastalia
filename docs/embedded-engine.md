@@ -9,46 +9,46 @@ server.
 
 ## Decision
 
-- **One engine, two shells.** A new `syllogos-engine` crate holds everything that is not a window
+- **One engine, two shells.** A new `kastalia-engine` crate holds everything that is not a window
   or a listener: the library of graphs, each graph's workspace, the op log, the sync client, the
   sequencer, authentication of peers, and the permission model. The desktop app is a thin GPUI
-  layer over it, and `syllogos-server` is a thin headless binary over it.
+  layer over it, and `kastalia-server` is a thin headless binary over it.
 - **The edit path stays in-process.** The GUI calls the engine as a Rust library on the same
   thread it does today. There is no socket, no serialization and no task hop between a keystroke
   and the repaint. Sync, sequencing for peers and fan-out run on background tasks that observe
   committed changes, so they can never slow typing down, and benchmarks gate that.
 - **Any desktop can host.** "Share From This PC" makes the app the sequencer for that graph and
-  exposes the same sync API that `syllogos-server` serves, to peers only. Others join with an
+  exposes the same sync API that `kastalia-server` serves, to peers only. Others join with an
   invite and get a remote graph in their library, with a full local replica.
 - **Peers connect by key, not by address.** The transport is iroh (QUIC, MIT or Apache-2.0,
   1.0 since June 2026): it dials a host by its public key, connects directly on a LAN or through
   NAT hole punching, and falls back to a relay. The relay only forwards encrypted traffic.
 - **Invites are a second way to sign in**, next to OIDC and local accounts, and map to the same
   per-graph roles: Owner, Editor, Viewer.
-- **A hosted graph can move.** It can be promoted to a `syllogos-server` with its full history, or
+- **A hosted graph can move.** It can be promoted to a `kastalia-server` with its full history, or
   handed to another peer as host, because every up-to-date replica holds the sequenced log.
 
 ## Crates
 
-Today the GUI depends on `syllogos-runtime`, whose `Workspace` composes harmos managed state with
+Today the GUI depends on `kastalia-runtime`, whose `Workspace` composes harmos managed state with
 the SQLite store and the blob store for one graph. That boundary is already right: the GUI never
 touches storage directly. The engine grows from it:
 
 | Crate | Owns | Used by |
 | --- | --- | --- |
-| `syllogos-runtime` | One graph's `Workspace`: harmos state, the store, the blob store, undo. Unchanged | The engine |
-| `syllogos-sync` | The replica side of sync: outbox, pull, `Subscribe`, rebase of pending operations, blob fetching | The engine |
-| `syllogos-engine` (new) | The `Engine`: the graph library and registry, opening and closing workspaces, attaching sync to remote graphs, the `Sequencer` for graphs it hosts, the sync service implementation, peer and account authentication, the permission model (`Policy`), audit | The desktop app, `syllogos-server`, `syllogos-mcp`, tests |
-| `syllogos-transport` (new) | Carrying the sync service: TCP with gRPC and gRPC-Web for servers, iroh for peers. No graph logic | The engine's hosts and clients |
-| `syllogos-server` | Configuration, listeners, health, metrics, backups, the CLI. No sync logic of its own | Deployments |
-| `syllogos-gui` | Views and view state over an `Engine` handle | The desktop app |
+| `kastalia-runtime` | One graph's `Workspace`: harmos state, the store, the blob store, undo. Unchanged | The engine |
+| `kastalia-sync` | The replica side of sync: outbox, pull, `Subscribe`, rebase of pending operations, blob fetching | The engine |
+| `kastalia-engine` (new) | The `Engine`: the graph library and registry, opening and closing workspaces, attaching sync to remote graphs, the `Sequencer` for graphs it hosts, the sync service implementation, peer and account authentication, the permission model (`Policy`), audit | The desktop app, `kastalia-server`, `kastalia-mcp`, tests |
+| `kastalia-transport` (new) | Carrying the sync service: TCP with gRPC and gRPC-Web for servers, iroh for peers. No graph logic | The engine's hosts and clients |
+| `kastalia-server` | Configuration, listeners, health, metrics, backups, the CLI. No sync logic of its own | Deployments |
+| `kastalia-gui` | Views and view state over an `Engine` handle | The desktop app |
 
 The sync service (`Push`, `Pull`, `Subscribe`, `Snapshots`, `Blobs`, `Graphs`) is written once, in
 the engine, against two traits: a `SequencedLog` that assigns sequence numbers and stores
 operations, and a `Policy` that decides who may do what. The server and the desktop differ only
 in which implementations they plug in:
 
-| | `syllogos-server` | A desktop that hosts |
+| | `kastalia-server` | A desktop that hosts |
 | --- | --- | --- |
 | `SequencedLog` | A log-only `log.db` per graph, because the server need not materialize graphs (and cannot for E2EE ones) | The host's own `graph.db`: its change log already has a nullable `server_seq`, so sequencing a change is filling that column in the transaction that logs it |
 | `Policy` | Access lists, organizations and server roles from `control.db` | The graph's access list kept in its own `graph.db`, with the host as owner. No organizations |
@@ -90,7 +90,7 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
 2. The owner creates an invite with a role (viewer or editor), an expiry and a number of uses:
 
    ```
-   syllogos://join/<host endpoint id>/<graph id>?role=editor&relay=<relay url>#k=<secret>
+   kastalia://join/<host endpoint id>/<graph id>?role=editor&relay=<relay url>#k=<secret>
    ```
 
    The endpoint id is the host's public key. The secret is in the fragment, so it is never sent to
@@ -121,7 +121,7 @@ host returns, with the conflict rules of sync.md. Each peer's window shows "Wait
 PC" instead of "Offline". This is the honest limit of hosting from a desktop, and the reason to
 offer moving the graph:
 
-- **Promote to a server.** The owner chooses "Move to Server", signs in to a `syllogos-server`,
+- **Promote to a server.** The owner chooses "Move to Server", signs in to a `kastalia-server`,
   and the host uploads its snapshot and the full sequenced log, keeping the sequence numbers. The
   host then tells every peer the graph's new remote. Peers who joined by invite keep their roles
   on the server as invite identities until they link an account.
@@ -144,15 +144,15 @@ offer moving the graph:
 ## Relays
 
 iroh connects most pairs of devices directly, and uses a relay when a direct path fails or while
-it is being set up. Syllogos lets each user, and each deployment, choose:
+it is being set up. Kastalia lets each user, and each deployment, choose:
 
 | Option | Fit |
 | --- | --- |
 | n0's public relays | Free and need no setup, but rate-limited, with no uptime guarantee, and described by n0 as for development and hobby use. They also see connection metadata. Fine as the default for someone trying hosting at home |
-| A self-hosted relay | `iroh-relay` is open source. `syllogos-server relay` embeds it, so the same public image can run as a relay, alone or next to the sync service. An organization points its desktops at it in settings or through its server's `/.well-known/syllogos` |
+| A self-hosted relay | `iroh-relay` is open source. `kastalia-server relay` embeds it, so the same public image can run as a relay, alone or next to the sync service. An organization points its desktops at it in settings or through its server's `/.well-known/kastalia` |
 | n0's managed relays | Dedicated relays operated by n0, for a deployment that wants a relay without running one |
 
-The default is n0's public relays, with a setting that takes a list of relay URLs, so Syllogos
+The default is n0's public relays, with a setting that takes a list of relay URLs, so Kastalia
 stays usable out of the box and independent of any one operator. A relay needs HTTPS for relayed
 traffic and, for the best hole-punching rates, UDP for address discovery, so a platform without
 public UDP can run a relay that relays but discovers less.
@@ -160,27 +160,27 @@ public UDP can run a relay that relays but discovers less.
 ## Settings
 
 Not every setting belongs to the server. Editors, IDEs and self-hosted apps (VS Code, Zed,
-Grafana, Gitea, Mattermost) settle on the same split, and Syllogos follows it: a setting lives
+Grafana, Gitea, Mattermost) settle on the same split, and Kastalia follows it: a setting lives
 where its effect lives.
 
 | Scope | Examples | Where it lives | Who edits it |
 | --- | --- | --- | --- |
 | **Personal preferences** | Theme, text zoom, keybindings, sidebar layout, recent pages, the graph to open on start | The desktop's `settings.toml`, per installation. Later, optionally synced per account | The person, in the Settings dialog, applied instantly and offline |
 | **Graph settings** | The graph's name, default page, journal options, sharing and link options | Inside the graph (`graph.db`), as operations, so they sync and appear in history | The owner (or editors, where a setting allows), in the graph's settings |
-| **Instance settings** | Library folder, blob store and bucket, sync and hosting, relays, auth mode and provider, retention, compliance, limits | The engine, through one typed schema shared by the desktop and `syllogos-server` | The desktop Settings dialog through the engine API, or a server's administrator |
+| **Instance settings** | Library folder, blob store and bucket, sync and hosting, relays, auth mode and provider, retention, compliance, limits | The engine, through one typed schema shared by the desktop and `kastalia-server` | The desktop Settings dialog through the engine API, or a server's administrator |
 
-**One schema, layered.** Instance settings are a single typed structure in `syllogos-engine`,
+**One schema, layered.** Instance settings are a single typed structure in `kastalia-engine`,
 with documentation for every key, resolved in this order, later winning:
 
 1. built-in defaults,
 2. the config file (`config.toml` in the app's data folder, or `/data/config.toml` on a server),
-3. environment variables (`SYLLOGOS_<SECTION>_<KEY>`, for example `SYLLOGOS_AUTH_MODE=oidc`),
+3. environment variables (`KASTALIA_<SECTION>_<KEY>`, for example `KASTALIA_AUTH_MODE=oidc`),
    with `_FILE` variants for secrets, which is how a container is configured,
 4. on a server, overrides an administrator saves from the app, stored in `control.db` and audited.
 
 The Settings dialog never writes files itself: it calls the engine, which validates and saves the
 setting in the right layer. A value fixed by an environment variable shows as locked, with the
-variable's name, so nobody wonders why a change does not stick. `syllogos-server config show`
+variable's name, so nobody wonders why a change does not stick. `kastalia-server config show`
 prints the resolved settings and where each one came from.
 
 Personal preferences deliberately stay out of the engine and the server. They must apply in the
@@ -202,7 +202,7 @@ administrator has no business setting someone's theme.
 
 The desktop code is being written in the MVP thread, so these are its changes to plan, in order:
 
-1. Add `syllogos-engine` with an `Engine` that owns the registry and the open `Workspace`s, and
+1. Add `kastalia-engine` with an `Engine` that owns the registry and the open `Workspace`s, and
    move the graph list, open, close and import entry points from the GUI into it. The GUI keeps
    all view state and holds an `Engine` handle. No behaviour changes, and the benchmarks must not
    move.
@@ -224,7 +224,7 @@ These fit into the phases of sync.md:
 - **Phase 1:** the engine split with the benchmark gate, `SequencedLog` with both
   implementations, and sync between one user's devices through a server.
 - **Phase 2** (real time) adds hosting from the desktop: the iroh transport, invites, the access
-  list in `graph.db`, LAN and internet joining, relay settings, and `syllogos-server relay`.
+  list in `graph.db`, LAN and internet joining, relay settings, and `kastalia-server relay`.
   Hosting depends on `Subscribe` and Loro text, because people who join a session expect to type
   together.
 - **Phase 3:** promote to a server, hand over hosting, and linking invite identities to accounts.

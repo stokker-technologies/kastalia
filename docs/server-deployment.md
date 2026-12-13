@@ -1,14 +1,14 @@
 # Server Deployment
 
 Status: design. Nothing here is implemented. [sync.md](sync.md) decides how graphs sync and what
-`syllogos-server` does. This document decides how the server ships and runs: one container image
+`kastalia-server` does. This document decides how the server ships and runs: one container image
 per release that anyone can deploy, with many users on one volume who each see only the graphs
 they may see.
 [collaboration.md](collaboration.md) covers the client side: remote graphs as offline replicas,
 real-time editing and link sharing. [embedded-engine.md](embedded-engine.md) covers the engine
 the server shares with the desktop app, which can also host a graph for peers without a server.
 
-Syllogos is a standalone, open-source product. Nothing in it depends on Stokker infrastructure:
+Kastalia is a standalone, open-source product. Nothing in it depends on Stokker infrastructure:
 it speaks standard OIDC to any identity provider, owns its permission model, and keeps data on a
 local volume or any S3-compatible store. Any organization's deployment, Stokker's included, is an
 integration that configures these generic mechanisms and lives in its own deployment repository.
@@ -16,7 +16,7 @@ integration that configures these generic mechanisms and lives in its own deploy
 ## Decision
 
 - Every release publishes a public, multi-arch (`linux/amd64`, `linux/arm64`) image of
-  `syllogos-server` to GHCR, built by the release workflow from the same tag as the desktop
+  `kastalia-server` to GHCR, built by the release workflow from the same tag as the desktop
   archives, signed and attested.
 - One deployment is one container, one persistent volume and, when it has more than one user,
   one OIDC provider. Configuration comes from a TOML file and environment variables, and nothing
@@ -27,7 +27,7 @@ integration that configures these generic mechanisms and lives in its own deploy
 - Every graph has one owner, who decides who can open and edit it through the graph's access list
   (Owner, Editor, Viewer). Belonging to an organization grants nothing by itself.
 - Server-wide rights (operating the deployment, administering an organization, audited reading)
-  are Syllogos roles. A deployment maps them from its identity provider's claims in
+  are Kastalia roles. A deployment maps them from its identity provider's claims in
   configuration, or through a policy webhook. No provider's permission format is built in.
 - The server never stores passwords. It signs users in with any OIDC provider, or, for a
   self-hoster without one, with tokens it issues itself.
@@ -38,17 +38,17 @@ integration that configures these generic mechanisms and lives in its own deploy
 
 ## Image and Release Pipeline
 
-**Image.** A multi-stage `Dockerfile` in `crates/syllogos-server/`:
+**Image.** A multi-stage `Dockerfile` in `crates/kastalia-server/`:
 
 1. A builder stage on the pinned Rust toolchain runs `cargo build --locked --release -p
-   syllogos-server`. The server never depends on `syllogos-gui`, so the image pulls in no GPUI,
+   kastalia-server`. The server never depends on `kastalia-gui`, so the image pulls in no GPUI,
    font or windowing libraries.
 2. The runtime stage is `gcr.io/distroless/cc-debian12:nonroot` (glibc, CA certificates, no
    shell), pinned by digest like the harmos docs image. The binary bundles SQLite through
    `rusqlite`'s `bundled` feature, so the runtime needs no system SQLite.
 3. It runs as a non-root user, declares `VOLUME /data`, exposes one port (gRPC, gRPC-Web and
    HTTP on the same listener), and carries OCI labels for source, revision, version and licence.
-4. The health check is a subcommand, `syllogos-server health`, because distroless has no shell
+4. The health check is a subcommand, `kastalia-server health`, because distroless has no shell
    or curl.
 
 **Release workflow.** `release.yml` gains an `image` job beside the desktop `build` jobs:
@@ -56,7 +56,7 @@ integration that configures these generic mechanisms and lives in its own deploy
 - It builds each architecture on a native runner (`ubuntu-24.04` and `ubuntu-24.04-arm`), not
   under QEMU, because emulated Rust release builds take far longer. A final step merges the two
   digests into one manifest list.
-- It pushes `ghcr.io/stokker-technologies/syllogos-server:<version>` and `:<major>.<minor>`
+- It pushes `ghcr.io/stokker-technologies/kastalia-server:<version>` and `:<major>.<minor>`
   when the tag is pushed, so the image exists while the GitHub release is still a draft.
   `:latest` moves only when the release is published (`release: published`), so publishing stays
   the one deliberate step, as it is for the desktop archives.
@@ -74,7 +74,7 @@ change in their own configuration.
 
 **Nightly and pull requests.** The nightly workflow builds the image from `dev` and pushes
 `:nightly`, then runs the smoke test and the restore drill below. Pull requests that touch
-`crates/syllogos-server/`, `crates/syllogos-protocol/` or the `Dockerfile` build the image for
+`crates/kastalia-server/`, `crates/kastalia-protocol/` or the `Dockerfile` build the image for
 `amd64` without pushing, so a broken `Dockerfile` is caught before release.
 
 **Mise tasks.** `image:build` (local build with the host's architecture), `image:smoke` (start
@@ -83,7 +83,7 @@ token, stop it gracefully, start it again and check that the log survived), and 
 for the server benchmarks below.
 
 **Compatibility.** The server advertises its protocol version range at
-`/.well-known/syllogos`. A client outside the range says "Update Syllogos to sync this graph"
+`/.well-known/kastalia`. A client outside the range says "Update Kastalia to sync this graph"
 instead of failing. A server release supports at least the previous minor version of the client,
 so a deployment can upgrade the server first and the desktops over the following days. The
 desktop release and the image share one version number, which makes the support matrix obvious.
@@ -91,23 +91,23 @@ desktop release and the image share one version number, which makes the support 
 ## Deployment Shape
 
 ```
-HTTP edge or reverse proxy (TLS) -> syllogos-server (1 replica) -> /data (block volume)
+HTTP edge or reverse proxy (TLS) -> kastalia-server (1 replica) -> /data (block volume)
                                             |                     \-> S3-compatible bucket (optional: blobs, backups)
                                             \-> OIDC provider (optional)
 ```
 
-- **Configuration** comes from `/data/config.toml` (or `--config`), overridden by `SYLLOGOS_*`
+- **Configuration** comes from `/data/config.toml` (or `--config`), overridden by `KASTALIA_*`
   environment variables, with secrets readable from files so that any platform's secret mounts
-  work. The repository documents every key, and `syllogos-server config check` validates a file.
+  work. The repository documents every key, and `kastalia-server config check` validates a file.
   The schema is the engine's instance settings, shared with the desktop app
   ([embedded-engine.md](embedded-engine.md#settings)).
 - **Transport.** Native gRPC needs HTTP/2 end to end, including trailers. Some hosted edges and
   CDNs strip trailers or downgrade to HTTP/1.1, so the server also serves gRPC-Web on the same
   port (`tonic-web`), which carries status in the body and works through any HTTP proxy. The
   desktop client tries native gRPC and falls back to gRPC-Web, and a deployment can force either
-  in `/.well-known/syllogos`. Because gRPC-Web has no client-to-server streaming, `Subscribe` is
+  in `/.well-known/kastalia`. Because gRPC-Web has no client-to-server streaming, `Subscribe` is
   a server stream, and pushes and presence are unary calls on the same connection.
-- **Path prefix.** The server can live under a path (`base_path = "/syllogos"`) behind a proxy
+- **Path prefix.** The server can live under a path (`base_path = "/kastalia"`) behind a proxy
   that serves several products on one host. Clients keep the prefix in the server URL and
   prepend it to every call, which works for gRPC-Web and for native gRPC through a proxy that
   strips the prefix.
@@ -191,8 +191,8 @@ like the desktop benchmarks do. Outgrowing one node has two paths, neither neede
 
 ## Permission Model
 
-Syllogos owns its permission model. Rights over one graph are that graph's access list, which its
-owner controls. Rights over the deployment and over organizations are a small set of Syllogos
+Kastalia owns its permission model. Rights over one graph are that graph's access list, which its
+owner controls. Rights over the deployment and over organizations are a small set of Kastalia
 roles, which a deployment assigns from its identity provider. Belonging to an organization grants
 nothing on any graph.
 
@@ -207,7 +207,7 @@ nothing on any graph.
 
 The common shape: one owner, an access list of people and groups with a role each, a "general
 access" switch that is restricted by default, links that resolve to a role, and an organization
-policy that caps how far owners can share. Syllogos follows it.
+policy that caps how far owners can share. Kastalia follows it.
 
 ### Graph Access
 
@@ -224,7 +224,7 @@ policy that caps how far owners can share. Syllogos follows it.
 
   A Commenter role can join later if comments become a feature. They are out of scope for now.
   Groups are whatever the identity provider puts in the configured groups claim, so a provider's
-  groups can be granted without Syllogos managing them.
+  groups can be granted without Kastalia managing them.
 - **General access.** Restricted by default: only people on the list. The owner can open the graph
   to everyone in its home organization as viewers or as editors, if the organization's policy
   allows it.
@@ -244,7 +244,7 @@ authorization matrix test covers every role, general access setting and server r
 An organization groups users for policy and for general access. It comes from a configured claim
 in the identity provider's token (for example `org` or a tenant id), or is created by an operator
 on deployments without one. Organization admins set its policy in the app or with
-`syllogos-server org set`:
+`kastalia-server org set`:
 
 | Setting | Values | Default |
 | --- | --- | --- |
@@ -276,19 +276,19 @@ Graphs with no home organization are outside every `org-*` role: only their acce
    ```toml
    [[roles]]
    claim = "groups"
-   contains = "syllogos-operators"
+   contains = "kastalia-operators"
    grant = "operator"
 
    [[roles]]
    claim = "permissions"
-   matches = "syllogos:read:graph:{org}"   # {org} binds the organization the role applies to
+   matches = "kastalia:read:graph:{org}"   # {org} binds the organization the role applies to
    grant = "org-reader"
    ```
 2. **Policy webhook.** The server posts the verified identity (issuer, subject, claims) to a
    configured URL and gets back the roles, cached for the life of the access token. This suits a
    provider whose permission model does not fit in claims, or a directory the server should ask
    instead of trusting the token.
-3. **Local.** Operators assign roles with `syllogos-server user role`, for deployments without an
+3. **Local.** Operators assign roles with `kastalia-server user role`, for deployments without an
    identity provider.
 
 All three implement one `RoleSource` trait, so another adapter can be added without touching the
@@ -344,9 +344,9 @@ does the rest), the client id, the scopes, and which claims hold groups and the 
 [auth]
 mode = "oidc"
 issuers = ["https://id.example.com"]       # several are allowed
-desktop_client_id = "syllogos-desktop"
+desktop_client_id = "kastalia-desktop"
 scopes = ["openid", "profile", "email", "groups", "offline_access"]
-audience = "syllogos"                       # tokens for other apps are refused
+audience = "kastalia"                       # tokens for other apps are refused
 groups_claim = "groups"
 organization_claim = "org"                  # optional
 ```
@@ -356,7 +356,7 @@ The provider must offer what every native app needs, and most do:
 - a **public client** (no secret) with **PKCE**, for the desktop app,
 - **loopback redirect URIs** on any port (`http://127.0.0.1:{port}/callback`, RFC 8252), so the
   app opens the browser and gets the result back,
-- the **device authorization grant** (RFC 8628) for headless clients and `syllogos-mcp --replica`,
+- the **device authorization grant** (RFC 8628) for headless clients and `kastalia-mcp --replica`,
   optional but recommended,
 - refresh tokens, so the server can notice a disabled user (below).
 
@@ -366,14 +366,14 @@ device alone. It refreshes the user's provider session in the background every f
 user the provider has disabled loses access at that point. An operator can revoke anyone at once.
 
 **`local`: no identity provider.** For a self-hoster alone or with a few people. The operator
-creates users with `syllogos-server user add`, and each user pairs a device with a one-time code
+creates users with `kastalia-server user add`, and each user pairs a device with a one-time code
 the command prints (or the operator sends). Devices then hold refresh tokens as in `oidc` mode.
 There are still no passwords. A single-user deployment is `local` with one operator user, which
 replaces the static token of sync.md's Phase 1 with the same simplicity and a path to more users.
 
 **Discovery.** A graph's remote in the client's registry is just the server URL. The client reads
-`/.well-known/syllogos` (mode, issuer, client id, scopes, transport, protocol range, deployment
-name) and runs the right flow. Refresh tokens go into the OS keychain through `syllogos-registry`,
+`/.well-known/kastalia` (mode, issuer, client id, scopes, transport, protocol range, deployment
+name) and runs the right flow. Refresh tokens go into the OS keychain through `kastalia-registry`,
 with the existing fallback on platforms without one. The registry's `auth` field becomes `oidc`
 or `local` instead of `password`. One client can hold accounts on several deployments at once,
 because the remote is per graph.
@@ -395,7 +395,7 @@ graph, and not for E2EE graphs whose keys are lost. So the server backs itself u
   few minutes, so the recovery point is minutes, not a day, without a WAL-shipping tool.
 - **Retention** follows a configurable grandfather-father-son schedule. Backups of E2EE graphs
   are ciphertext and only as useful as the members' keys (or the organization's escrow key).
-- **Restore** is `syllogos-server restore --graph <id> --to <time>` or a whole-deployment restore
+- **Restore** is `kastalia-server restore --graph <id> --to <time>` or a whole-deployment restore
   into an empty volume. The nightly workflow restores the latest backup of a seeded test
   deployment into a fresh container and checks that the graphs converge with a client replica.
   A backup that has never been restored does not count.
@@ -430,16 +430,16 @@ This fits into the phases of sync.md without reordering them:
 
 ## Open Source and Licences
 
-Syllogos is open source under Apache-2.0. The repository carries what that needs:
+Kastalia is open source under Apache-2.0. The repository carries what that needs:
 
 - **Dependencies.** Only permissive licences and the file-level MPL-2.0 are allowed.
   `tools/config/deny.toml` lists them, and `mise run check` runs `cargo deny` against it, so a GPL
   dependency cannot arrive unnoticed. The rule against copying from GPL projects (Zed's editor
   crates, Logseq) stays.
-- **Notices.** `NOTICE` covers Syllogos itself. Each release generates
+- **Notices.** `NOTICE` covers Kastalia itself. Each release generates
   `THIRD-PARTY-NOTICES.txt` with `cargo about` (template in `tools/config/about.hbs`) and ships it
   in every installer and archive beside the bundled font licences; the image will carry it at
-  `/usr/share/doc/syllogos-server/`. The distroless base carries Debian's own copyright files.
+  `/usr/share/doc/kastalia-server/`. The distroless base carries Debian's own copyright files.
 - **History.** The full git history, every branch included, was scanned with gitleaks before the
   repository went public (2026-12-13, no findings).
 - **Name and marks.** Check that the product name is free as a trademark in the classes that
@@ -448,7 +448,7 @@ Syllogos is open source under Apache-2.0. The repository carries what that needs
 ## Open Questions
 
 Decided on 2026-12-13: the image is public on GHCR; per-graph access lists with Owner, Editor and
-Viewer; sign-in is always required, also for links; no comments; app only; Syllogos stays
+Viewer; sign-in is always required, also for links; no comments; app only; Kastalia stays
 independent of any one identity provider or hosting platform. Still open:
 
 1. **Blobs on the volume or in a bucket by default.** Recommendation: a bucket wherever one

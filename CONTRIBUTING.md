@@ -23,7 +23,7 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 ## Tests and Checks
 
 Unit tests live beside their code. Tests that touch the filesystem live in each
-crate's `tests/integration/`. The GUI test in `crates/syllogos-gui/src/outliner.rs`
+crate's `tests/integration/`. The GUI test in `crates/kastalia-gui/src/outliner.rs`
 drives the outliner headlessly through the `test-support` feature of gpui-kit.
 
 ## Pull Requests
@@ -39,6 +39,6 @@ By contributing you agree that your contribution is licensed under Apache-2.0.
 
 ## Reporting Issues
 
-Open an issue with your platform, the Syllogos version (Help > About) and the steps to reproduce.
+Open an issue with your platform, the Kastalia version (Help > About) and the steps to reproduce.
 Report security problems privately as described in [SECURITY.md](SECURITY.md). Everyone taking
 part follows the [Code of Conduct](CODE_OF_CONDUCT.md).

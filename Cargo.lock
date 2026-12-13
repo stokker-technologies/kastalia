@@ -9344,13 +9344,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos"
+name = "kastalia"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "serde",
- "syllogos-engine",
- "syllogos-protocol",
+ "kastalia-engine",
+ "kastalia-protocol",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -9359,7 +9359,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-blobs"
+name = "kastalia-blobs"
 version = "0.1.0"
 dependencies = [
  "object_store",
@@ -9370,7 +9370,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-diagram"
+name = "kastalia-diagram"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -9388,28 +9388,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-domain"
+name = "kastalia-domain"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "harmos-runtime",
  "serde",
- "syllogos-domain",
+ "kastalia-domain",
  "thiserror 2.0.21",
  "uuid",
 ]
 
 [[package]]
-name = "syllogos-engine"
+name = "kastalia-engine"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "serde",
- "syllogos-blobs",
- "syllogos-domain",
- "syllogos-protocol",
- "syllogos-runtime",
- "syllogos-storage",
+ "kastalia-blobs",
+ "kastalia-domain",
+ "kastalia-protocol",
+ "kastalia-runtime",
+ "kastalia-storage",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -9423,13 +9423,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-export"
+name = "kastalia-export"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "syllogos-blobs",
- "syllogos-domain",
- "syllogos-ink",
+ "kastalia-blobs",
+ "kastalia-domain",
+ "kastalia-ink",
  "thiserror 2.0.21",
  "time",
  "typst",
@@ -9438,22 +9438,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-gui"
+name = "kastalia-gui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "image",
  "serde",
  "serde_json",
- "syllogos-diagram",
- "syllogos-domain",
- "syllogos-engine",
- "syllogos-export",
- "syllogos-import",
- "syllogos-ink",
- "syllogos-math",
- "syllogos-registry",
- "syllogos-runtime",
+ "kastalia-diagram",
+ "kastalia-domain",
+ "kastalia-engine",
+ "kastalia-export",
+ "kastalia-import",
+ "kastalia-ink",
+ "kastalia-math",
+ "kastalia-registry",
+ "kastalia-runtime",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
@@ -9465,13 +9465,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-import"
+name = "kastalia-import"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
  "serde_json",
- "syllogos-domain",
- "syllogos-runtime",
+ "kastalia-domain",
+ "kastalia-runtime",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -9479,7 +9479,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-ink"
+name = "kastalia-ink"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -9487,7 +9487,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-math"
+name = "kastalia-math"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -9498,7 +9498,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-mcp"
+name = "kastalia-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -9507,8 +9507,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "syllogos",
- "syllogos-engine",
+ "kastalia",
+ "kastalia-engine",
  "tempfile",
  "time",
  "tokio",
@@ -9518,7 +9518,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-protocol"
+name = "kastalia-protocol"
 version = "0.1.0"
 dependencies = [
  "prost",
@@ -9532,7 +9532,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-registry"
+name = "kastalia-registry"
 version = "0.1.0"
 dependencies = [
  "keyring",
@@ -9546,15 +9546,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-runtime"
+name = "kastalia-runtime"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "harmos-runtime",
  "notify 8.2.2",
- "syllogos-blobs",
- "syllogos-domain",
- "syllogos-storage",
+ "kastalia-blobs",
+ "kastalia-domain",
+ "kastalia-storage",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -9562,13 +9562,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "syllogos-storage"
+name = "kastalia-storage"
 version = "0.1.0"
 dependencies = [
  "prost",
  "rusqlite",
- "syllogos-domain",
- "syllogos-protocol",
+ "kastalia-domain",
+ "kastalia-protocol",
  "tempfile",
  "thiserror 2.0.21",
 ]

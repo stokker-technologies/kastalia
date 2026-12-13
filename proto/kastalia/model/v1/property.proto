@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Property
+//
+// Typed values of page and block properties, stored in the `properties.value` column.
+
+syntax = "proto3";
+
+package kastalia.model.v1;
+
+// === Imports === //
+
+// === Options === //
+
+option csharp_namespace = "Kastalia.Model.V1";
+
+// === Services === //
+
+// === Requests and Responses === //
+
+// === Resources === //
+
+// A typed property value on a page or block. Exactly one variant is set; a
+// reader that meets a variant it does not know keeps the row's value_text.
+message PropertyValue {
+  // The value; the set variant is the property's type.
+  oneof value {
+    // Free text, which may hold inline markup and references.
+    string text = 1;
+    // A number, stored as an IEEE 754 double.
+    double number = 2;
+    // A checkbox.
+    bool checkbox = 3;
+    // A calendar date without a time zone.
+    Date date = 4;
+    // The UUID of another node, in its canonical hyphenated form.
+    string node = 5;
+  }
+}
+
+// A proleptic Gregorian calendar date.
+message Date {
+  // The year, such as 2026.
+  int32 year = 1;
+  // The month, 1 through 12.
+  uint32 month = 2;
+  // The day of the month, 1 through 31.
+  uint32 day = 3;
+}
+
+// === Enums === //

@@ -21,7 +21,7 @@ Wasmtime boundary, operation visibility (private, protected, public), persisted 
 settings in its plugin manager, and plugin history kept with its definitions.
 
 The engine registers the graph service's calls as Harmos **operations**, each with the protobuf
-request and response from `syllogos.graph.v1`. A plugin calls them as host operations; the engine
+request and response from `kastalia.graph.v1`. A plugin calls them as host operations; the engine
 runs them for the principal `plugin:<id>` and checks its grant first. Because the messages are the
 gRPC service's, a plugin's logic can move between WASM, an SDK script and an MCP tool unchanged.
 
@@ -86,7 +86,7 @@ A source is a URL serving an index (`index.json`) of plugins: id, versions, down
 SHA-256, an Ed25519 signature over the package by the publisher key listed in the index, and for
 a marketplace its countersignature over the publisher's. The
 app's settings hold a list of sources; the default list is empty until a hosted marketplace
-exists, and it can be replaced by an organisation's own. A local folder or a `.syllogos-plugin`
+exists, and it can be replaced by an organisation's own. A local folder or a `.kastalia-plugin`
 file installs directly, for development. Packages are zip files with the manifest, the module
 and assets. Updates check sources on start, never install silently, and keep the previous version
 for rollback.

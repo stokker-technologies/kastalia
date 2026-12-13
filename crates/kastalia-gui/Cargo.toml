@@ -1,0 +1,225 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-gui"
+description = "The Kastalia desktop outliner."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+[[bin]]
+name = "kastalia"
+path = "src/main.rs"
+
+# === Features === #
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia-diagram = { workspace = true }
+kastalia-ink = { workspace = true }
+kastalia-domain = { workspace = true }
+kastalia-engine = { workspace = true }
+kastalia-export = { workspace = true }
+kastalia-import = { workspace = true }
+kastalia-math = { workspace = true }
+kastalia-registry = { workspace = true }
+kastalia-runtime = { workspace = true }
+
+# Git
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Utilities
+
+# Serialization
+serde = { workspace = true }
+
+# Configuration
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+gpui-kit = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-d2 = { workspace = true }
+image = { workspace = true }
+
+# Testing
+
+# === Build Dependencies === #
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+# Local
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+tempfile = { workspace = true, default-features = true }
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+# Testing
+
+# === Target Dependencies === #
+
+[target.'cfg(windows)'.dependencies]
+# Local
+
+# Git
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+
+# === Test Targets === #
+
+# === Bench Targets === #
+
+# === Example Targets === #
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #
+
+# The Installer Metadata. The Product Name, Identifier and Publisher Live Here, So a Rename Starts
+# Here; `tools/scripts/package.py` Adds the Version, Target, Binaries and Signing Identity.
+# Paths Are Relative to This Crate.
+[package.metadata.packager]
+product-name = "Kastalia"
+identifier = "ch.stokkertechnologies.kastalia"
+description = "A local-first outliner and knowledge base for your notes."
+homepage = "https://github.com/stokker-technologies/kastalia"
+authors = ["Stokker Technologies"]
+publisher = "Stokker Technologies"
+copyright = "Copyright Stokker Technologies"
+category = "Productivity"
+license-file = "../../LICENSE"
+icons = [
+  "../../assets/icons/32x32.png",
+  "../../assets/icons/128x128.png",
+  "../../assets/icons/128x128@2x.png",
+  "../../assets/icons/icon.icns",
+  "../../assets/icons/icon.ico",
+]
+resources = [{ src = "../../target/package/notices/*", target = "notices" }]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.deb]
+section = "editors"
+depends = [
+  "libfontconfig1",
+  "libfreetype6",
+  "libvulkan1",
+  "libwayland-client0",
+  "libx11-xcb1",
+  "libxcb1",
+  "libxkbcommon-x11-0",
+  "libxkbcommon0",
+]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+
+# The RPM Package, Built by cargo-generate-rpm From the Same Release Binary.
+[package.metadata.generate-rpm]
+name = "kastalia"
+summary = "A local-first outliner and knowledge base for your notes"
+url = "https://github.com/stokker-technologies/kastalia"
+assets = [
+  { source = "target/release/kastalia", dest = "/usr/bin/kastalia", mode = "755" },
+  { source = "target/release/kastalia-serve", dest = "/usr/bin/kastalia-serve", mode = "755" },
+  { source = "target/release/kastalia-mcp", dest = "/usr/bin/kastalia-mcp", mode = "755" },
+  { source = "../../assets/linux/kastalia.desktop", dest = "/usr/share/applications/kastalia.desktop", mode = "644" },
+  { source = "../../assets/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/kastalia.png", mode = "644" },
+  { source = "../../assets/icons/icon.png", dest = "/usr/share/icons/hicolor/1024x1024/apps/kastalia.png", mode = "644" },
+  { source = "../../target/package/notices/*", dest = "/usr/share/doc/kastalia/", mode = "644", doc = true },
+]

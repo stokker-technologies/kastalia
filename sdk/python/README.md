@@ -1,23 +1,23 @@
-# Syllogos Python SDK
+# Kastalia Python SDK
 
-`syllogos` reads and edits Syllogos graphs from Python 3.11 or later, through the graph service
-that the desktop app runs for the graph it has open, or that `syllogos-serve` runs without the app.
+`kastalia` reads and edits Kastalia graphs from Python 3.11 or later, through the graph service
+that the desktop app runs for the graph it has open, or that `kastalia-serve` runs without the app.
 
 ## Install
 
 ```sh
-uv add syllogos
+uv add kastalia
 ```
 
 ## Quick Start
 
 ```python
 import datetime
-import syllogos
-from syllogos import Outline
+import kastalia
+from kastalia import Outline
 
-# The app serves its open graph; or run `syllogos-serve <graph folder>`.
-with syllogos.connect("~/.local/share/syllogos/graphs/default", principal="agent:notes") as graph:
+# The app serves its open graph; or run `kastalia-serve <graph folder>`.
+with kastalia.connect("~/.local/share/kastalia/graphs/default", principal="agent:notes") as graph:
     page = graph.create_page("Reading List", [Outline("Books", ["The Odyssey", "The Iliad"])])
     graph.insert_block(page, "Articles #todo")
     graph.set_property(page, "due", datetime.date(2026, 12, 24))
@@ -41,11 +41,11 @@ that principal's edits, never the person's. The person's own principal, `local`,
 
 ## Results and Errors
 
-Calls return the service's protobuf messages (`syllogos.proto`), typed by the bundled stubs.
-`syllogos.properties(page.properties)` turns a properties map into Python values: `str`, `float`,
-`bool`, `datetime.date` and `syllogos.Ref`. Errors are `syllogos.Error` subclasses:
+Calls return the service's protobuf messages (`kastalia.proto`), typed by the bundled stubs.
+`kastalia.properties(page.properties)` turns a properties map into Python values: `str`, `float`,
+`bool`, `datetime.date` and `kastalia.Ref`. Errors are `kastalia.Error` subclasses:
 `NotServedError`, `NotFoundError`, `RefusedError`, `DeniedError`, `InvalidArgumentError`,
 `AuthenticationError` and `UnavailableError`.
 
-See [docs/sdk.md](https://github.com/stokker-technologies/syllogos/blob/dev/docs/sdk.md) for the
+See [docs/sdk.md](https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md) for the
 design and the full list of calls.

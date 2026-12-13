@@ -72,7 +72,7 @@ run = "cargo deny --config tools/config/deny.toml check advisories"
 
 [tasks.build]
 description = "Build the Desktop Application"
-run = "cargo build --locked -p syllogos-gui"
+run = "cargo build --locked -p kastalia-gui"
 
 [tasks.package]
 description = "Build the Release Application and Its Installers for This Platform"
@@ -96,7 +96,7 @@ run = "python tools/scripts/bench.py{% if usage.select %} --select {{usage.selec
 [tasks.generate]
 description = "Generate Checked-In Protocol Bindings"
 usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"'
-run = "cargo run --locked -q -p syllogos-protocol --example generate{% if usage.check %} -- --check{% endif %}"
+run = "cargo run --locked -q -p kastalia-protocol --example generate{% if usage.check %} -- --check{% endif %}"
 
 [tasks.test]
 description = "Test Every Crate"
@@ -105,18 +105,18 @@ run = "cargo nextest run --locked --workspace"
 [tasks.serve]
 description = "Serve a Graph to the SDKs Without the App"
 usage = 'arg "<graph>" help="Graph Folder or Database"'
-run = "cargo run --locked -q -p syllogos-engine --bin syllogos-serve -- {{usage.graph}}"
+run = "cargo run --locked -q -p kastalia-engine --bin kastalia-serve -- {{usage.graph}}"
 
 [tasks.mcp]
 description = "Serve a Graph to AI Agents Over MCP on Stdio"
 usage = 'arg "<graph>" help="Graph Folder or Database"'
-run = "cargo run --locked -q -p syllogos-mcp -- --graph {{usage.graph}}"
+run = "cargo run --locked -q -p kastalia-mcp -- --graph {{usage.graph}}"
 
 [tasks."sdk:python:test"]
-description = "Test the Python SDK Against syllogos-serve"
+description = "Test the Python SDK Against kastalia-serve"
 dir = "sdk/python"
 run = [
-  "cargo build --locked -q -p syllogos-engine --bin syllogos-serve",
+  "cargo build --locked -q -p kastalia-engine --bin kastalia-serve",
   "uv run --locked --group test pytest -q",
 ]
 
@@ -157,7 +157,7 @@ run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if u
 [tasks.run]
 hide = true
 description = "Run the Desktop Application"
-run = "cargo run --locked -p syllogos-gui --"
+run = "cargo run --locked -p kastalia-gui --"
 
 [tasks.housekeeping]
 hide = true

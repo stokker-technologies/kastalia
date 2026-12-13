@@ -1,6 +1,6 @@
 # ***
 #
-# Syllogos
+# Kastalia
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -11,7 +11,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "sdk/rust"]
-default-members = ["crates/syllogos-gui"]
+default-members = ["crates/kastalia-gui"]
 
 # === Workspace Package === #
 
@@ -21,26 +21,26 @@ edition = "2024"
 # GPUI Uses Library Features Stabilized in Rust 1.100.
 rust-version = "1.100"
 license = "Apache-2.0"
-repository = "https://github.com/stokker-technologies/syllogos"
+repository = "https://github.com/stokker-technologies/kastalia"
 publish = false
 
 # === Workspace Dependencies === #
 
 [workspace.dependencies]
 # Local
-syllogos-blobs = { path = "crates/syllogos-blobs", version = "=0.1.0" }
-syllogos-diagram = { path = "crates/syllogos-diagram", version = "=0.1.0" }
-syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
-syllogos-engine = { path = "crates/syllogos-engine", version = "=0.1.0" }
-syllogos-export = { path = "crates/syllogos-export", version = "=0.1.0" }
-syllogos-import = { path = "crates/syllogos-import", version = "=0.1.0" }
-syllogos-ink = { path = "crates/syllogos-ink", version = "=0.1.0" }
-syllogos-math = { path = "crates/syllogos-math", version = "=0.1.0" }
-syllogos-protocol = { path = "crates/syllogos-protocol", version = "=0.1.0" }
-syllogos-registry = { path = "crates/syllogos-registry", version = "=0.1.0" }
-syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
-syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }
-syllogos = { path = "sdk/rust", version = "=0.1.0" }
+kastalia-blobs = { path = "crates/kastalia-blobs", version = "=0.1.0" }
+kastalia-diagram = { path = "crates/kastalia-diagram", version = "=0.1.0" }
+kastalia-domain = { path = "crates/kastalia-domain", version = "=0.1.0" }
+kastalia-engine = { path = "crates/kastalia-engine", version = "=0.1.0" }
+kastalia-export = { path = "crates/kastalia-export", version = "=0.1.0" }
+kastalia-import = { path = "crates/kastalia-import", version = "=0.1.0" }
+kastalia-ink = { path = "crates/kastalia-ink", version = "=0.1.0" }
+kastalia-math = { path = "crates/kastalia-math", version = "=0.1.0" }
+kastalia-protocol = { path = "crates/kastalia-protocol", version = "=0.1.0" }
+kastalia-registry = { path = "crates/kastalia-registry", version = "=0.1.0" }
+kastalia-runtime = { path = "crates/kastalia-runtime", version = "=0.1.0" }
+kastalia-storage = { path = "crates/kastalia-storage", version = "=0.1.0" }
+kastalia = { path = "sdk/rust", version = "=0.1.0" }
 
 # Git
 # Harmos dev With Blocking Calls and the Applied Feed, Pinned by Commit Until It Is Released. Only Managed State Is Used, So Default Features Stay Off.

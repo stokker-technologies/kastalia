@@ -1,6 +1,6 @@
 /* ***
  *
- * syllogos
+ * kastalia
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -8,7 +8,7 @@
  */
 
 // What a call costs an SDK user: a loopback gRPC round trip to a served graph, through the host
-// queue and back. `syllogos-engine`'s bench measures the same calls without the network, so the
+// queue and back. `kastalia-engine`'s bench measures the same calls without the network, so the
 // difference is the transport.
 
 /* === Imports === */
@@ -20,8 +20,8 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 
 // Local Imports
-use syllogos::{Client, Outline, Position};
-use syllogos_engine::{Graph, Host, Server, ServerOptions};
+use kastalia::{Client, Outline, Position};
+use kastalia_engine::{Graph, Host, Server, ServerOptions};
 
 /* === Macros === */
 

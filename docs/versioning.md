@@ -108,7 +108,7 @@ Everything in this section except the basic access log needs the compliance feat
 
 ```toml
 [compliance]
-enabled = true          # SYLLOGOS_COMPLIANCE_ENABLED=true
+enabled = true          # KASTALIA_COMPLIANCE_ENABLED=true
 ```
 
 It is an instance setting (embedded-engine.md, "Settings"), so a server sets it in its config file
@@ -150,9 +150,9 @@ its owner controls the file and can rewrite it. Compliance needs a server.
 
 ### Export
 
-`syllogos-server audit export --graph <id> | --organization <id> --from <date> --to <date>`
+`kastalia-server audit export --graph <id> | --organization <id> --from <date> --to <date>`
 writes JSON Lines (one entry per operation or event, with its chain value), the signed heads that
-cover the range, and the server's public key. `syllogos-server audit verify <export>` checks an
+cover the range, and the server's public key. `kastalia-server audit verify <export>` checks an
 export offline, with no access to the server, so an auditor can verify what they were given. Without the
 compliance feature, owners can still export a graph's retained history, but without chain values
 or signatures. An

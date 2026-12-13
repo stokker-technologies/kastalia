@@ -1,12 +1,12 @@
 # ***
 #
-# Syllogos
+# Kastalia
 #
 # SPDX-License-Identifier: Apache-2.0
 #
 # ***
 
-"""Serves a fresh graph with syllogos-serve for each test."""
+"""Serves a fresh graph with kastalia-serve for each test."""
 
 # === Imports === #
 
@@ -21,34 +21,34 @@ from pathlib import Path
 
 import pytest
 
-import syllogos
+import kastalia
 
 # === Constants === #
 
 ROOT = Path(__file__).resolve().parents[3]
-BINARY = "syllogos-serve.exe" if sys.platform == "win32" else "syllogos-serve"
+BINARY = "kastalia-serve.exe" if sys.platform == "win32" else "kastalia-serve"
 
 # === Fixtures === #
 
 
 @pytest.fixture
 def served(tmp_path: Path) -> Iterator[Path]:
-    """A new graph folder served by syllogos-serve until the test ends."""
-    binary = Path(os.environ.get("SYLLOGOS_SERVE", ROOT / "target" / "debug" / BINARY))
+    """A new graph folder served by kastalia-serve until the test ends."""
+    binary = Path(os.environ.get("KASTALIA_SERVE", ROOT / "target" / "debug" / BINARY))
     if not binary.is_file():
-        pytest.fail(f"{binary} is missing; run `cargo build -p syllogos-engine --bin syllogos-serve` first")
+        pytest.fail(f"{binary} is missing; run `cargo build -p kastalia-engine --bin kastalia-serve` first")
     folder = tmp_path / "graph"
     process = subprocess.Popen(
         [str(binary), str(folder), "--create"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        env={**os.environ, "SYLLOGOS_SERVE_STDIN": "1"},
+        env={**os.environ, "KASTALIA_SERVE_STDIN": "1"},
     )
     try:
         deadline = time.monotonic() + 30
-        while not syllogos.Endpoint.path_for(folder).is_file():
+        while not kastalia.Endpoint.path_for(folder).is_file():
             if process.poll() is not None or time.monotonic() > deadline:
-                pytest.fail("syllogos-serve did not start")
+                pytest.fail("kastalia-serve did not start")
             time.sleep(0.05)
         yield folder
     finally:
@@ -62,7 +62,7 @@ def served(tmp_path: Path) -> Iterator[Path]:
 
 
 @pytest.fixture
-def graph(served: Path) -> Iterator[syllogos.Graph]:
+def graph(served: Path) -> Iterator[kastalia.Graph]:
     """A client of the served graph as agent:test."""
-    with syllogos.connect(served, principal="agent:test") as client:
+    with kastalia.connect(served, principal="agent:test") as client:
         yield client

@@ -1,0 +1,691 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Graph
+//
+// The graph service: reading and editing one open graph from another process. The desktop app
+// serves it for the graph it has open, and `kastalia-serve` serves a graph headless. Every edit is a
+// graph edit in the workspace's history and change log, attributed to the caller's principal, sent
+// in the `x-kastalia-principal` request header (`agent:sdk` when absent). A local server also
+// requires the `authorization: Bearer <token>` header with the token from its endpoint file.
+
+syntax = "proto3";
+
+package kastalia.graph.v1;
+
+// === Imports === //
+
+import "kastalia/model/v1/property.proto";
+
+// === Options === //
+
+option csharp_namespace = "Kastalia.Graph.V1";
+
+// === Services === //
+
+// Reads and edits one graph.
+service GraphService {
+  // Describes the served graph.
+  rpc GetGraph(GetGraphRequest) returns (GetGraphResponse);
+
+  // Lists every page: journals newest first, then named pages by title.
+  rpc ListPages(ListPagesRequest) returns (ListPagesResponse);
+  // Finds a page by title or id.
+  rpc GetPage(GetPageRequest) returns (GetPageResponse);
+  // Reads a page with its whole outline.
+  rpc GetTree(GetTreeRequest) returns (GetTreeResponse);
+  // Lists journal pages, newest first.
+  rpc ListJournals(ListJournalsRequest) returns (ListJournalsResponse);
+  // Lists the pages pinned to Favorites.
+  rpc ListFavorites(ListFavoritesRequest) returns (ListFavoritesResponse);
+
+  // Reads one block without its children.
+  rpc GetBlock(GetBlockRequest) returns (GetBlockResponse);
+  // Lists a page's or block's direct children.
+  rpc ListChildren(ListChildrenRequest) returns (ListChildrenResponse);
+
+  // Finds pages by title and blocks by text.
+  rpc Search(SearchRequest) returns (SearchResponse);
+  // Lists every tag used in block text.
+  rpc ListTags(ListTagsRequest) returns (ListTagsResponse);
+  // Lists the blocks that use a tag.
+  rpc ListTagged(ListTaggedRequest) returns (ListTaggedResponse);
+  // Lists blocks on other pages that reference a page.
+  rpc ListBacklinks(ListBacklinksRequest) returns (ListBacklinksResponse);
+  // Lists blocks on other pages that mention a page's title without referencing it.
+  rpc ListUnlinkedReferences(ListUnlinkedReferencesRequest) returns (ListUnlinkedReferencesResponse);
+  // Lists the page titles a block references.
+  rpc ListReferences(ListReferencesRequest) returns (ListReferencesResponse);
+
+  // Reads an attached file's bytes.
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+
+  // Lists change-log entries after a sequence number.
+  rpc ListChanges(ListChangesRequest) returns (ListChangesResponse);
+  // Streams change-log entries after a sequence number as they are logged.
+  rpc WatchChanges(WatchChangesRequest) returns (stream WatchChangesResponse);
+
+  // Creates a page with an outline, as one edit.
+  rpc CreatePage(CreatePageRequest) returns (CreatePageResponse);
+  // Returns the page with a title, creating it when missing.
+  rpc EnsurePage(EnsurePageRequest) returns (EnsurePageResponse);
+  // Returns a day's journal page, creating it when missing.
+  rpc EnsureJournal(EnsureJournalRequest) returns (EnsureJournalResponse);
+  // Appends an outline to the end of a page, as one edit.
+  rpc AppendOutline(AppendOutlineRequest) returns (AppendOutlineResponse);
+  // Inserts a block.
+  rpc InsertBlock(InsertBlockRequest) returns (InsertBlockResponse);
+  // Replaces a block's text.
+  rpc SetContent(SetContentRequest) returns (SetContentResponse);
+  // Moves a block with its children.
+  rpc MoveBlock(MoveBlockRequest) returns (MoveBlockResponse);
+  // Deletes a block with its children.
+  rpc DeleteBlock(DeleteBlockRequest) returns (DeleteBlockResponse);
+  // Folds or unfolds a block.
+  rpc SetCollapsed(SetCollapsedRequest) returns (SetCollapsedResponse);
+  // Sets or removes a property.
+  rpc SetProperty(SetPropertyRequest) returns (SetPropertyResponse);
+  // Pins a page to Favorites or unpins it.
+  rpc SetFavorite(SetFavoriteRequest) returns (SetFavoriteResponse);
+  // Attaches a file to a page or block.
+  rpc AttachFile(AttachFileRequest) returns (AttachFileResponse);
+  // Detaches a file.
+  rpc DetachFile(DetachFileRequest) returns (DetachFileResponse);
+  // Undoes the caller's latest edit.
+  rpc Undo(UndoRequest) returns (UndoResponse);
+  // Redoes the caller's latest undone edit.
+  rpc Redo(RedoRequest) returns (RedoResponse);
+}
+
+// === Requests and Responses === //
+
+// Asks for the served graph's description.
+message GetGraphRequest {}
+
+// The served graph.
+message GetGraphResponse {
+  // The graph's description.
+  GraphInfo graph = 1;
+}
+
+// Asks for every page.
+message ListPagesRequest {}
+
+// Every page.
+message ListPagesResponse {
+  // The pages, journals newest first, then by title.
+  repeated PageInfo pages = 1;
+}
+
+// Names a page by title or id.
+message GetPageRequest {
+  // How the page is named.
+  oneof page {
+    // The title, ignoring case and surrounding space.
+    string title = 1;
+    // The page's id.
+    string id = 2;
+  }
+}
+
+// The page, when found.
+message GetPageResponse {
+  // The page; unset when no page matches.
+  optional PageInfo page = 1;
+}
+
+// Names the page to read with its outline.
+message GetTreeRequest {
+  // The page's id.
+  string page = 1;
+}
+
+// A page with its outline.
+message GetTreeResponse {
+  // The page and its blocks.
+  Page page = 1;
+}
+
+// Asks for journal pages.
+message ListJournalsRequest {}
+
+// Journal pages.
+message ListJournalsResponse {
+  // The journals, newest first.
+  repeated PageInfo pages = 1;
+}
+
+// Asks for favorite pages.
+message ListFavoritesRequest {}
+
+// Favorite pages.
+message ListFavoritesResponse {
+  // The favorites, by title.
+  repeated PageInfo pages = 1;
+}
+
+// Names a block.
+message GetBlockRequest {
+  // The block's id.
+  string block = 1;
+}
+
+// The block, when found.
+message GetBlockResponse {
+  // The block; unset when no live block has the id.
+  optional BlockInfo block = 1;
+}
+
+// Names a page or block whose children to list.
+message ListChildrenRequest {
+  // The page's or block's id.
+  string parent = 1;
+}
+
+// A node's direct children.
+message ListChildrenResponse {
+  // The children in outline order.
+  repeated BlockInfo blocks = 1;
+}
+
+// A text search.
+message SearchRequest {
+  // The text to find, ignoring case.
+  string query = 1;
+  // The most hits to return; 0 means 50.
+  uint32 limit = 2;
+}
+
+// Search results.
+message SearchResponse {
+  // Matching pages first, then blocks.
+  repeated Hit hits = 1;
+}
+
+// Asks for every tag.
+message ListTagsRequest {}
+
+// Every tag.
+message ListTagsResponse {
+  // The tags by name, with their use counts.
+  repeated Tag tags = 1;
+}
+
+// Names a tag.
+message ListTaggedRequest {
+  // The tag, with or without its `#`.
+  string tag = 1;
+}
+
+// Blocks that use a tag.
+message ListTaggedResponse {
+  // The blocks.
+  repeated BlockInfo blocks = 1;
+}
+
+// Names a page whose backlinks to list.
+message ListBacklinksRequest {
+  // The page's id.
+  string page = 1;
+}
+
+// A page's backlinks.
+message ListBacklinksResponse {
+  // The referencing blocks, grouped by page.
+  repeated Backlinks groups = 1;
+}
+
+// Names a page whose unlinked references to list.
+message ListUnlinkedReferencesRequest {
+  // The page's id.
+  string page = 1;
+}
+
+// A page's unlinked references.
+message ListUnlinkedReferencesResponse {
+  // The mentioning blocks, grouped by page.
+  repeated Backlinks groups = 1;
+}
+
+// Names a block whose references to list.
+message ListReferencesRequest {
+  // The block's id.
+  string block = 1;
+}
+
+// The page titles a block references.
+message ListReferencesResponse {
+  // The titles, as written.
+  repeated string titles = 1;
+}
+
+// Names an attached file by its blob hash.
+message ReadFileRequest {
+  // The lowercase hexadecimal SHA-256 of the bytes.
+  string hash = 1;
+}
+
+// An attached file's bytes.
+message ReadFileResponse {
+  // The bytes.
+  bytes data = 1;
+}
+
+// Asks for changes after a sequence number.
+message ListChangesRequest {
+  // The last sequence number seen; 0 for the whole log.
+  int64 after = 1;
+}
+
+// Changes after a sequence number.
+message ListChangesResponse {
+  // The changes, oldest first.
+  repeated Change changes = 1;
+}
+
+// Asks for changes as they are logged.
+message WatchChangesRequest {
+  // The last sequence number seen; changes after it are sent first.
+  int64 after = 1;
+}
+
+// One batch of new changes.
+message WatchChangesResponse {
+  // The changes, oldest first.
+  repeated Change changes = 1;
+}
+
+// A page to create.
+message CreatePageRequest {
+  // The title; no other page may have it.
+  string title = 1;
+  // The outline; an empty outline gives the page one empty block.
+  repeated OutlineBlock blocks = 2;
+}
+
+// The created page.
+message CreatePageResponse {
+  // The new page's id.
+  string page = 1;
+}
+
+// A page to find or create.
+message EnsurePageRequest {
+  // The title.
+  string title = 1;
+}
+
+// The found or created page.
+message EnsurePageResponse {
+  // The page's id.
+  string page = 1;
+}
+
+// A journal day to find or create.
+message EnsureJournalRequest {
+  // The day; unset means today on the serving machine.
+  optional kastalia.model.v1.Date date = 1;
+}
+
+// The journal page.
+message EnsureJournalResponse {
+  // The page's id.
+  string page = 1;
+}
+
+// An outline to append to a page.
+message AppendOutlineRequest {
+  // The page's id.
+  string page = 1;
+  // The blocks to append, with their children.
+  repeated OutlineBlock blocks = 2;
+}
+
+// The appended blocks.
+message AppendOutlineResponse {
+  // The ids of the top-level blocks.
+  repeated string blocks = 1;
+}
+
+// A block to insert.
+message InsertBlockRequest {
+  // The page or block to insert under.
+  string parent = 1;
+  // Where among the parent's children; unset means last.
+  Position position = 2;
+  // The block's text.
+  string content = 3;
+}
+
+// The inserted block.
+message InsertBlockResponse {
+  // The new block's id.
+  string block = 1;
+}
+
+// New text for a block.
+message SetContentRequest {
+  // The block's id.
+  string block = 1;
+  // The new text.
+  string content = 2;
+}
+
+// The text was replaced.
+message SetContentResponse {}
+
+// A block to move.
+message MoveBlockRequest {
+  // The block's id.
+  string block = 1;
+  // The page or block to move under.
+  string parent = 2;
+  // Where among the parent's children; unset means last.
+  Position position = 3;
+}
+
+// The block was moved.
+message MoveBlockResponse {}
+
+// A block to delete.
+message DeleteBlockRequest {
+  // The block's id.
+  string block = 1;
+}
+
+// The block was deleted.
+message DeleteBlockResponse {}
+
+// A block to fold or unfold.
+message SetCollapsedRequest {
+  // The block's id.
+  string block = 1;
+  // Whether its children are hidden.
+  bool collapsed = 2;
+}
+
+// The block was folded or unfolded.
+message SetCollapsedResponse {}
+
+// A property to set or remove.
+message SetPropertyRequest {
+  // The page's or block's id.
+  string node = 1;
+  // The property's key.
+  string key = 2;
+  // The value; unset removes the property.
+  optional kastalia.model.v1.PropertyValue value = 3;
+}
+
+// The property was set or removed.
+message SetPropertyResponse {}
+
+// A page to pin or unpin.
+message SetFavoriteRequest {
+  // The page's id.
+  string page = 1;
+  // Whether it is a favorite.
+  bool favorite = 2;
+}
+
+// The page was pinned or unpinned.
+message SetFavoriteResponse {}
+
+// A file to attach.
+message AttachFileRequest {
+  // The page's or block's id.
+  string node = 1;
+  // The file name, such as `diagram.png`.
+  string name = 2;
+  // The bytes.
+  bytes data = 3;
+}
+
+// The attached file.
+message AttachFileResponse {
+  // The file.
+  File file = 1;
+}
+
+// A file to detach.
+message DetachFileRequest {
+  // The page's or block's id.
+  string node = 1;
+  // The file's id.
+  string file = 2;
+}
+
+// The file was detached.
+message DetachFileResponse {}
+
+// Asks to undo the caller's latest edit.
+message UndoRequest {}
+
+// The undo's outcome.
+message UndoResponse {
+  // Whether there was an edit to undo.
+  bool undone = 1;
+}
+
+// Asks to redo the caller's latest undone edit.
+message RedoRequest {}
+
+// The redo's outcome.
+message RedoResponse {
+  // Whether there was an edit to redo.
+  bool redone = 1;
+}
+
+// === Resources === //
+
+// A served graph.
+message GraphInfo {
+  // The graph's id, the same on every device that holds it.
+  string id = 1;
+  // The database file on the serving machine; empty in memory.
+  string path = 2;
+  // Whether the graph refuses edits.
+  bool read_only = 3;
+  // The principal the server attributes this caller's edits to.
+  string principal = 4;
+}
+
+// A page without its blocks.
+message PageInfo {
+  // The page's id.
+  string id = 1;
+  // The title.
+  string title = 2;
+  // The journal day of a journal page.
+  optional kastalia.model.v1.Date journal = 3;
+  // The page's properties by key.
+  map<string, kastalia.model.v1.PropertyValue> properties = 4;
+  // Live blocks on the page, at every depth.
+  uint32 block_count = 5;
+}
+
+// A page with its outline.
+message Page {
+  // The page.
+  PageInfo info = 1;
+  // Top-level blocks in outline order, each with its children.
+  repeated Block blocks = 2;
+}
+
+// One block of an outline with its children.
+message Block {
+  // The block's id.
+  string id = 1;
+  // The text in Kastalia markup.
+  string content = 2;
+  // Whether its children are hidden.
+  bool collapsed = 3;
+  // The block's properties by key.
+  map<string, kastalia.model.v1.PropertyValue> properties = 4;
+  // Attached files.
+  repeated File files = 5;
+  // Child blocks in outline order.
+  repeated Block children = 6;
+}
+
+// One block without its children, with where it sits.
+message BlockInfo {
+  // The block's id.
+  string id = 1;
+  // The text in Kastalia markup.
+  string content = 2;
+  // The page the block is on.
+  string page = 3;
+  // The page or block it hangs under.
+  string parent = 4;
+  // Its position among its parent's children, from 0.
+  uint32 index = 5;
+  // Whether its children are hidden.
+  bool collapsed = 6;
+  // The block's properties by key.
+  map<string, kastalia.model.v1.PropertyValue> properties = 7;
+  // Attached files.
+  repeated File files = 8;
+  // How many children it has.
+  uint32 child_count = 9;
+}
+
+// A file attached to a page or block.
+message File {
+  // The file's id.
+  string id = 1;
+  // The lowercase hexadecimal SHA-256 of the bytes.
+  string hash = 2;
+  // The file name.
+  string name = 3;
+  // The media type.
+  string mime = 4;
+  // The size in bytes.
+  uint64 size = 5;
+}
+
+// The blocks of one page that reference or mention another.
+message Backlinks {
+  // The referencing page's id.
+  string page = 1;
+  // Its title.
+  string title = 2;
+  // The blocks, in outline order.
+  repeated BlockInfo blocks = 3;
+}
+
+// A tag and its use count.
+message Tag {
+  // The tag as first written.
+  string name = 1;
+  // How many blocks use it.
+  uint32 count = 2;
+}
+
+// One search result.
+message Hit {
+  // The matching page or block.
+  string id = 1;
+  // The page it is on, or itself for a page.
+  string page = 2;
+  // Whether it is a page or a block.
+  NodeKind kind = 3;
+  // The title or text that matched.
+  string text = 4;
+}
+
+// One field-level operation from the change log.
+message Change {
+  // The log's sequence number.
+  int64 seq = 1;
+  // When it was logged, in Unix milliseconds.
+  int64 at_ms = 2;
+  // Who made it: `local` for the desktop user, or a caller's principal.
+  string actor = 3;
+  // Why it was made.
+  ChangeCause cause = 4;
+  // The edit's name for an edit, such as `insert_block`; empty for undo and redo.
+  string edit = 5;
+  // Changes with the same batch were committed together.
+  int64 batch = 6;
+  // What the operation did.
+  OpKind op = 7;
+  // The node it changed.
+  string node = 8;
+}
+
+// One block of an outline to create.
+message OutlineBlock {
+  // The text in Kastalia markup.
+  string content = 1;
+  // Whether its children start hidden.
+  bool collapsed = 2;
+  // Its properties by key.
+  map<string, kastalia.model.v1.PropertyValue> properties = 3;
+  // Its children.
+  repeated OutlineBlock children = 4;
+}
+
+// Where a block goes among a parent's children.
+message Position {
+  // The place; unset means last.
+  oneof place {
+    // Before every child.
+    bool first = 1;
+    // After every child.
+    bool last = 2;
+    // At this index, counted without a moving block; past the end means last.
+    uint32 index = 3;
+    // Just before this sibling's id.
+    string before = 4;
+    // Just after this sibling's id.
+    string after = 5;
+  }
+}
+
+// === Enums === //
+
+// Whether a node is a page or a block.
+enum NodeKind {
+  // Not set.
+  NODE_KIND_UNSPECIFIED = 0;
+  // A page.
+  NODE_KIND_PAGE = 1;
+  // A block.
+  NODE_KIND_BLOCK = 2;
+}
+
+// Why a change was made.
+enum ChangeCause {
+  // Not set.
+  CHANGE_CAUSE_UNSPECIFIED = 0;
+  // An edit.
+  CHANGE_CAUSE_EDIT = 1;
+  // An undo.
+  CHANGE_CAUSE_UNDO = 2;
+  // A redo.
+  CHANGE_CAUSE_REDO = 3;
+}
+
+// What a change did.
+enum OpKind {
+  // Not known to this version.
+  OP_KIND_UNSPECIFIED = 0;
+  // Created a node.
+  OP_KIND_CREATE = 1;
+  // Moved a node.
+  OP_KIND_PLACE = 2;
+  // Set a block's text.
+  OP_KIND_TEXT = 3;
+  // Set a page's title.
+  OP_KIND_TITLE = 4;
+  // Folded or unfolded a block.
+  OP_KIND_FOLD = 5;
+  // Set or removed a property.
+  OP_KIND_VALUE = 6;
+  // Deleted a node.
+  OP_KIND_DELETE = 7;
+  // Restored a deleted node.
+  OP_KIND_UNDELETE = 8;
+  // Attached or detached a file.
+  OP_KIND_FILE = 9;
+}

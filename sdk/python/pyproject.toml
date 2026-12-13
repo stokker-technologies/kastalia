@@ -1,6 +1,6 @@
 # ***
 #
-# Syllogos
+# Kastalia
 #
 # SPDX-License-Identifier: Apache-2.0
 #
@@ -11,9 +11,9 @@ requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "syllogos"
+name = "kastalia"
 version = "0.1.0"
-description = "Read and edit Syllogos graphs from Python through the graph service of the app or syllogos-serve."
+description = "Read and edit Kastalia graphs from Python through the graph service of the app or kastalia-serve."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -26,8 +26,8 @@ classifiers = [
 dependencies = ["grpcio>=1.86.0,<2", "protobuf>=7.35.1,<8"]
 
 [project.urls]
-Source = "https://github.com/stokker-technologies/syllogos"
-Documentation = "https://github.com/stokker-technologies/syllogos/blob/dev/docs/sdk.md"
+Source = "https://github.com/stokker-technologies/kastalia"
+Documentation = "https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md"
 
 [dependency-groups]
 test = ["pytest==9.1.1"]
@@ -35,7 +35,7 @@ generate = ["grpcio-tools==1.86.0"]
 dev = ["ruff==0.17.0"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/syllogos"]
+packages = ["src/kastalia"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tools", "/tests", "/examples", "/pyproject.toml", "/README.md"]
