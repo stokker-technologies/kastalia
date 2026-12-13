@@ -14,10 +14,11 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | --- | --- |
 | `mise run format` | Format Rust sources |
 | `mise run lint` | Run Clippy with warnings denied |
-| `mise run check` | Check formatting, lints and repository conventions |
+| `mise run check` | Check formatting, lints, dependency licenses and repository conventions |
 | `mise run build` | Build the desktop application |
 | `mise run test` | Run unit, integration and headless GUI tests |
 | `mise run run` | Run the desktop application |
+| `mise run package` | Build the installers for this platform into `target/package` |
 
 ## Tests and Checks
 
@@ -27,8 +28,17 @@ drives the outliner headlessly through the `test-support` feature of gpui-kit.
 
 ## Pull Requests
 
-The repository has no remote yet. Changes are committed locally on `dev`.
+Fork the repository, branch from `dev`, and open a pull request into `dev`. Use a Conventional
+Commit title (`feat:`, `fix:`, `docs:` …), since the release notes are generated from them.
+Before you push, run `mise run check` and `mise run test`. Read
+[docs/architecture.md](docs/architecture.md) before changing crate ownership or the edit model.
+
+Code must be written from scratch: do not copy code from GPL projects, including Logseq and Zed's
+GPL editor crates. New dependencies must use a license that `tools/config/deny.toml` allows.
+By contributing you agree that your contribution is licensed under Apache-2.0.
 
 ## Reporting Issues
 
-Report issues to the maintainers directly until the repository is published.
+Open an issue with your platform, the Syllogos version (Help > About) and the steps to reproduce.
+Report security problems privately as described in [SECURITY.md](SECURITY.md). Everyone taking
+part follows the [Code of Conduct](CODE_OF_CONDUCT.md).

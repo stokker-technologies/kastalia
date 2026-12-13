@@ -10,8 +10,8 @@ the server shares with the desktop app, which can also host a graph for peers wi
 
 Syllogos is a standalone, open-source product. Nothing in it depends on Stokker infrastructure:
 it speaks standard OIDC to any identity provider, owns its permission model, and keeps data on a
-local volume or any S3-compatible store. Stokker's own deployments are integrations, described in
-the appendix, and the same mechanisms serve any other organization.
+local volume or any S3-compatible store. Any organization's deployment, Stokker's included, is an
+integration that configures these generic mechanisms and lives in its own deployment repository.
 
 ## Decision
 
@@ -430,107 +430,29 @@ This fits into the phases of sync.md without reordering them:
 
 ## Open Source and Licences
 
-Syllogos is Apache-2.0 and will be published as open source. Before the repository and the image
-go public:
+Syllogos is open source under Apache-2.0. The repository carries what that needs:
 
-- **Dependencies.** `cargo metadata` on `dev` (2026-12-13) shows only permissive licences: MIT,
-  Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, CC0, BSL-1.0 and 0BSD. The only weak copyleft is
-  MPL-2.0 in `dwrote` (Windows fonts), `option-ext` and the `cbindgen` build tool. MPL-2.0 is
-  file-level, so using it unmodified is fine. `self_cell` and `r-efi` offer GPL or LGPL only as
-  alternatives to MIT or Apache. Planned additions fit too: `typst` is Apache-2.0, Loro is MIT,
-  and a D2 renderer under MPL-2.0 would be fine on the same terms. No GPL crate is in the tree,
-  and the rule against copying from GPL projects (Zed's editor crates, Logseq) stays.
-- **A gate.** Add `cargo deny check licenses` with an allow list to `mise run check`, as other
-  Stokker repositories do, so a GPL dependency cannot arrive unnoticed.
-- **Notices.** Apache-2.0 and BSD require the licence texts of what ships. Generate a
-  third-party licences file at release (`cargo about`) and include it in the desktop archives,
-  in the image at `/usr/share/doc/syllogos-server/`, and in the About dialog. The distroless base
-  carries Debian's own copyright files.
-- **History.** Scan the full git history for secrets before the repository becomes public.
-- **Name and marks.** Check that "Syllogos" is free as a trademark in the classes that matter, as
-  it was checked on crates.io and PyPI.
+- **Dependencies.** Only permissive licences and the file-level MPL-2.0 are allowed.
+  `tools/config/deny.toml` lists them, and `mise run check` runs `cargo deny` against it, so a GPL
+  dependency cannot arrive unnoticed. The rule against copying from GPL projects (Zed's editor
+  crates, Logseq) stays.
+- **Notices.** `NOTICE` covers Syllogos itself. Each release generates
+  `THIRD-PARTY-NOTICES.txt` with `cargo about` (template in `tools/config/about.hbs`) and ships it
+  in every installer and archive beside the bundled font licences; the image will carry it at
+  `/usr/share/doc/syllogos-server/`. The distroless base carries Debian's own copyright files.
+- **History.** The full git history, every branch included, was scanned with gitleaks before the
+  repository went public (2026-12-13, no findings).
+- **Name and marks.** Check that the product name is free as a trademark in the classes that
+  matter, as it was checked on crates.io and PyPI.
 
 ## Open Questions
 
 Decided on 2026-12-13: the image is public on GHCR; per-graph access lists with Owner, Editor and
 Viewer; sign-in is always required, also for links; no comments; app only; Syllogos stays
-independent of Stoa and Stokker infrastructure. Still open:
+independent of any one identity provider or hosting platform. Still open:
 
 1. **Blobs on the volume or in a bucket by default.** Recommendation: a bucket wherever one
    exists, so the volume holds only SQLite and redeploys and snapshots stay fast.
 2. **`local` mode replacing the static token.** Recommendation: yes, so a single-user deployment
    can grow to a few users without an identity provider.
 
-## Appendix: Stokker Deployments
-
-This is how Stokker's two deployments integrate the generic server. It lives here until the
-deployment repositories carry it, and nothing in the product depends on it.
-
-**Platform.** Both deployments run on Railway (europe-west4), described in each deployment
-repository's `.railway/railway.ts`, with one replica per service and a Caddy edge that serves
-products under `/products/<name>/`. Syllogos is one more service:
-
-- The public GHCR image, pinned by digest in the deployment's `.railway/releases.json`, so an
-  upgrade is a change there. No registry credential is needed.
-- One Railway volume at `/data`. Railway volumes attach to a single service, do not allow
-  replicas, and are never mounted into two deployments at once, so a redeploy has a few seconds of
-  downtime. That matches the single-writer rule.
-- The bucket: Railway S3 on the Stokker deployment, MinIO over private networking on the personal
-  one.
-- `base_path = "/products/syllogos"` behind Caddy.
-- gRPC-Web forced in `/.well-known/syllogos`: Railway's public edge has been reported to strip
-  gRPC trailers, which breaks native gRPC.
-
-**Identity: Stoa.** Both deployments use Stoa as their OIDC provider, and the personal
-deployment's Stoa chains to Stokker's. Syllogos uses it through `oidc` mode like any provider.
-Stoa needs these changes, all in Stoa:
-
-1. **A native client kind.** Stoa bundles allow only the `web`, `stoa` and `cli` login client
-   kinds today (`packages/kernel/src/bundle/validation/structure.ts`). A desktop client needs a
-   public client with PKCE (S256), loopback redirects on any port, refresh tokens with rotation,
-   and the device authorization grant.
-2. **A Syllogos audience** (`syllogos`), so tokens for other Stokker products are refused.
-3. **Permission atoms for the server roles,** granted through Stoa's permission groups:
-
-   | Stoa atom | Mapped to |
-   | --- | --- |
-   | `syllogos:use:deployment:*` | `user` |
-   | `syllogos:operate:deployment:*` | `operator` |
-   | `syllogos:admin:organization:<org>` | `org-admin` |
-   | `syllogos:transfer:graph:<org>` | `org-transfer` |
-   | `syllogos:read:graph:<org>` | `org-reader` |
-   | `syllogos:write:graph:<org>` | `org-writer` (granted to nobody by default) |
-
-4. **Claims in the token** for the Syllogos audience: the permission atoms (or the webhook route
-   below if the list gets too long for a token), the user's Stoa groups (so owners can grant a
-   group), and the organization id.
-5. **A user and group lookup** the share dialog can call, scoped to the signed-in user's
-   organization, so owners can find people and groups to grant. Without it, owners type an email.
-   Syllogos would call it through a generic directory interface (SCIM-style search), not a Stoa
-   client.
-
-The mapping from atoms to roles is claim rules in the deployment's configuration, kept in the
-deployment repository:
-
-```toml
-[auth]
-mode = "oidc"
-issuers = ["https://<stoa host>"]
-audience = "syllogos"
-groups_claim = "groups"
-organization_claim = "org"
-
-[[roles]]
-claim = "permissions"
-matches = "syllogos:read:graph:{org}"
-grant = "org-reader"
-# ...one rule per row of the table above
-```
-
-If Stoa prefers to answer permission questions itself instead of putting atoms in tokens, a
-small Stoa endpoint that speaks the policy webhook replaces the claim rules, still with no Stoa
-code in Syllogos.
-
-**Stokker's policy.** The Stokker organization keeps the defaults above: sharing within the
-organization only, general access up to viewers, links up to 90 days, `org-reader` granted to
-nobody until there is a reason, and every graph owned and shared by its owner.
