@@ -111,7 +111,8 @@ operations. This doubles as the review surface for agent edits.
 `Sync.Subscribe(graph, since_seq)` is one server stream per open remote graph. It carries
 sequenced operations, acknowledgements and other people's presence. Pushes and presence updates
 go up as unary calls on the same HTTP/2 connection, so the protocol also works over gRPC-Web,
-which the Railway deployments need ([server-deployment.md](server-deployment.md#deployment-shape)).
+for deployments behind edges that break native gRPC
+([server-deployment.md](server-deployment.md#deployment-shape)).
 A unary push on an open connection costs about the same as a message on a bidirectional stream. Graphs that are in the library but not open keep no stream, and sync by
 pulling every few minutes and whenever they are opened.
 
@@ -173,20 +174,19 @@ https://<server>/s/<link id>#k=<secret>   encrypted graph
 | --- | --- |
 | Scope | The whole graph. Page-scoped links come later, as read-only views, because a page cannot be a sync unit without partial replicas |
 | Role | `viewer` or `editor`, never `owner`. A `commenter` role can be added if comments become a feature; they are out of scope for now |
-| Sign-in | Required (the default) or not. Only `viewer` links can skip sign-in |
-| Audience | Anyone who signs in, or only members of one organization or email domain |
-| Expiry | None, or a date. Default 30 days for links that skip sign-in |
+| Sign-in | Always required (decided 2026-12-13). There are no anonymous links |
+| Audience | Anyone who can sign in to the deployment, or only members of the graph's home organization, within its policy |
+| Expiry | None, or a date, within the organization's maximum |
 | Uses | Unlimited, or a maximum number of people |
 
 Opening a link that requires sign-in creates a grant for that person (recorded with the link it
 came from), and from then on they are an ordinary member with a replica in their library.
 Revoking a link stops new joins, and the owner chooses whether the grants it created are revoked
-too. A link that skips sign-in never creates a grant: it gives a short-lived, read-only token,
-no device registration and no push, which is enough to join a read-only replica in the app.
-Syllogos is app-only: there is no browser rendering of graphs (decided 2026-12-13).
+too. Syllogos is app-only: there is no browser rendering of graphs (decided 2026-12-13).
 
-The desktop app registers a `syllogos://` scheme. The `https` link lands on a static page served by
-`syllogos-server` that opens the app, or links to the download. It never shows graph content. Deep links to a page or block
+The desktop app registers a `syllogos://` scheme. The `https` link lands on a static page served
+by `syllogos-server` that opens the app, or links to the download. It never shows graph content.
+Deep links to a page or block
 (`syllogos://<server>/<graph id>/<node id>`) open the node for anyone who already has access, and
 offer "Request Access" otherwise.
 
@@ -201,13 +201,13 @@ every replica.
 
 ### Policy
 
-Link sharing follows the tenancy rules of server-deployment.md:
+Links follow the permission model of
+[server-deployment.md](server-deployment.md#permission-model):
 
-- Each organization sets `link_sharing`: `off`, `organization` (links only work for its members),
-  `signed-in` (anyone who can sign in to the deployment) or `public` (viewer links that skip
-  sign-in are allowed). The deployment operator sets the ceiling for the whole deployment, so the
-  Stokker deployment can forbid public links outright.
-- For a personal graph the owner decides, within the deployment's ceiling.
+- Only the owner creates links, or editors when the owner turns on "Editors Can Share".
+- The graph's home organization caps them: links on or off, a maximum expiry, and whether people
+  outside the organization can join. An operator can set a ceiling for the whole deployment.
+- A graph with no home organization is limited only by the deployment's ceiling.
 - Creating, using and revoking links are audit events, and the graph's sharing panel lists every
   live link with its role, uses and expiry.
 
@@ -266,13 +266,13 @@ order for its graph log, and aligns with Dokime below that line.
 
 Harmos already gives both products a controllable clock, managed state with undo history, and
 resident services with status and restart. Five pieces should join it, so that Dokime, Syllogos
-and later Stokker apps share one implementation:
+and later apps share one implementation:
 
 | Piece | Where it is today | In harmos |
 | --- | --- | --- |
 | 1. Hybrid logical clock | Dokime's ledger, and Syllogos's `hlc` on each operation, written separately | One `Hlc` type and generator in harmos, driven by harmos's clock source, so simulations and tests stay deterministic and both products encode timestamps the same way |
 | 2. Field-version merge | Dokime's `sync/ledger.rs` (highest clock wins, host id breaks ties) | A small generic module: keyed field versions, merge, and a compact protobuf encoding. Dokime's ledger becomes its first user. Syllogos uses it for state with no tree and no access control: settings that follow a person across devices, and the graph registry |
-| 3. Store transport | Dokime's `dokime.plugin.v1.Sync` service (`Write`, `Read`, `List`, `Rename`, `Delete`) and its Fabric plugin | The contract moves to harmos's protocol and plugin layer, with filesystem and S3 backends built in. Syllogos's blob store and backups use it, so Stokker's OneLake plugin serves Syllogos too, with no second implementation |
+| 3. Store transport | Dokime's `dokime.plugin.v1.Sync` service (`Write`, `Read`, `List`, `Rename`, `Delete`) and its Fabric plugin | The contract moves to harmos's protocol and plugin layer, with filesystem and S3 backends built in. Syllogos's blob store and backups use it, so any store a harmos plugin offers (Dokime's OneLake plugin, for example) serves Syllogos too, with no second implementation |
 | 4. Change feed and remote apply for managed state | Syllogos diffs a SQLite mirror to find what an edit touched, and has no way to apply a remote change outside local undo | Managed state reports the keys each committed transaction touched, in commit order, so `syllogos-sync` reads its outbox from harmos. It also accepts a transaction marked as remote: applied and observed like any other, but kept out of the local undo history, so undo never reverts a collaborator's change. Both are what make harmos a real sync-ready state layer |
 | 5. Sync status | Dokime's `SyncStatus` in its backend overview | A shared status message (state, pending changes, last sync, the error that needs attention) for resident sync services, so both apps show sync the same way and tests assert on one shape |
 
@@ -295,16 +295,13 @@ These slot into the phases of sync.md:
 - **Phase 1:** remote graphs in the library, join and publish, the outbox, offline states, the
   conflict markers, pinned and evicted blobs, and harmos pieces 1, 3 and 4.
 - **Phase 2:** `Subscribe`, Loro text per block, presence, live cursors and the latency gates.
-- **Phase 3:** links (signed-in, and anonymous viewer where allowed), link policy, deep links and
-  the landing page.
+- **Phase 3:** links, link policy, deep links and the landing page.
 - **Phase 4:** links for encrypted graphs, with the key in the fragment.
 
 ## Open Questions
 
-Decided on 2026-12-13: no comments for now, so links are viewer or editor, and Syllogos is app-only
-with no browser rendering. Still open:
+Decided on 2026-12-13: no comments for now, so links are viewer or editor; sign-in is always
+required; Syllogos is app-only with no browser rendering. Still open:
 
-1. **Anonymous viewer links:** recommendation: allowed only where an organization sets `public`,
-   and off for Stokker.
-2. **Harmos pieces:** agree on the five pieces above, starting with the clock, the store
+1. **Harmos pieces:** agree on the five pieces above, starting with the clock, the store
    transport and the change feed.
