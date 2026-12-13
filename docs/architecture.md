@@ -1,6 +1,6 @@
 # Architecture
 
-Syllogos is seven crates with dependencies pointing down the list.
+Syllogos is eight crates with dependencies pointing down the list.
 
 | Crate | Owns |
 | --- | --- |
@@ -8,6 +8,7 @@ Syllogos is seven crates with dependencies pointing down the list.
 | `syllogos-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `syllogos-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `syllogos-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
+| `syllogos-registry` | The graph list: each graph's name, database path and optional remote, with remote secrets in the system keychain |
 | `syllogos-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `syllogos-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `syllogos-gui` | The `syllogos` binary: GPUI views, themes and settings, and no graph state of its own |
@@ -95,6 +96,9 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
 | `menu` | The menu bar's commands and shortcuts; `Menus::add` extends a menu for later contributions such as plugins |
+| `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
+| `dialog` | Modal dialogs and the About dialog |
+| `registry` | Loading the graph list and registering existing graphs on first start |
 | `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 
@@ -110,6 +114,18 @@ An empty block among siblings is a spacer: it is stored like any block, has no r
 and is drawn without a bullet until hovered. Clicking a file opens a copy under its own name
 with the system's default app, or saves it to Downloads when no app handles its type; the
 right-click menu always offers Download.
+
+Graphs are registered in `graphs.toml` in the config directory, in `syllogos-registry`: each has a
+name, its database path (attached files sit in the `.files` folder beside it) and an optional remote
+of URL, account and password or token. Remote secrets are never written to the list; they go to the
+system keychain (Credential Manager, macOS Keychain or the Secret Service), or last only for the
+session when none is reachable. New graphs get `<data>/graphs/<name>/graph.db`. The first start with
+a registry backs up `settings.toml` and registers the graphs already in the data folder where they
+are. Removing a graph forgets it and never deletes files. A database given as an argument or in
+`SYLLOGOS_DB` opens without being registered; `SYLLOGOS_DATA` moves the data folder, and it follows
+`SYLLOGOS_CONFIG` when only that is set.
+
+`dialog::open` shows a modal over a dimmed overlay that Esc, a click outside or Close dismisses.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Syllogos` on
 Windows, `$XDG_CONFIG_HOME/syllogos` elsewhere, or `SYLLOGOS_CONFIG`). User themes are

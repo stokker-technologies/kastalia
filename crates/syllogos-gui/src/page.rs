@@ -68,6 +68,7 @@ impl Outliner {
             Route::Tags => self.render_tags(cx).into_any_element(),
             Route::Properties => self.render_properties(cx).into_any_element(),
             Route::Graph => self.render_graph(cx).into_any_element(),
+            Route::Graphs => self.render_graphs(cx).into_any_element(),
         };
         v_stack()
             .flex_1()
@@ -101,6 +102,7 @@ impl Outliner {
             Route::Tags => "tags".to_owned(),
             Route::Properties => "properties".to_owned(),
             Route::Graph => "graph view".to_owned(),
+            Route::Graphs => "graphs".to_owned(),
         };
         h_stack()
             .h(px(40.))

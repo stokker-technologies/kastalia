@@ -120,8 +120,13 @@ pub fn config_dir() -> PathBuf {
         .join("syllogos")
 }
 
-/// Where graph databases live: `%APPDATA%\Syllogos`, or `$XDG_DATA_HOME/syllogos`.
+/// Where new graphs and the log go: `SYLLOGOS_DATA`, the `SYLLOGOS_CONFIG` folder when only that is
+/// set, so a moved config never touches the real data, or `%APPDATA%\Syllogos`, or
+/// `$XDG_DATA_HOME/syllogos`.
 pub fn data_dir() -> PathBuf {
+    if let Some(base) = std::env::var_os("SYLLOGOS_DATA").or_else(|| std::env::var_os("SYLLOGOS_CONFIG")) {
+        return PathBuf::from(base);
+    }
     if let Some(base) = std::env::var_os("APPDATA") {
         return PathBuf::from(base).join("Syllogos");
     }
@@ -130,19 +135,6 @@ pub fn data_dir() -> PathBuf {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."))
         .join("syllogos")
-}
-
-/// The graphs in `directory`: every `*.db` file, by name without the extension.
-pub fn graphs(directory: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "db"))
-        .filter_map(|path| path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned))
-        .collect();
-    names.sort();
-    names
 }
 
 /* === Private Functions === */

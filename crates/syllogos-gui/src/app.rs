@@ -30,8 +30,8 @@ use gpui_kit::*;
 // Local Imports
 use crate::derived::Derived;
 use crate::menu::{
-    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, Menus, NextTheme, Quit, ThemeDark, ThemeLight, ThemeSystem,
-    ToggleRightSidebar,
+    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, Quit,
+    ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -41,6 +41,7 @@ use syllogos_domain::{
     EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
     SetProperty, SplitBlock,
 };
+use syllogos_registry::{Auth, Keychain, Registry, Remote, Saved, Secrets, Session};
 use syllogos_runtime::{Result, Workspace};
 
 /* === Constants === */
@@ -86,6 +87,15 @@ pub struct Outliner {
     pub(crate) workspace: Workspace,
     pub(crate) graph_name: String,
     pub(crate) data_dir: PathBuf,
+    // The registered graphs; saved to the config directory when there is one.
+    pub(crate) registry: Registry,
+    pub(crate) secrets: Box<dyn Secrets>,
+    // The graph the Graphs view is editing the remote of.
+    pub(crate) remote_of: Option<String>,
+    pub(crate) remote_url: Entity<InputState>,
+    pub(crate) remote_account: Entity<InputState>,
+    pub(crate) remote_secret: Entity<InputState>,
+    pub(crate) remote_auth: Auth,
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
@@ -124,6 +134,7 @@ pub enum Route {
     Tags,
     Properties,
     Graph,
+    Graphs,
 }
 
 /// Where the caret lands when a block starts editing.
@@ -145,6 +156,14 @@ impl Outliner {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let new_graph = cx.new(|cx| InputState::new(window, cx).placeholder("New graph name"));
+        let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
+        let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
+        let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
+        let data_dir = settings::data_dir();
+        let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
+            Some(dir) => (crate::registry::prepare(dir, &data_dir), Box::new(Keychain::default())),
+            None => (Registry::default(), Box::new(Session::default())),
+        };
         let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property, as key: value"));
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
@@ -171,7 +190,14 @@ impl Outliner {
         let mut this = Self {
             workspace,
             graph_name,
-            data_dir: settings::data_dir(),
+            data_dir,
+            registry,
+            secrets,
+            remote_of: None,
+            remote_url,
+            remote_account,
+            remote_secret,
+            remote_auth: Auth::Password,
             config_dir,
             settings,
             themes,
@@ -259,6 +285,100 @@ impl Outliner {
             Choice::System => "System".to_owned(),
             Choice::Named(name) => name.clone(),
         }
+    }
+
+    pub(crate) fn save_registry(&self) {
+        if let Some(dir) = &self.config_dir {
+            crate::registry::save(&self.registry, dir);
+        }
+    }
+
+    /// Asks for an existing graph database, registers it where it is and opens it.
+    pub(crate) fn open_graph_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open Graph".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                let name = match this.registry.find_path(&path) {
+                    Some(graph) => graph.name.clone(),
+                    None => {
+                        let name = this.registry.free_name(&syllogos_registry::name_for(&path));
+                        if let Err(error) = this.registry.add(&name, &path) {
+                            this.status = Some(format!("Cannot add {}: {error}", path.display()).into());
+                            cx.notify();
+                            return;
+                        }
+                        name
+                    }
+                };
+                this.switch_graph(&name, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Forgets a graph; its database and files stay where they are.
+    pub(crate) fn forget_graph(&mut self, name: &str, cx: &mut Context<Self>) {
+        if name.eq_ignore_ascii_case(&self.graph_name) {
+            self.status = Some("Open another graph before removing this one.".into());
+        } else if let Ok(graph) = self.registry.remove(name) {
+            if let Some(remote) = &graph.remote
+                && let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name))
+            {
+                tracing::warn!(%error, "cannot delete a removed graph's secret");
+            }
+            self.save_registry();
+            self.status = Some(format!("Removed {} from the list; its files are still in {}.", graph.name, graph.path.display()).into());
+        }
+        cx.notify();
+    }
+
+    /// Shows a graph's remote in the Graphs view's form.
+    pub(crate) fn edit_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = self.registry.get(name).and_then(|graph| graph.remote.clone());
+        let (url, account) = remote.as_ref().map_or_else(Default::default, |remote| (remote.url.clone(), remote.account.clone()));
+        self.remote_auth = remote.as_ref().map_or(Auth::Password, |remote| remote.auth);
+        self.remote_url.update(cx, |input, cx| input.set_value(url, window, cx));
+        self.remote_account.update(cx, |input, cx| input.set_value(account, window, cx));
+        self.remote_secret.update(cx, |input, cx| input.set_value("", window, cx));
+        self.remote_of = Some(name.to_owned());
+        cx.notify();
+    }
+
+    /// Saves the form's remote for its graph, and its secret to the keychain when one was typed. An
+    /// empty URL clears the remote.
+    pub(crate) fn save_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.remote_of.clone() else { return };
+        let url = self.remote_url.read(cx).value().trim().to_owned();
+        let account = self.remote_account.read(cx).value().trim().to_owned();
+        let secret = self.remote_secret.read(cx).value().to_string();
+        let remote = (!url.is_empty()).then_some(Remote { url, account, auth: self.remote_auth });
+        if let Err(error) = self.registry.set_remote(&name, remote.clone()) {
+            self.status = Some(error.to_string().into());
+            cx.notify();
+            return;
+        }
+        self.save_registry();
+        self.status = Some(match (&remote, secret.is_empty()) {
+            (Some(remote), false) => match self.secrets.set(&remote.secret_key(&name), &secret) {
+                Ok(Saved::Keychain) => format!("Saved the remote for {name}, with its secret in the system keychain.").into(),
+                Ok(Saved::Session) => {
+                    format!("Saved the remote for {name}. No keychain is available, so the secret lasts until Syllogos quits.").into()
+                }
+                Err(error) => format!("Saved the remote for {name}, but not its secret: {error}").into(),
+            },
+            (Some(_), true) => format!("Saved the remote for {name}.").into(),
+            (None, _) => format!("{name} has no remote.").into(),
+        });
+        self.remote_secret.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
     }
 
     pub(crate) fn save_settings(&self) {
@@ -670,12 +790,27 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Opens the graph named `name` in the data directory, creating it when missing.
+    /// Opens the registered graph named `name`, or registers a new one in its own folder.
     pub(crate) fn switch_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
-        let path = self.data_dir.join(format!("{name}.db"));
-        if let Err(error) = std::fs::create_dir_all(&self.data_dir) {
-            self.status = Some(format!("Cannot create {}: {error}", self.data_dir.display()).into());
+        let registered = match self.registry.get(name) {
+            Some(graph) => Ok(graph.clone()),
+            None => self.registry.create(name, &self.data_dir).cloned(),
+        };
+        let graph = match registered {
+            Ok(graph) => graph,
+            Err(error) => {
+                self.status = Some(format!("Cannot add the graph {name}: {error}").into());
+                cx.notify();
+                return;
+            }
+        };
+        self.save_registry();
+        let (name, path) = (graph.name.as_str(), graph.path.clone());
+        if let Some(folder) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(folder)
+        {
+            self.status = Some(format!("Cannot create {}: {error}", folder.display()).into());
             cx.notify();
             return;
         }
@@ -901,6 +1036,13 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
+            .on_action(cx.listener(|this, _: &NewGraph, window, cx| {
+                this.graph_menu = true;
+                this.new_graph.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_graph_file(window, cx)))
+            .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.commit_text(window, cx);
                 cx.quit();
@@ -915,10 +1057,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
             .on_action(cx.listener(|this, _: &GoProperties, window, cx| this.navigate(Route::Properties, window, cx)))
             .on_action(cx.listener(|this, _: &GoGraph, window, cx| this.navigate(Route::Graph, window, cx)))
-            .on_action(cx.listener(|this, _: &About, _, cx| {
-                this.status = Some(format!("Syllogos {}, an outliner by Stokker Technologies.", env!("CARGO_PKG_VERSION")).into());
-                cx.notify();
-            }))
+            .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
             .bg(palette.ground)
             .text_color(palette.ink)
             .font_family(theme::SANS)
@@ -1023,6 +1162,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn new_graphs_get_their_own_folder_and_remotes_keep_secrets_out_of_the_list(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Work", window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.graph_name, "Work");
+            assert_eq!(this.registry.get("work").unwrap().path, data.path().join("graphs").join("Work").join("graph.db"));
+        });
+
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.edit_remote("Work", window, cx);
+                this.remote_url.update(cx, |input, cx| input.set_value("https://sync.example", window, cx));
+                this.remote_account.update(cx, |input, cx| input.set_value("me", window, cx));
+                this.remote_secret.update(cx, |input, cx| input.set_value("hunter2", window, cx));
+                this.save_remote(window, cx);
+            })
+        });
+        outliner.update(cx, |this, cx| {
+            let remote = this.registry.get("Work").unwrap().remote.clone().expect("the remote is saved");
+            assert_eq!(this.secrets.get(&remote.secret_key("Work")).as_deref(), Some("hunter2"));
+            assert!(!format!("{:?}", this.registry).contains("hunter2"), "the secret stays out of the list");
+            this.forget_graph("Work", cx);
+            assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
+        });
+    }
+
+    #[gpui_kit::test]
     fn menu_commands_reach_the_outliner(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         outliner.update(cx, |this, _| assert!(this.menu_bar.is_some() || cfg!(target_os = "macos"), "the menu bar is shown"));
@@ -1032,6 +1200,16 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.settings.theme, crate::settings::Choice::Named("Dark".into()));
             assert!(this.palette.dark, "View > Theme > Dark applies at once");
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::About), cx));
+        act(window, cx, |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(window.has_active_dialog(cx), "Help > About opens a dialog");
+            window.press("escape", cx);
+        });
+        act(window, cx, |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(!window.has_active_dialog(cx), "Escape closes it");
         });
     }
 

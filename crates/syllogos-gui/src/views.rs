@@ -336,7 +336,7 @@ impl Outliner {
 
 /* === Private Functions === */
 
-fn heading(title: &str, caption: &str) -> Div {
+pub(crate) fn heading(title: &str, caption: &str) -> Div {
     h_stack()
         .pb_6()
         .gap_3()
@@ -350,7 +350,7 @@ fn numeral(value: usize, palette: &Palette) -> Div {
     div().w(px(90.)).font_family(MONO).text_size(px(12.5)).text_color(palette.muted).child(value.to_string())
 }
 
-fn empty(text: &str, palette: &Palette) -> Div {
+pub(crate) fn empty(text: &str, palette: &Palette) -> Div {
     div().py_4().text_size(px(14.)).text_color(palette.faint).child(text.to_owned())
 }
 

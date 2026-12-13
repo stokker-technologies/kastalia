@@ -17,9 +17,12 @@
 mod app;
 mod components;
 mod derived;
+mod dialog;
 mod error;
+mod graphs;
 mod menu;
 mod page;
+mod registry;
 mod settings;
 mod sidebar;
 mod system;
@@ -73,8 +76,7 @@ fn open(path: PathBuf) -> Result<Workspace, Error> {
 
 fn main() -> ExitCode {
     logging();
-    let path = database();
-    let graph_name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph").to_owned();
+    let (path, graph_name) = database();
     let workspace = match open(path) {
         Ok(workspace) => workspace,
         Err(error) => {
@@ -124,14 +126,32 @@ fn logging() {
     }));
 }
 
-/// The graph database: the first argument, `SYLLOGOS_DB`, the graph last opened, or `graph.db`, in the
-/// platform data directory.
-fn database() -> PathBuf {
+/// The graph to open and its name: the first argument or `SYLLOGOS_DB`, opened without registering
+/// it, else the registered graph last opened, the first registered one, or a new one.
+fn database() -> (PathBuf, String) {
     if let Some(path) = std::env::args_os().nth(1).or_else(|| std::env::var_os("SYLLOGOS_DB")) {
-        return PathBuf::from(path);
+        let path = PathBuf::from(path);
+        let name = syllogos_registry::name_for(&path);
+        return (path, name);
     }
-    let last = Settings::load(&settings::config_dir().join("settings.toml")).graph.unwrap_or_else(|| "graph".to_owned());
-    settings::data_dir().join(format!("{last}.db"))
+    let config = settings::config_dir();
+    let mut registry = registry::prepare(&config, &settings::data_dir());
+    let last = Settings::load(&config.join("settings.toml")).graph;
+    let chosen = last.as_deref().and_then(|name| registry.get(name)).or_else(|| registry.graphs.first()).cloned();
+    if let Some(graph) = chosen {
+        return (graph.path, graph.name);
+    }
+    match registry.create("graph", &settings::data_dir()) {
+        Ok(graph) => {
+            let graph = graph.clone();
+            registry::save(&registry, &config);
+            (graph.path, graph.name)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "cannot register a first graph");
+            (settings::data_dir().join("graph.db"), "graph".to_owned())
+        }
+    }
 }
 
 /* === Tests === */

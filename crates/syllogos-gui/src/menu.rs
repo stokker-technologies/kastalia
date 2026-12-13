@@ -32,6 +32,9 @@ use crate::settings::Choice;
 gpui_kit::actions!(
     syllogos,
     [
+        NewGraph,
+        OpenGraph,
+        ManageGraphs,
         ImportLogseq,
         Quit,
         ToggleRightSidebar,
@@ -67,6 +70,10 @@ impl Menus {
     pub fn standard(theme: &Choice) -> Self {
         let named = |name: &str| matches!(theme, Choice::Named(current) if current == name);
         let file = Menu::new("File").items([
+            MenuItem::action("New Graph…", NewGraph),
+            MenuItem::action("Open Graph…", OpenGraph),
+            MenuItem::action("Manage Graphs…", ManageGraphs),
+            MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),

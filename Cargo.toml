@@ -32,6 +32,7 @@ syllogos-blobs = { path = "crates/syllogos-blobs", version = "=0.1.0" }
 syllogos-domain = { path = "crates/syllogos-domain", version = "=0.1.0" }
 syllogos-import = { path = "crates/syllogos-import", version = "=0.1.0" }
 syllogos-protocol = { path = "crates/syllogos-protocol", version = "=0.1.0" }
+syllogos-registry = { path = "crates/syllogos-registry", version = "=0.1.0" }
 syllogos-runtime = { path = "crates/syllogos-runtime", version = "=0.1.0" }
 syllogos-storage = { path = "crates/syllogos-storage", version = "=0.1.0" }
 
@@ -76,6 +77,7 @@ tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-th
 # Networking
 
 # Storage
+keyring = { version = "4.2.0" }
 object_store = { version = "0.14.2", default-features = false }
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 

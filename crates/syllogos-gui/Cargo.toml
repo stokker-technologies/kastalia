@@ -32,6 +32,7 @@ path = "src/main.rs"
 # Local
 syllogos-domain = { workspace = true }
 syllogos-import = { workspace = true }
+syllogos-registry = { workspace = true }
 syllogos-runtime = { workspace = true }
 
 # Git
@@ -89,6 +90,7 @@ gpui-kit = { workspace = true }
 # Configuration
 
 # Filesystem
+tempfile = { workspace = true, default-features = true }
 
 # Parsing
 

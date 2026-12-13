@@ -27,7 +27,6 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{NavRow, Section, h_stack, icon, label, v_stack};
-use crate::settings;
 use crate::theme::{MONO, SLAB};
 use syllogos_domain::NodeId;
 
@@ -88,7 +87,7 @@ impl Outliner {
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let open = self.graph_menu;
-        let graphs = settings::graphs(&self.data_dir);
+        let graphs: Vec<String> = self.registry.graphs.iter().map(|graph| graph.name.clone()).collect();
         v_stack()
             .px_3()
             .pt_3()
@@ -147,7 +146,12 @@ impl Outliner {
                                 .active(current)
                                 .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&target, window, cx)))
                         }))
-                        .child(div().pt_1().child(Input::new(&self.new_graph).small())),
+                        .child(div().pt_1().child(Input::new(&self.new_graph).small()))
+                        .child(
+                            NavRow::new("manage-graphs", "Manage Graphs…")
+                                .icon("settings-2", Some(palette.faint))
+                                .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Graphs, window, cx))),
+                        ),
                 )
             })
     }

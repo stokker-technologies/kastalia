@@ -50,7 +50,9 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `Ctrl+Alt+B` | Show or hide the right sidebar |
 | `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
 
-Import a Logseq graph from File > Import > Logseq Graph.
+Import a Logseq graph from File > Import > Logseq Graph. File > New Graph, Open Graph and Manage Graphs
+add, open and forget graphs; a graph can carry a sync remote, whose password or token is kept in
+the system keychain.
 
 Click the arrow beside a bullet to collapse or expand its children, and click a link to
 open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar
