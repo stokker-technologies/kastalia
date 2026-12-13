@@ -120,17 +120,17 @@ impl Menus {
                 MenuItem::action("Properties", GoProperties),
                 MenuItem::action("Graph View", GoGraph),
             ]),
-            Menu::new("Help").items([MenuItem::action("About Syllogos", About)]),
+            Menu::new("Help").items([MenuItem::action(concat!("About ", crate::product!()), About)]),
         ]);
         // macOS Takes the First Menu as the Application Menu, Named After the App.
         if cfg!(target_os = "macos") {
             menus.0.insert(
                 0,
-                Menu::new("Syllogos").items([
-                    MenuItem::action("About Syllogos", About),
+                Menu::new(crate::product!()).items([
+                    MenuItem::action(concat!("About ", crate::product!()), About),
                     MenuItem::action("Settings…", OpenSettings),
                     MenuItem::separator(),
-                    MenuItem::action("Quit Syllogos", Quit),
+                    MenuItem::action(concat!("Quit ", crate::product!()), Quit),
                 ]),
             );
         }

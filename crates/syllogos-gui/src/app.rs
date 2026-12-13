@@ -482,7 +482,8 @@ impl Outliner {
                 Ok(Saved::Keychain) => self.inform(format!("Saved the remote for {name}, with its secret in the system keychain.")),
                 Ok(Saved::Session) => {
                     self.inform(format!(
-                        "Saved the remote for {name}. No keychain is available, so the secret lasts until Syllogos quits."
+                        "Saved the remote for {name}. No keychain is available, so the secret lasts until {} quits.",
+                        crate::product!()
                     ));
                 }
                 Err(error) => self.status = Some(format!("Saved the remote for {name}, but not its secret: {error}").into()),
