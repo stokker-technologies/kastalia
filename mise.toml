@@ -23,6 +23,11 @@ rust = { version = "1.100.0", components = "clippy,rustfmt", profile = "minimal"
 taplo = "0.10.0"
 
 # Release and Signing
+"aqua:EmbarkStudios/cargo-deny" = "0.20.2"
+"cargo:cargo-generate-rpm" = { version = "0.21.1", os = ["linux"] }
+"cargo:cargo-packager" = "0.11.8"
+"github:CycloneDX/cyclonedx-rust-cargo" = "cargo-cyclonedx-0.5.9"
+"github:EmbarkStudios/cargo-about" = "0.9.3"
 git-cliff = "2.14.2"
 
 # === Environment === #
@@ -52,22 +57,32 @@ run = [
 ]
 
 [tasks.check]
-description = "Check Formatting, Lint, Generated Bindings and Unused Dependencies"
+description = "Check Formatting, Lint, Generated Bindings, Unused Dependencies and Dependency Licenses"
 run = [
   { task = "format --check" },
   { task = "lint" },
   { task = "generate --check" },
   "cargo-machete --skip-target-dir",
+  "cargo deny --config tools/config/deny.toml check licenses bans sources",
 ]
+
+[tasks.audit]
+description = "Check Dependencies Against the RustSec Advisory Database"
+run = "cargo deny --config tools/config/deny.toml check advisories"
 
 [tasks.build]
 description = "Build the Desktop Application"
 run = "cargo build --locked -p syllogos-gui"
 
 [tasks.package]
-description = "Build the Release Application and Archive It"
-usage = 'flag "--archive <name>" help="Archive File Name; .zip or .tar.gz" default="syllogos.tar.gz"'
-run = "python tools/scripts/package.py --archive {{usage.archive}}"
+description = "Build the Release Application and Its Installers for This Platform"
+usage = """
+flag "--target <triple>" help="Rust Target Triple; universal-apple-darwin by Default on macOS"
+flag "--formats <list>" help="Comma-Separated Installer Formats; the Platform's Set by Default"
+flag "--build-only" help="Stop After the Build, for Example to Sign the Binary"
+flag "--skip-build" help="Package the Binary an Earlier --build-only Run Left"
+"""
+run = "python tools/scripts/package.py{% if usage.target %} --target {{usage.target}}{% endif %}{% if usage.formats %} --formats {{usage.formats}}{% endif %}{% if usage.build_only %} --build-only{% endif %}{% if usage.skip_build %} --skip-build{% endif %}"
 
 [tasks.bench]
 description = "Measure the Benchmarks Against the Dev Baseline"

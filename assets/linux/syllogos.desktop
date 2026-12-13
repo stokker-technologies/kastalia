@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Syllogos
+Comment=A local-first outliner and knowledge base for your notes
+Exec=syllogos %F
+Icon=syllogos
+Terminal=false
+Categories=Office;Utility;
+Keywords=notes;outliner;knowledge;journal;
+StartupWMClass=syllogos

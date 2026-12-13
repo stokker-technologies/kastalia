@@ -53,6 +53,9 @@ jobs:
     - name: Check
       if: runner.os == 'Linux'
       run: mise run check
+    - name: Audit Dependencies Against RustSec
+      if: runner.os == 'Linux'
+      run: mise run audit
     - name: Test Every Crate
       run: mise run test
     - name: Build the Release Application

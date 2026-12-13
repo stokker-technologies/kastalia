@@ -7,7 +7,7 @@
 
 <img src="https://stokkertechnologies.ch/logo.svg" height="256" alt="Stokker Technologies Mark">
 
-[Website](https://stokkertechnologies.ch) · [Getting Started](#quick-start) · [Tutorials](#gui) · [Examples](#examples) · [Documentation](docs/architecture.md)
+[Website](https://stokkertechnologies.ch) · [Download](#install) · [Getting Started](#quick-start) · [Tutorials](#gui) · [Examples](#examples) · [Documentation](docs/architecture.md)
 
 **A local-first outliner and knowledge base for your notes, written in Rust.**
 
@@ -21,6 +21,9 @@ SQLite file with a [documented format](docs/storage.md).
 - **Outliner**: Create, edit, split, merge, indent, outdent, reorder and collapse blocks.
 - **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
 - **Inline Markup**: `*strong*`, `_emph_`, `` `raw` `` and `$math$`, rendered in place and unchanged while you edit.
+- **Diagrams and Code**: ```` ```d2 ```` blocks draw [D2](https://d2lang.com) diagrams in your theme, with a live preview while you edit; other fences show code. Both have a Copy button.
+- **Drawings**: `/drawing` adds a canvas for handwriting and sketches with a pen, highlighter and eraser in five colours; each stroke is one undo step, and drawings copy as images and export to PDF as vectors.
+- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
 - **Math**: `$a^2$` inline and `$ sum_(i=1)^n i $` display formulas typeset with Typst, offline, shown as source while you edit.
 - **PDF Export**: File > Export writes a page as PDF or PDF/A-2b through Typst, with the app's fonts and no network.
 - **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
@@ -41,7 +44,8 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Split the block at the cursor |
+| `Enter` | Split the block at the cursor; inside a ```` ``` ```` fence, start a new line |
+| `/` | Open the slash commands; type to filter, `Up` / `Down` to pick, `Enter` or `Tab` to insert, `Escape` to close |
 | `Tab` / `Shift+Tab` | Indent / outdent the block |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Move the block among its siblings |
 | `Ctrl+Shift+A` | Attach files to the block; dropping files on a block attaches them too |
@@ -76,7 +80,21 @@ The theme button at the bottom of the sidebar, or View > Theme, cycles System, L
 and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
 (`%APPDATA%\Syllogos\themes` on Windows); copy `example.toml.sample` there to start.
 
-### SDKs
+## Install
+
+Each [release](https://github.com/stokker-technologies/syllogos/releases) ships installers for
+every desktop platform, plus a portable archive:
+
+| Platform | Installers |
+| --- | --- |
+| Windows x86_64 | `-setup.exe` (NSIS, per user), `.msi`, portable `.zip` |
+| macOS 11+ (Apple Silicon and Intel) | Universal `.dmg`, portable `.tar.gz` |
+| Linux x86_64 and arm64 | `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz` |
+
+`SHA256SUMS` lists every file's digest, and each file carries a GitHub build provenance
+attestation; see [SECURITY.md](SECURITY.md#verifying-releases) to check a download.
+
+## SDKs
 
 The app serves the graph it has open to scripts and agents over gRPC, and `syllogos-serve <graph>`
 does the same without the app. Clients for [Rust](sdk/rust) and [Python](sdk/python) read pages,
@@ -98,17 +116,19 @@ Install [mise](https://mise.jdx.dev), then from the repository root:
 
 ```sh
 mise install
-cargo run
+mise run run
 ```
 
-Graphs are stored as `<name>.db` in `%APPDATA%\Syllogos` on Windows and
-`$XDG_DATA_HOME/syllogos` elsewhere; the first is `graph.db`. Pass a path to use another file:
+Graphs live in the graph library, `%APPDATA%\Syllogos\graphs` on Windows and
+`$XDG_DATA_HOME/syllogos/graphs` elsewhere, one folder per graph with its `graph.db` and
+attachments. Pass a database path to open another file without registering it:
 
 ```sh
-cargo run -- ./scratch.db
+mise run run ./scratch.db
 ```
 
-The `SYLLOGOS_DB` environment variable selects the file as well.
+The `SYLLOGOS_DB` environment variable selects the file as well. `mise run package` builds this
+platform's installers into `target/package`.
 
 ## Contributing
 
@@ -116,5 +136,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and contribution ro
 
 ## About
 
-Syllogos is built by Stokker Technologies as an early MVP of a Logseq-style outliner.
-It is written from scratch and licensed under Apache-2.0.
+Syllogos is built by [Stokker Technologies](https://stokkertechnologies.ch) as a local-first
+outliner in the spirit of Logseq. It is written from scratch and licensed under
+[Apache-2.0](LICENSE); see [NOTICE](NOTICE) for trademarks and bundled assets. Report security
+issues as described in [SECURITY.md](SECURITY.md), and follow the
+[Code of Conduct](CODE_OF_CONDUCT.md) in project spaces.

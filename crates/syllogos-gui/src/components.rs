@@ -74,6 +74,7 @@ pub struct ToolButton {
     id: ElementId,
     icon: SharedString,
     enabled: bool,
+    active: bool,
     on_click: Option<Handler>,
 }
 
@@ -246,12 +247,19 @@ impl ToolButton {
             id: id.into(),
             icon: icon.into(),
             enabled: true,
+            active: false,
             on_click: None,
         }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// Marks the tool as the one in use, such as the chosen pen.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
         self
     }
 
@@ -274,7 +282,8 @@ impl RenderOnce for ToolButton {
             .rounded(px(2.))
             .when(enabled, |tool| tool.cursor_pointer().hover(move |tool| tool.bg(palette.plate)))
             .when(!enabled, |tool| tool.opacity(0.35))
-            .child(icon(&self.icon, palette.muted, 16.))
+            .when(self.active, |tool| tool.bg(palette.plate))
+            .child(icon(&self.icon, if self.active { palette.accent } else { palette.muted }, 16.))
             .when_some(self.on_click.filter(|_| enabled), |tool, handler| {
                 tool.on_click(move |event, window, cx| handler(event, window, cx))
             })

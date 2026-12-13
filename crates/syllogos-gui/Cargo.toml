@@ -30,6 +30,8 @@ path = "src/main.rs"
 
 [dependencies]
 # Local
+syllogos-diagram = { workspace = true }
+syllogos-ink = { workspace = true }
 syllogos-domain = { workspace = true }
 syllogos-engine = { workspace = true }
 syllogos-export = { workspace = true }
@@ -163,3 +165,57 @@ workspace = true
 # === Patches === #
 
 # === Other === #
+
+# The Installer Metadata. The Product Name, Identifier and Publisher Live Here, So a Rename Starts
+# Here; `tools/scripts/package.py` Adds the Version, Target, Binaries and Signing Identity.
+# Paths Are Relative to This Crate.
+[package.metadata.packager]
+product-name = "Syllogos"
+identifier = "ch.stokkertechnologies.syllogos"
+description = "A local-first outliner and knowledge base for your notes."
+homepage = "https://github.com/stokker-technologies/syllogos"
+authors = ["Stokker Technologies"]
+publisher = "Stokker Technologies"
+copyright = "Copyright Stokker Technologies"
+category = "Productivity"
+license-file = "../../LICENSE"
+icons = [
+  "../../assets/icons/32x32.png",
+  "../../assets/icons/128x128.png",
+  "../../assets/icons/128x128@2x.png",
+  "../../assets/icons/icon.icns",
+  "../../assets/icons/icon.ico",
+]
+resources = [{ src = "../../target/package/notices/*", target = "notices" }]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.deb]
+section = "editors"
+depends = [
+  "libfontconfig1",
+  "libfreetype6",
+  "libvulkan1",
+  "libwayland-client0",
+  "libx11-xcb1",
+  "libxcb1",
+  "libxkbcommon-x11-0",
+  "libxkbcommon0",
+]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+
+# The RPM Package, Built by cargo-generate-rpm From the Same Release Binary.
+[package.metadata.generate-rpm]
+name = "syllogos"
+summary = "A local-first outliner and knowledge base for your notes"
+url = "https://github.com/stokker-technologies/syllogos"
+assets = [
+  { source = "target/release/syllogos", dest = "/usr/bin/syllogos", mode = "755" },
+  { source = "../../assets/linux/syllogos.desktop", dest = "/usr/share/applications/syllogos.desktop", mode = "644" },
+  { source = "../../assets/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/syllogos.png", mode = "644" },
+  { source = "../../assets/icons/icon.png", dest = "/usr/share/icons/hicolor/1024x1024/apps/syllogos.png", mode = "644" },
+  { source = "../../target/package/notices/*", dest = "/usr/share/doc/syllogos/", mode = "644", doc = true },
+]

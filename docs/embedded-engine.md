@@ -117,7 +117,7 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
 
 The host is the sequencer, so new operations from peers are acknowledged only while it is
 online. Everyone keeps working offline against their replica, and the outboxes drain when the
-host returns, with the conflict rules of sync.md. Each peer's window shows "Waiting for Riccardo's
+host returns, with the conflict rules of sync.md. Each peer's window shows "Waiting for Dana's
 PC" instead of "Offline". This is the honest limit of hosting from a desktop, and the reason to
 offer moving the graph:
 

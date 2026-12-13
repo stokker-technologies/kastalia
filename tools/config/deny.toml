@@ -1,0 +1,59 @@
+# ***
+#
+# Syllogos
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# Dependency Policy: Only Explicitly Allowed License Alternatives May Be Selected.
+
+# === Advisories === #
+
+[advisories]
+# Check Transitive Unsoundness Too; the Default Covers Only Direct Workspace Dependencies.
+unsound = "all"
+# Unmaintained Notices Fail Only for Direct Dependencies; Transitive Ones Come From GPUI and Are Tracked Upstream.
+unmaintained = "workspace"
+ignore = [
+  # Reviewed 2026-12-13: quick-xml 0.38 Reaches Us Only Through typst -> hayagriva -> citationberg,
+  # Which Parses CSL Bibliography Styles. Syllogos Generates Its Own Typst Source and Refuses Code
+  # Mode in Formulas, So No Untrusted XML Reaches It. Drop Once typst Moves to quick-xml 0.41.
+  { id = "RUSTSEC-2026-0194", reason = "typst citation styles only; no untrusted XML" },
+  { id = "RUSTSEC-2026-0195", reason = "typst citation styles only; no untrusted XML" },
+]
+
+# === Licenses === #
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",
+  "BSL-1.0",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "CC0-1.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.93
+
+# === Bans === #
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+# === Sources === #
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Harmos Is Pinned by Commit Until Its Release Reaches crates.io.
+allow-git = ["https://github.com/stokker-technologies/harmos"]

@@ -14,6 +14,10 @@
 // outliner files them, so `#` followed by a word is a tag here and code mode is not supported. A
 // backslash escapes any marker, so `\#` writes a literal hash and `\*` a literal star. Raw and math
 // spans are atomic: nothing inside them is markup or a reference.
+//
+// A block whose text opens with three backticks is a fenced raw block, as Typst writes them: the
+// rest of the first line names its language, and the lines up to a closing fence are its body,
+// read as raw text. A `d2` block is drawn as a diagram, any other as code.
 
 /* === Modules === */
 
@@ -72,6 +76,20 @@ pub struct Reference {
     pub span: Range<usize>,
 
     pub kind: ReferenceKind,
+}
+
+/// A block written as a fenced raw block: ```` ```lang ```` on the first line, the body, and a
+/// closing ```` ``` ```` on the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fence<'a> {
+    /// The language after the opening fence, trimmed; empty when none is named.
+    pub language: &'a str,
+
+    /// The lines between the fences, without the newline before the closing fence.
+    pub body: &'a str,
+
+    /// Whether the closing fence is written yet; while typing a block it often is not.
+    pub closed: bool,
 }
 
 /* === Enums === */
@@ -261,9 +279,48 @@ impl<'a> Parser<'a> {
 
 /* === Public Functions === */
 
-/// Splits block text into styled runs, for rendering.
+/// Splits block text into styled runs, for rendering. A fenced raw block is one raw run of its body.
 pub fn parse(text: &str) -> Vec<Inline> {
+    if let Some(fence) = fence(text) {
+        let start = fence.body.as_ptr() as usize - text.as_ptr() as usize;
+        return vec![Inline {
+            text: fence.body.to_owned(),
+            style: Style { raw: true, ..Style::default() },
+            kind: InlineKind::Plain,
+            source: start..start + fence.body.len(),
+        }];
+    }
     Parser::new(text).run()
+}
+
+/// The fenced raw block `text` is written as, when it opens with three backticks on a line naming
+/// at most a language. A fence closes at the first line that is only three backticks; text after
+/// it belongs to the body, so nothing a block holds is ever hidden.
+pub fn fence(text: &str) -> Option<Fence<'_>> {
+    let rest = text.strip_prefix("```")?;
+    let (first, after) = rest.split_once('\n').unwrap_or((rest, ""));
+    let language = first.trim();
+    if language.contains(char::is_whitespace) || language.contains('`') {
+        return None;
+    }
+    let body_start = text.len() - after.len();
+    let mut offset = 0;
+    for line in after.split_inclusive('\n') {
+        if line.trim_end() == "```" && after[offset + line.len()..].trim().is_empty() {
+            let body = after[..offset].strip_suffix('\n').unwrap_or(&after[..offset]);
+            return Some(Fence {
+                language,
+                body: &text[body_start..body_start + body.len()],
+                closed: true,
+            });
+        }
+        offset += line.len();
+    }
+    Some(Fence {
+        language,
+        body: &text[body_start..],
+        closed: false,
+    })
 }
 
 /// Every page reference in `text`, in order of appearance. Raw and math spans hold none.
@@ -406,6 +463,50 @@ mod tests {
     fn escapes_write_markers_literally() {
         assert_eq!(plain(r"\#notatag and \*star\*"), "#notatag and *star*");
         assert!(titles(r"\#notatag").is_empty());
+    }
+
+    #[test]
+    fn fences_name_a_language_and_hold_raw_text() {
+        let text = "```d2\na -> b: [[not a link]]\nb -> c\n```";
+        let found = fence(text).unwrap();
+        assert_eq!(
+            found,
+            Fence {
+                language: "d2",
+                body: "a -> b: [[not a link]]\nb -> c",
+                closed: true
+            }
+        );
+        assert!(titles(text).is_empty());
+        let runs = parse(text);
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].style.raw);
+        assert_eq!(&text[runs[0].source.clone()], found.body);
+    }
+
+    #[test]
+    fn open_and_unnamed_fences_and_lookalikes() {
+        assert_eq!(
+            fence("```\nplain"),
+            Some(Fence {
+                language: "",
+                body: "plain",
+                closed: false
+            })
+        );
+        assert_eq!(
+            fence("```rust"),
+            Some(Fence {
+                language: "rust",
+                body: "",
+                closed: false
+            })
+        );
+        assert_eq!(fence("```\n```").map(|fence| (fence.body, fence.closed)), Some(("", true)));
+        // A Closing Fence Followed by More Text Is Part of the Body.
+        assert!(!fence("```\na\n```\nb").unwrap().closed);
+        assert_eq!(fence("```a b```"), None);
+        assert_eq!(fence("``not a fence``"), None);
     }
 
     #[test]

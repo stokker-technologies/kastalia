@@ -250,6 +250,7 @@ mod tests {
             "Typst syntax stays literal: = heading, - item, <label> @ref // comment ~ \\ \"quote\".",
             "",
             "Lines\nbreak here.",
+            DRAWING,
         ];
         for content in contents {
             let id = NodeId::generate();
@@ -277,6 +278,26 @@ mod tests {
         graph.nodes.get_mut(&parent).unwrap().children.push(child);
         graph.nodes.insert(page, node);
         (graph, page)
+    }
+
+    /// A drawing of a pen stroke and a highlighter stroke.
+    const DRAWING: &str = "```drawing\nsize 400 120\npen blue 3 10,10,0.5 200,100,0.7 390,20,0.4\nhighlighter amber 14 20,60 380,60\n```";
+
+    #[::core::prelude::v1::test]
+    fn drawings_export_as_vector_images_without_falling_back() {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        let mut node = Node::page("Sketches", None);
+        let block = NodeId::generate();
+        graph.nodes.insert(block, Node::block(page, DRAWING));
+        node.children.push(block);
+        graph.nodes.insert(page, node);
+        let mut document = document::write(&graph, page).unwrap();
+        assert!(document.source.contains("format: \"svg\", width: calc.min(300.0pt, size.width)"));
+        // Without Fallbacks, a Drawing That Failed to Typeset Would Fail the Export.
+        document.fallbacks.clear();
+        let pdf = Exporter::new().pdf(&document, &HashMap::new(), Standard::Pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
     }
 
     /// A 1×1 PNG.

@@ -1,0 +1,13 @@
+Syllogos
+Copyright Stokker Technologies
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Syllogos and the Stokker Technologies names and logos are trademarks of
+Stokker Technologies. The Apache License does not grant permission to use
+these trade names, trademarks or product names beyond its stated terms.
+
+The bundled fonts and vendored code keep their own licenses, in assets/fonts
+and assets/licenses.
+Third-party copyright and license notices for the Rust dependencies are
+generated at release time into THIRD-PARTY-NOTICES.txt.
