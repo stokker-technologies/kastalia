@@ -173,7 +173,7 @@ impl Outliner {
             },
         );
         let count = hidden - usize::from(showing_hidden);
-        Section::new("Navigations").rows(rows).when(count > 0 || showing_hidden, |section| {
+        Section::new("Navigation").rows(rows).when(count > 0 || showing_hidden, |section| {
             section.footer(
                 div()
                     .id("show-hidden")
@@ -256,11 +256,6 @@ impl Outliner {
                     .child(icon("plus", palette.ground, 16.))
                     .child(div().font_weight(FontWeight::MEDIUM).child("Create Page"))
                     .on_click(cx.listener(|this, _, window, cx| this.create_page(window, cx))),
-            )
-            .child(
-                NavRow::new("import", "Import Logseq Graph")
-                    .icon("import", Some(palette.muted))
-                    .on_click(cx.listener(|this, _, window, cx| this.import_logseq(window, cx))),
             )
             .child(
                 NavRow::new("theme", self.theme_label())

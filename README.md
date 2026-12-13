@@ -32,7 +32,7 @@ SQLite file with a [documented format](docs/storage.md).
 
 ### GUI
 
-A GPUI desktop window with a navigation sidebar, a centred page column with its references, and an optional right sidebar.
+A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system menu bar on macOS), a navigation sidebar, a centred page column with its references, and an optional right sidebar.
 
 #### Examples
 
@@ -46,6 +46,11 @@ A GPUI desktop window with a navigation sidebar, a centred page column with its 
 | `Backspace` at the start | Merge the block into the one above |
 | `Escape` | Stop editing |
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
+| `Alt+1` … `Alt+5` | Go to Journals, Pages, Tags, Properties or Graph View |
+| `Ctrl+Alt+B` | Show or hide the right sidebar |
+| `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
+
+Import a Logseq graph from File > Import > Logseq Graph.
 
 Click the arrow beside a bullet to collapse or expand its children, and click a link to
 open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar
@@ -54,7 +59,7 @@ under its title, and star a page to pin it to Favorites.
 
 #### Themes
 
-The theme button at the bottom of the sidebar cycles System, Light, Dark
+The theme button at the bottom of the sidebar, or View > Theme, cycles System, Light, Dark
 and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
 (`%APPDATA%\Syllogos\themes` on Windows); copy `example.toml.sample` there to start.
 

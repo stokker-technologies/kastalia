@@ -94,6 +94,7 @@ Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
 | `views` | All pages, tags, properties and the graph view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
+| `menu` | The menu bar's commands and shortcuts; `Menus::add` extends a menu for later contributions such as plugins |
 | `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 

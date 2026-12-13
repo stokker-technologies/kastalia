@@ -1,0 +1,174 @@
+/* ***
+ *
+ * syllogos
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The application menu bar: File, Edit, View, Go and Help, open to additions.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+use gpui_kit::component::GlobalState;
+use gpui_kit::{App, KeyBinding, Menu, MenuItem};
+
+// Local Imports
+use crate::app::{AttachToBlock, RedoEdit, UndoEdit};
+use crate::settings::Choice;
+
+/* === Constants === */
+
+/* === Macros === */
+
+gpui_kit::actions!(
+    syllogos,
+    [
+        ImportLogseq,
+        Quit,
+        ToggleRightSidebar,
+        ThemeSystem,
+        ThemeLight,
+        ThemeDark,
+        NextTheme,
+        GoJournals,
+        GoPages,
+        GoTags,
+        GoProperties,
+        GoGraph,
+        About
+    ]
+);
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// The menus in order, each with its items. Built from the standard set, then extended with `add`,
+/// so a later contribution such as a plugin's lands in the menu it names.
+pub struct Menus(Vec<Menu>);
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Menus {
+    /// File, Edit, View, Go and Help, with `theme` checked under View.
+    pub fn standard(theme: &Choice) -> Self {
+        let named = |name: &str| matches!(theme, Choice::Named(current) if current == name);
+        let file = Menu::new("File").items([
+            MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
+            MenuItem::separator(),
+            MenuItem::action("Quit", Quit),
+        ]);
+        Self(vec![
+            file,
+            Menu::new("Edit").items([
+                MenuItem::action("Undo", UndoEdit),
+                MenuItem::action("Redo", RedoEdit),
+                MenuItem::separator(),
+                MenuItem::action("Attach Files…", AttachToBlock),
+            ]),
+            Menu::new("View").items([
+                MenuItem::action("Right Sidebar", ToggleRightSidebar),
+                MenuItem::separator(),
+                MenuItem::submenu(Menu::new("Theme").items([
+                    checked("System", ThemeSystem, *theme == Choice::System),
+                    checked("Light", ThemeLight, named("Light")),
+                    checked("Dark", ThemeDark, named("Dark")),
+                    MenuItem::separator(),
+                    MenuItem::action("Next Theme", NextTheme),
+                ])),
+            ]),
+            Menu::new("Go").items([
+                MenuItem::action("Journals", GoJournals),
+                MenuItem::action("Pages", GoPages),
+                MenuItem::action("Tags", GoTags),
+                MenuItem::action("Properties", GoProperties),
+                MenuItem::action("Graph View", GoGraph),
+            ]),
+            Menu::new("Help").items([MenuItem::action("About Syllogos", About)]),
+        ])
+    }
+
+    /// Appends `items` to the menu called `name`, or adds that menu before Help.
+    #[allow(dead_code, reason = "the extension point for plugins, which do not exist yet")]
+    pub fn add(mut self, name: &str, items: impl IntoIterator<Item = MenuItem>) -> Self {
+        match self.0.iter_mut().find(|menu| menu.name.as_ref() == name) {
+            Some(menu) => menu.items.extend(items),
+            None => {
+                let at = self.0.iter().position(|menu| menu.name.as_ref() == "Help").unwrap_or(self.0.len());
+                self.0.insert(at, Menu::new(name.to_owned()).items(items));
+            }
+        }
+        self
+    }
+
+    /// The menus' names in order.
+    #[cfg(test)]
+    pub fn names(&self) -> Vec<String> {
+        self.0.iter().map(|menu| menu.name.to_string()).collect()
+    }
+
+    /// Hands the menus to the system menu bar on macOS, and to the in-window bar elsewhere.
+    pub fn install(self, cx: &mut App) {
+        if cfg!(target_os = "macos") {
+            cx.set_menus(self.0);
+        } else {
+            GlobalState::global_mut(cx).set_app_menus(self.0.into_iter().map(Menu::owned).collect());
+        }
+    }
+}
+
+/* === Public Functions === */
+
+/// Shortcuts for the menu's own commands; the editing ones are bound with the outliner.
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
+        KeyBinding::new("ctrl-alt-b", ToggleRightSidebar, None),
+        KeyBinding::new("alt-1", GoJournals, None),
+        KeyBinding::new("alt-2", GoPages, None),
+        KeyBinding::new("alt-3", GoTags, None),
+        KeyBinding::new("alt-4", GoProperties, None),
+        KeyBinding::new("alt-5", GoGraph, None),
+    ]);
+}
+
+/* === Private Functions === */
+
+fn checked(name: &str, action: impl gpui_kit::Action, checked: bool) -> MenuItem {
+    match MenuItem::action(name.to_owned(), action) {
+        MenuItem::Action { name, action, os_action, disabled, .. } => MenuItem::Action {
+            name,
+            action,
+            os_action,
+            checked,
+            disabled,
+        },
+        item => item,
+    }
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn additions_join_their_menu_or_go_before_help() {
+        let menus = Menus::standard(&Choice::System).add("Go", [MenuItem::separator()]).add("Plugins", []);
+        assert_eq!(menus.names(), ["File", "Edit", "View", "Go", "Plugins", "Help"]);
+    }
+}

@@ -23,11 +23,16 @@ use std::time::{Duration, Instant};
 
 // Third Party Imports
 use gpui_kit::component::input::{self, InputEvent, InputState, TextareaState};
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 use crate::derived::Derived;
+use crate::menu::{
+    About, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, Menus, NextTheme, Quit, ThemeDark, ThemeLight, ThemeSystem,
+    ToggleRightSidebar,
+};
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
@@ -93,6 +98,8 @@ pub struct Outliner {
     pub(crate) new_graph: Entity<InputState>,
     pub(crate) new_property: Entity<InputState>,
     pub(crate) focus: FocusHandle,
+    // The in-window menu bar; macOS shows the menus in the system bar instead.
+    pub(crate) menu_bar: Option<Entity<AppMenuBar>>,
     pub(crate) status: Option<SharedString>,
     pub(crate) right: Vec<NodeId>,
     pub(crate) linked_open: bool,
@@ -176,6 +183,7 @@ impl Outliner {
             new_graph,
             new_property,
             focus,
+            menu_bar: None,
             status,
             right: Vec::new(),
             linked_open: true,
@@ -187,6 +195,8 @@ impl Outliner {
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
+        // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
+        window.focus(&this.focus, cx);
         this
     }
 
@@ -206,9 +216,28 @@ impl Outliner {
     }
 
     pub(crate) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_menus(cx);
         self.palette = self.chosen_palette(window);
         theme::install(&self.palette, cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_theme(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.theme = choice;
+        self.save_settings();
+        self.apply_theme(window, cx);
+    }
+
+    /// Installs the menus, with the current theme checked, and shows them in the menu bar.
+    pub(crate) fn refresh_menus(&mut self, cx: &mut Context<Self>) {
+        Menus::standard(&self.settings.theme).install(cx);
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        match &self.menu_bar {
+            Some(bar) => bar.update(cx, |bar, cx| bar.reload(cx)),
+            None => self.menu_bar = Some(AppMenuBar::new(cx)),
+        }
     }
 
     /// Cycles System, Light, Dark, then each theme file by its own name.
@@ -854,7 +883,7 @@ impl Render for Outliner {
         }
         div()
             .flex()
-            .flex_row()
+            .flex_col()
             .size_full()
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
@@ -871,12 +900,39 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
+            .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.commit_text(window, cx);
+                cx.quit();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right(cx)))
+            .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| this.set_theme(Choice::System, window, cx)))
+            .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
+            .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))
+            .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.cycle_theme(window, cx)))
+            .on_action(cx.listener(|this, _: &GoJournals, window, cx| this.navigate(Route::Journals, window, cx)))
+            .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
+            .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
+            .on_action(cx.listener(|this, _: &GoProperties, window, cx| this.navigate(Route::Properties, window, cx)))
+            .on_action(cx.listener(|this, _: &GoGraph, window, cx| this.navigate(Route::Graph, window, cx)))
+            .on_action(cx.listener(|this, _: &About, _, cx| {
+                this.status = Some(format!("Syllogos {}, an outliner by Stokker Technologies.", env!("CARGO_PKG_VERSION")).into());
+                cx.notify();
+            }))
             .bg(palette.ground)
             .text_color(palette.ink)
             .font_family(theme::SANS)
-            .child(self.render_sidebar(cx))
-            .child(self.render_main(cx))
-            .when(self.settings.right_sidebar, |root| root.child(self.render_right(cx)))
+            .when_some(self.menu_bar.clone(), |root, bar| root.child(div().flex_none().border_b_1().border_color(palette.rule).child(bar)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_main(cx))
+                    .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
+            )
     }
 }
 
@@ -949,6 +1005,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             super::bind(cx);
+            crate::menu::bind(cx);
         });
         let mut content = None;
         let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
@@ -963,6 +1020,19 @@ mod tests {
     fn act(window: WindowHandle<Root>, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App)) {
         cx.update_window(window.into(), |_, window, cx| action(window, cx)).unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn menu_commands_reach_the_outliner(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| assert!(this.menu_bar.is_some() || cfg!(target_os = "macos"), "the menu bar is shown"));
+        act(window, cx, |window, cx| window.press("alt-2", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Pages, "Go > Pages has its shortcut"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::ThemeDark), cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.settings.theme, crate::settings::Choice::Named("Dark".into()));
+            assert!(this.palette.dark, "View > Theme > Dark applies at once");
+        });
     }
 
     #[gpui_kit::test]

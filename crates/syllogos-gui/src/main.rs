@@ -18,6 +18,7 @@ mod app;
 mod components;
 mod derived;
 mod error;
+mod menu;
 mod page;
 mod settings;
 mod sidebar;
@@ -87,6 +88,7 @@ fn main() -> ExitCode {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
         app::bind(cx);
+        menu::bind(cx);
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
