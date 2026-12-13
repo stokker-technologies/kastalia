@@ -223,7 +223,7 @@ mod tests {
         }
     }
 
-    /// A `file://` address for `path`, with forward slashes, so `C:\\x` becomes `file:///C:/x`.
+    /// A `file://` address for `path`, with forward slashes, so `C:\x` becomes `file:///C:/x`.
     fn file_url(path: &Path) -> String {
         let path = path.display().to_string().replace('\\', "/");
         if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") }
