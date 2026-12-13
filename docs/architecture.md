@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is fourteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is fifteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -17,6 +17,7 @@ Kastalia is fourteen crates with dependencies pointing down the list, plus the c
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
 | `kastalia-mcp` | The `kastalia-mcp` binary: MCP tools and page resources for agents, as a client of the graph service over stdio or streamable HTTP |
+| `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
 
 ## Graph

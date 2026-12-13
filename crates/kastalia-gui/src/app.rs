@@ -34,9 +34,9 @@ use crate::derived::Derived;
 use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
-    About, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus,
-    NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn,
-    ZoomOut, ZoomReset,
+    About, CheckForUpdates, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq,
+    ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem,
+    ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -169,6 +169,9 @@ pub struct Outliner {
 
     /// True while the window is full screen because a whiteboard asked for it.
     pub(crate) board_fullscreen: bool,
+
+    /// New releases: the install kind, the update key and the phase of a check or download.
+    pub(crate) updates: crate::updates::Updates,
 
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
@@ -309,11 +312,13 @@ impl Outliner {
             math: Math::new(),
             service: None,
             agents: crate::agents::Agents::default(),
+            updates: crate::updates::Updates::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
         this.serve(window, cx);
+        this.schedule_updates(cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
         this
@@ -1327,6 +1332,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &GoProperties, window, cx| this.navigate(Route::Properties, window, cx)))
             .on_action(cx.listener(|this, _: &GoGraph, window, cx| this.navigate(Route::Graph, window, cx)))
             .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| this.open_updates(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 let outliner = cx.entity().downgrade();
                 crate::dialog::settings(window, cx, outliner);

@@ -1,0 +1,562 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Updates in the app: a quiet check shortly after launch and once a day, Help > Check for Updates…,
+// a toolbar badge while a release waits, and the Update dialog that downloads it, checks its
+// signature and restarts into it. Network and disk work runs on a thread of its own; the UI polls
+// its phase only while it runs, so nothing here touches typing or scrolling.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// Third Party Imports
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::*;
+use kastalia_update::{Install, Key, Release, Source, Version};
+
+// Local Imports
+use crate::app::Outliner;
+use crate::components::{h_stack, v_stack};
+use crate::settings;
+use crate::theme::{MONO, Palette};
+
+/* === Constants === */
+
+/// How long after launch the first automatic check waits, so it never competes with opening a graph.
+const FIRST_CHECK: Duration = Duration::from_secs(20);
+
+/// How often a running app looks at whether a check is due.
+const RECHECK: Duration = Duration::from_secs(60 * 60);
+
+/// How long automatic checks wait between asks, in seconds.
+const INTERVAL: u64 = 24 * 60 * 60;
+
+/// How often the UI looks at a running check or download.
+const POLL: Duration = Duration::from_millis(150);
+
+/// The longest release notes shown.
+const NOTES: usize = 4000;
+
+/// The key updates must be signed with. A build can bring its own through `KASTALIA_UPDATE_KEY`;
+/// with neither, releases are offered as a download page only.
+const PUBLIC_KEY: &str = include_str!("../../../assets/update/public-key.txt");
+
+/// The project's own feed: the newest published release's `latest.json`.
+const PROJECT_FEED: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest/download/", "latest.json");
+
+/// The variable that turns updates off for a machine, for managed installs.
+const SWITCH: &str = "KASTALIA_UPDATES";
+
+/// The variable that names another feed, winning over the setting.
+const FEED_VARIABLE: &str = "KASTALIA_UPDATE_FEED";
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// The updater's state: how this copy was installed, the key, and the phase its worker reports.
+pub(crate) struct Updates {
+    pub(crate) install: Install,
+    key: Option<Key>,
+    phase: Arc<Mutex<Phase>>,
+    /// Whether the latest check was asked for, so its answer shows even when there is no release.
+    manual: bool,
+    polling: bool,
+}
+
+/* === Enums === */
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Idle,
+    Checking,
+    Current,
+    Available(Release),
+    Downloading { release: Release, done: u64, total: Option<u64> },
+    Ready { release: Release, path: PathBuf },
+    Failed { error: String, release: Option<Release> },
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Updates {
+    pub(crate) fn new() -> Self {
+        Self {
+            install: Install::detect(),
+            key: key(),
+            phase: Arc::new(Mutex::new(Phase::Idle)),
+            manual: false,
+            polling: false,
+        }
+    }
+
+    pub(crate) fn phase(&self) -> Phase {
+        self.phase.lock().map(|phase| phase.clone()).unwrap_or(Phase::Idle)
+    }
+
+    fn set(&self, phase: Phase) {
+        set(&self.phase, phase);
+    }
+
+    fn busy(&self) -> bool {
+        matches!(self.phase(), Phase::Checking | Phase::Downloading { .. })
+    }
+
+    /// Whether this copy can install the release itself, or only point to it.
+    fn installs(&self, release: &Release) -> bool {
+        self.install.applies_itself() && self.key.is_some() && release.asset.is_some()
+    }
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Outliner {
+    /// Starts automatic checks: the first shortly after launch, then once a day while the app runs.
+    /// Development builds, tests and machines with `KASTALIA_UPDATES=off` never check on their own.
+    pub(crate) fn schedule_updates(&mut self, cx: &mut Context<Self>) {
+        if self.config_dir.is_none() || turned_off() || cfg!(debug_assertions) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIRST_CHECK).await;
+            loop {
+                let checked = this.update(cx, |this, cx| {
+                    let due = now().saturating_sub(this.settings.updates.checked.unwrap_or(0)) >= INTERVAL;
+                    if this.settings.updates.automatic && due && matches!(this.updates.phase(), Phase::Idle) {
+                        this.check_for_updates(false, cx);
+                    }
+                });
+                if checked.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(RECHECK).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the feed for a newer release. A `manual` check reports every answer; an automatic one
+    /// only a release the person has not skipped.
+    pub(crate) fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if self.updates.busy() {
+            return;
+        }
+        let Some(source) = self.update_source() else {
+            self.updates.set(Phase::Failed {
+                error: format!("Updates are turned off by {SWITCH}."),
+                release: None,
+            });
+            cx.notify();
+            return;
+        };
+        self.updates.manual = manual;
+        self.updates.set(Phase::Checking);
+        let (install, phase) = (self.updates.install.clone(), self.updates.phase.clone());
+        spawn("update-check", move || {
+            let next = match source.check(&current(), &install) {
+                Ok(Some(release)) => Phase::Available(release),
+                Ok(None) => Phase::Current,
+                Err(error) => {
+                    tracing::info!(%error, "update check failed");
+                    Phase::Failed { error: error.to_string(), release: None }
+                }
+            };
+            set(&phase, next);
+        });
+        if self.config_dir.is_some() {
+            self.settings.updates.checked = Some(now());
+            self.save_settings();
+        }
+        self.poll_updates(cx);
+        cx.notify();
+    }
+
+    /// Opens the Update dialog, checking first unless a release is already waiting.
+    pub(crate) fn open_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.updates.phase(), Phase::Available(_) | Phase::Downloading { .. } | Phase::Ready { .. }) {
+            self.check_for_updates(true, cx);
+        }
+        let outliner = cx.entity().downgrade();
+        crate::dialog::open(window, cx, "Software Update", move |_, cx| {
+            outliner.upgrade().map(|entity| render_dialog(&entity, cx)).unwrap_or_else(|| div().into_any_element())
+        });
+    }
+
+    /// The toolbar badge's label while a release waits, if one does.
+    pub(crate) fn update_badge(&self) -> Option<&'static str> {
+        match self.updates.phase() {
+            Phase::Available(release) if self.updates.manual || !self.skipped(&release) => Some("Update Available"),
+            Phase::Downloading { .. } => Some("Downloading Update"),
+            Phase::Ready { .. } => Some("Restart to Update"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn toggle_automatic_updates(&mut self, cx: &mut Context<Self>) {
+        self.settings.updates.automatic = !self.settings.updates.automatic;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Where updates come from, unless they are turned off.
+    fn update_source(&self) -> Option<Source> {
+        (!turned_off()).then(|| Source {
+            feed: feed(&self.settings.updates),
+            key: self.updates.key.clone(),
+            agent: concat!(crate::product!(), "/", env!("CARGO_PKG_VERSION")).to_owned(),
+        })
+    }
+
+    fn skipped(&self, release: &Release) -> bool {
+        self.settings.updates.skip.as_deref() == Some(release.version.to_string().as_str())
+    }
+
+    /// Redraws while the worker runs and settles quiet answers to automatic checks.
+    fn poll_updates(&mut self, cx: &mut Context<Self>) {
+        if self.updates.polling {
+            return;
+        }
+        self.updates.polling = true;
+        cx.spawn(async move |this, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let finished = this.update(cx, |this, cx| {
+                    let phase = this.updates.phase();
+                    if last.as_ref() != Some(&phase) {
+                        last = Some(phase.clone());
+                        this.settle_update(phase, cx);
+                        cx.notify();
+                    }
+                    let finished = !this.updates.busy();
+                    this.updates.polling = !finished;
+                    finished
+                });
+                if finished.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// An automatic check that found nothing, failed or found a skipped release goes back to idle.
+    fn settle_update(&mut self, phase: Phase, _: &mut Context<Self>) {
+        if self.updates.manual {
+            return;
+        }
+        let quiet = match &phase {
+            Phase::Current | Phase::Failed { release: None, .. } => true,
+            Phase::Available(release) => self.skipped(release),
+            _ => false,
+        };
+        if quiet {
+            self.updates.set(Phase::Idle);
+        }
+    }
+
+    /// Downloads the waiting release and checks its signature, then offers to restart.
+    fn download_update(&mut self, cx: &mut Context<Self>) {
+        let (Phase::Available(release) | Phase::Failed { release: Some(release), .. }) = self.updates.phase() else { return };
+        let Some(source) = self.update_source() else { return };
+        self.updates.manual = true;
+        self.updates.set(Phase::Downloading {
+            release: release.clone(),
+            done: 0,
+            total: release.asset.as_ref().and_then(|asset| asset.size),
+        });
+        let phase = self.updates.phase.clone();
+        let folder = settings::cache_dir().join("updates");
+        spawn("update-download", move || {
+            let progress = |done, total| set(&phase, Phase::Downloading { release: release.clone(), done, total });
+            let next = match source.download(&release, &folder, progress) {
+                Ok(path) => Phase::Ready { release, path },
+                Err(error) => {
+                    tracing::warn!(%error, "update download failed");
+                    Phase::Failed {
+                        error: error.to_string(),
+                        release: Some(release),
+                    }
+                }
+            };
+            set(&phase, next);
+        });
+        self.poll_updates(cx);
+        cx.notify();
+    }
+
+    /// Puts the downloaded release in place and quits; the installer or a small waiter starts the
+    /// new version once this one has exited.
+    fn restart_into_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready { release, path } = self.updates.phase() else { return };
+        self.commit_text(window, cx);
+        match self.updates.install.apply(&path) {
+            Ok(()) => {
+                tracing::info!(version = %release.version, "restarting into the update");
+                cx.quit();
+            }
+            Err(error) => {
+                self.updates.set(Phase::Failed {
+                    error: error.to_string(),
+                    release: Some(release),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    fn skip_update(&mut self, release: &Release, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.updates.skip = Some(release.version.to_string());
+        self.save_settings();
+        self.updates.set(Phase::Idle);
+        window.close_dialog(cx);
+        cx.notify();
+    }
+}
+
+/* === Public Functions === */
+
+/// Whether this machine turned updates off.
+pub(crate) fn turned_off() -> bool {
+    std::env::var(SWITCH).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
+}
+
+/// The feed to ask: `KASTALIA_UPDATE_FEED`, the setting, the feed this build was made for, or the
+/// project's own.
+pub(crate) fn feed(updates: &settings::Updates) -> String {
+    std::env::var(FEED_VARIABLE)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| updates.feed.clone())
+        .or_else(|| option_env!("KASTALIA_UPDATE_FEED").map(str::to_owned))
+        .unwrap_or_else(|| PROJECT_FEED.to_owned())
+}
+
+/// The Settings dialog's Updates section.
+pub(crate) fn settings_section(entity: &Entity<Outliner>, palette: &Palette, cx: &App) -> AnyElement {
+    let this = entity.read(cx);
+    let note = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
+    let feed_line = div().truncate().font_family(MONO).text_size(px(12.)).text_color(palette.muted).child(format!(
+        "Version {} · {}",
+        env!("CARGO_PKG_VERSION"),
+        feed(&this.settings.updates)
+    ));
+    if turned_off() {
+        return v_stack()
+            .gap_1()
+            .child(note(format!("Updates are turned off on this computer by {SWITCH}.")))
+            .child(feed_line)
+            .into_any_element();
+    }
+    let toggle = {
+        let outliner = entity.downgrade();
+        Checkbox::new("automatic-updates").label("Check for Updates Automatically").checked(this.settings.updates.automatic).on_click(
+            move |_, _, cx| {
+                outliner.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+            },
+        )
+    };
+    let check = {
+        let outliner = entity.downgrade();
+        Button::new("check-updates").label("Check Now").small().outline().on_click(move |_, window, cx| {
+            window.close_dialog(cx);
+            outliner.update(cx, |this, cx| this.open_updates(window, cx)).ok();
+        })
+    };
+    v_stack().gap_2().child(h_stack().gap_3().child(div().flex_1().child(toggle)).child(check)).child(feed_line).into_any_element()
+}
+
+/* === Private Functions === */
+
+/// The Update dialog's body for the current phase.
+fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
+    let this = entity.read(cx);
+    let palette = Palette::get(cx);
+    let text = |text: String| div().child(text);
+    let muted = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
+    let action = |id: &'static str, label: &'static str, run: fn(&mut Outliner, &mut Window, &mut Context<Outliner>)| {
+        let outliner = entity.downgrade();
+        Button::new(id).label(label).small().primary().on_click(move |_, window, cx| {
+            outliner.update(cx, |this, cx| run(this, window, cx)).ok();
+        })
+    };
+    let page = |release: Option<&Release>| {
+        let url = release
+            .and_then(|release| release.page.clone())
+            .unwrap_or_else(|| concat!(env!("CARGO_PKG_REPOSITORY"), "/releases").to_owned());
+        Button::new("update-page").label("Open Download Page").small().outline().on_click(move |_, _, cx| cx.open_url(&url))
+    };
+    let body = v_stack().gap_3().text_size(px(14.));
+    let current = env!("CARGO_PKG_VERSION");
+    match this.updates.phase() {
+        Phase::Idle | Phase::Checking => body.child(text("Checking for updates…".into())),
+        Phase::Current => body.child(text(format!("{} {current} is the newest version.", crate::product!()))),
+        Phase::Available(release) => {
+            let mut buttons = h_stack().gap_2();
+            if this.updates.installs(&release) {
+                buttons = buttons.child(action("update-install", "Download and Install", |this, _, cx| this.download_update(cx)));
+            } else {
+                buttons = buttons.child(page(Some(&release)));
+            }
+            let skip = {
+                let (outliner, release) = (entity.downgrade(), release.clone());
+                Button::new("update-skip").label("Skip This Version").small().ghost().on_click(move |_, window, cx| {
+                    outliner.update(cx, |this, cx| this.skip_update(&release, window, cx)).ok();
+                })
+            };
+            body.child(text(format!("{} {} is available. You have {current}.", crate::product!(), release.version)))
+                .children(
+                    (!this.updates.installs(&release))
+                        .then(|| muted(manual_reason(&this.updates.install, this.updates.key.is_some()).into())),
+                )
+                .children(notes(&release, &palette))
+                .child(buttons.child(skip))
+        }
+        Phase::Downloading { release, done, total } => {
+            let fraction = total.filter(|total| *total > 0).map(|total| (done as f32 / total as f32).clamp(0., 1.));
+            let label = match fraction {
+                Some(fraction) => format!("Downloading {} {}… {:.0}%", crate::product!(), release.version, fraction * 100.),
+                None => format!("Downloading {} {}… {:.1} MB", crate::product!(), release.version, done as f32 / 1e6),
+            };
+            body.child(text(label)).child(
+                div()
+                    .h(px(6.))
+                    .w_full()
+                    .rounded_full()
+                    .bg(palette.rule)
+                    .child(div().h_full().rounded_full().bg(palette.accent).w(relative(fraction.unwrap_or(0.)))),
+            )
+        }
+        Phase::Ready { release, .. } => body
+            .child(text(format!("{} {} is downloaded and its signature checks out.", crate::product!(), release.version)))
+            .child(muted(format!("{} will close, update and open again.", crate::product!())))
+            .child(
+                h_stack().gap_2().child(action("update-restart", "Restart Now", |this, window, cx| this.restart_into_update(window, cx))),
+            ),
+        Phase::Failed { error, release } => {
+            let retry: AnyElement = match &release {
+                Some(_) if this.updates.install.applies_itself() => {
+                    action("update-retry", "Try Again", |this, _, cx| this.download_update(cx)).into_any_element()
+                }
+                Some(_) => div().into_any_element(),
+                None => action("update-recheck", "Try Again", |this, _, cx| this.check_for_updates(true, cx)).into_any_element(),
+            };
+            let what = if release.is_some() { "The update did not finish" } else { "The update check failed" };
+            body.child(text(format!("{what}: {error}"))).child(h_stack().gap_2().child(retry).child(page(release.as_ref())))
+        }
+    }
+    .into_any_element()
+}
+
+/// The release notes, shortened and scrollable.
+fn notes(release: &Release, palette: &Palette) -> Option<Div> {
+    if release.notes.is_empty() {
+        return None;
+    }
+    let mut notes: String = release.notes.chars().take(NOTES).collect();
+    if notes.len() < release.notes.len() {
+        notes.push('…');
+    }
+    Some(
+        div()
+            .max_h(px(220.))
+            .overflow_hidden()
+            .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(palette.rule)
+            .font_family(MONO)
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .child(notes),
+    )
+}
+
+/// Why this copy links to the download instead of installing it.
+fn manual_reason(install: &Install, keyed: bool) -> &'static str {
+    match install {
+        Install::Package => "This copy was installed by a package manager or an MSI, so update it there or download the new installer.",
+        Install::Portable => "This copy cannot replace itself, so download the new release.",
+        _ if !keyed => "This build has no update key, so download the new release.",
+        _ => "This release has no update for this copy, so download it instead.",
+    }
+}
+
+/// The key this build trusts.
+fn key() -> Option<Key> {
+    let text = option_env!("KASTALIA_UPDATE_KEY").unwrap_or(PUBLIC_KEY);
+    if text.trim().is_empty() {
+        return None;
+    }
+    Key::parse(text).inspect_err(|error| tracing::warn!(%error, "the update key cannot be read")).ok()
+}
+
+fn current() -> Version {
+    Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| Version::new(0, 0, 0))
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
+}
+
+fn set(phase: &Mutex<Phase>, next: Phase) {
+    if let Ok(mut phase) = phase.lock() {
+        *phase = next;
+    }
+}
+
+/// Runs `work` on a thread of its own, so a slow network never holds a shared worker.
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = std::thread::Builder::new().name(name.to_owned()).spawn(work) {
+        tracing::warn!(%error, "cannot start the update worker");
+    }
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn the_project_feed_is_the_latest_release() {
+        assert!(PROJECT_FEED.ends_with("/releases/latest/download/latest.json"));
+        assert_eq!(
+            feed(&settings::Updates {
+                feed: Some("https://updates.example.com/latest.json".into()),
+                ..Default::default()
+            }),
+            { std::env::var(FEED_VARIABLE).unwrap_or_else(|_| "https://updates.example.com/latest.json".into()) }
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_bundled_key_is_empty_or_valid() {
+        assert!(PUBLIC_KEY.trim().is_empty() || Key::parse(PUBLIC_KEY).is_ok());
+    }
+}
