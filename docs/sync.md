@@ -112,6 +112,7 @@ A single binary that syncs many graphs for many users and devices.
 layout, tenancy and admin roles, authentication, backups and upgrades.
 [embedded-engine.md](embedded-engine.md) covers the engine it shares with the desktop app, and
 hosting a graph from a desktop for peers.
+[versioning.md](versioning.md) covers history, named versions, restore and the audit log.
 
 **Crates.**
 - `syllogos-protocol` (it already exists and holds the `model.v1` messages): add
