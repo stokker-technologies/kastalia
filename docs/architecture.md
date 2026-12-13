@@ -156,8 +156,9 @@ the last good diagram stays, dimmed, under an error until the source draws again
 
 Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2
 Diagram), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File) and
-Format (Strong, Emphasis, Raw). Letters after the slash filter it by name, then by words in the
-name, then by aliases such as `bold`, then by letters in order. Up and Down move, Enter or Tab
+Format (Strong, Emphasis, Raw). Each command has a kebab-case id, such as `/d2-diagram`,
+`/code-block` or `/page-ref`, shown beside its Title Case label. Letters after the slash filter by
+id, then by words in the id or label, then by aliases such as `bold`, then by letters in order. Up and Down move, Enter or Tab
 insert, and Escape closes it and keeps the slash. A command replaces the slash and its filter, so
 undoing the typing takes it back.
 

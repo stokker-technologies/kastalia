@@ -22,7 +22,7 @@ SQLite file with a [documented format](docs/storage.md).
 - **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
 - **Inline Markup**: `*strong*`, `_emph_`, `` `raw` `` and `$math$`, rendered in place and unchanged while you edit.
 - **Diagrams and Code**: ```` ```d2 ```` blocks draw [D2](https://d2lang.com) diagrams in your theme, with a live preview while you edit; other fences show code. Both have a Copy button.
-- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list.
+- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
 - **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
 - **Themes**: Stokker light and dark that follow the system, plus your own TOML or JSON themes.

@@ -49,7 +49,10 @@ const WIDTH: f32 = 340.;
 /// One command in the palette.
 #[derive(Clone, Debug)]
 pub struct Command {
-    /// The name shown and matched first, in Title Case.
+    /// The kebab-case name typed after the slash, such as `d2-diagram`, matched first.
+    pub id: &'static str,
+
+    /// The label shown in the palette, in Title Case.
     pub name: &'static str,
     pub group: Group,
 
@@ -120,8 +123,8 @@ impl Commands {
         self.commands.insert(at, command);
     }
 
-    /// The commands `query` finds, best first: names that start with it, then names with a word
-    /// that does, then aliases that do, then names that hold its letters in order.
+    /// The commands `query` finds, best first: ids that start with it, then ids or labels with a
+    /// word that does, then aliases that do, then ids that hold its letters in order.
     pub fn matching(&self, query: &str) -> Vec<&Command> {
         let query = query.to_lowercase();
         let mut found: Vec<(u8, usize, &Command)> = self
@@ -138,27 +141,35 @@ impl Commands {
 impl Default for Commands {
     fn default() -> Self {
         let wrap = |before, after| Action::Wrap { before, after };
-        let command = |name, group, aliases, hint, action| Command { name, group, aliases, hint, action };
+        let command = |id, name, group, aliases, hint, action| Command { id, name, group, aliases, hint, action };
         Self {
             commands: vec![
                 command(
+                    "d2-diagram",
                     "D2 Diagram",
                     Group::Diagrams,
                     &["d2", "diagram", "graph", "flow", "chart"],
                     "```d2 … ```",
                     wrap("```d2\n", "\n```"),
                 ),
-                command("Code Block", Group::Insert, &["code", "snippet", "fence", "raw block"], "``` … ```", wrap("```\n", "\n```")),
-                command("Math", Group::Insert, &["formula", "equation", "latex", "typst"], "$ … $", wrap("$", "$")),
-                command("Page Reference", Group::Insert, &["link", "page", "ref"], "[[ ]]", wrap("[[", "]]")),
-                command("Tag", Group::Insert, &["hashtag"], "#", wrap("#", "")),
-                command("Today", Group::Insert, &["date", "now", "journal"], "[[Today]]", Action::Journal(0)),
-                command("Tomorrow", Group::Insert, &["date"], "[[Tomorrow]]", Action::Journal(1)),
-                command("Yesterday", Group::Insert, &["date"], "[[Yesterday]]", Action::Journal(-1)),
-                command("File", Group::Insert, &["attach", "attachment", "upload", "image"], "Attach a File", Action::Attach),
-                command("Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
-                command("Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
-                command("Raw", Group::Format, &["inline code", "monospace", "verbatim"], "` … `", wrap("`", "`")),
+                command(
+                    "code-block",
+                    "Code Block",
+                    Group::Insert,
+                    &["code", "snippet", "fence", "raw block"],
+                    "``` … ```",
+                    wrap("```\n", "\n```"),
+                ),
+                command("math", "Math", Group::Insert, &["formula", "equation", "latex", "typst"], "$ … $", wrap("$", "$")),
+                command("page-ref", "Page Reference", Group::Insert, &["link", "page", "ref"], "[[ ]]", wrap("[[", "]]")),
+                command("tag", "Tag", Group::Insert, &["hashtag"], "#", wrap("#", "")),
+                command("today", "Today", Group::Insert, &["date", "now", "journal"], "[[Today]]", Action::Journal(0)),
+                command("tomorrow", "Tomorrow", Group::Insert, &["date"], "[[Tomorrow]]", Action::Journal(1)),
+                command("yesterday", "Yesterday", Group::Insert, &["date"], "[[Yesterday]]", Action::Journal(-1)),
+                command("file", "File", Group::Insert, &["attach", "attachment", "upload", "image"], "Attach a File", Action::Attach),
+                command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
+                command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
+                command("raw", "Raw", Group::Format, &["inline code", "monospace", "verbatim"], "` … `", wrap("`", "`")),
             ],
         }
     }
@@ -266,7 +277,13 @@ impl Outliner {
                     .cursor_pointer()
                     .when(selected, |row| row.bg(palette.plate))
                     .hover(move |row| row.bg(palette.plate))
-                    .child(div().text_size(px(14.)).text_color(palette.ink).child(command.name))
+                    .child(
+                        h_stack()
+                            .gap_2()
+                            .items_baseline()
+                            .child(div().text_size(px(14.)).text_color(palette.ink).child(command.name))
+                            .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.muted).child(format!("/{}", command.id))),
+                    )
                     .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(command.hint))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -327,14 +344,14 @@ fn score(command: &Command, query: &str) -> Option<u8> {
         return Some(0);
     }
     let name = command.name.to_lowercase();
-    if name.starts_with(query) {
+    if command.id.starts_with(query) {
         Some(0)
-    } else if name.split_whitespace().any(|word| word.starts_with(query)) {
+    } else if command.id.split('-').chain(name.split_whitespace()).any(|word| word.starts_with(query)) {
         Some(1)
     } else if command.aliases.iter().any(|alias| alias.starts_with(query)) {
         Some(2)
     } else {
-        let mut letters = name.chars();
+        let mut letters = command.id.chars();
         query.chars().all(|wanted| letters.any(|letter| letter == wanted)).then_some(3)
     }
 }
@@ -347,6 +364,20 @@ mod tests {
 
     fn names(query: &str) -> Vec<&'static str> {
         Commands::default().matching(query).into_iter().map(|command| command.name).collect()
+    }
+
+    #[::core::prelude::v1::test]
+    fn ids_are_kebab_case_and_typed_in_full_find_their_command() {
+        for command in Commands::default().matching("") {
+            assert!(
+                command.id.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '-'),
+                "{}",
+                command.id
+            );
+            assert_eq!(names(command.id)[0], command.name);
+        }
+        assert_eq!(names("code-")[0], "Code Block");
+        assert_eq!(names("page-ref"), vec!["Page Reference"]);
     }
 
     #[::core::prelude::v1::test]
@@ -374,6 +405,7 @@ mod tests {
     fn added_commands_join_the_end_of_their_group() {
         let mut commands = Commands::default();
         commands.add(Command {
+            id: "mermaid-diagram",
             name: "Mermaid Diagram",
             group: Group::Diagrams,
             aliases: &["mermaid"],
