@@ -70,8 +70,13 @@ const CACHE_LIMIT: usize = 64;
 /// The space kept around the strokes when a whiteboard canvas grows, in canvas pixels.
 const BOARD_MARGIN: f32 = 40.;
 
-/// The space around a whiteboard canvas when it is fitted to the window, in logical pixels.
-const BOARD_PADDING: f32 = 40.;
+/// The space around a whiteboard's strokes when they are fitted to the window, in logical pixels.
+const BOARD_PADDING: f32 = 60.;
+
+/// The spacing of the whiteboard's dot grid in canvas pixels, and the closest the dots may be on
+/// screen before every other one is left out, in logical pixels.
+const GRID_STEP: f32 = 32.;
+const GRID_MIN_GAP: f32 = 24.;
 
 /// How far a whiteboard zooms out and in.
 const BOARD_ZOOM: (f32, f32) = (0.1, 8.);
@@ -127,8 +132,12 @@ pub struct View {
     pub offset: (f32, f32),
     pub zoom: f32,
 
-    /// False until the first paint fits the canvas to the board.
+    /// False until the first paint fits the strokes to the board.
     pub fitted: bool,
+
+    /// True once the pointer pans, zooms or draws; until then the strokes are fitted again when the
+    /// board changes size, as when the window goes full screen.
+    touched: bool,
 
     /// The board's size, as last painted.
     pub size: (f32, f32),
@@ -191,17 +200,20 @@ impl View {
             offset: (0., 0.),
             zoom: 1.,
             fitted: false,
+            touched: false,
             size: (0., 0.),
             pan: None,
         }
     }
 
-    /// Shows all of a canvas of `width` by `height` in the middle of the board.
-    fn fit(&mut self, width: f32, height: f32) {
+    /// Shows the canvas rectangle `extent` (left, top, right, bottom) in the middle of the board, no
+    /// larger than its own size.
+    fn fit(&mut self, extent: (f32, f32, f32, f32)) {
         let (w, h) = self.size;
-        let zoom = ((w - 2. * BOARD_PADDING) / width.max(1.)).min((h - 2. * BOARD_PADDING) / height.max(1.));
-        self.zoom = zoom.clamp(BOARD_ZOOM.0, BOARD_ZOOM.1.min(2.));
-        self.offset = ((w - width * self.zoom) / 2., (h - height * self.zoom) / 2.);
+        let (width, height) = ((extent.2 - extent.0).max(1.), (extent.3 - extent.1).max(1.));
+        let zoom = ((w - 2. * BOARD_PADDING) / width).min((h - 2. * BOARD_PADDING) / height);
+        self.zoom = zoom.clamp(BOARD_ZOOM.0, 1.);
+        self.offset = ((w - width * self.zoom) / 2. - extent.0 * self.zoom, (h - height * self.zoom) / 2. - extent.1 * self.zoom);
         self.fitted = true;
     }
 
@@ -261,6 +273,21 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Puts the window in full screen while a whiteboard is open, and back when it closes, unless it
+    /// was full screen already.
+    pub(crate) fn sync_fullscreen(&mut self, window: &mut Window) {
+        let board = self.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some());
+        if board && !self.board_fullscreen && !window.is_fullscreen() {
+            window.toggle_fullscreen();
+            self.board_fullscreen = true;
+        } else if !board && self.board_fullscreen {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            self.board_fullscreen = false;
+        }
+    }
+
     /// Zooms the whiteboard by `factor` around its middle, or fits the canvas to it with `None`.
     pub(crate) fn zoom_board(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
         let Some(sketch) = &self.sketch else { return };
@@ -268,8 +295,9 @@ impl Outliner {
         let mut view = board.get();
         match factor {
             Some(factor) => view.zoom_at(factor, (view.size.0 / 2., view.size.1 / 2.)),
-            None => view.fit(sketch.inked.drawing.width, sketch.inked.drawing.height),
+            None => view.fit(extent(&sketch.inked)),
         }
+        view.touched = true;
         board.set(view);
         cx.notify();
     }
@@ -666,7 +694,8 @@ fn frame(drawing: &Drawing, cx: &App) -> Div {
 /// anywhere in the window until the button is released.
 ///
 /// On a whiteboard (`board`, with whether the hand is chosen) the canvas follows the board's view
-/// and is painted as a page on the board: strokes may leave it and it grows on release. The middle
+/// over a dot grid that fills the board, so all of it is drawable; the canvas grows on release to
+/// hold what was drawn. The middle
 /// button, or the left one with the hand, pans; the wheel pans, and zooms with the secondary key.
 fn paint(
     inked: Rc<Inked>, outliner: Option<WeakEntity<Outliner>>, current: Vec<Shape>, palette: Palette, scale_out: Option<Rc<Cell<f32>>>,
@@ -680,9 +709,11 @@ fn paint(
             let (offset, scale) = match &board {
                 Some((view, _)) => {
                     let mut shown = view.get();
-                    shown.size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-                    if !shown.fitted {
-                        shown.fit(width, height);
+                    let size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+                    let resized = shown.size != size;
+                    shown.size = size;
+                    if !shown.fitted || (resized && !shown.touched) {
+                        shown.fit(extent(&inked));
                         // The Toolbar Shows the Zoom the Fit Chose.
                         if let Some(outliner) = outliner.clone() {
                             cx.defer(move |cx| {
@@ -702,9 +733,7 @@ fn paint(
             let to_window = move |x: f32, y: f32| point(origin.x + px(offset.0 + x * scale), origin.y + px(offset.1 + y * scale));
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if board.is_some() {
-                    let page = Bounds::from_corners(to_window(0., 0.), to_window(width, height));
-                    window.paint_quad(fill(page, palette.plate.opacity(0.35)));
-                    window.paint_quad(gpui_kit::outline(page, palette.rule, BorderStyle::Solid));
+                    paint_grid(window, bounds, offset, scale, palette.rule);
                 }
                 for (points, colour, alpha) in inked.shapes.iter().chain(current.iter()) {
                     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
@@ -741,6 +770,11 @@ fn paint(
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || !pressed.is_hovered(window) {
                     return;
+                }
+                if let Some(view) = &press_view {
+                    let mut touched = view.get();
+                    touched.touched = true;
+                    view.set(touched);
                 }
                 if let Some(view) = &press_view
                     && (event.button == MouseButton::Middle || (event.button == MouseButton::Left && hand))
@@ -795,6 +829,7 @@ fn paint(
                 cx.stop_propagation();
                 let delta = event.delta.pixel_delta(px(20.));
                 let mut moved = view.get();
+                moved.touched = true;
                 if event.modifiers.secondary(cx) {
                     let factor = 1.002_f32.powf(delta.y.as_f32());
                     moved.zoom_at(factor, ((event.position.x - origin.x).as_f32(), (event.position.y - origin.y).as_f32()));
@@ -809,6 +844,35 @@ fn paint(
     )
     .absolute()
     .size_full()
+}
+
+/// The left, top, right and bottom of the strokes of `inked`, or of its canvas when it has none.
+fn extent(inked: &Inked) -> (f32, f32, f32, f32) {
+    let mut points = inked.shapes.iter().flat_map(|(points, _, _)| points.iter().copied());
+    let Some((x, y)) = points.next() else { return (0., 0., inked.drawing.width, inked.drawing.height) };
+    points.fold((x, y, x, y), |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)))
+}
+
+/// Paints the whiteboard's dot grid over `bounds` for the view `offset` and `zoom`, leaving out
+/// dots while they would crowd.
+fn paint_grid(window: &mut Window, bounds: Bounds<Pixels>, offset: (f32, f32), zoom: f32, colour: Hsla) {
+    let mut step = GRID_STEP * zoom;
+    while step < GRID_MIN_GAP {
+        step *= 2.;
+    }
+    let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+    let (first_x, first_y) = (offset.0.rem_euclid(step), offset.1.rem_euclid(step));
+    let dot = px(2.);
+    let mut y = first_y;
+    while y < height {
+        let mut x = first_x;
+        while x < width {
+            let at = point(bounds.origin.x + px(x) - dot / 2., bounds.origin.y + px(y) - dot / 2.);
+            window.paint_quad(fill(Bounds::new(at, size(dot, dot)), colour).corner_radii(dot / 2.));
+            x += step;
+        }
+        y += step;
+    }
 }
 
 /// A colour as 8-bit RGB.
@@ -846,10 +910,12 @@ mod tests {
     fn whiteboards_fit_and_zoom_around_the_pointer() {
         let mut view = View::new();
         view.size = (1000., 600.);
-        view.fit(800., 400.);
+        view.fit((100., 50., 500., 250.));
         assert!(view.fitted);
-        assert!((view.zoom - 1.15).abs() < 1e-3, "{}", view.zoom);
-        assert!((view.offset.0 - (1000. - 800. * view.zoom) / 2.).abs() < 1e-3);
+        assert_eq!(view.zoom, 1., "a fit never magnifies");
+        assert_eq!(view.offset, (500. - 200. - 100., 300. - 100. - 50.), "the strokes sit in the middle");
+        view.fit((0., 0., 2000., 400.));
+        assert!((view.zoom - 880. / 2000.).abs() < 1e-3, "{}", view.zoom);
         // The Canvas Point Under the Pointer Stays Under It.
         let at = (300., 200.);
         let before = ((at.0 - view.offset.0) / view.zoom, (at.1 - view.offset.1) / view.zoom);

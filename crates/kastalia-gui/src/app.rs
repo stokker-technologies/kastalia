@@ -167,6 +167,9 @@ pub struct Outliner {
     pub(crate) highlights: crate::syntax::Highlights,
     pub(crate) sketch: Option<crate::drawing::Sketch>,
 
+    /// True while the window is full screen because a whiteboard asked for it.
+    pub(crate) board_fullscreen: bool,
+
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -302,6 +305,7 @@ impl Outliner {
             inks: crate::drawing::Inks::default(),
             highlights: crate::syntax::Highlights::default(),
             sketch: None,
+            board_fullscreen: false,
             math: Math::new(),
             service: None,
             agents: crate::agents::Agents::default(),
@@ -1270,6 +1274,7 @@ impl Render for Outliner {
         }
         self.math.set_view(window.scale_factor(), theme::zoom(cx));
         self.math.release(window);
+        self.sync_fullscreen(window);
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
             self.graph_hover = None;

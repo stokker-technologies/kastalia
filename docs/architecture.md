@@ -78,10 +78,12 @@ finished stroke, erase gesture or resize is one `EditBlock`, so undo takes back 
 op log and SQLite see one change per stroke; while the pointer moves only the stroke in progress
 grows. The eraser removes whole strokes.
 
-Expand opens the drawing as a whiteboard over the whole window, for lessons and long sketches. The
-canvas is fitted to the window and shown as a page on the board; strokes may run past its edges,
-and on release the canvas grows to hold them (`Drawing::grow_to_fit`, shifting strokes right or down
-when they pass the left or top edge) while the view shifts with them, so nothing moves on screen.
+Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
+it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are
+fitted to the board, never magnified, and fitted again when the board changes size until the pointer
+first pans, zooms or draws. Strokes may go anywhere; on release the stored canvas grows to hold
+them (`Drawing::grow_to_fit`, shifting strokes right or down when they pass the left or top edge)
+while the view shifts with them, so nothing moves on screen and the block shows the whole drawing.
 The board adds the hand tool and zoom out, zoom in, Fit and Exit. The middle button, or the left one
 with the hand, pans; the wheel pans and zooms around the pointer with Ctrl (Cmd on macOS). The view
 lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
