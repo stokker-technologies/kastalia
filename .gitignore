@@ -27,3 +27,4 @@ Thumbs.db
 /.stkr/task/
 /.stkr/specifications/
 /.stkr/generated/
+__pycache__/
