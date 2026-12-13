@@ -36,6 +36,8 @@ gpui_kit::actions!(
         OpenGraph,
         ManageGraphs,
         ImportLogseq,
+        ExportPdf,
+        ExportPdfA,
         OpenSettings,
         Quit,
         ToggleRightSidebar,
@@ -82,6 +84,7 @@ impl Menus {
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
+            MenuItem::submenu(Menu::new("Export").items([MenuItem::action("PDF…", ExportPdf), MenuItem::action("PDF/A…", ExportPdfA)])),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]);

@@ -32,9 +32,10 @@ use gpui_kit::*;
 use crate::add_graph::AddMode;
 use crate::derived::Derived;
 use crate::diagram::{Diagrams, Shown};
+use crate::math::Math;
 use crate::menu::{
-    About, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme,
-    OpenGraph, OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    About, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus,
+    NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -44,6 +45,7 @@ use syllogos_domain::{
     EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
     SetProperty, SplitBlock,
 };
+use syllogos_export::Standard;
 use syllogos_registry::{Auth, Keychain, Registry, Remote, Saved, Secrets, Session};
 use syllogos_runtime::{Result, Workspace};
 
@@ -134,6 +136,7 @@ pub struct Outliner {
     // The Graph View node under the pointer, by its index in the layout.
     pub(crate) graph_hover: Option<usize>,
     pub(crate) derived: Derived,
+    pub(crate) math: Math,
 
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
@@ -275,6 +278,7 @@ impl Outliner {
             slash: None,
             slash_dismissed: None,
             commands: crate::slash::Commands::default(),
+            math: Math::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
@@ -1178,6 +1182,8 @@ impl Render for Outliner {
             let render = pressed.elapsed();
             window.on_next_frame(move |_, _| report_response(render, pressed.elapsed()));
         }
+        self.math.set_view(window.scale_factor(), theme::zoom(cx));
+        self.math.release(window);
         if self.route == Route::Graph && self.layout.is_none() {
             self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
             self.graph_hover = None;
@@ -1202,6 +1208,8 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export_page(Standard::Pdf, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.export_page(Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
@@ -1451,7 +1459,7 @@ mod tests {
         });
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
-            assert!(window.has_active_dialog(cx), "Ctrl+, opens Settings");
+            assert!(window.has_active_dialog(cx), "Ctrl+, or Cmd+, opens Settings");
         });
         outliner.read_with(cx, |this, _| {
             assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden)
