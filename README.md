@@ -48,6 +48,7 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
 | `Alt+1` … `Alt+5` | Go to Journals, Pages, Tags, Properties or Graph View |
 | `Ctrl+Alt+B` | Show or hide the right sidebar |
+| `Ctrl+,` (`Cmd+,` on macOS) | Settings |
 | `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
 
 Import a Logseq graph from File > Import > Logseq Graph. File > New Graph, Open Graph and Manage Graphs
