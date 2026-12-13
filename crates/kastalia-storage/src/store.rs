@@ -29,6 +29,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use crate::error::{Error, Result};
 use crate::schema;
 use kastalia_domain::markup::{ReferenceKind, normalize, references};
+use kastalia_domain::task::Clock;
 use kastalia_domain::{File, FileId, Graph, Kind, Node, NodeId, Op, Property, PropertyKind};
 use kastalia_protocol::model::v1 as proto;
 
@@ -402,6 +403,13 @@ pub fn encode_property(property: &Property) -> proto::PropertyValue {
         PropertyKind::Checkbox => Value::Checkbox(property.value.trim() == "true"),
         PropertyKind::Date => parse_date(&property.value).map_or_else(text, Value::Date),
         PropertyKind::Node => NodeId::parse(property.value.trim()).map_or_else(text, |id| Value::Node(id.to_string())),
+        PropertyKind::Clock => Clock::parse(&property.value).map_or_else(text, |clock| {
+            Value::Clock(proto::Clock {
+                start_ms: clock.start,
+                end_ms: clock.end.unwrap_or_default(),
+                principal: clock.principal,
+            })
+        }),
     };
     proto::PropertyValue { value: Some(value) }
 }
@@ -415,6 +423,18 @@ pub fn decode_property(value: &proto::PropertyValue) -> Option<Property> {
         Value::Checkbox(checked) => (PropertyKind::Checkbox, checked.to_string()),
         Value::Date(date) => (PropertyKind::Date, format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)),
         Value::Node(id) => (PropertyKind::Node, id.clone()),
+        Value::Clock(clock) => {
+            let end = (clock.end_ms != 0).then_some(clock.end_ms);
+            (
+                PropertyKind::Clock,
+                Clock {
+                    start: clock.start_ms,
+                    end,
+                    principal: clock.principal.clone(),
+                }
+                .to_text(),
+            )
+        }
     };
     Some(Property { kind, value })
 }

@@ -51,6 +51,7 @@ mod sidebar;
 mod slash;
 mod syntax;
 mod system;
+mod tasks;
 mod text;
 mod theme;
 mod views;

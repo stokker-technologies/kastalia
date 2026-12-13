@@ -34,9 +34,9 @@ use crate::derived::Derived;
 use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
-    About, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, ImportLogseq, ManageGraphs, Menus,
-    NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn,
-    ZoomOut, ZoomReset,
+    About, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ManageGraphs,
+    Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Settings};
 use crate::system::{self, Opening};
@@ -81,7 +81,8 @@ gpui_kit::actions!(
         StopEditing,
         UndoEdit,
         RedoEdit,
-        AttachToBlock
+        AttachToBlock,
+        CycleTask
     ]
 );
 
@@ -167,6 +168,10 @@ pub struct Outliner {
     pub(crate) highlights: crate::syntax::Highlights,
     pub(crate) sketch: Option<crate::drawing::Sketch>,
 
+    /// Open time logs, the Tasks view's filter, and the ticker that repaints running clocks.
+    pub(crate) tasks: crate::tasks::Tasks,
+    _ticker: Task<()>,
+
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -182,6 +187,7 @@ pub enum Route {
     Pages,
     Tags,
     Properties,
+    Tasks,
     Graph,
     Graphs,
 }
@@ -302,6 +308,8 @@ impl Outliner {
             inks: crate::drawing::Inks::default(),
             highlights: crate::syntax::Highlights::default(),
             sketch: None,
+            tasks: crate::tasks::Tasks::default(),
+            _ticker: Self::start_ticker(cx),
             math: Math::new(),
             service: None,
             agents: crate::agents::Agents::default(),
@@ -570,7 +578,12 @@ impl Outliner {
             InputEvent::PressEnter { shift: false, secondary } if self.in_fence(cx) && (*secondary || self.after_fence(cx)) => {
                 self.leave_fence(window, cx)
             }
-            InputEvent::Change => self.editor_changed(cx),
+            // Ctrl+Enter Outside a Fence Cycles the Block's Task Status, as in Logseq.
+            InputEvent::PressEnter { shift: false, secondary: true } => self.cycle_task(window, cx),
+            InputEvent::Change => {
+                self.editor_changed(cx);
+                self.follow_marker(window, cx);
+            }
             // Focus Moving Into the Code Box Keeps the Block Edited.
             InputEvent::Blur if self.coding.is_none() => {
                 self.commit_text(window, cx);
@@ -914,7 +927,7 @@ impl Outliner {
         self.split(window, cx);
     }
 
-    fn in_fence(&self, cx: &App) -> bool {
+    pub(crate) fn in_fence(&self, cx: &App) -> bool {
         kastalia_domain::markup::fence(&self.editor.read(cx).value()).is_some()
     }
 
@@ -1318,6 +1331,8 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
             .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
             .on_action(cx.listener(|this, _: &GoProperties, window, cx| this.navigate(Route::Properties, window, cx)))
+            .on_action(cx.listener(|this, _: &GoTasks, window, cx| this.navigate(Route::Tasks, window, cx)))
+            .on_action(cx.listener(|this, _: &CycleTask, window, cx| this.cycle_task(window, cx)))
             .on_action(cx.listener(|this, _: &GoGraph, window, cx| this.navigate(Route::Graph, window, cx)))
             .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
@@ -1829,5 +1844,47 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().files.clone()), vec![file], "undo brings the file back");
         });
+    }
+    #[gpui_kit::test]
+    fn typed_markers_and_ctrl_enter_make_tasks_that_log_time(cx: &mut TestAppContext) {
+        use kastalia_domain::task::{Status, Task};
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let task = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).and_then(Task::of)))
+        };
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+
+        // Typing a Marker Makes the Block a Task and Leaves Only the Text
+        act(window, cx, |window, cx| window.input("TODO buy milk", cx));
+        assert_eq!(task(&outliner, cx).map(|task| task.status), Some(Status::Todo));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "buy milk"));
+
+        // Ctrl+Enter Moves It to Doing, Which Starts the Clock, Then to Done, Which Stops It
+        act(window, cx, |window, cx| window.press("secondary-enter", cx));
+        let doing = task(&outliner, cx).unwrap();
+        assert_eq!(doing.status, Status::Doing);
+        assert!(doing.running().is_some(), "doing starts a clock");
+        act(window, cx, |window, cx| window.press("secondary-enter", cx));
+        let done = task(&outliner, cx).unwrap();
+        assert_eq!(done.status, Status::Done);
+        assert!(done.running().is_none() && done.clocks.len() == 1, "done stops it");
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "buy milk");
+        });
+
+        // One Undo Takes Back the Status With the Clock It Stopped
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.press(&secondary("z"), cx));
+        let undone = task(&outliner, cx).unwrap();
+        assert_eq!(undone.status, Status::Doing);
+        assert!(undone.running().is_some());
+
+        // The Tasks View Lists It
+        act(window, cx, |window, cx| window.press("alt-6", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tasks));
     }
 }

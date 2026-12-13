@@ -15,6 +15,7 @@ pub mod error;
 pub mod logseq;
 pub mod markup;
 pub mod outline;
+pub mod task;
 pub mod transit;
 
 /* === Re-Exports === */

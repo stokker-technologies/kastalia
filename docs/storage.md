@@ -119,7 +119,7 @@ keeps the `page` it had when deleted.
 | `node` | TEXT | The page or block |
 | `key` | TEXT | Property name, such as `favorite` |
 | `member` | TEXT | One member of a multi-valued property, such as a tag's ID; empty for a single value |
-| `type` | TEXT NULL | `text`, `number`, `checkbox`, `date` or `node` |
+| `type` | TEXT NULL | `text`, `number`, `checkbox`, `date`, `node` or `clock` |
 | `value_text` | TEXT NULL | A readable projection: `3`, `true`, `2026-12-12`, a UUID |
 | `value` | BLOB NULL | `kastalia.model.v1.PropertyValue`, protobuf |
 
@@ -132,7 +132,9 @@ keep theirs. The app's domain model names a member as `key/member`.
 same row, for SQL queries such as `WHERE key = 'status' AND value_text = 'done'`. A reader that
 meets a `PropertyValue` variant it doesn't know should fall back to `value_text`.
 
-The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar.
+The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar, and the block
+properties `status`, `priority`, `scheduled`, `deadline` and the multi-valued `logbook` (one `clock`
+per time log entry) as tasks; [tasks](tasks.md) describes them.
 
 ### `files`
 
@@ -248,7 +250,7 @@ can't collide with existing tags.
 The parts of the format that need to evolve compatibly are protobuf, defined in
 `proto/kastalia/model/v1/`:
 
-- `property.proto`: `PropertyValue` and `Date`.
+- `property.proto`: `PropertyValue`, `Date` and `Clock`, a task's time log entry.
 - `op.proto`: `Op`, one field-level operation, and its variants.
 - `change.proto`: `Change`, `NodeChange` and their enums, for the version 2 log in `legacy_changes`;
   `NodeKind` is shared.

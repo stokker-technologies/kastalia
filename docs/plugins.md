@@ -99,6 +99,13 @@ for rollback.
 - A plugin shows in the graph like an agent (see [MCP](mcp.md#presence-and-agent-activity)): its
   edits flash in its colour and appear in Agent Activity, where they can be undone.
 
+## Events for Integrations
+
+Integrations such as time tracking build on the same operations everyone else sees. Task time log
+entries are `value` operations on `logbook/<entry>` keys carrying a `Clock` (start, end, principal),
+so a plugin can mirror them to an outside service and write entries back under its own principal;
+[tasks](tasks.md#integrations) has the details.
+
 ## Open Questions
 
 - Whether change observers may write (as their own principal) or only read.

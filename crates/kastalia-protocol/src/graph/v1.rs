@@ -172,6 +172,23 @@ pub struct ListTaggedResponse {
     #[prost(message, repeated, tag = "1")]
     pub blocks: ::prost::alloc::vec::Vec<BlockInfo>,
 }
+/// Which tasks to list.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListTasksRequest {
+    /// Only tasks with one of these statuses; empty lists every task.
+    #[prost(enumeration = "TaskStatus", repeated, tag = "1")]
+    pub statuses: ::prost::alloc::vec::Vec<i32>,
+}
+/// Tasks in page and outline order. Each block's `status`, `priority`,
+/// `scheduled`, `deadline` and `logbook/<entry>` properties describe the task.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListTasksResponse {
+    /// The task blocks.
+    #[prost(message, repeated, tag = "1")]
+    pub blocks: ::prost::alloc::vec::Vec<BlockInfo>,
+}
 /// Names a page whose backlinks to list.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -420,6 +437,22 @@ pub struct SetCollapsedRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCollapsedResponse {}
+/// A task status to move a block to.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskStatusRequest {
+    /// The block's id.
+    #[prost(string, tag = "1")]
+    pub block: ::prost::alloc::string::String,
+    /// The status; unspecified makes the block a plain block again, keeping its time log.
+    #[prost(enumeration = "TaskStatus", tag = "2")]
+    pub status: i32,
+}
+/// The status was set; entering Doing started a time log entry for the caller,
+/// and leaving it stopped the running one.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTaskStatusResponse {}
 /// A property to set or remove.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -798,6 +831,48 @@ impl NodeKind {
             "NODE_KIND_UNSPECIFIED" => Some(Self::Unspecified),
             "NODE_KIND_PAGE" => Some(Self::Page),
             "NODE_KIND_BLOCK" => Some(Self::Block),
+            _ => None,
+        }
+    }
+}
+/// Where a task stands.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum TaskStatus {
+    /// No status: a plain block.
+    Unspecified = 0,
+    /// To do.
+    Todo = 1,
+    /// In progress, with a running clock.
+    Doing = 2,
+    /// Done.
+    Done = 3,
+    /// Canceled.
+    Canceled = 4,
+}
+impl TaskStatus {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "TASK_STATUS_UNSPECIFIED",
+            Self::Todo => "TASK_STATUS_TODO",
+            Self::Doing => "TASK_STATUS_DOING",
+            Self::Done => "TASK_STATUS_DONE",
+            Self::Canceled => "TASK_STATUS_CANCELED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "TASK_STATUS_UNSPECIFIED" => Some(Self::Unspecified),
+            "TASK_STATUS_TODO" => Some(Self::Todo),
+            "TASK_STATUS_DOING" => Some(Self::Doing),
+            "TASK_STATUS_DONE" => Some(Self::Done),
+            "TASK_STATUS_CANCELED" => Some(Self::Canceled),
             _ => None,
         }
     }
@@ -1261,6 +1336,31 @@ pub mod graph_service_client {
                 .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "ListTagged"));
             self.inner.unary(req, path, codec).await
         }
+        /// Lists tasks: blocks with a status, optionally only some statuses.
+        pub async fn list_tasks(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListTasksRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListTasksResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/ListTasks",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "ListTasks"));
+            self.inner.unary(req, path, codec).await
+        }
         /// Lists blocks on other pages that reference a page.
         pub async fn list_backlinks(
             &mut self,
@@ -1686,6 +1786,33 @@ pub mod graph_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Moves a block to a task status, starting or stopping its time log, as one edit.
+        pub async fn set_task_status(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetTaskStatusRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetTaskStatusResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/SetTaskStatus",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.graph.v1.GraphService", "SetTaskStatus"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Pins a page to Favorites or unpins it.
         pub async fn set_favorite(
             &mut self,
@@ -1901,6 +2028,14 @@ pub mod graph_service_server {
             tonic::Response<super::ListTaggedResponse>,
             tonic::Status,
         >;
+        /// Lists tasks: blocks with a status, optionally only some statuses.
+        async fn list_tasks(
+            &self,
+            request: tonic::Request<super::ListTasksRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListTasksResponse>,
+            tonic::Status,
+        >;
         /// Lists blocks on other pages that reference a page.
         async fn list_backlinks(
             &self,
@@ -2033,6 +2168,14 @@ pub mod graph_service_server {
             request: tonic::Request<super::SetPropertyRequest>,
         ) -> std::result::Result<
             tonic::Response<super::SetPropertyResponse>,
+            tonic::Status,
+        >;
+        /// Moves a block to a task status, starting or stopping its time log, as one edit.
+        async fn set_task_status(
+            &self,
+            request: tonic::Request<super::SetTaskStatusRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetTaskStatusResponse>,
             tonic::Status,
         >;
         /// Pins a page to Favorites or unpins it.
@@ -2627,6 +2770,51 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListTaggedSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/ListTasks" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListTasksSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::ListTasksRequest>
+                    for ListTasksSvc<T> {
+                        type Response = super::ListTasksResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListTasksRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::list_tasks(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListTasksSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3352,6 +3540,51 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetPropertySvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/SetTaskStatus" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetTaskStatusSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::SetTaskStatusRequest>
+                    for SetTaskStatusSvc<T> {
+                        type Response = super::SetTaskStatusResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetTaskStatusRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::set_task_status(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetTaskStatusSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

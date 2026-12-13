@@ -32,6 +32,7 @@ use tonic::transport::Channel;
 use crate::endpoint::Endpoint;
 use crate::error::{Error, Result};
 use crate::values::{Outline, Position, Value};
+use kastalia_protocol::graph::v1::TaskStatus;
 
 /* === Constants === */
 
@@ -217,6 +218,16 @@ impl Client {
         Ok(self.service.list_tagged(pb::ListTaggedRequest { tag: tag.to_owned() }).await?.into_inner().blocks)
     }
 
+    /// Tasks in page and outline order, only those with one of `statuses` unless it is empty. Each
+    /// block's `status`, `priority`, `scheduled`, `deadline` and `logbook/<entry>` properties describe
+    /// the task.
+    pub async fn tasks(&mut self, statuses: &[TaskStatus]) -> Result<Vec<pb::BlockInfo>> {
+        let request = pb::ListTasksRequest {
+            statuses: statuses.iter().map(|status| *status as i32).collect(),
+        };
+        Ok(self.service.list_tasks(request).await?.into_inner().blocks)
+    }
+
     /// Blocks on other pages that reference `page`, grouped by page.
     pub async fn backlinks(&mut self, page: &str) -> Result<Vec<pb::Backlinks>> {
         Ok(self.service.list_backlinks(pb::ListBacklinksRequest { page: page.to_owned() }).await?.into_inner().groups)
@@ -332,6 +343,18 @@ impl Client {
     pub async fn set_collapsed(&mut self, block: &str, collapsed: bool) -> Result<()> {
         let request = pb::SetCollapsedRequest { block: block.to_owned(), collapsed };
         self.service.set_collapsed(request).await?;
+        Ok(())
+    }
+
+    /// Moves a block to a task status, or with [`TaskStatus::Unspecified`] makes it a plain block again.
+    /// Entering Doing starts a time log entry for this client's principal; leaving it stops the running
+    /// one, all as one undoable edit.
+    pub async fn set_task_status(&mut self, block: &str, status: TaskStatus) -> Result<()> {
+        let request = pb::SetTaskStatusRequest {
+            block: block.to_owned(),
+            status: status as i32,
+        };
+        self.service.set_task_status(request).await?;
         Ok(())
     }
 

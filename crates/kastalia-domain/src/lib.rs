@@ -19,13 +19,14 @@ pub mod graph;
 pub mod index;
 pub mod markup;
 pub mod order;
+pub mod task;
 
 /* === Re-Exports === */
 
 pub use edits::{
     AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DetachFile, Edit, EditBlock, Entry, ImportPage, ImportedBlock,
-    InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, SetCollapsed, SetFile, SetFold, SetProperty, SetText,
-    SetTitle, SetValue, SplitBlock, UndeleteNode, catalog, invert,
+    InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, PropertyChange, SetCollapsed, SetFile, SetFold,
+    SetProperties, SetProperty, SetText, SetTitle, SetValue, SplitBlock, UndeleteNode, catalog, invert,
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};

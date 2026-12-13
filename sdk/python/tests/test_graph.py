@@ -62,6 +62,24 @@ def test_typed_properties(graph: kastalia.Graph) -> None:
     assert [favorite.id for favorite in graph.favorites()] == [page]
 
 
+def test_tasks_log_time(graph: kastalia.Graph) -> None:
+    page = graph.create_page("Work", ["write the report", "plain"])
+    block = graph.children(page)[0].id
+    graph.set_task_status(block, "doing")
+    assert [task.id for task in graph.tasks(["doing"])] == [block]
+    graph.set_task_status(block, "done")
+    assert graph.tasks(["doing"]) == []
+    values = kastalia.properties(graph.tasks()[0].properties)
+    assert values["status"] == "done"
+    clocks = [item for key, item in values.items() if key.startswith("logbook/")]
+    assert len(clocks) == 1
+    assert isinstance(clocks[0], kastalia.Clock)
+    assert clocks[0].end is not None
+    assert clocks[0].principal == "agent:test"
+    with pytest.raises(ValueError):
+        graph.set_task_status(block, "someday")
+
+
 def test_search_tags_and_references(graph: kastalia.Graph) -> None:
     homer = graph.create_page("Homer", ["Poet"])
     graph.create_page("Notes", ["Read [[Homer]] #todo", "homer was blind", "#todo #[[Big Idea]]"])

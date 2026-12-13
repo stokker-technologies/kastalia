@@ -90,6 +90,43 @@ pub struct BlockLine {
     pub content: String,
 }
 
+/// A task: a block with a status, its planning and its time log.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TaskView {
+    pub id: String,
+    pub page: String,
+    pub content: String,
+    /// `todo`, `doing`, `done` or `canceled`.
+    pub status: String,
+    /// `urgent`, `high`, `medium` or `low`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// `YYYY-MM-DD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<String>,
+    /// `YYYY-MM-DD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<String>,
+    /// Time logged so far, the running entry included, in seconds.
+    pub logged_seconds: i64,
+    /// Whether a time log entry is running.
+    pub running: bool,
+    /// Time log entries, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<ClockView>,
+}
+
+/// One time log entry; times are Unix milliseconds.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ClockView {
+    pub start: i64,
+    /// Missing while the entry runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<i64>,
+    /// Who logged it, such as `local` or `agent:mcp`.
+    pub principal: String,
+}
+
 /// A search hit.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HitView {
@@ -212,6 +249,45 @@ impl From<proto::BlockInfo> for BlockLine {
     }
 }
 
+impl TaskView {
+    /// The task a block is, as of `now` in Unix milliseconds; `None` for a block without a status.
+    pub fn of(block: proto::BlockInfo, now: i64) -> Option<Self> {
+        let values = kastalia::properties(&block.properties);
+        let text = |key: &str| match values.get(key) {
+            Some(Value::Text(text)) => Some(text.clone()),
+            Some(Value::Date(date)) => Some(day(date)),
+            _ => None,
+        };
+        let status = text("status")?;
+        let mut log: Vec<ClockView> = values
+            .iter()
+            .filter(|(key, _)| key.starts_with("logbook/"))
+            .filter_map(|(_, value)| match value {
+                Value::Clock(clock) => Some(ClockView {
+                    start: clock.start_ms,
+                    end: (clock.end_ms != 0).then_some(clock.end_ms),
+                    principal: clock.principal.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        log.sort_by_key(|clock| clock.start);
+        let logged: i64 = log.iter().map(|clock| (clock.end.unwrap_or(now) - clock.start).max(0)).sum();
+        Some(Self {
+            id: block.id,
+            page: block.page,
+            content: block.content,
+            status,
+            priority: text("priority"),
+            scheduled: text("scheduled"),
+            deadline: text("deadline"),
+            logged_seconds: logged / 1000,
+            running: log.iter().any(|clock| clock.end.is_none()),
+            log,
+        })
+    }
+}
+
 impl From<proto::Hit> for HitView {
     fn from(hit: proto::Hit) -> Self {
         Self {
@@ -300,6 +376,9 @@ pub fn value_to_json(value: &Value) -> Json {
         Value::Checkbox(checked) => Json::Bool(*checked),
         Value::Date(date) => serde_json::json!({ "date": day(date) }),
         Value::Node(id) => serde_json::json!({ "node": id }),
+        Value::Clock(clock) => serde_json::json!({
+            "clock": { "start": clock.start_ms, "end": (clock.end_ms != 0).then_some(clock.end_ms), "principal": clock.principal }
+        }),
     }
 }
 

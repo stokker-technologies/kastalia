@@ -92,6 +92,11 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTaggedRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTaggedResponse.FromString,
                 _registered_method=True)
+        self.ListTasks = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/ListTasks',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTasksRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTasksResponse.FromString,
+                _registered_method=True)
         self.ListBacklinks = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/ListBacklinks',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBacklinksRequest.SerializeToString,
@@ -171,6 +176,11 @@ class GraphServiceStub:
                 '/kastalia.graph.v1.GraphService/SetProperty',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetPropertyRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetPropertyResponse.FromString,
+                _registered_method=True)
+        self.SetTaskStatus = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/SetTaskStatus',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTaskStatusRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTaskStatusResponse.FromString,
                 _registered_method=True)
         self.SetFavorite = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/SetFavorite',
@@ -277,6 +287,13 @@ class GraphServiceServicer:
 
     def ListTagged(self, request, context):
         """Lists the blocks that use a tag.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListTasks(self, request, context):
+        """Lists tasks: blocks with a status, optionally only some statuses.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -394,6 +411,13 @@ class GraphServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def SetTaskStatus(self, request, context):
+        """Moves a block to a task status, starting or stopping its time log, as one edit.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def SetFavorite(self, request, context):
         """Pins a page to Favorites or unpins it.
         """
@@ -487,6 +511,11 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTaggedRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTaggedResponse.SerializeToString,
             ),
+            'ListTasks': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListTasks,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTasksRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTasksResponse.SerializeToString,
+            ),
             'ListBacklinks': grpc.unary_unary_rpc_method_handler(
                     servicer.ListBacklinks,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBacklinksRequest.FromString,
@@ -566,6 +595,11 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.SetProperty,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetPropertyRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetPropertyResponse.SerializeToString,
+            ),
+            'SetTaskStatus': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetTaskStatus,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTaskStatusRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTaskStatusResponse.SerializeToString,
             ),
             'SetFavorite': grpc.unary_unary_rpc_method_handler(
                     servicer.SetFavorite,
@@ -893,6 +927,33 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/ListTagged',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTaggedRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTaggedResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListTasks(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/ListTasks',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTasksRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.ListTasksResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -1325,6 +1386,33 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/SetProperty',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.SetPropertyRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.SetPropertyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetTaskStatus(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/SetTaskStatus',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTaskStatusRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTaskStatusResponse.FromString,
             options,
             channel_credentials,
             insecure,

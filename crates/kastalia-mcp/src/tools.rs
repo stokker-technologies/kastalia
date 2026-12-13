@@ -27,8 +27,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json_;
 
 // Local Imports
-use crate::views::{self, BacklinkGroup, BlockDetail, BlockLine, HitView, OutlineInput, PageSummary, PageView, PositionInput, TagView};
-use kastalia::{Client, Date};
+use crate::views::{
+    self, BacklinkGroup, BlockDetail, BlockLine, HitView, OutlineInput, PageSummary, PageView, PositionInput, TagView, TaskView,
+};
+use kastalia::{Client, Date, TaskStatus};
 
 /* === Constants === */
 
@@ -129,6 +131,23 @@ pub struct TagArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListTasksArgs {
+    /// Only tasks with these statuses: `todo`, `doing`, `done`, `canceled`; open tasks (todo and doing)
+    /// when left out, and every task when empty.
+    #[serde(default)]
+    pub statuses: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TaskStatusArgs {
+    /// The block's id.
+    pub id: String,
+    /// `todo`, `doing`, `done` or `canceled`; null makes the block a plain block again. Doing starts a
+    /// time log entry for you, and leaving Doing stops it.
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreatePageArgs {
     pub title: String,
     /// The page's outline; one empty block when left out.
@@ -212,6 +231,11 @@ pub struct Tags {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Blocks {
     pub blocks: Vec<BlockLine>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Tasks {
+    pub tasks: Vec<TaskView>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -391,6 +415,20 @@ impl GraphTools {
             blocks: blocks.into_iter().map(BlockLine::from).collect(),
         }))
     }
+
+    /// Lists tasks (blocks with a status) in page order, with priority, dates and logged time.
+    #[tool(annotations(read_only_hint = true))]
+    async fn list_tasks(&self, Parameters(args): Parameters<ListTasksArgs>) -> Answer<Tasks> {
+        let statuses = match &args.statuses {
+            None => vec![TaskStatus::Todo, TaskStatus::Doing],
+            Some(names) => names.iter().map(|name| task_status(Some(name))).collect::<Result<Vec<_>, _>>()?,
+        };
+        let blocks = self.client().tasks(&statuses).await.map_err(fail)?;
+        let now = now_ms();
+        Ok(Json(Tasks {
+            tasks: blocks.into_iter().filter_map(|block| TaskView::of(block, now)).collect(),
+        }))
+    }
 }
 
 #[tool_router(router = write_tools)]
@@ -463,6 +501,15 @@ impl GraphTools {
             None => client.remove_property(&args.node, &args.key).await.map_err(fail)?,
         }
         Ok(Json(Changed { id: args.node }))
+    }
+
+    /// Moves a block to a task status as one undoable edit: doing starts your time log entry, and any
+    /// other status stops it.
+    #[tool(annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
+    async fn set_task_status(&self, Parameters(args): Parameters<TaskStatusArgs>) -> Answer<Changed> {
+        let status = task_status(args.status.as_deref())?;
+        self.client().set_task_status(&args.id, status).await.map_err(fail)?;
+        Ok(Json(Changed { id: args.id }))
     }
 
     /// Undoes your own most recent edit; the person's edits are never touched.
@@ -544,6 +591,23 @@ impl ServerHandler for GraphTools {
 /* === Private Functions === */
 
 /// A service error as the tool error an agent reads.
+/// The current time in Unix milliseconds.
+fn now_ms() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+}
+
+/// A task status by name; no name is no status.
+fn task_status(name: Option<&str>) -> Result<TaskStatus, String> {
+    Ok(match name.map(|name| name.trim().to_ascii_lowercase()).as_deref() {
+        None => TaskStatus::Unspecified,
+        Some("todo") => TaskStatus::Todo,
+        Some("doing") => TaskStatus::Doing,
+        Some("done") => TaskStatus::Done,
+        Some("canceled" | "cancelled") => TaskStatus::Canceled,
+        Some(other) => return Err(format!("{other:?} is not a status; use todo, doing, done or canceled")),
+    })
+}
+
 fn fail(error: kastalia::Error) -> String {
     error.to_string()
 }

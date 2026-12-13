@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 use crate::graph::Outline;
 use crate::model::{
     Backlinks, Block, BlockInfo, Cause, Change, Date, File, Hit, Month, NodeId, NodeKind, OpKind, Page, PageInfo, Position, Properties,
-    Tag, Value,
+    Status, Tag, Value,
 };
 
 /* === Constants === */
@@ -60,6 +60,28 @@ pub fn value_from(value: &model_pb::PropertyValue) -> Result<Value> {
     kastalia_storage::store::decode_property(value)
         .map(|property| Value::from_property(&property))
         .ok_or_else(|| Error::Invalid("the property value has no known variant".into()))
+}
+
+/// A task status as the protocol names it.
+pub fn status(status: Option<Status>) -> pb::TaskStatus {
+    match status {
+        None => pb::TaskStatus::Unspecified,
+        Some(Status::Todo) => pb::TaskStatus::Todo,
+        Some(Status::Doing) => pb::TaskStatus::Doing,
+        Some(Status::Done) => pb::TaskStatus::Done,
+        Some(Status::Canceled) => pb::TaskStatus::Canceled,
+    }
+}
+
+/// A task status sent by a client; `None` for no status.
+pub fn status_from(status: pb::TaskStatus) -> Option<Status> {
+    match status {
+        pb::TaskStatus::Unspecified => None,
+        pb::TaskStatus::Todo => Some(Status::Todo),
+        pb::TaskStatus::Doing => Some(Status::Doing),
+        pb::TaskStatus::Done => Some(Status::Done),
+        pb::TaskStatus::Canceled => Some(Status::Canceled),
+    }
 }
 
 pub fn date(date: Date) -> model_pb::Date {

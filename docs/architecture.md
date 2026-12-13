@@ -144,6 +144,15 @@ Edits that people experience as one action are one edit, so one undo takes them 
 `SplitBlock` for Enter, `MergeBlock` for Backspace at the start of a block, `NestBlock` for
 Tab under a folded sibling, and `ImportPage` for each imported page.
 
+## Tasks
+
+A block with a `status` property is a task; its priority, `scheduled` and `deadline` dates and its
+time log are properties too, each time log entry one member of the multi-valued `logbook` property
+holding a `Clock` (start, end, principal). `kastalia_domain::task` reads tasks and turns a status
+change into one `SetProperties` edit that also starts or stops the clock, so undo, SQLite, the op log
+and sync treat tasks like any other properties. [docs/tasks.md](tasks.md) describes the model, the
+app, the importer mapping and the service calls.
+
 ## Import
 
 An importer reads another tool's graph into an `Outline` of pages and nested blocks, then
@@ -190,6 +199,7 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering, and the right sidebar |
 | `views` | All pages, tags, properties and the graph view |
+| `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker and the Tasks view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |

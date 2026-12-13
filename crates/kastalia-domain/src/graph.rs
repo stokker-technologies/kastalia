@@ -124,6 +124,8 @@ pub enum PropertyKind {
     Checkbox,
     Date,
     Node,
+    /// A time log entry: see [`crate::task::Clock`].
+    Clock,
 }
 
 /* === Traits === */
@@ -185,6 +187,7 @@ impl PropertyKind {
             Self::Checkbox => "checkbox",
             Self::Date => "date",
             Self::Node => "node",
+            Self::Clock => "clock",
         }
     }
 
@@ -195,6 +198,7 @@ impl PropertyKind {
             "checkbox" => Self::Checkbox,
             "date" => Self::Date,
             "node" => Self::Node,
+            "clock" => Self::Clock,
             _ => return None,
         })
     }

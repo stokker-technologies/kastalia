@@ -19,6 +19,7 @@
 "alt-3" = "GoTags"
 "alt-4" = "GoProperties"
 "alt-5" = "GoGraph"
+"alt-6" = "GoTasks"
 
 [Outliner]
 "escape" = "StopEditing"
@@ -39,3 +40,4 @@
 "secondary-shift-z" = "RedoEdit"
 "secondary-y" = "RedoEdit"
 "secondary-shift-a" = "AttachToBlock"
+"secondary-enter" = "CycleTask"

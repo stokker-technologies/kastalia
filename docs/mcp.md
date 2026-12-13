@@ -88,6 +88,7 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | `get_backlinks` | read | Blocks that link to a page, grouped by page, and optionally unlinked mentions |
 | `list_tags` | read | Tags with their use counts |
 | `get_tagged` | read | Blocks carrying a tag |
+| `list_tasks` | read | Tasks with status, priority, dates and logged time; open ones unless statuses are given |
 | `create_page` | write | A page with a nested outline, as one undoable edit |
 | `append_blocks` | write | A nested outline at the end of a page, or of today's journal |
 | `insert_block` | write | One block under a parent at a position |
@@ -95,11 +96,13 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | `move_block` | write | A block under a new parent at a position |
 | `delete_block` | write | A block and its children |
 | `set_property` | write | Set or remove a typed property on a page or block |
+| `set_task_status` | write | Move a block to a task status; Doing starts the agent's clock, leaving it stops it |
 | `undo` / `redo` | write | The agent's own last edit |
 
 Tool names are snake_case, the MCP convention (decided 2026-12-13); slash commands stay kebab-case.
 Positions are `first`, `last`, an index, or `before`/`after` a sibling id. Property values are
-JSON: strings, numbers, booleans, `{"date": "2026-12-24"}` and `{"node": "<id>"}`. Results are
+JSON: strings, numbers, booleans, `{"date": "2026-12-24"}`, `{"node": "<id>"}` and, for time log
+entries, `{"clock": {"start": <ms>, "end": <ms or null>, "principal": "..."}}`. Results are
 structured JSON (block trees keep their ids, so an agent can edit what it read); errors from the
 service come back as tool errors with its message, such as a refused cycle.
 

@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 // Third Party Imports
 use kastalia_protocol::graph::v1 as pb;
 use kastalia_protocol::model::v1::property_value::Value as Variant;
-use kastalia_protocol::model::v1::{Date, PropertyValue};
+use kastalia_protocol::model::v1::{Clock, Date, PropertyValue};
 
 // Local Imports
 
@@ -55,6 +55,9 @@ pub enum Value {
 
     /// The id of a page or block.
     Node(String),
+
+    /// One time log entry of a task, a member of its `logbook` property.
+    Clock(Clock),
 }
 
 /// Where a block goes among a parent's children.
@@ -124,6 +127,7 @@ impl Value {
             Variant::Checkbox(checked) => Self::Checkbox(*checked),
             Variant::Date(date) => Self::Date(*date),
             Variant::Node(id) => Self::Node(id.clone()),
+            Variant::Clock(clock) => Self::Clock(clock.clone()),
         })
     }
 
@@ -134,6 +138,7 @@ impl Value {
             Self::Checkbox(checked) => Variant::Checkbox(*checked),
             Self::Date(date) => Variant::Date(*date),
             Self::Node(id) => Variant::Node(id.clone()),
+            Self::Clock(clock) => Variant::Clock(clock.clone()),
         };
         PropertyValue { value: Some(value) }
     }

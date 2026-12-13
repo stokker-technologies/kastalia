@@ -49,6 +49,8 @@ service GraphService {
   rpc ListTags(ListTagsRequest) returns (ListTagsResponse);
   // Lists the blocks that use a tag.
   rpc ListTagged(ListTaggedRequest) returns (ListTaggedResponse);
+  // Lists tasks: blocks with a status, optionally only some statuses.
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   // Lists blocks on other pages that reference a page.
   rpc ListBacklinks(ListBacklinksRequest) returns (ListBacklinksResponse);
   // Lists blocks on other pages that mention a page's title without referencing it.
@@ -84,6 +86,8 @@ service GraphService {
   rpc SetCollapsed(SetCollapsedRequest) returns (SetCollapsedResponse);
   // Sets or removes a property.
   rpc SetProperty(SetPropertyRequest) returns (SetPropertyResponse);
+  // Moves a block to a task status, starting or stopping its time log, as one edit.
+  rpc SetTaskStatus(SetTaskStatusRequest) returns (SetTaskStatusResponse);
   // Pins a page to Favorites or unpins it.
   rpc SetFavorite(SetFavoriteRequest) returns (SetFavoriteResponse);
   // Attaches a file to a page or block.
@@ -219,6 +223,19 @@ message ListTaggedRequest {
 // Blocks that use a tag.
 message ListTaggedResponse {
   // The blocks.
+  repeated BlockInfo blocks = 1;
+}
+
+// Which tasks to list.
+message ListTasksRequest {
+  // Only tasks with one of these statuses; empty lists every task.
+  repeated TaskStatus statuses = 1;
+}
+
+// Tasks in page and outline order. Each block's `status`, `priority`,
+// `scheduled`, `deadline` and `logbook/<entry>` properties describe the task.
+message ListTasksResponse {
+  // The task blocks.
   repeated BlockInfo blocks = 1;
 }
 
@@ -405,6 +422,18 @@ message SetCollapsedRequest {
 
 // The block was folded or unfolded.
 message SetCollapsedResponse {}
+
+// A task status to move a block to.
+message SetTaskStatusRequest {
+  // The block's id.
+  string block = 1;
+  // The status; unspecified makes the block a plain block again, keeping its time log.
+  TaskStatus status = 2;
+}
+
+// The status was set; entering Doing started a time log entry for the caller,
+// and leaving it stopped the running one.
+message SetTaskStatusResponse {}
 
 // A property to set or remove.
 message SetPropertyRequest {
@@ -652,6 +681,20 @@ enum NodeKind {
   NODE_KIND_PAGE = 1;
   // A block.
   NODE_KIND_BLOCK = 2;
+}
+
+// Where a task stands.
+enum TaskStatus {
+  // No status: a plain block.
+  TASK_STATUS_UNSPECIFIED = 0;
+  // To do.
+  TASK_STATUS_TODO = 1;
+  // In progress, with a running clock.
+  TASK_STATUS_DOING = 2;
+  // Done.
+  TASK_STATUS_DONE = 3;
+  // Canceled.
+  TASK_STATUS_CANCELED = 4;
 }
 
 // Why a change was made.
