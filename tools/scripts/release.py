@@ -248,7 +248,13 @@ def run(command: list[str], capture: bool = False) -> str:
     """Run a command and stop on failure."""
     if not capture:
         print("+", " ".join(command), flush=True)
-    result = subprocess.run(command, check=True, text=True, capture_output=capture)
+    result = subprocess.run(command, check=False, text=True, capture_output=capture)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or "").strip() if capture else ""
+        if "not permitted to create or approve pull requests" in detail:
+            raise Refusal("Prepare Release: GitHub Actions may not open pull requests here; allow it under "
+                          "Settings > Actions > General, or add a RELEASE_TOKEN secret")
+        raise Refusal(f"{command[0]} {command[1]} failed ({result.returncode}): {detail}")
     return result.stdout if capture else ""
 
 
