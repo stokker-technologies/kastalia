@@ -37,6 +37,15 @@ Code must be written from scratch: do not copy code from GPL projects, including
 GPL editor crates. New dependencies must use a license that `tools/config/deny.toml` allows.
 By contributing you agree that your contribution is licensed under Apache-2.0.
 
+## Releases
+
+Releases follow the same flow as dokime and harmos, and nobody tags by hand. Every green
+validation of `dev` runs **Release**, which opens or refreshes a `release/v<version>` pull request
+into `dev` with the version bump and `CHANGELOG.md`. The next version is git-cliff's patch bump
+while the project is in early development. Merging that pull request releases it: once `dev`
+validates the merge, Release tags it, fast-forwards `main` to the tag, and publishes the installers
+through `publish.yml`. A manual run of Publish rebuilds an existing tag.
+
 ## Reporting Issues
 
 Open an issue with your platform, the Kastalia version (Help > About) and the steps to reproduce.

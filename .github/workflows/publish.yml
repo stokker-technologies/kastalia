@@ -1,0 +1,277 @@
+name: Release / Publish
+run-name: Release / Publish / ${{ inputs.tag }}
+# Release Calls This After It Tags a Merged Release Review; a Manual Run Rebuilds an Existing Tag.
+'on':
+  workflow_call:
+    inputs:
+      tag:
+        description: Release Tag to Build and Publish
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Tag to Rebuild
+        required: true
+permissions:
+  contents: read
+env:
+  MISE_LOCKED: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+  TAG: ${{ inputs.tag }}
+  # The Product Name in Release Titles and the Binary Name That Prefixes Every Asset.
+  PRODUCT: Kastalia
+  BINARY: kastalia
+jobs:
+  version:
+    name: Release / Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TAG }}
+        persist-credentials: false
+    - name: Match the Tag to the Workspace Version
+      run: |-
+        version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+        if [ "v$version" != "$TAG" ]; then
+          echo "::error::Tag $TAG does not match the workspace version $version"
+          exit 1
+        fi
+  build:
+    name: Build / ${{ matrix.platform }}
+    needs: [version]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # Ubuntu 22.04 Keeps the glibc Floor Low Enough for Current Debian, Fedora and Ubuntu LTS.
+        - platform: Linux x86_64
+          slug: linux-x86_64
+          runner: ubuntu-22.04
+          target: x86_64-unknown-linux-gnu
+        - platform: Linux arm64
+          slug: linux-aarch64
+          runner: ubuntu-22.04-arm
+          target: aarch64-unknown-linux-gnu
+        - platform: Windows x86_64
+          slug: windows-x86_64
+          runner: windows-2025
+          target: x86_64-pc-windows-msvc
+        - platform: macOS Universal
+          slug: macos-universal
+          runner: macos-15
+          target: universal-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TAG }}
+        persist-credentials: false
+    - uses: ./.github/actions/setup
+    - name: Install AppImage Runtime Libraries
+      if: runner.os == 'Linux'
+      run: sudo apt-get install -yq --no-install-recommends libfuse2 file
+    - name: Test Every Crate
+      run: mise run test
+    - name: Build the Release Binary
+      run: mise run package -- --target ${{ matrix.target }} --build-only
+    # Authenticode Signing Runs Only When the Azure Artifact Signing Secrets Exist, as in Dokime.
+    - id: windows-signing
+      name: Select Windows Signing
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      run: echo "enabled=$([ -n "$AZURE_CLIENT_ID" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Sign the Windows Binary
+      if: steps.windows-signing.outputs.enabled == 'true'
+      uses: Azure/artifact-signing-action@29de24bf030cfee71b1ad0207ab4d69e74514a42
+      with:
+        azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+        azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+        azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+        endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+        signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+        certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        files-folder: target/${{ matrix.target }}/release
+        files-folder-filter: exe
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        exclude-azure-cli-credential: 'true'
+    # cargo-packager Signs and Notarizes the App and DMG When These Are Set; Empty Secrets Stay Unset.
+    - name: Load macOS Signing Credentials
+      if: runner.os == 'macOS'
+      env:
+        APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      run: |-
+        for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          value="${!name}"
+          if [ -n "$value" ]; then
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          fi
+        done
+    - name: Package the Installers
+      run: mise run package -- --target ${{ matrix.target }} --skip-build
+      env:
+        # linuxdeploy Unpacks Itself Instead of Mounting Through FUSE.
+        APPIMAGE_EXTRACT_AND_RUN: '1'
+    - name: Sign the Windows Installers
+      if: steps.windows-signing.outputs.enabled == 'true'
+      uses: Azure/artifact-signing-action@29de24bf030cfee71b1ad0207ab4d69e74514a42
+      with:
+        azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+        azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+        azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+        endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+        signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+        certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+        files-folder: target/package
+        files-folder-filter: exe,msi
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        exclude-azure-cli-credential: 'true'
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: installers-${{ matrix.slug }}
+        path: target/package/${{ env.BINARY }}-*
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+  server_image:
+    name: Publish / Server Image
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TAG }}
+        persist-credentials: false
+    # The Server Crate Does Not Exist Yet (docs/server-deployment.md); the Job Publishes Once It Does.
+    - id: server
+      name: Look for the Server Image
+      run: |-
+        if [ -f crates/kastalia-server/Dockerfile ]; then echo present=true >> "$GITHUB_OUTPUT"; else echo present=false >> "$GITHUB_OUTPUT"; echo "No server image to build yet."; fi
+    - if: steps.server.outputs.present == 'true'
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+    - if: steps.server.outputs.present == 'true'
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+    - if: steps.server.outputs.present == 'true'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    - id: meta
+      if: steps.server.outputs.present == 'true'
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+      with:
+        images: ghcr.io/${{ github.repository_owner }}/${{ env.BINARY }}-server
+        tags: |-
+          type=semver,pattern={{version}},value=${{ env.TAG }}
+          type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
+    - id: push
+      if: steps.server.outputs.present == 'true'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      with:
+        context: .
+        file: crates/kastalia-server/Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+    - if: steps.server.outputs.present == 'true'
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      with:
+        subject-name: ghcr.io/${{ github.repository_owner }}/${{ env.BINARY }}-server
+        subject-digest: ${{ steps.push.outputs.digest }}
+        push-to-registry: true
+  publish:
+    name: Publish / GitHub Release
+    needs: [build, server_image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ env.TAG }}
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: ./.github/actions/setup
+      with:
+        tools: rust git-cliff github:CycloneDX/cyclonedx-rust-cargo cargo:cargo-packager
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        pattern: installers-*
+        path: target/package
+        merge-multiple: true
+    - name: Write the Release Notes
+      run: mise run release:notes -- --output target/NOTES.md
+    # Update Signing Runs Only When the Minisign Key Exists (docs/updates.md). Without It the Release
+    # Has No Feed, and Running Apps Keep Offering the Release They Last Saw.
+    - id: update-signing
+      name: Select Update Signing
+      env:
+        UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+      run: echo "enabled=$([ -n "$UPDATE_SIGNING_KEY" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Sign the Updates and Write the Feed
+      if: steps.update-signing.outputs.enabled == 'true'
+      env:
+        CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
+      run: |-
+        # The Files That Update an Install in Place: the Windows Setup, the macOS App Archive and the AppImages.
+        for file in target/package/"$BINARY"-*-setup.exe target/package/"$BINARY"-*-macos-*.tar.gz target/package/"$BINARY"-*.AppImage; do
+          cargo packager signer sign "$file"
+        done
+        python3 tools/scripts/update_feed.py --tag "$TAG" --repository "$GITHUB_REPOSITORY" --binary "$BINARY" --notes target/NOTES.md
+    - name: Write the Software Bill of Materials
+      run: |-
+        cargo cyclonedx --manifest-path crates/kastalia-gui/Cargo.toml --format json --spec-version 1.5 --override-filename sbom
+        mv crates/kastalia-gui/sbom.json "target/package/$BINARY-${TAG#v}-sbom.cdx.json"
+        for tool in engine:serve mcp:mcp; do
+          crate="${tool%%:*}" name="${tool##*:}"
+          cargo cyclonedx --manifest-path "crates/kastalia-$crate/Cargo.toml" --format json --spec-version 1.5 --override-filename sbom
+          mv "crates/kastalia-$crate/sbom.json" "target/package/$BINARY-${TAG#v}-$name-sbom.cdx.json"
+        done
+    - name: List Every Digest
+      working-directory: target/package
+      run: |-
+        files=("$BINARY"-*)
+        if [ -f latest.json ]; then files+=(latest.json); fi
+        sha256sum "${files[@]}" | tee SHA256SUMS
+    - name: Attest Every Release Asset
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+      with:
+        subject-checksums: target/package/SHA256SUMS
+    - name: Draft the Release With Its Notes and Installers
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        if gh release view "$TAG" > /dev/null 2>&1; then
+          gh release upload "$TAG" --clobber target/package/*
+        else
+          gh release create "$TAG" --draft --verify-tag --title "$PRODUCT $TAG" --notes-file target/NOTES.md target/package/*
+        fi

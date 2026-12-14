@@ -154,6 +154,22 @@ description = "Print the Latest Release's Notes"
 usage = 'flag "--output <path>" help="Write the Notes to a File"'
 run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
 
+[tasks."release:mode"]
+hide = true
+description = "Decide the Release Step for the Validated dev Revision"
+run = "python tools/scripts/release.py mode"
+
+[tasks."release:prepare"]
+hide = true
+description = "Bump the Version, Write the Changelog and Open the Release Review"
+run = "python tools/scripts/release.py prepare"
+
+[tasks."release:tag"]
+hide = true
+description = "Tag the Merged Release Review and Fast-Forward main"
+usage = 'flag "--sha <revision>" help="The Merged Release Review to Tag"'
+run = "python tools/scripts/release.py tag{% if usage.sha %} --sha {{usage.sha}}{% endif %}"
+
 [tasks.run]
 hide = true
 description = "Run the Desktop Application"
