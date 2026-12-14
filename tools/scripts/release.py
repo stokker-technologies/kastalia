@@ -108,9 +108,9 @@ def mode() -> dict[str, str]:
 
 def prepare() -> None:
     """Bump the version carriers, write the changelog and open or refresh the release review."""
-    # Installing the toolchain can rewrite mise.lock on a runner; that is not a release change.
+    # Installing the toolchain can rewrite mise.lock and leave caches on a runner; neither is a release change.
     git("checkout", "--", "mise.lock")
-    dirty = git("status", "--porcelain")
+    dirty = git("status", "--porcelain", "--untracked-files=no")
     if dirty:
         raise Refusal(f"Prepare Release: the checkout has uncommitted changes:\n{dirty}")
     current = workspace_version()
@@ -123,8 +123,9 @@ def prepare() -> None:
     run(["git-cliff", "--config", CLIFF, "--tag", name, "--output", "CHANGELOG.md"])
     branch = BRANCH + name
     git("checkout", "-B", branch)
-    git("add", "-A")
-    if git("status", "--porcelain"):
+    # Only tracked carriers change; tool caches a runner leaves behind stay out of the review.
+    git("add", "--update")
+    if git("diff", "--cached", "--name-only"):
         git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
             "commit", "-m", f"chore(release): prepare {name}")
     else:
