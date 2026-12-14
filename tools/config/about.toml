@@ -24,5 +24,13 @@ accepted = [
   "Apache-2.0 WITH LLVM-exception",
   "CDLA-Permissive-2.0",
 ]
+# The Targets the Installers Ship For; wasm32-Only Crates (iroh's Browser Support) Never Ship.
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
