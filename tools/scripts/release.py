@@ -124,10 +124,11 @@ def prepare() -> None:
     branch = BRANCH + name
     git("checkout", "-B", branch)
     git("add", "-A")
-    if not git("status", "--porcelain"):
+    if git("status", "--porcelain"):
+        git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "commit", "-m", f"chore(release): prepare {name}")
+    else:
         print(f"{name}: nothing to change; the review is current", flush=True)
-    git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        "commit", "--allow-empty", "-m", f"chore(release): prepare {name}")
     git("push", "--force", "origin", f"HEAD:refs/heads/{branch}")
     repository = os.environ["GITHUB_REPOSITORY"]
     owner = repository.split("/")[0]
