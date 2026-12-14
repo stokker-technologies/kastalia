@@ -12,7 +12,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "kastalia"
-version = "0.1.1"
+version = "0.1.2"
 description = "Read and edit Kastalia graphs from Python through the graph service of the app or kastalia-serve."
 readme = "README.md"
 requires-python = ">=3.11"
