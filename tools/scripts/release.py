@@ -78,7 +78,9 @@ def main() -> int:
         else:
             tag(args.sha or git("rev-parse", "HEAD"))
     except Refusal as refusal:
-        print(f"::error::{refusal}", flush=True)
+        # An annotation shows only its first line, so print the full refusal as well.
+        print(refusal, file=sys.stderr, flush=True)
+        print(f"::error::{str(refusal).replace(chr(10), ' | ')}", flush=True)
         return 1
     return 0
 
