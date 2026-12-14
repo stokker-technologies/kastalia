@@ -106,8 +106,11 @@ def mode() -> dict[str, str]:
 
 def prepare() -> None:
     """Bump the version carriers, write the changelog and open or refresh the release review."""
-    if git("status", "--porcelain"):
-        raise Refusal("Prepare Release: the checkout has uncommitted changes")
+    # Installing the toolchain can rewrite mise.lock on a runner; that is not a release change.
+    git("checkout", "--", "mise.lock")
+    dirty = git("status", "--porcelain")
+    if dirty:
+        raise Refusal(f"Prepare Release: the checkout has uncommitted changes:\n{dirty}")
     current = workspace_version()
     planned = current if not remote_tag(f"v{current}") else bumped_version()
     if planned == current and remote_tag(f"v{current}"):
