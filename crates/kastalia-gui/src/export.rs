@@ -56,10 +56,10 @@ impl Outliner {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else { return };
             this.update(cx, |this, cx| {
-                this.status = Some(match this.write_pdf(page, standard, &path) {
-                    Ok(()) => format!("Exported {title} to {}.", path.display()).into(),
-                    Err(error) => format!("Export failed: {error}").into(),
-                });
+                match this.write_pdf(page, standard, &path) {
+                    Ok(()) => this.inform(format!("Exported {title} to {}.", path.display())),
+                    Err(error) => this.status = Some(format!("Export failed: {error}").into()),
+                }
                 cx.notify();
             })
             .ok();
