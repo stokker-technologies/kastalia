@@ -7,8 +7,9 @@
  * ***
  */
 
-// Writes a page as a Typst document: the title, the page's properties, then the block tree as a
-// nested list with each block's inline markup, formulas and attached files.
+// Writes a page as a Typst document: the built-in helpers and the chosen template, the template
+// applied to the title and the page's properties, then each block as a paragraph (nested blocks
+// indented) with its inline markup, formulas and attached files.
 //
 // Block text is written as Typst string literals inside `#` expressions, never as markup, so no
 // character a person typed can turn into Typst syntax. Formulas are the exception, written as
@@ -34,26 +35,9 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
 
-/// The page style: Roboto on A4 in the light theme's ink, Roboto Slab titles, Roboto Mono raw text
-/// and New Computer Modern Math formulas.
-const PREAMBLE: &str = r##"#let ink = rgb("#161616")
-#let muted = rgb("#6b6a64")
-#let link-color = rgb("#8f4128")
-#let tag-color = rgb("#8c6f3f")
-#let plate = rgb("#efecdf")
-#let rule = rgb("#d9d4be")
-#set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom: 2.6cm), numbering: "1", number-align: right)
-#set text(font: "Roboto", size: 10.5pt, fill: ink, lang: "en")
-#set par(leading: 0.72em, spacing: 0.9em)
-#set list(marker: ([•], [◦], [▪]), indent: 0.2em, body-indent: 0.6em, spacing: 0.8em)
-#show list: set text(fill: ink)
-#show raw: set text(font: "Roboto Mono", size: 0.92em)
-#show raw.where(block: false): box.with(fill: plate, inset: (x: 3pt), outset: (y: 3pt), radius: 2pt)
-#show math.equation: set text(font: "New Computer Modern Math")
-#let reference(body) = text(fill: link-color, body)
-#let tag(body) = text(fill: tag-color, body)
-#let attachment(name, size) = block(above: 0.5em, below: 0.5em, text(size: 0.9em, fill: muted)[Attachment: #name · #size])
-"##;
+/// The start of every document: the built-in helpers, then the chosen template's, which win, then
+/// the template applied to the page.
+const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template/template.typ\": *\n";
 
 /* === Macros === */
 
@@ -130,20 +114,16 @@ pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
         ..Document::default()
     };
     let _ = writeln!(out.source, "#set document(title: {})", string(&node.title));
-    let _ = writeln!(out.source, "#block(below: 1.1em, text(font: \"Roboto Slab\", size: 22pt, fill: ink, {}))", string(&node.title));
-    let properties: Vec<_> = node.properties.iter().filter(|(name, _)| name.as_str() != FAVORITE).collect();
-    if !properties.is_empty() {
-        out.source.push_str("#block(below: 1.4em, grid(columns: 2, column-gutter: 1.4em, row-gutter: 0.55em,\n");
-        for (name, property) in properties {
-            let value = match property.kind {
-                PropertyKind::Checkbox if property.value == "true" => "Yes",
-                PropertyKind::Checkbox => "No",
-                _ => property.value.as_str(),
-            };
-            let _ = writeln!(out.source, "  text(fill: muted, {}), {},", string(name), string(value));
-        }
-        out.source.push_str("))\n");
+    let _ = write!(out.source, "#show: template.with(title: {}, properties: (", string(&node.title));
+    for (name, property) in node.properties.iter().filter(|(name, _)| name.as_str() != FAVORITE) {
+        let value = match property.kind {
+            PropertyKind::Checkbox if property.value == "true" => "Yes",
+            PropertyKind::Checkbox => "No",
+            _ => property.value.as_str(),
+        };
+        let _ = write!(out.source, "({}, {}), ", string(name), string(value));
     }
+    out.source.push_str("))\n\n");
     for &child in &node.children {
         block(graph, child, 0, &mut out);
     }
@@ -152,48 +132,50 @@ pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
 
 /* === Private Functions === */
 
-/// One block as a list item at `depth`, then its files and children under it.
+/// One block as a paragraph, indented by `depth` when nested, then its files and children under it.
+/// Blocks are a way of writing, not part of the text, so paper shows no bullets or guides.
 fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
     let Some(node) = graph.node(id) else { return };
-    // An Empty Leaf Is a Spacer in the App; on Paper the List Spacing Already Separates Blocks.
-    if node.content.trim().is_empty() && node.children.is_empty() && node.files.is_empty() {
-        return;
-    }
-    let indent = "  ".repeat(depth);
-    let _ = write!(out.source, "{indent}- ");
-    if node.content.trim().is_empty() {
-        out.source.push_str("#[]");
-    }
-    match fence(&node.content).filter(|fence| fence.language == kastalia_ink::LANGUAGE) {
-        Some(fence) => drawing(fence.body, out),
-        None => {
-            for inline in parse(&node.content) {
-                self::inline(&inline, out);
+    let empty = node.content.trim().is_empty();
+    // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
+    if !empty || !node.files.is_empty() {
+        if depth > 0 {
+            let _ = writeln!(out.source, "#nested({depth})[");
+        }
+        if !empty {
+            match fence(&node.content).filter(|fence| fence.language == kastalia_ink::LANGUAGE) {
+                Some(fence) => drawing(fence.body, out),
+                None => {
+                    for inline in parse(&node.content) {
+                        self::inline(&inline, out);
+                    }
+                }
+            }
+            out.source.push_str("\n\n");
+        }
+        for file in &node.files {
+            let attachment = format!("#attachment({}, {:?})\n\n", string(&file.name), size_text(file.size));
+            if is_image(&file.mime) {
+                let start = out.source.len();
+                // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
+                let path = format!("\"/files/{}\"", file.hash);
+                let _ = write!(
+                    out.source,
+                    "#layout(size => block(above: 0.6em, below: 0.6em, image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8))))\n\n"
+                );
+                out.fallbacks.push(Fallback {
+                    range: start..out.source.len(),
+                    text: attachment,
+                });
+                if !out.images.contains(&file.hash) {
+                    out.images.push(file.hash.clone());
+                }
+            } else {
+                out.source.push_str(&attachment);
             }
         }
-    }
-    out.source.push('\n');
-    for file in &node.files {
-        out.source.push_str(&indent);
-        out.source.push_str("  ");
-        let attachment = format!("#attachment({}, {:?})\n", string(&file.name), size_text(file.size));
-        if is_image(&file.mime) {
-            let start = out.source.len();
-            // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
-            let path = format!("\"/files/{}\"", file.hash);
-            let _ = writeln!(
-                out.source,
-                "#layout(size => block(above: 0.6em, below: 0.6em, image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8))))"
-            );
-            out.fallbacks.push(Fallback {
-                range: start..out.source.len(),
-                text: attachment,
-            });
-            if !out.images.contains(&file.hash) {
-                out.images.push(file.hash.clone());
-            }
-        } else {
-            out.source.push_str(&attachment);
+        if depth > 0 {
+            out.source.push_str("]\n\n");
         }
     }
     for &child in &node.children {

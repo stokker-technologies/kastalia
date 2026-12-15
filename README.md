@@ -29,7 +29,7 @@ one game. The project was called Syllogos until December 2026.
 - **Drawings**: `/drawing` adds a canvas for handwriting and sketches with a pen, highlighter and eraser in five colours; paste or insert images and move or resize them; Expand opens a full-screen whiteboard, an infinite canvas with pan and zoom; each stroke is one undo step, and drawings copy as images and export to PDF as vectors.
 - **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
 - **Math**: `$a^2$` inline and `$ sum_(i=1)^n i $` display formulas typeset with Typst, offline, shown as source while you edit.
-- **PDF Export**: File > Export writes a page as PDF or PDF/A-2b through Typst, with the app's fonts and no network.
+- **PDF Export**: File > Export writes a page as PDF or PDF/A-2b through Typst, with blocks as paragraphs, the app's fonts and no network; Settings picks a Typst template (a `.typ` file or a folder with images and fonts).
 - **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
 - **Themes**: Stokker light and dark that follow the system, plus your own TOML or JSON themes.

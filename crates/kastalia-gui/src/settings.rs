@@ -71,6 +71,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, BTreeSet<String>>,
 
+    /// The PDF export template, by name, from the config directory's `templates` folder; none is the
+    /// built-in one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export_template: Option<String>,
+
     /// How the app looks for new releases.
     #[serde(skip_serializing_if = "Updates::is_default")]
     pub updates: Updates,
