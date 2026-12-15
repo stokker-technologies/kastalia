@@ -27,7 +27,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{NavRow, Section, h_stack, icon, label, v_stack};
-use crate::theme::SLAB;
+use crate::theme::{SLAB, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -61,7 +61,7 @@ impl Outliner {
         let palette = self.palette;
         v_stack()
             .id("sidebar")
-            .w(px(WIDTH))
+            .w(ui(WIDTH))
             .h_full()
             .flex_shrink_0()
             .bg(palette.sidebar)
@@ -120,7 +120,7 @@ impl Outliner {
                         v_stack()
                             .flex_1()
                             .child(
-                                div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(self.graph_name.clone()),
+                                div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(ui(15.)).child(self.graph_name.clone()),
                             )
                             .child(label("Graph", &palette)),
                     )

@@ -29,7 +29,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{AttachToBlock, Outliner};
 use crate::components::{h_stack, label, v_stack};
-use crate::theme::MONO;
+use crate::theme::{MONO, ui};
 use kastalia_domain::markup::fence;
 use kastalia_domain::task::Status;
 use kastalia_runtime::journal;
@@ -344,10 +344,10 @@ impl Outliner {
                         h_stack()
                             .gap_2()
                             .items_baseline()
-                            .child(div().text_size(px(14.)).text_color(palette.ink).child(command.name))
-                            .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.muted).child(format!("/{}", command.id))),
+                            .child(div().text_size(ui(14.)).text_color(palette.ink).child(command.name))
+                            .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.muted).child(format!("/{}", command.id))),
                     )
-                    .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(command.hint))
+                    .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(command.hint))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -361,7 +361,7 @@ impl Outliner {
         Some(
             v_stack()
                 .id("slash-palette")
-                .w(px(WIDTH))
+                .w(ui(WIDTH))
                 .max_h(px(360.))
                 .overflow_y_scroll()
                 .p_1()
@@ -379,7 +379,7 @@ impl Outliner {
                         .mt_1()
                         .border_t_1()
                         .border_color(palette.rule)
-                        .text_size(px(11.))
+                        .text_size(ui(11.))
                         .text_color(palette.faint)
                         .child("↑↓ Move · Enter Insert · Esc Close"),
                 ),
