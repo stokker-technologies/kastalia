@@ -285,7 +285,7 @@ jobs:
           echo "$TAG is already published; leaving it as it is"
           exit 0
         fi
-        diff <(ls target/package | sort) <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort) \
+        diff <(find target/package -maxdepth 1 -type f -printf '%f\n' | sort) <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort) \
           || { echo "::error::Finalize Release: draft assets differ from the staged files; verify $TAG manually"; exit 1; }
         gh release edit "$TAG" --draft=false --latest
         test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = "false"
