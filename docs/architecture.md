@@ -118,11 +118,12 @@ from the system.
 
 ## Export
 
-`kastalia-export` writes a page as Typst: the title in Roboto Slab, the page's properties, then
-the block tree as a nested list, set in Roboto on A4 in the light theme's ink. Block text goes in as
+`kastalia-export` writes a page as Typst: the chosen template applied to the title and the page's
+properties, then each block as a paragraph, child blocks indented, with no bullets (by default in
+Roboto on A4 in the light theme's ink; see [PDF Export Templates](pdf-templates.md)). Block text goes in as
 Typst string literals inside `#` expressions, so nothing a person typed becomes Typst syntax;
 formulas go in as math and attached images as `image` calls, each with a fallback. Compiling runs
-in a world with only that document, the bundled fonts (Roboto and its italic, Roboto Slab, Roboto
+in a world with only that document, the built-in helpers, the template's files, the bundled fonts (Roboto and its italic, Roboto Slab, Roboto
 Mono, New Computer Modern Math) and the page's images from the blob store, so exports match on every
 platform and work offline. When a formula or image fails, its fallback, the source as raw text or
 an attachment line, is swapped in and the page compiled again. `typst-pdf` writes plain PDF or

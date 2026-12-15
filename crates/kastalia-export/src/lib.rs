@@ -8,9 +8,10 @@
  */
 
 // Exports a page to PDF or PDF/A-2b through Typst. The page is written as a Typst document (see
-// `document`), compiled in a world that holds only that document, the bundled fonts and the page's
-// attached images, and written out by `typst-pdf`. Nothing is read from the system or the network,
-// so an export looks the same on every platform and works offline.
+// `document`), compiled in a world that holds only that document, the built-in helpers, the chosen
+// template (see `template`), the bundled fonts and the page's attached images, and written out by
+// `typst-pdf`. Nothing is read from the system or the network, so an export looks the same on every
+// platform and works offline.
 //
 // A formula or image that does not compile is swapped for its fallback and the document compiled
 // again, so one broken formula never blocks the export.
@@ -19,11 +20,13 @@
 
 pub mod document;
 pub mod error;
+pub mod template;
 
 /* === Re-Exports === */
 
 pub use document::Document;
 pub use error::{Error, Result};
+pub use template::Template;
 
 /* === Imports === */
 
@@ -57,6 +60,9 @@ const FONTS: [&[u8]; 5] = [
     include_bytes!("../../../assets/fonts/newcm-math.otf"),
 ];
 
+/// The built-in helpers and default page style every export imports before its template.
+const HELPERS: &str = include_str!("kastalia.typ");
+
 /// Compiles before the export gives up on swapping in fallbacks.
 const ATTEMPTS: usize = 4;
 
@@ -78,7 +84,16 @@ pub struct Exporter {
 struct Sheet<'a> {
     exporter: &'a Exporter,
     source: Source,
-    files: &'a HashMap<FileId, Bytes>,
+    assets: &'a Assets,
+}
+
+/// What an export reads besides its document: the helpers' and template's sources, the images and
+/// template files, and, when the template brings fonts, the bundled fonts with them.
+#[derive(Default)]
+struct Assets {
+    sources: HashMap<FileId, Source>,
+    files: HashMap<FileId, Bytes>,
+    fonts: Option<(LazyHash<FontBook>, Vec<Font>)>,
 }
 
 /* === Enums === */
@@ -108,27 +123,52 @@ impl Exporter {
         }
     }
 
-    /// The PDF of `page`, with its attached images read from `blobs`.
+    /// The PDF of `page` in the default template, with its attached images read from `blobs`.
     pub fn export(&self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard) -> Result<Vec<u8>> {
+        self.export_with(graph, page, blobs, standard, &Template::default())
+    }
+
+    /// The PDF of `page` in `template`, with its attached images read from `blobs`. Fonts in the
+    /// template (`.ttf`, `.otf`, `.ttc`) join the bundled ones for this export.
+    pub fn export_with(
+        &self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template,
+    ) -> Result<Vec<u8>> {
         let document = document::write(graph, page).ok_or(Error::NoPage)?;
-        let files = document.images.iter().filter_map(|hash| Some((image_id(hash), Bytes::new(blobs.get(hash).ok()?)))).collect();
-        self.pdf(&document, &files, standard)
+        let mut assets = Assets::new(template)?;
+        for hash in &document.images {
+            if let Ok(bytes) = blobs.get(hash) {
+                assets.files.insert(image_id(hash), Bytes::new(bytes));
+            }
+        }
+        let added: Vec<Font> = template
+            .files
+            .iter()
+            .filter(|(path, _)| [".ttf", ".otf", ".ttc"].iter().any(|extension| path.to_ascii_lowercase().ends_with(extension)))
+            .flat_map(|(_, bytes)| Font::iter(Bytes::new(bytes.clone())))
+            .collect();
+        if !added.is_empty() {
+            let fonts: Vec<Font> = self.fonts.iter().cloned().chain(added).collect();
+            assets.fonts = Some((LazyHash::new(FontBook::from_fonts(&fonts)), fonts));
+        }
+        self.pdf(&document, &assets, standard)
     }
 
     /// Compiles `document`, swapping in fallbacks for the parts that fail, and writes the PDF.
-    fn pdf(&self, document: &Document, files: &HashMap<FileId, Bytes>, standard: Standard) -> Result<Vec<u8>> {
+    fn pdf(&self, document: &Document, assets: &Assets, standard: Standard) -> Result<Vec<u8>> {
         let mut current = document.clone();
         for _ in 0..ATTEMPTS {
             let sheet = Sheet {
                 exporter: self,
                 source: Source::new(main_id(), current.source.clone()),
-                files,
+                assets,
             };
             let errors = match typst::compile::<PagedDocument>(&sheet).output {
                 Ok(compiled) => return typst_pdf::pdf(&compiled, &options(standard)?).map_err(|errors| Error::Pdf(messages(&errors))),
                 Err(errors) => errors,
             };
-            let ranges: Vec<_> = errors.iter().filter_map(|error| sheet.range(error.span)).collect();
+            let main = sheet.source.id();
+            let ranges: Vec<_> =
+                errors.iter().filter(|error| error.span.id() == Some(main)).filter_map(|error| sheet.range(error.span)).collect();
             let failed: Vec<usize> = current
                 .fallbacks
                 .iter()
@@ -137,7 +177,7 @@ impl Exporter {
                 .map(|(index, _)| index)
                 .collect();
             if failed.is_empty() {
-                return Err(Error::Typst(messages(&errors)));
+                return Err(Error::Typst(sheet.messages(&errors)));
             }
             current = current.with_fallbacks(&failed);
         }
@@ -151,13 +191,57 @@ impl Default for Exporter {
     }
 }
 
+impl Assets {
+    /// The helpers and `template`'s files, served where the document imports them.
+    fn new(template: &Template) -> Result<Self> {
+        let helpers = path_id("/kastalia.typ");
+        let entry = path_id(&format!("/template/{}", template::ENTRY));
+        let mut assets = Self {
+            sources: HashMap::from([(helpers, Source::new(helpers, HELPERS.to_owned())), (entry, Source::new(entry, String::new()))]),
+            ..Self::default()
+        };
+        for (path, bytes) in &template.files {
+            let Some(id) = template_id(path) else { continue };
+            if path.ends_with(".typ") {
+                let text = String::from_utf8(bytes.clone()).map_err(|_| Error::Template(format!("{path} is not UTF-8 text")))?;
+                assets.sources.insert(id, Source::new(id, text));
+            } else {
+                assets.files.insert(id, Bytes::new(bytes.clone()));
+            }
+        }
+        Ok(assets)
+    }
+}
+
+impl Sheet<'_> {
+    /// The errors as one message, each one in a template or the helpers named by its file and line.
+    fn messages(&self, errors: &[SourceDiagnostic]) -> String {
+        let main = self.source.id();
+        errors
+            .iter()
+            .map(|error| match error.span.id().filter(|&id| id != main) {
+                Some(id) => {
+                    let line = self.range(error.span).and_then(|range| self.source(id).ok()?.lines().byte_to_line(range.start));
+                    let path = id.vpath().get_without_slash().to_owned();
+                    match line {
+                        Some(line) => format!("{path}:{}: {}", line + 1, error.message),
+                        None => format!("{path}: {}", error.message),
+                    }
+                }
+                None => error.message.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
 impl World for Sheet<'_> {
     fn library(&self) -> &LazyHash<Library> {
         &self.exporter.library
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &self.exporter.book
+        self.assets.fonts.as_ref().map_or(&self.exporter.book, |(book, _)| book)
     }
 
     fn main(&self) -> FileId {
@@ -168,15 +252,15 @@ impl World for Sheet<'_> {
         if id == self.source.id() {
             return Ok(self.source.clone());
         }
-        Err(FileError::AccessDenied)
+        self.assets.sources.get(&id).cloned().ok_or(FileError::NotFound(id.vpath().get_without_slash().into()))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
-        self.files.get(&id).cloned().ok_or(FileError::AccessDenied)
+        self.assets.files.get(&id).cloned().ok_or(FileError::AccessDenied)
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        self.exporter.fonts.get(index).cloned()
+        self.assets.fonts.as_ref().map_or(&self.exporter.fonts, |(_, fonts)| fonts).get(index).cloned()
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
@@ -190,6 +274,12 @@ impl World for Sheet<'_> {
 
 fn main_id() -> FileId {
     path_id("/main.typ")
+}
+
+/// The id a template file is served under, or `None` for a path Typst cannot hold.
+fn template_id(path: &str) -> Option<FileId> {
+    let path = VirtualPath::new(format!("/template/{path}")).ok()?;
+    Some(RootedPath::new(VirtualRoot::Project, path).intern())
 }
 
 fn image_id(hash: &str) -> FileId {
@@ -303,7 +393,9 @@ mod tests {
         // Without Fallbacks, a Drawing That Failed to Typeset Would Fail the Export.
         document.fallbacks.clear();
         let files = HashMap::from([(image_id(&png), Bytes::new(PNG.to_vec()))]);
-        let pdf = Exporter::new().pdf(&document, &files, Standard::Pdf).unwrap();
+        let mut assets = Assets::new(&Template::default()).unwrap();
+        assets.files.extend(files);
+        let pdf = Exporter::new().pdf(&document, &assets, Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
@@ -332,6 +424,66 @@ mod tests {
         assert!(contains(&pdf, b"<pdfaid:part>2</pdfaid:part>"));
         assert!(contains(&pdf, b"<pdfaid:conformance>B</pdfaid:conformance>"));
         assert!(contains(&pdf, b"/OutputIntents"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn blocks_are_paragraphs_with_nested_ones_indented() {
+        let blobs = Memory::default();
+        let (graph, page) = graph(&blobs);
+        let document = document::write(&graph, page).unwrap();
+        assert!(!document.source.lines().any(|line| line.trim_start().starts_with("- ")));
+        assert!(document.source.contains("#nested(1)[\n#\"Nested \"#strong(\"child\")"));
+        assert!(
+            document.source.contains("#show: template.with(title: \"Typst \\\"Export\\\" #1\", properties: ((\"status\", \"draft\"), ))")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn brackets_in_nested_formulas_stay_inside_them() {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        let mut node = Node::page("Brackets", None);
+        let parent = NodeId::generate();
+        let child = NodeId::generate();
+        graph.nodes.insert(parent, Node::block(page, "Intervals"));
+        graph.nodes.insert(child, Node::block(parent, "Half-open $[a, b)$ and $]a, b]$ and $x]$ end."));
+        graph.nodes.get_mut(&parent).unwrap().children.push(child);
+        node.children.push(parent);
+        graph.nodes.insert(page, node);
+        let pdf = Exporter::new().export(&graph, page, &Memory::default(), Standard::Pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn templates_style_the_page_and_replace_helpers() {
+        let blobs = Memory::default();
+        let (graph, page) = graph(&blobs);
+        let template = Template::from_source(
+            "#let tag(body) = text(fill: red, body)\n#let template(title: none, properties: (), body) = { set page(paper: \"us-letter\"); heading(title); body }\n",
+        );
+        let pdf = Exporter::new().export_with(&graph, page, &blobs, Standard::Pdf, &template).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        // US Letter Is 612 by 792 Points, A4 595 by 842.
+        assert!(contains(&pdf, b"612 792"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_example_template_exports() {
+        let blobs = Memory::default();
+        let (graph, page) = graph(&blobs);
+        let template = Template::from_source(include_str!("../../../docs/templates/example.typ"));
+        let pdf = Exporter::new().export_with(&graph, page, &blobs, Standard::PdfA, &template).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn template_errors_name_the_template_file_and_line() {
+        let blobs = Memory::default();
+        let (graph, page) = graph(&blobs);
+        let template = Template::from_source("#let template(title: none, properties: (), body) = body\n#let broken = (\n");
+        let error = Exporter::new().export_with(&graph, page, &blobs, Standard::Pdf, &template).unwrap_err();
+        let Error::Typst(message) = error else { panic!("{error}") };
+        assert!(message.contains("template/template.typ:"), "{message}");
     }
 
     #[::core::prelude::v1::test]

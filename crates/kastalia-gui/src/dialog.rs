@@ -108,7 +108,7 @@ pub fn confirm(
     });
 }
 
-/// The Settings dialog: personal, app-level settings (theme, text size, sidebar and updates). Graph settings
+/// The Settings dialog: personal, app-level settings (theme, text size, sidebar, PDF export and updates). Graph settings
 /// live in Manage Graphs. Every change is saved to `settings.toml` at once.
 pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
     open(window, cx, "Settings", move |_, cx| {
@@ -119,6 +119,8 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
         let names: Vec<String> = this.themes.iter().map(|theme| theme.name.clone()).collect();
         let hidden = this.settings.hidden.clone();
         let right = this.settings.right_sidebar;
+        let template = this.settings.export_template.clone();
+        let templates = this.export_templates();
         let zoom = crate::theme::zoom(cx);
         let section = |title: &'static str| div().pt_2().child(label(title, &palette));
         let choices =
@@ -180,6 +182,45 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     outliner.update(cx, |this, cx| this.toggle_right(cx)).ok();
                 })
             })
+            .child(section("PDF Export"))
+            .child(
+                h_stack().flex_wrap().gap_2().children(
+                    std::iter::once(("Default".to_owned(), None))
+                        .chain(templates.iter().map(|name| (name.clone(), Some(name.clone()))))
+                        .enumerate()
+                        .map(|(index, (name, choice))| {
+                            let (outliner, selected) = (entity.downgrade(), choice == template);
+                            Button::new(("export-template", index)).label(name).small().outline().selected(selected).on_click(
+                                move |_, _, cx| {
+                                    let choice = choice.clone();
+                                    outliner.update(cx, |this, cx| this.set_export_template(choice, cx)).ok();
+                                },
+                            )
+                        }),
+                ),
+            )
+            .when_some(template.filter(|name| !templates.contains(name)), |stack, name| {
+                stack.child(div().text_size(px(13.)).text_color(palette.danger).child(format!(
+                    "The template {name} is no longer in the templates folder, so exports will fail until another is chosen."
+                )))
+            })
+            .child(
+                h_stack()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.))
+                            .text_color(palette.muted)
+                            .child("Templates are Typst files, or folders with a template.typ, in the templates folder."),
+                    )
+                    .child(Button::new("open-templates").label("Open Templates Folder").small().outline().on_click({
+                        let outliner = entity.downgrade();
+                        move |_, _, cx| {
+                            outliner.update(cx, |this, cx| this.open_templates_folder(cx)).ok();
+                        }
+                    })),
+            )
             .child(section("Graphs"))
             .child(
                 h_stack()

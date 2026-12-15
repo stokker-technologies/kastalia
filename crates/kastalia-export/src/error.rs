@@ -41,6 +41,9 @@ pub enum Error {
     #[error("the page does not typeset: {0}")]
     Typst(String),
 
+    #[error("the export template cannot be read: {0}")]
+    Template(String),
+
     #[error("the PDF cannot be written: {0}")]
     Pdf(String),
 }
