@@ -7,9 +7,10 @@
  * ***
  */
 
-// The Stokker palette as an app theme: carbon ink on warm paper, terracotta as the one interaction
-// accent, bronze as a rare cue. Light and dark are built in; users add themes as TOML or JSON files
-// in the config directory's `themes` folder, each overriding any colors of a built-in base.
+// Palettes and theme files. The theme pack (`crate::pack`) supplies the light and dark themes and
+// any others; users add their own as TOML or JSON files in the config directory's `themes` folder,
+// each overriding any colors of the pack's light or dark theme. The light and dark palettes here are
+// the last fallback, should the pack's own themes leave colors out.
 
 /* === Modules === */
 
@@ -27,6 +28,7 @@ use gpui_kit::*;
 use serde::Deserialize;
 
 // Local Imports
+use crate::pack::Pack;
 
 /* === Constants === */
 
@@ -45,10 +47,11 @@ pub const ZOOM_STEP: f32 = 0.1;
 
 /// The example written to a fresh themes folder, so users have a template to copy.
 const EXAMPLE: &str = r##"# A Kastalia theme. Copy this file, rename it and change any colors; the rest come from `base`.
-# Themes are TOML or JSON. Pick one from the theme button at the bottom of the sidebar.
+# Themes are TOML or JSON. Pick one from the theme button at the bottom of the sidebar. A theme
+# with the same name as one in the installed theme pack replaces it for you alone.
 
 name = "Example Night"
-base = "dark"   # "light" or "dark"
+base = "dark"   # "light" or "dark": the theme pack's light or dark theme
 
 [colors]
 # ground = "#111111"       # page background
@@ -393,27 +396,37 @@ pub fn install(palette: &Palette, cx: &mut App) {
     });
 }
 
-/// The built-in themes followed by every valid theme file in `directory`, writing an example file
-/// into a missing directory. Files that fail to parse are skipped and reported.
-pub fn discover(directory: &Path) -> (Vec<Named>, Vec<String>) {
-    let mut themes = builtin();
-    let mut problems = Vec::new();
+/// The pack's themes followed by every valid theme file in `directory`, writing an example file into
+/// a missing directory. A file named like one of the pack's themes replaces it; files that fail to
+/// parse are skipped and reported.
+pub fn discover(directory: &Path, pack: &Pack) -> (Vec<Named>, Vec<String>) {
+    let mut themes = pack.themes().to_vec();
     if !directory.exists() {
-        if let Err(error) = std::fs::create_dir_all(directory).and_then(|()| std::fs::write(directory.join("example.toml.sample"), EXAMPLE))
-        {
-            problems.push(format!("cannot create {}: {error}", directory.display()));
-        }
+        let written = std::fs::create_dir_all(directory).and_then(|()| std::fs::write(directory.join("example.toml.sample"), EXAMPLE));
+        let problems = written.err().map(|error| format!("cannot create {}: {error}", directory.display())).into_iter().collect();
         return (themes, problems);
     }
+    let (found, problems) = read_folder(directory, pack.palette(false), pack.palette(true), &[]);
+    merge(&mut themes, found);
+    (themes, problems)
+}
+
+/// Every valid theme file in `directory` but those in `skip`, by file name, on the `light` and
+/// `dark` bases, with the problems of those that fail to parse.
+pub fn read_folder(directory: &Path, light: Palette, dark: Palette, skip: &[std::path::PathBuf]) -> (Vec<Named>, Vec<String>) {
+    let mut themes = Vec::new();
+    let mut problems = Vec::new();
     let Ok(entries) = std::fs::read_dir(directory) else { return (themes, problems) };
     let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
     paths.sort();
+    let skip: Vec<_> = skip.iter().filter_map(|path| path.canonicalize().ok()).collect();
     for path in paths {
         let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-        if !matches!(extension, "toml" | "json") {
+        if !matches!(extension, "toml" | "json") || path.canonicalize().is_ok_and(|path| skip.contains(&path)) {
             continue;
         }
-        match read(&path, extension) {
+        let read = std::fs::read_to_string(&path).map_err(|error| error.to_string());
+        match read.and_then(|text| parse(&text, extension, light, dark)) {
             Ok(theme) => themes.push(theme),
             Err(error) => problems.push(format!("{}: {error}", path.display())),
         }
@@ -421,42 +434,34 @@ pub fn discover(directory: &Path) -> (Vec<Named>, Vec<String>) {
     (themes, problems)
 }
 
-/// The built-in Stokker themes, under the standard labels Light and Dark.
-pub fn builtin() -> Vec<Named> {
-    vec![
-        Named {
-            name: "Light".into(),
-            palette: Palette::light(),
-        },
-        Named {
-            name: "Dark".into(),
-            palette: Palette::dark(),
-        },
-    ]
+/// Adds `more` to `themes`, each replacing a theme of the same name in place.
+pub fn merge(themes: &mut Vec<Named>, more: Vec<Named>) {
+    for theme in more {
+        match themes.iter_mut().find(|existing| existing.name == theme.name) {
+            Some(existing) => *existing = theme,
+            None => themes.push(theme),
+        }
+    }
 }
 
-/* === Private Functions === */
-
-fn read(path: &Path, extension: &str) -> Result<Named, String> {
-    let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    parse(&text, extension)
-}
-
-/// Reads a theme file's text, JSON when `extension` is `json` and TOML otherwise.
-fn parse(text: &str, extension: &str) -> Result<Named, String> {
+/// Reads a theme file's text, JSON when `extension` is `json` and TOML otherwise, over the `light`
+/// or `dark` palette its `base` names.
+pub fn parse(text: &str, extension: &str, light: Palette, dark: Palette) -> Result<Named, String> {
     let file: File = match extension {
         "json" => serde_json::from_str(text).map_err(|error| error.to_string())?,
         _ => toml::from_str(text).map_err(|error| error.to_string())?,
     };
     let base = match file.base {
-        Base::Light => Palette::light(),
-        Base::Dark => Palette::dark(),
+        Base::Light => light,
+        Base::Dark => dark,
     };
     Ok(Named {
         name: file.name,
         palette: base.apply(&file.colors, &file.syntax)?,
     })
 }
+
+/* === Private Functions === */
 
 fn hex(value: u32) -> Hsla {
     rgb(value).into()
@@ -481,18 +486,34 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn theme_files_override_their_base() {
-        let night = parse("name = \"Night\"\nbase = \"dark\"\n[colors]\naccent = \"#ff0000\"\n", "toml").unwrap();
+        let night = parse("name = \"Night\"\nbase = \"dark\"\n[colors]\naccent = \"#ff0000\"\n", "toml", Palette::light(), Palette::dark())
+            .unwrap();
         assert_eq!(night.name, "Night");
         assert!(night.palette.dark);
         assert_eq!(night.palette.accent, Hsla::from(rgb(0xFF0000)));
-        let day = parse(r##"{"name": "Day", "colors": {"ink": "#000000"}}"##, "json").unwrap();
+        let day = parse(r##"{"name": "Day", "colors": {"ink": "#000000"}}"##, "json", Palette::light(), Palette::dark()).unwrap();
         assert!(!day.palette.dark, "light is the default base");
         assert_eq!(day.palette.ink, Hsla::from(rgb(0x000000)));
-        assert!(parse("name = ", "toml").is_err());
-        assert!(parse("name = \"Bad\"\n[colors]\nink = \"red\"\n", "toml").is_err(), "colors are hex");
-        let code = parse("name = \"Code\"\n[syntax]\nkeyword = \"#00ff00\"\ntype = \"#0000ff\"\n", "toml").unwrap();
+        assert!(parse("name = ", "toml", Palette::light(), Palette::dark()).is_err());
+        assert!(parse("name = \"Bad\"\n[colors]\nink = \"red\"\n", "toml", Palette::light(), Palette::dark()).is_err(), "colors are hex");
+        let code =
+            parse("name = \"Code\"\n[syntax]\nkeyword = \"#00ff00\"\ntype = \"#0000ff\"\n", "toml", Palette::light(), Palette::dark())
+                .unwrap();
         assert_eq!(code.palette.syntax.keyword, Hsla::from(rgb(0x00FF00)));
         assert_eq!(code.palette.syntax.kind, Hsla::from(rgb(0x0000FF)));
         assert_eq!(code.palette.syntax.string, Palette::light().syntax.string, "unnamed code colours come from the base");
+    }
+
+    #[::core::prelude::v1::test]
+    fn user_themes_follow_the_pack_and_replace_its_namesakes() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("dark.toml"), "name = \"Dark\"\nbase = \"dark\"\n[colors]\naccent = \"#00ff00\"\n").unwrap();
+        std::fs::write(directory.path().join("night.json"), r##"{"name": "Night", "base": "dark"}"##).unwrap();
+        let (themes, problems) = discover(directory.path(), &Pack::embedded());
+        assert!(problems.is_empty(), "{problems:?}");
+        let names: Vec<_> = themes.iter().map(|theme| theme.name.as_str()).collect();
+        assert_eq!(names, ["Light", "Dark", "Night"]);
+        assert_eq!(themes[1].palette.accent, Hsla::from(rgb(0x00FF00)));
+        assert_eq!(themes[2].palette.accent, Palette::dark().accent);
     }
 }

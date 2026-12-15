@@ -234,7 +234,8 @@ unchanged.
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
 | `export` | File > Export: the save dialog and writing the shown page as PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
-| `theme` | The Stokker light and dark palettes, bundled Roboto fonts and user theme files |
+| `theme` | Palettes, the bundled Roboto fonts and reading theme files |
+| `pack` | The theme pack: finding the installed `theme/` folder, its name, logos and themes, and the compiled-in fallback |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
 | `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
 | `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
@@ -256,7 +257,8 @@ hold an image; a formula that does not typeset stays as styled source.
 Interface text is in Title Case: view and page headings, navigation and sidebar entries,
 buttons, menu items and file dialogs, such as "Graph View" or "Import Logseq Graph". Hints,
 placeholders and status messages are sentences, and user content is shown as written. The
-theme selector offers System, Light and Dark, then theme files by their own names.
+theme selector offers System, then the theme pack's themes (Light and Dark first), then the user's
+theme files, by their own names.
 
 An empty block among siblings is a spacer: it is stored like any block, has no references,
 and is drawn without a bullet until hovered. Clicking a file opens a copy under its own name
@@ -315,7 +317,32 @@ saves each change to `settings.toml` at once.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Kastalia` on
 Windows, `$XDG_CONFIG_HOME/kastalia` elsewhere, or `KASTALIA_CONFIG`). User themes are
-TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`.
+TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`. They come after the theme pack's themes, `base`
+names the pack's light or dark theme, and a user theme with a pack theme's name replaces it.
+
+## Theme Pack
+
+The theme pack is the app's look as data: `assets/theme` in the repository, installed beside the
+app as `theme/`, which is where users change it for everyone who runs that install.
+
+| Path | Holds |
+| --- | --- |
+| `theme.toml` | The manifest: the app's `name`, the `[themes]` `light` and `dark` files the System choice follows, and `[logos.<treatment>]` `on_light` and `on_dark` paths |
+| `themes/` | Colour themes in the theme file format; every file is offered, the light and dark ones first |
+| `logos/` | Logos named `<treatment>-on-<surface>`: `transparent` has no background, `contained` sits on its own plate; the surface is what it is drawn on, not its ink. The PNGs are exports of the SVGs |
+| `icons/` | Sources of the operating system's app icon. Icons are baked into the executables and installers from `assets/icons` at build time, so the app does not read these |
+
+`pack::locate` takes `KASTALIA_THEME`, else the first folder with a `theme.toml` among `theme`
+beside the executable (Windows installers and portable archives), `../Resources/theme` (macOS
+bundles) and `../lib/kastalia/theme` (deb, rpm and AppImage), and in debug builds the repository's
+`assets/theme`. The same pack is compiled in, and `Pack::load` falls back to it file by file, so a
+missing, unreadable or invalid file costs only that file and the status bar names it. `Pack::get`
+gives views the app's name, `palette(dark)` and `logo(treatment, dark)` as a GPUI image.
+
+Installers own the installed pack, so reinstalling or updating restores the shipped files; themes
+meant to survive updates belong in the settings folder's `themes`. The format takes its shape, a
+manifest with logos by treatment and surface beside the theme files, from organization packs in
+other desktop apps, and carries nothing specific to any organization.
 
 ## Next Steps
 

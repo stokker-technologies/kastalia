@@ -42,6 +42,7 @@ mod graphs;
 mod keymap;
 mod math;
 mod menu;
+mod pack;
 mod page;
 mod page_menu;
 mod peers;
@@ -138,12 +139,13 @@ fn main() -> ExitCode {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
+        pack::install(cx);
         keymap::bind(Some(&settings::config_dir().join("keybindings")), cx);
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some(product!().into()),
+                title: Some(pack::Pack::get(cx).name()),
                 ..Default::default()
             }),
             ..Default::default()

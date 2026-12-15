@@ -241,8 +241,10 @@ impl Outliner {
         ];
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
         let settings = config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml"))).unwrap_or_default();
-        let (themes, problems) =
-            config_dir.as_ref().map_or_else(|| (theme::builtin(), Vec::new()), |dir| theme::discover(&dir.join("themes")));
+        let pack = crate::pack::Pack::get(cx);
+        let (themes, mut problems) =
+            config_dir.as_ref().map_or_else(|| (pack.themes().to_vec(), Vec::new()), |dir| theme::discover(&dir.join("themes"), &pack));
+        problems.splice(0..0, pack.problems().iter().cloned());
         let status = status.or_else(|| problems.first().map(|problem| SharedString::from(format!("Theme skipped: {problem}"))));
         let keymap = cx.try_global::<crate::keymap::Problems>().and_then(|problems| problems.0.first().cloned());
         let status = status.or_else(|| keymap.map(|problem| SharedString::from(format!("Keybindings: {problem}"))));
@@ -335,16 +337,14 @@ impl Outliner {
     /* --- Theme and Settings --- */
 
     /// The palette the settings and the system appearance call for.
-    fn chosen_palette(&self, window: &Window) -> Palette {
+    fn chosen_palette(&self, window: &Window, cx: &App) -> Palette {
         if let Choice::Named(name) = &self.settings.theme
             && let Some(theme) = self.themes.iter().find(|theme| &theme.name == name)
         {
             return theme.palette;
         }
-        match window.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Palette::dark(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Palette::light(),
-        }
+        let dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+        crate::pack::Pack::get(cx).palette(dark)
     }
 
     /// Sets the zoom, kept within its range in steps, and saves it.
@@ -367,7 +367,7 @@ impl Outliner {
     pub(crate) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_zoom(window, cx);
         self.refresh_menus(cx);
-        self.palette = self.chosen_palette(window);
+        self.palette = self.chosen_palette(window, cx);
         self.diagrams.set_palette(&self.palette);
         self.highlights.set_palette(&self.palette);
         theme::install(&self.palette, cx);
