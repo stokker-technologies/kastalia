@@ -28,6 +28,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::*;
 use kastalia_update::{Install, Key, Release, Source, Version};
 
@@ -473,28 +474,77 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-/// The release notes, shortened and scrollable.
-fn notes(release: &Release, palette: &Palette) -> Option<Div> {
-    if release.notes.is_empty() {
+/// The release notes, rendered as Markdown, shortened and scrollable.
+fn notes(release: &Release, palette: &Palette) -> Option<Stateful<Div>> {
+    let notes = prepare_notes(&release.notes);
+    if notes.is_empty() {
         return None;
     }
-    let mut notes: String = release.notes.chars().take(NOTES).collect();
-    if notes.len() < release.notes.len() {
-        notes.push('…');
-    }
+    let style = TextViewStyle::default().paragraph_gap(rems(0.5)).heading_font_size(|level, base| match level {
+        1 => base * 1.25,
+        2 => base * 1.15,
+        _ => base,
+    });
     Some(
         div()
-            .max_h(px(220.))
-            .overflow_hidden()
-            .p_2()
+            .id("update-notes")
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .p_3()
             .rounded_md()
             .border_1()
             .border_color(palette.rule)
-            .font_family(MONO)
-            .text_size(px(12.))
-            .text_color(palette.muted)
-            .child(notes),
+            .text_size(px(13.))
+            .child(TextView::markdown("update-notes-text", notes).style(style).selectable(true)),
     )
+}
+
+/// The notes as the dialog shows them: the version heading dropped (the dialog already names the
+/// version), pull request numbers linked to the repository, and the length capped.
+fn prepare_notes(notes: &str) -> String {
+    let notes = notes.trim();
+    let notes = match notes.split_once('\n') {
+        Some((first, rest)) if is_version_heading(first) => rest.trim_start(),
+        None if is_version_heading(notes) => "",
+        _ => notes,
+    };
+    let mut shown: String = notes.chars().take(NOTES).collect();
+    if shown.len() < notes.len() {
+        // Cut at a line end, so no Markdown construct is left half open.
+        if let Some(end) = shown.rfind('\n') {
+            shown.truncate(end);
+        }
+        shown.push_str("\n\n…");
+    }
+    link_pull_requests(&shown, concat!(env!("CARGO_PKG_REPOSITORY"), "/pull/"))
+}
+
+/// Whether `line` is a changelog heading naming a release, such as `## [0.1.2] - 2026-12-14`.
+fn is_version_heading(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('#')
+        && line.trim_start_matches('#').trim_start().starts_with(['[', 'v', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+}
+
+/// Turns `(#20)` into a link to pull request 20.
+fn link_pull_requests(text: &str, base: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("(#") {
+        let digits = rest[start + 2..].chars().take_while(char::is_ascii_digit).count();
+        let end = start + 2 + digits;
+        if digits > 0 && rest[end..].starts_with(')') {
+            let number = &rest[start + 2..end];
+            out.push_str(&rest[..start]);
+            out.push_str(&format!("([#{number}]({base}{number}))"));
+            rest = &rest[end + 1..];
+        } else {
+            out.push_str(&rest[..start + 2]);
+            rest = &rest[start + 2..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Why this copy links to the download instead of installing it.
@@ -553,6 +603,25 @@ mod tests {
             }),
             { std::env::var(FEED_VARIABLE).unwrap_or_else(|_| "https://updates.example.com/latest.json".into()) }
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn notes_drop_the_version_heading_and_link_pull_requests() {
+        let notes = "## [0.1.2] - 2026-12-14\n\n### Added\n\n- Add tasks (#20)\n- Keep (#x) and #3 as they are\n";
+        let shown = prepare_notes(notes);
+        assert!(shown.starts_with("### Added"));
+        assert!(shown.contains(&format!("([#20]({}/pull/20))", env!("CARGO_PKG_REPOSITORY"))));
+        assert!(shown.contains("(#x) and #3"));
+        assert_eq!(prepare_notes("## v0.1.2"), "");
+        assert_eq!(prepare_notes("Faster."), "Faster.");
+    }
+
+    #[::core::prelude::v1::test]
+    fn long_notes_end_at_a_line() {
+        let notes = "- a line\n".repeat(NOTES);
+        let shown = prepare_notes(&notes);
+        assert!(shown.ends_with("- a line\n\n…"));
+        assert!(shown.chars().count() <= NOTES + 3);
     }
 
     #[::core::prelude::v1::test]
