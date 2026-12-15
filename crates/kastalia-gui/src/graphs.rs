@@ -31,7 +31,7 @@ use crate::add_graph::AddMode;
 use crate::app::Outliner;
 use crate::components::{h_stack, icon, label, v_stack};
 use crate::page::column;
-use crate::theme::MONO;
+use crate::theme::{MONO, ui};
 use crate::views::{empty, heading};
 
 /* === Constants === */
@@ -101,7 +101,7 @@ impl Outliner {
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| this.set_default_graph(&star, cx))),
                             )
-                            .child(div().flex_1().text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))
+                            .child(div().flex_1().text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))
                             .when(current, |row| row.child(label("Open", &palette)))
                             .child(
                                 Button::new(("graph-open", index))
@@ -127,8 +127,8 @@ impl Outliner {
                                     .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove, window, cx))),
                             ),
                     )
-                    .child(div().font_family(MONO).text_size(px(12.)).text_color(palette.muted).child(graph.path.display().to_string()))
-                    .child(div().text_size(px(13.)).text_color(palette.faint).child(where_))
+                    .child(div().font_family(MONO).text_size(ui(12.)).text_color(palette.muted).child(graph.path.display().to_string()))
+                    .child(div().text_size(ui(13.)).text_color(palette.faint).child(where_))
                     .when(editing, |card| card.child(self.render_remote_form(cx)))
             }))
     }
@@ -149,7 +149,7 @@ impl Outliner {
                             .min_w_0()
                             .truncate()
                             .font_family(MONO)
-                            .text_size(px(12.))
+                            .text_size(ui(12.))
                             .text_color(palette.muted)
                             .child(self.library().display().to_string()),
                     )
@@ -163,7 +163,7 @@ impl Outliner {
             )
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(ui(13.))
                     .text_color(palette.muted)
                     .child("New graphs are created here. Existing graphs stay where they are."),
             )
@@ -183,7 +183,7 @@ impl Outliner {
             let (forget_name, delete_name) = (name.clone(), name.clone());
             v_stack()
                 .gap_2()
-                .text_size(px(14.))
+                .text_size(ui(14.))
                 .child(div().child(format!("Remove {name} from the list, keeping its files, or delete it and all its data.")))
                 .child(h_stack().justify_end().child(Button::new("remove-forget").label("Remove From List").small().outline().on_click(
                     move |_, window, cx| {
@@ -192,7 +192,7 @@ impl Outliner {
                     },
                 )))
                 .child(div().pt_2().child(label("Delete Graph and All Data", &palette)))
-                .child(div().text_size(px(13.)).text_color(palette.muted).child(format!(
+                .child(div().text_size(ui(13.)).text_color(palette.muted).child(format!(
                     "Moves the database, attached files and backups to the trash, and forgets its remote secret. Type {name} to confirm."
                 )))
                 .child(Input::new(&this.delete_confirm).small())
@@ -219,7 +219,7 @@ impl Outliner {
             .bg(palette.plate)
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(ui(13.))
                     .text_color(palette.muted)
                     .child("Stored for when the sync server arrives; nothing connects yet. Secrets go to the system keychain."),
             )

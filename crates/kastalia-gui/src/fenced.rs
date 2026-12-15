@@ -32,7 +32,7 @@ use crate::app::{Caret, Outliner, key};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::State;
-use crate::theme::{MONO, line_px, text_px, zoom};
+use crate::theme::{MONO, line_px, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
 use kastalia_domain::markup::fence;
@@ -174,7 +174,7 @@ impl Outliner {
                 .w_full()
                 .gap_1()
                 .child(code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx))
-                .child(div().text_size(px(13.)).text_color(palette.danger).child(message))
+                .child(div().text_size(ui(13.)).text_color(palette.danger).child(message))
                 .into_any_element(),
         };
         let (copied, menu_source, outliner) = (source.clone(), source.clone(), cx.entity().downgrade());
@@ -232,7 +232,7 @@ impl Outliner {
             State::Failed(message) => v_stack()
                 .gap_1()
                 .children(self.last_preview.borrow().clone().map(|shown| div().opacity(0.4).child(self.diagram_image(&shown, cx))))
-                .child(div().text_size(px(13.)).text_color(palette.danger).child(message))
+                .child(div().text_size(ui(13.)).text_color(palette.danger).child(message))
                 .into_any_element(),
         }
     }
@@ -299,7 +299,7 @@ fn code_box(body: String, language: String, styles: crate::syntax::Styles, cx: &
         .gap_1()
         .rounded_md()
         .bg(palette.plate)
-        .when(!language.is_empty(), |code| code.child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(language)))
+        .when(!language.is_empty(), |code| code.child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(language)))
         .child(
             div()
                 .font_family(MONO)
@@ -322,7 +322,7 @@ fn placeholder(text: &'static str, cx: &App) -> impl IntoElement {
         .justify_center()
         .rounded_md()
         .bg(palette.plate)
-        .text_size(px(13.))
+        .text_size(ui(13.))
         .text_color(palette.faint)
         .child(text)
 }

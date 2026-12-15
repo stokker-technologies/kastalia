@@ -40,7 +40,7 @@ use crate::components::{
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::text::{self, Body, Hit, Rendered, Segment};
-use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, zoom};
+use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
@@ -97,7 +97,7 @@ impl Outliner {
                             .gap_2()
                             .border_t_1()
                             .border_color(palette.rule)
-                            .text_size(px(13.))
+                            .text_size(ui(13.))
                             // Problems in the Danger Color; Reports in the Muted One.
                             .text_color(if problem { palette.danger } else { palette.muted })
                             .child(label(if problem { "Problem" } else { "Note" }, &palette))
@@ -137,7 +137,7 @@ impl Outliner {
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
             .when_some(self.sharing_line(), |bar, line| {
-                bar.child(div().px_2().text_size(px(12.)).text_color(palette.muted).flex_shrink_0().child(line))
+                bar.child(div().px_2().text_size(ui(12.)).text_color(palette.muted).flex_shrink_0().child(line))
             })
             .when_some(self.update_badge(), |bar, badge| {
                 bar.child(
@@ -179,8 +179,8 @@ impl Outliner {
                         div()
                             .id("page-title")
                             .font_family(SLAB)
-                            .text_size(px(34. * zoom(cx)))
-                            .line_height(px(44. * zoom(cx)))
+                            .text_size(ui(34.))
+                            .line_height(ui(44.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title)
                             .context_menu(self.page_menu(page, cx)),
@@ -214,7 +214,7 @@ impl Outliner {
                             cx.listener(move |this, _, _, cx| this.remove_property(page, removed.clone(), cx)),
                         )
                     }))
-                    .child(div().w(px(320.)).pt_1().child(Input::new(&self.new_property).small().appearance(false).text_size(px(13.)))),
+                    .child(div().w(px(320.)).pt_1().child(Input::new(&self.new_property).small().appearance(false).text_size(ui(13.)))),
             )
             .child(div().h_px().bg(palette.rule).mb_3())
             .child(self.render_outline(page, cx))
@@ -237,7 +237,7 @@ impl Outliner {
                         .id("title")
                         .pb_3()
                         .font_family(SLAB)
-                        .text_size(px(26. * zoom(cx)))
+                        .text_size(ui(26.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
                         .hover(|title| title.text_color(palette.link))
@@ -372,7 +372,7 @@ impl Outliner {
                 .py_0p5()
                 .rounded_md()
                 .bg(palette.plate)
-                .text_size(px(13.))
+                .text_size(ui(13.))
                 .cursor_pointer()
                 .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
                 .child(
@@ -382,7 +382,7 @@ impl Outliner {
                         .text_color(if path.is_some() { palette.ink } else { palette.faint })
                         .child(file.name.clone()),
                 )
-                .child(div().font_family(MONO).text_size(px(11.)).text_color(palette.faint).child(size_text(file.size)))
+                .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
                 .child(
                     div()
                         .id("detach")
@@ -600,12 +600,12 @@ impl Outliner {
                         .py_0p5()
                         .rounded_md()
                         .when(page.is_some(), |item| item.cursor_pointer().hover(|style| style.bg(palette.plate)))
-                        .child(div().text_size(px(13.)).text_color(palette.ink).truncate().child(if text.is_empty() {
+                        .child(div().text_size(ui(13.)).text_color(palette.ink).truncate().child(if text.is_empty() {
                             format!("{} a block{place}", change.what)
                         } else {
                             format!("{} \u{201c}{text}\u{201d}{place}", change.what)
                         }))
-                        .child(div().text_size(px(11.)).text_color(palette.faint).child(crate::agents::ago(change.at, now)))
+                        .child(div().text_size(ui(11.)).text_color(palette.faint).child(crate::agents::ago(change.at, now)))
                         .when_some(page, |item, page| item.on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx))))
                 });
                 v_stack().gap_0p5().child(header).children(rows)
@@ -621,7 +621,7 @@ impl Outliner {
         });
         v_stack()
             .id("right")
-            .w(px(RIGHT_WIDTH))
+            .w(ui(RIGHT_WIDTH))
             .h_full()
             .flex_shrink_0()
             .bg(palette.sidebar)
@@ -646,7 +646,7 @@ impl Outliner {
                     .when(!self.agents.is_empty(), |stack| stack.child(self.render_agent_activity(cx)))
                     .when(shown.is_empty() && self.agents.is_empty(), |stack| {
                         stack.child(
-                            div().text_size(px(13.)).text_color(palette.faint).child("Shift-click a page or a reference to open it here."),
+                            div().text_size(ui(13.)).text_color(palette.faint).child("Shift-click a page or a reference to open it here."),
                         )
                     })
                     .children(shown.into_iter().map(|(page, title)| {
@@ -678,7 +678,7 @@ pub fn agent_badge(identity: &Identity) -> Div {
         .flex_shrink_0()
         .bg(identity.color)
         .text_color(white())
-        .text_size(px(10.))
+        .text_size(ui(10.))
         .font_weight(FontWeight::BOLD)
         .child(identity.badge.clone())
 }
@@ -706,7 +706,7 @@ fn agent_cursor(id: NodeId, depth: usize, identity: &Identity, seq: i64) -> impl
         .rounded_full()
         .bg(identity.color)
         .text_color(white())
-        .text_size(px(11.))
+        .text_size(ui(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(identity.name.clone());
     div().absolute().inset_0().child(caret).child(tag).with_animation(

@@ -7,7 +7,7 @@
  * ***
  */
 
-// The left sidebar: the graph switcher, search and create, navigation entries the user can hide,
+// The left sidebar: the product banner, the graph switcher, search and create, navigation entries the user can hide,
 // favorites, recent pages, Settings and the theme toggle.
 
 /* === Modules === */
@@ -27,7 +27,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{NavRow, Section, h_stack, icon, label, v_stack};
-use crate::theme::SLAB;
+use crate::theme::{SLAB, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -61,12 +61,13 @@ impl Outliner {
         let palette = self.palette;
         v_stack()
             .id("sidebar")
-            .w(px(WIDTH))
+            .w(ui(WIDTH))
             .h_full()
             .flex_shrink_0()
             .bg(palette.sidebar)
             .border_r_1()
             .border_color(palette.rule)
+            .child(self.render_banner(cx))
             .child(self.render_switcher(cx))
             .child(
                 v_stack()
@@ -83,6 +84,23 @@ impl Outliner {
                     .child(self.render_recent(cx)),
             )
             .child(self.render_footer(cx))
+    }
+
+    /// The theme pack's logo and name across the top of the sidebar.
+    fn render_banner(&self, cx: &App) -> impl IntoElement {
+        let palette = self.palette;
+        let pack = crate::pack::Pack::get(cx);
+        let logo = pack.logo(crate::pack::Treatment::Transparent, palette.dark);
+        h_stack()
+            .id("sidebar-banner")
+            .gap_2p5()
+            .px_5()
+            .pt_4()
+            .pb_3()
+            .border_b_1()
+            .border_color(palette.rule)
+            .children(logo.map(|logo| img(logo).size(px(28.)).flex_none()))
+            .child(div().font_family(SLAB).font_weight(FontWeight::BOLD).text_size(px(18.)).text_color(palette.ink).child(pack.name()))
     }
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -104,23 +122,10 @@ impl Outliner {
                     .cursor_pointer()
                     .hover(|row| row.bg(palette.plate))
                     .child(
-                        div()
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(2.))
-                            .bg(palette.ink)
-                            .text_color(palette.ground)
-                            .font_family(SLAB)
-                            .font_weight(FontWeight::BOLD)
-                            .child("Σ"),
-                    )
-                    .child(
                         v_stack()
                             .flex_1()
                             .child(
-                                div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(self.graph_name.clone()),
+                                div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(ui(15.)).child(self.graph_name.clone()),
                             )
                             .child(label("Graph", &palette)),
                     )
@@ -143,13 +148,11 @@ impl Outliner {
                             let current = name == self.graph_name;
                             let target = name.clone();
                             NavRow::new(SharedString::from(format!("graph-{name}")), name)
-                                .icon("database", Some(palette.faint))
                                 .active(current)
                                 .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&target, window, cx)))
                         }))
                         .child(
                             NavRow::new("manage-graphs", "Manage Graphs…")
-                                .icon("settings-2", Some(palette.faint))
                                 .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Graphs, window, cx))),
                         ),
                 )

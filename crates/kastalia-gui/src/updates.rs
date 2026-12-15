@@ -35,7 +35,7 @@ use kastalia_update::{Install, Key, Release, Source, Version};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::settings;
-use crate::theme::{MONO, Palette};
+use crate::theme::{MONO, Palette, ui};
 
 /* === Constants === */
 
@@ -360,8 +360,8 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
 /// The Settings dialog's Updates section.
 pub(crate) fn settings_section(entity: &Entity<Outliner>, palette: &Palette, cx: &App) -> AnyElement {
     let this = entity.read(cx);
-    let note = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
-    let feed_line = div().truncate().font_family(MONO).text_size(px(12.)).text_color(palette.muted).child(format!(
+    let note = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
+    let feed_line = div().truncate().font_family(MONO).text_size(ui(12.)).text_color(palette.muted).child(format!(
         "Version {} · {}",
         env!("CARGO_PKG_VERSION"),
         feed(&this.settings.updates)
@@ -398,7 +398,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
     let this = entity.read(cx);
     let palette = Palette::get(cx);
     let text = |text: String| div().child(text);
-    let muted = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
+    let muted = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
     let action = |id: &'static str, label: &'static str, run: fn(&mut Outliner, &mut Window, &mut Context<Outliner>)| {
         let outliner = entity.downgrade();
         Button::new(id).label(label).small().primary().on_click(move |_, window, cx| {
@@ -411,7 +411,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
             .unwrap_or_else(|| concat!(env!("CARGO_PKG_REPOSITORY"), "/releases").to_owned());
         Button::new("update-page").label("Open Download Page").small().outline().on_click(move |_, _, cx| cx.open_url(&url))
     };
-    let body = v_stack().gap_3().text_size(px(14.));
+    let body = v_stack().gap_3().text_size(ui(14.));
     let current = env!("CARGO_PKG_VERSION");
     match this.updates.phase() {
         Phase::Idle | Phase::Checking => body.child(text("Checking for updates…".into())),
@@ -491,7 +491,7 @@ fn notes(release: &Release, palette: &Palette) -> Option<Div> {
             .border_1()
             .border_color(palette.rule)
             .font_family(MONO)
-            .text_size(px(12.))
+            .text_size(ui(12.))
             .text_color(palette.muted)
             .child(notes),
     )
