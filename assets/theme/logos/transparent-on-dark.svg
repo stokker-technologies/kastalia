@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <mask id="rod-cutout">
+      <rect x="0" y="0" width="1024" height="1024" fill="#FFFFFF"/>
+      <circle cx="218.00" cy="512.00" r="60.00" fill="#000000"/>
+      <circle cx="414.00" cy="316.00" r="68.00" fill="#000000"/>
+      <circle cx="414.00" cy="708.00" r="68.00" fill="#000000"/>
+      <circle cx="610.00" cy="512.00" r="68.00" fill="#000000"/>
+      <circle cx="806.00" cy="316.00" r="60.00" fill="#000000"/>
+      <circle cx="806.00" cy="708.00" r="60.00" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#rod-cutout)" stroke="#D9D4BE" stroke-width="13.5" stroke-linecap="butt">
+    <line x1="100.00" y1="316.00" x2="924.00" y2="316.00"/>
+    <line x1="100.00" y1="512.00" x2="924.00" y2="512.00"/>
+    <line x1="100.00" y1="708.00" x2="924.00" y2="708.00"/>
+    <line x1="218.00" y1="512.00" x2="414.00" y2="316.00"/>
+    <line x1="218.00" y1="512.00" x2="414.00" y2="708.00"/>
+    <line x1="414.00" y1="316.00" x2="610.00" y2="512.00"/>
+    <line x1="414.00" y1="708.00" x2="610.00" y2="512.00"/>
+    <line x1="610.00" y1="512.00" x2="806.00" y2="316.00"/>
+    <line x1="610.00" y1="512.00" x2="806.00" y2="708.00"/>
+  </g>
+  <g stroke="#D9D4BE" stroke-width="13.5" stroke-linecap="round">
+    <line x1="100.00" y1="292.00" x2="100.00" y2="340.00"/>
+    <line x1="924.00" y1="292.00" x2="924.00" y2="340.00"/>
+    <line x1="100.00" y1="488.00" x2="100.00" y2="536.00"/>
+    <line x1="924.00" y1="488.00" x2="924.00" y2="536.00"/>
+    <line x1="100.00" y1="684.00" x2="100.00" y2="732.00"/>
+    <line x1="924.00" y1="684.00" x2="924.00" y2="732.00"/>
+  </g>
+  <g>
+    <circle cx="218.00" cy="512.00" r="60.00" fill="none" stroke="#D9D4BE" stroke-width="16.0"/>
+    <circle cx="218.00" cy="512.00" r="33.00" fill="none" stroke="#D9D4BE" stroke-width="10.5"/>
+    <circle cx="414.00" cy="316.00" r="68.00" fill="#D9D4BE"/>
+    <circle cx="414.00" cy="708.00" r="68.00" fill="#D9D4BE"/>
+    <circle cx="610.00" cy="512.00" r="68.00" fill="#D9D4BE"/>
+    <circle cx="806.00" cy="316.00" r="60.00" fill="none" stroke="#D9D4BE" stroke-width="16.0"/>
+    <circle cx="806.00" cy="316.00" r="33.00" fill="none" stroke="#D9D4BE" stroke-width="10.5"/>
+    <circle cx="806.00" cy="708.00" r="60.00" fill="none" stroke="#D9D4BE" stroke-width="16.0"/>
+    <circle cx="806.00" cy="708.00" r="33.00" fill="none" stroke="#D9D4BE" stroke-width="10.5"/>
+  </g>
+</svg>

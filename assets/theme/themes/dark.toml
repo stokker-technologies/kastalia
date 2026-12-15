@@ -1,0 +1,33 @@
+# The instrument panel at night: carbon, not navy, with warm paper ink.
+# Colors are `#rrggbb` or `#rrggbbaa`; a color left out comes from the built-in dark theme.
+
+name = "Dark"
+base = "dark"
+
+[colors]
+ground = "#111111"   # page background
+sidebar = "#151515"  # sidebar and raised panels
+plate = "#1f1f1e"    # hover, selection and reference panels
+ink = "#ddd9c8"      # text
+muted = "#a09d91"    # secondary text
+faint = "#67655e"    # bullets, guides and hints
+rule = "#ddd9c824"   # hairlines, with alpha
+accent = "#c9714f"   # the interaction accent
+link = "#c9714f"     # references
+bronze = "#a88a52"   # rare material cue
+danger = "#dc7770"   # errors
+journal = "#b89a5e"  # Graph View: journal days
+page = "#c9714f"     # Graph View: pages
+tag = "#8dae8f"      # Graph View: tags
+
+# Code highlighting in code and diagram blocks.
+[syntax]
+keyword = "#d08463"
+string = "#9dbf95"
+number = "#c8a86a"       # numbers, booleans and constants
+comment = "#737169"
+function = "#86a9d6"
+type = "#b89bcb"         # types, constructors and enums
+property = "#ddd9c8"     # properties and labels
+punctuation = "#8b897f"  # operators, brackets and delimiters
+tag = "#dc7770"          # markup tags and attributes

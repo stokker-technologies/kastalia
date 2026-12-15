@@ -246,16 +246,19 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
     });
 }
 
-/// The About dialog: name, version, licence and links.
+/// The About dialog: the theme pack's logo and name, version, licence and links.
 pub fn about(window: &mut Window, cx: &mut App) {
-    open(window, cx, concat!("About ", crate::product!()), |_, cx| {
+    let pack = crate::pack::Pack::get(cx);
+    open(window, cx, format!("About {}", pack.name()), move |_, cx| {
         let palette = Palette::get(cx);
         let link = |label: &'static str, url: &'static str| {
             div().id(label).text_color(palette.link).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(url))
         };
+        let logo = pack.logo(crate::pack::Treatment::Transparent, palette.dark);
         v_stack()
             .gap_2()
             .text_size(ui(14.))
+            .children(logo.map(|logo| img(logo).size(ui(64.))))
             .child(div().child("A desktop outliner for linked notes, by Stokker Technologies."))
             .child(
                 div()

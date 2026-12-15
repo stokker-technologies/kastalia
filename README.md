@@ -32,7 +32,8 @@ one game. The project was called Syllogos until December 2026.
 - **PDF Export**: File > Export writes a page as PDF or PDF/A-2b through Typst, with blocks as paragraphs, the app's fonts and no network; Settings picks a Typst template (a `.typ` file or a folder with images and fonts).
 - **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
-- **Themes**: Stokker light and dark that follow the system, plus your own TOML or JSON themes.
+- **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
+  follow the system, plus your own TOML or JSON themes.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
 - **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
@@ -85,6 +86,11 @@ under its title, and star a page to pin it to Favorites.
 The theme button at the bottom of the sidebar, or View > Theme, cycles System, Light, Dark
 and your own themes. Put TOML or JSON files in the `themes` folder of the config directory
 (`%APPDATA%\Kastalia\themes` on Windows); copy `example.toml.sample` there to start.
+
+The installed look lives in the `theme` folder beside the app (in `Contents/Resources` on macOS and
+`/usr/lib/kastalia` on Linux): `theme.toml` names the app, its logos and the light and dark themes,
+and `themes/` holds the themes every user of that install gets. Edit it to rebrand an install;
+reinstalling or updating restores the shipped files, so keep personal themes in the config folder.
 
 ## Install
 

@@ -17,7 +17,6 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::sync::{Arc, LazyLock};
 
 // Third Party Imports
 use gpui_kit::component::Sizable;
@@ -34,10 +33,6 @@ use kastalia_domain::NodeId;
 /* === Constants === */
 
 const WIDTH: f32 = 252.;
-
-/// The app icon the installers ship, shown in the banner at the top of the sidebar.
-static LOGO: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../../assets/icons/128x128.png").to_vec())));
 
 /// The navigation entries: settings key, label, icon and route.
 pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 6] = [
@@ -72,7 +67,7 @@ impl Outliner {
             .bg(palette.sidebar)
             .border_r_1()
             .border_color(palette.rule)
-            .child(self.render_banner())
+            .child(self.render_banner(cx))
             .child(self.render_switcher(cx))
             .child(
                 v_stack()
@@ -91,9 +86,11 @@ impl Outliner {
             .child(self.render_footer(cx))
     }
 
-    /// The logo and product name across the top of the sidebar.
-    fn render_banner(&self) -> impl IntoElement {
+    /// The theme pack's logo and name across the top of the sidebar.
+    fn render_banner(&self, cx: &App) -> impl IntoElement {
         let palette = self.palette;
+        let pack = crate::pack::Pack::get(cx);
+        let logo = pack.logo(crate::pack::Treatment::Transparent, palette.dark);
         h_stack()
             .id("sidebar-banner")
             .gap_2p5()
@@ -102,10 +99,8 @@ impl Outliner {
             .pb_3()
             .border_b_1()
             .border_color(palette.rule)
-            .child(img(LOGO.clone()).size(px(28.)).flex_none())
-            .child(
-                div().font_family(SLAB).font_weight(FontWeight::BOLD).text_size(px(18.)).text_color(palette.ink).child(crate::product!()),
-            )
+            .children(logo.map(|logo| img(logo).size(px(28.)).flex_none()))
+            .child(div().font_family(SLAB).font_weight(FontWeight::BOLD).text_size(px(18.)).text_color(palette.ink).child(pack.name()))
     }
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
