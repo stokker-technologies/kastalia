@@ -275,3 +275,17 @@ jobs:
         else
           gh release create "$TAG" --draft --verify-tag --title "$PRODUCT $TAG" --notes-file target/NOTES.md target/package/*
         fi
+    # As in dokime: the draft is published once its assets match what this run staged, so merging the
+    # release review is the only human step.
+    - name: Publish the Release Once Its Assets Match
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+          echo "$TAG is already published; leaving it as it is"
+          exit 0
+        fi
+        diff <(ls target/package | sort) <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort) \
+          || { echo "::error::Finalize Release: draft assets differ from the staged files; verify $TAG manually"; exit 1; }
+        gh release edit "$TAG" --draft=false --latest
+        test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = "false"

@@ -47,8 +47,8 @@ validates the merge, Release tags it, fast-forwards `main` to the tag, and publi
 through `publish.yml`. A manual run of Publish rebuilds an existing tag.
 
 The repository must allow GitHub Actions to create pull requests (Settings > Actions > General >
-Workflow permissions), or provide a `RELEASE_TOKEN` secret that can. Publish leaves the GitHub
-release as a draft, so a maintainer publishes it after checking the assets.
+Workflow permissions), or provide a `RELEASE_TOKEN` secret that can. Publish stages the GitHub
+release as a draft and publishes it once its assets match what the run built, as dokime does.
 
 ## Reporting Issues
 
