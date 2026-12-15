@@ -314,6 +314,13 @@ pub fn zoom(cx: &App) -> f32 {
     cx.try_global::<Zoom>().map_or(1., |zoom| zoom.0)
 }
 
+/// A UI text size or line height, given in pixels at normal size, that follows the text size
+/// setting. It is measured in rems, and the window's rem is the block text size at the current
+/// zoom, so the sidebar, menus, dialogs and settings grow and shrink with the page text.
+pub fn ui(pixels: f32) -> Rems {
+    rems(pixels / TEXT_SIZE)
+}
+
 /// Block text's size at the current zoom.
 pub fn text_px(cx: &App) -> Pixels {
     px(TEXT_SIZE * zoom(cx))
@@ -338,6 +345,7 @@ pub fn load_fonts(cx: &mut App) {
 
 /// Paints the component library in `palette`, so inputs, buttons and scrollbars match the app.
 pub fn install(palette: &Palette, cx: &mut App) {
+    let size = text_px(cx);
     let mode = if palette.dark { ThemeMode::Dark } else { ThemeMode::Light };
     if Theme::global(cx).mode != mode {
         Theme::change(mode, None, cx);
@@ -347,7 +355,8 @@ pub fn install(palette: &Palette, cx: &mut App) {
     Theme::update(cx, move |theme| {
         theme.font_family = SANS.into();
         theme.mono_font_family = MONO.into();
-        theme.font_size = px(TEXT_SIZE);
+        // The Component Library Sets the Window's Rem to This, So It Carries the Zoom.
+        theme.font_size = size;
         theme.radius = px(2.);
         theme.radius_lg = px(2.);
         theme.shadow = false;

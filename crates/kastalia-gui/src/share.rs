@@ -36,6 +36,7 @@ use kastalia_registry::{Auth, Remote};
 // Local Imports
 use crate::app::{Outliner, Route};
 use crate::components::{h_stack, icon, label, v_stack};
+use crate::theme::ui;
 
 /* === Constants === */
 
@@ -230,8 +231,8 @@ impl Outliner {
             |id: &'static str, role: Role, selected: bool| Button::new(id).label(role.title()).small().outline().selected(selected);
         v_stack()
             .gap_2()
-            .text_size(px(14.))
-            .child(div().text_size(px(13.)).text_color(palette.muted).child(format!("On {} as {}.", remote.url, remote.account)))
+            .text_size(ui(14.))
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child(format!("On {} as {}.", remote.url, remote.account)))
             // People
             .child(div().pt_1().child(label("People", &palette)))
             .child(member_row(&remote.account, Role::Owner, false, &palette))
@@ -291,7 +292,7 @@ impl Outliner {
                         }),
                     ))
             }))
-            .when(links.is_empty(), |stack| stack.child(div().text_size(px(13.)).text_color(palette.muted).child("No links yet.")))
+            .when(links.is_empty(), |stack| stack.child(div().text_size(ui(13.)).text_color(palette.muted).child("No links yet.")))
             .child(
                 h_stack()
                     .gap_2()
@@ -335,7 +336,7 @@ impl Outliner {
             .child(
                 h_stack()
                     .gap_2()
-                    .child(div().flex_1().text_size(px(13.)).text_color(palette.muted).child("Anyone who opens a link signs in first."))
+                    .child(div().flex_1().text_size(ui(13.)).text_color(palette.muted).child("Anyone who opens a link signs in first."))
                     .child(Button::new("create-link").label("Create Link").small().primary().on_click(cx.listener(|this, _, _, cx| {
                         let result = this
                             .registry
@@ -355,7 +356,7 @@ impl Outliner {
                     }))),
             )
             .when_some(self.share.error.clone(), |stack, error| {
-                stack.child(div().text_size(px(13.)).text_color(palette.danger).child(error))
+                stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
             .into_any_element()
     }
@@ -374,7 +375,7 @@ impl Outliner {
         if self.peers.hosting.is_none() {
             return v_stack()
                 .gap_3()
-                .text_size(px(14.))
+                .text_size(ui(14.))
                 .child(div().child(
                     "Share this graph straight from this PC. People you invite get their own copy, can work on it offline, and sync with this PC while it is open.",
                 ))
@@ -387,7 +388,7 @@ impl Outliner {
                             cx.listener(|this, _, window, cx| this.share_from_this_pc(window, cx)),
                         )),
                 )
-                .when_some(error, |stack, error| stack.child(div().text_size(px(13.)).text_color(palette.danger).child(error)))
+                .when_some(error, |stack, error| stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
                 .into_any_element();
         }
         let store = self.workspace.store();
@@ -411,8 +412,8 @@ impl Outliner {
         };
         v_stack()
             .gap_2()
-            .text_size(px(14.))
-            .child(div().text_size(px(13.)).text_color(palette.muted).child(format!(
+            .text_size(ui(14.))
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child(format!(
                 "Shared from this PC as {}. People sync with it while {} is open here.",
                 self.display_name(),
                 crate::product!()
@@ -426,7 +427,7 @@ impl Outliner {
                     .gap_2()
                     .child(icon("user", if online { palette.accent } else { palette.muted }, 14.))
                     .child(div().flex_1().min_w_0().truncate().child(format!("{}{}", peer.name, if online { " · Here Now" } else { "" })))
-                    .child(div().text_size(px(13.)).text_color(palette.muted).child(peer_role_title(peer.role)))
+                    .child(div().text_size(ui(13.)).text_color(palette.muted).child(peer_role_title(peer.role)))
                     .child(Button::new(gpui_kit::SharedString::from(format!("remove-{key}"))).label("Remove").small().ghost().on_click(
                         cx.listener(move |this, _, _, cx| {
                             if let Err(error) = this.workspace.store_mut().remove_peer(&key) {
@@ -485,7 +486,7 @@ impl Outliner {
                     h_stack()
                         .gap_2()
                         .child(icon("link", palette.muted, 14.))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(palette.muted).child(link.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(ui(12.)).text_color(palette.muted).child(link.clone()))
                         .child(Button::new("peer-copy").label("Copy").small().ghost().on_click(cx.listener(move |this, _, _, cx| {
                             crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
                             this.inform("Invite link copied.");
@@ -510,7 +511,7 @@ impl Outliner {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(ui(13.))
                             .child(format!("{} · {expires} · {uses}", peer_role_title(invite.role))),
                     )
                     .child(
@@ -533,7 +534,7 @@ impl Outliner {
                         .on_click(cx.listener(|this, _, _, cx| this.stop_sharing(cx))),
                 ),
             )
-            .when_some(error, |stack, error| stack.child(div().text_size(px(13.)).text_color(palette.danger).child(error)))
+            .when_some(error, |stack, error| stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
             .into_any_element()
     }
 
@@ -544,9 +545,9 @@ impl Outliner {
         let role = self.peers.role.map_or("Viewer", peer_role_title);
         let status = self.sharing_line().unwrap_or_else(|| "Not Syncing".into());
         let _ = remote;
-        v_stack().gap_2().text_size(px(14.)).child(div().child(format!("{host} shares this graph with you as {role}."))).child(
+        v_stack().gap_2().text_size(ui(14.)).child(div().child(format!("{host} shares this graph with you as {role}."))).child(
             div()
-                .text_size(px(13.))
+                .text_size(ui(13.))
                 .text_color(palette.muted)
                 .child(format!("{status}. Your copy stays on this PC; changes sync while {host} is open.")),
         )
@@ -571,7 +572,7 @@ impl Outliner {
         let joining = self.share.joining;
         v_stack()
             .gap_2()
-            .text_size(px(14.))
+            .text_size(ui(14.))
             .child(div().child("Paste the invite link someone sent you. You get your own copy of their graph, kept in your Graph Library."))
             .child(div().pt_1().child(label("Invite Link", &palette)))
             .child(Input::new(&self.share.join_link).small())
@@ -592,7 +593,7 @@ impl Outliner {
                 ),
             )
             .when_some(self.share.join_error.clone(), |stack, error| {
-                stack.child(div().text_size(px(13.)).text_color(palette.danger).child(error))
+                stack.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
     }
 
@@ -627,7 +628,7 @@ fn member_row(account: &str, role: Role, group: bool, palette: &crate::theme::Pa
         .gap_2()
         .child(icon(if group { "users" } else { "user" }, palette.muted, 14.))
         .child(div().flex_1().min_w_0().truncate().child(account.to_owned()))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(palette.muted).child(role.title()))
+        .child(div().text_size(ui(13.)).font_weight(FontWeight::MEDIUM).text_color(palette.muted).child(role.title()))
 }
 
 /* === Tests === */

@@ -32,7 +32,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner};
 use crate::components::v_stack;
-use crate::theme::{MONO, line_px, text_px};
+use crate::theme::{MONO, line_px, text_px, ui};
 use kastalia_domain::markup::fence;
 
 /* === Constants === */
@@ -262,7 +262,7 @@ impl Outliner {
                         }),
                     )
                     .font_family(MONO)
-                    .text_size(px(11.))
+                    .text_size(ui(11.))
                     .text_color(palette.faint)
                     .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
             )

@@ -359,8 +359,11 @@ impl Outliner {
     fn apply_zoom(&self, window: &mut Window, cx: &mut Context<Self>) {
         let zoom = f32::from(self.settings.zoom.unwrap_or(100)) / 100.;
         cx.set_global(theme::Zoom(zoom));
-        // Components Sized in Rems, Such as Inputs, Menus and Dialogs, Grow With the Page Text.
-        window.set_rem_size(px(16. * zoom));
+        // The Component Library Resets the Window's Rem to Its Font Size Every Frame, So the Zoom
+        // Goes There: All UI Text Is Sized in Rems, and Grows and Shrinks With the Page Text.
+        let size = theme::text_px(cx);
+        gpui_kit::component::Theme::update(cx, move |theme| theme.font_size = size);
+        window.set_rem_size(size);
         cx.notify();
     }
 
@@ -1491,6 +1494,10 @@ mod tests {
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.settings.zoom, Some(120), "= and + both step up, saved in percent");
             assert!((crate::theme::zoom(cx) - 1.2).abs() < 1e-4);
+            // The Whole UI Follows: Its Text Is Sized in Rems, and the Rem Carries the Zoom.
+            let rem = gpui_kit::component::Theme::global(cx).font_size;
+            assert!((f32::from(rem) - crate::theme::TEXT_SIZE * 1.2).abs() < 1e-3, "{rem:?}");
+            assert!((f32::from(crate::theme::ui(13.).to_pixels(rem)) - 13. * 1.2).abs() < 1e-3);
         });
         cx.simulate_keystrokes(window.into(), &zoom[1]);
         outliner.read_with(cx, |this, _| assert_eq!(this.settings.zoom, Some(110)));
@@ -1498,6 +1505,7 @@ mod tests {
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.settings.zoom, None, "normal size is not written");
             assert!((crate::theme::zoom(cx) - 1.).abs() < 1e-4);
+            assert_eq!(gpui_kit::component::Theme::global(cx).font_size, px(crate::theme::TEXT_SIZE));
         });
     }
 

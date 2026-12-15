@@ -28,7 +28,7 @@ use gpui_kit::*;
 // Local Imports
 
 use crate::page_menu::MenuBuilder;
-use crate::theme::{MONO, Palette, SLAB, line_px};
+use crate::theme::{MONO, Palette, SLAB, line_px, ui};
 
 /* === Constants === */
 
@@ -249,7 +249,7 @@ impl RenderOnce for Section {
         v_stack()
             .gap_0p5()
             .child(div().px_2().pb_1().child(label(&self.title, &palette)))
-            .when(empty, |stack| stack.child(div().px_2().text_size(px(13.)).text_color(palette.faint).child(self.hint)))
+            .when(empty, |stack| stack.child(div().px_2().text_size(ui(13.)).text_color(palette.faint).child(self.hint)))
             .children(self.rows)
             .children(self.footer)
     }
@@ -365,7 +365,7 @@ impl RenderOnce for Disclosure {
             .gap_2()
             .cursor_pointer()
             .child(icon(if self.open { "chevron-down" } else { "chevron-right" }, palette.muted, 14.))
-            .child(div().font_family(SLAB).text_size(px(16.)).font_weight(FontWeight::MEDIUM).child(self.text))
+            .child(div().font_family(SLAB).text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(self.text))
             .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)))
     }
 }
@@ -415,7 +415,7 @@ impl RenderOnce for Card {
             .id("title")
             .flex_1()
             .cursor_pointer()
-            .when(page, |title| title.font_family(SLAB).text_size(px(self.title_size)).font_weight(FontWeight::SEMIBOLD))
+            .when(page, |title| title.font_family(SLAB).text_size(ui(self.title_size)).font_weight(FontWeight::SEMIBOLD))
             .when(!page, |title| title.font_weight(FontWeight::MEDIUM).text_color(palette.link))
             .hover(move |title| if page { title.text_color(palette.link) } else { title.underline() })
             .child(self.title)
@@ -454,8 +454,8 @@ impl RenderOnce for PropertyRow {
             .id(SharedString::from(format!("property-{}", self.name)))
             .group("property")
             .gap_3()
-            .text_size(px(14.))
-            .child(div().w(px(120.)).font_family(MONO).text_size(px(12.5)).text_color(palette.muted).child(self.name))
+            .text_size(ui(14.))
+            .child(div().w(px(120.)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(self.name))
             .child(div().flex_1().child(self.value))
             .child(
                 div()
@@ -591,13 +591,13 @@ impl RenderOnce for BlockRow {
 
 /// A Lucide icon from the bundled assets, tinted.
 pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
-    svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_shrink_0().text_color(color)
+    svg().path(SharedString::from(format!("icons/{name}.svg"))).size(ui(size)).flex_shrink_0().text_color(color)
 }
 
 /// A small mono caption in the technical-label register.
 /// A small caption, shown as written: interface captions are in Title Case.
 pub fn label(text: &str, palette: &Palette) -> Div {
-    div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(palette.faint).child(text.to_owned())
+    div().text_size(ui(12.)).font_weight(FontWeight::MEDIUM).text_color(palette.faint).child(text.to_owned())
 }
 
 pub fn h_stack() -> Div {
@@ -620,7 +620,7 @@ fn row(id: ElementId, palette: &Palette, active: bool) -> Stateful<Div> {
         .h(px(30.))
         .rounded(px(2.))
         .cursor_pointer()
-        .text_size(px(13.5))
+        .text_size(ui(13.5))
         .when(active, |row| row.bg(palette.plate).font_weight(FontWeight::MEDIUM))
         .hover(move |row| row.bg(palette.plate))
 }

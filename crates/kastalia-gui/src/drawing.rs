@@ -41,7 +41,7 @@ use gpui_kit::*;
 use crate::app::{Caret, Outliner, key};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
-use crate::theme::{Palette, zoom};
+use crate::theme::{Palette, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
 use kastalia_domain::markup::fence;
@@ -703,7 +703,7 @@ impl Outliner {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(13.))
+                                .text_size(ui(13.))
                                 .text_color(palette.faint)
                                 .child("Click to Draw"),
                         )
@@ -817,7 +817,7 @@ impl Outliner {
                     div()
                         .min_w(px(44.))
                         .text_center()
-                        .text_size(px(12.))
+                        .text_size(ui(12.))
                         .text_color(palette.muted)
                         .child(format!("{:.0}%", view.zoom * 100.)),
                 )
@@ -857,7 +857,7 @@ impl Outliner {
                     .h(px(28.))
                     .rounded(px(2.))
                     .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(ui(13.))
                     .text_color(palette.muted)
                     .hover(move |done| done.bg(palette.plate))
                     .child(icon("check", palette.muted, 16.))

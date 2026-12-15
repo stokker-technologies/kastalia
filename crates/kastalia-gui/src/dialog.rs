@@ -30,7 +30,7 @@ use crate::app::{Outliner, Route};
 use crate::components::{h_stack, label, v_stack};
 use crate::settings::Choice;
 use crate::sidebar::NAVIGATION;
-use crate::theme::{MONO, Palette, SLAB};
+use crate::theme::{MONO, Palette, SLAB, ui};
 
 /* === Constants === */
 
@@ -56,7 +56,7 @@ pub fn open(
     let title: SharedString = title.into();
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog
-            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+            .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
             .w(px(440.))
             .overlay(true)
             .overlay_closable(true)
@@ -84,13 +84,13 @@ pub fn confirm(
         let palette = Palette::get(cx);
         let on_confirm = on_confirm.clone();
         dialog
-            .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+            .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
             .w(px(440.))
             .overlay(true)
             .overlay_closable(true)
             .keyboard(true)
-            .child(v_stack().gap_2().text_size(px(14.)).children(paragraphs.iter().enumerate().map(|(index, paragraph)| {
-                div().when(index > 0, |text| text.text_size(px(13.)).text_color(palette.muted)).child(paragraph.clone())
+            .child(v_stack().gap_2().text_size(ui(14.)).children(paragraphs.iter().enumerate().map(|(index, paragraph)| {
+                div().when(index > 0, |text| text.text_size(ui(13.)).text_color(palette.muted)).child(paragraph.clone())
             })))
             .footer(
                 h_stack()
@@ -125,7 +125,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
             std::iter::once(("System".to_owned(), Choice::System)).chain(names.into_iter().map(|name| (name.clone(), Choice::Named(name))));
         v_stack()
             .gap_2()
-            .text_size(px(14.))
+            .text_size(ui(14.))
             .child(section("Appearance"))
             .child(h_stack().flex_wrap().gap_2().children(choices.enumerate().map(|(index, (name, choice))| {
                 let (outliner, selected) = (entity.downgrade(), choice == theme);
@@ -147,7 +147,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                         }
                     }))
                     .child(
-                        div().w(px(56.)).flex().justify_center().font_family(MONO).text_size(px(13.)).child(format!("{:.0}%", zoom * 100.)),
+                        div().w(px(56.)).flex().justify_center().font_family(MONO).text_size(ui(13.)).child(format!("{:.0}%", zoom * 100.)),
                     )
                     .child(Button::new("zoom-in").label("A+").small().outline().on_click({
                         let outliner = entity.downgrade();
@@ -187,7 +187,7 @@ pub fn settings(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(13.))
+                            .text_size(ui(13.))
                             .text_color(palette.muted)
                             .child("Each graph's settings, the default graph and the graph library are in Manage Graphs."),
                     )
@@ -214,12 +214,12 @@ pub fn about(window: &mut Window, cx: &mut App) {
         };
         v_stack()
             .gap_2()
-            .text_size(px(14.))
+            .text_size(ui(14.))
             .child(div().child("A desktop outliner for linked notes, by Stokker Technologies."))
             .child(
                 div()
                     .font_family(MONO)
-                    .text_size(px(12.))
+                    .text_size(ui(12.))
                     .text_color(palette.muted)
                     .child(format!("Version {} · Apache-2.0", env!("CARGO_PKG_VERSION"))),
             )

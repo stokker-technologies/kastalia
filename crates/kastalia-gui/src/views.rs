@@ -28,7 +28,7 @@ use gpui_kit::*;
 use crate::app::{Outliner, key};
 use crate::components::{Chip, h_stack, icon, label, v_stack};
 use crate::page::column;
-use crate::theme::{MONO, Palette, SLAB};
+use crate::theme::{MONO, Palette, SLAB, ui};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::{Graph, NodeId};
 
@@ -251,7 +251,7 @@ impl Outliner {
                     .child(
                         h_stack()
                             .gap_2()
-                            .child(div().font_family(MONO).text_size(px(13.)).child(name.clone()))
+                            .child(div().font_family(MONO).text_size(ui(13.)).child(name.clone()))
                             .child(numeral(uses.len(), &palette)),
                     )
                     .children(uses.into_iter().filter_map(|(id, page, value)| {
@@ -261,7 +261,7 @@ impl Outliner {
                                 .id(SharedString::from(format!("use-{name}-{id}")))
                                 .gap_3()
                                 .pl_3()
-                                .text_size(px(14.))
+                                .text_size(ui(14.))
                                 .cursor_pointer()
                                 .hover(|row| row.bg(palette.plate))
                                 .child(div().w(px(220.)).truncate().text_color(palette.link).child(title))
@@ -323,7 +323,7 @@ impl Outliner {
             h_stack()
                 .gap_1p5()
                 .child(div().size(px(8.)).rounded_full().bg(colour(kind)))
-                .child(div().text_size(px(12.)).text_color(palette.muted).child(caption))
+                .child(div().text_size(ui(12.)).text_color(palette.muted).child(caption))
         };
         v_stack()
             .w_full()
@@ -401,7 +401,7 @@ impl Outliner {
                                     .px_1()
                                     .rounded(px(2.))
                                     .bg(palette.sidebar)
-                                    .text_size(px(11.5))
+                                    .text_size(ui(11.5))
                                     .text_color(if focused { palette.ink } else { palette.muted })
                                     .truncate()
                                     .max_w(px(140.))
@@ -436,16 +436,16 @@ pub(crate) fn heading(title: &str, caption: &str) -> Div {
         .gap_3()
         // Centered on the Title, Since Text Baselines of Two Sizes Do Not Line Up in a Flex Row Here.
         .items_center()
-        .child(div().font_family(SLAB).text_size(px(30.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
-        .child(div().font_family(MONO).text_size(px(12.)).opacity(0.6).child(caption.to_owned()))
+        .child(div().font_family(SLAB).text_size(ui(30.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
+        .child(div().font_family(MONO).text_size(ui(12.)).opacity(0.6).child(caption.to_owned()))
 }
 
 fn numeral(value: usize, palette: &Palette) -> Div {
-    div().w(px(90.)).font_family(MONO).text_size(px(12.5)).text_color(palette.muted).child(value.to_string())
+    div().w(px(90.)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(value.to_string())
 }
 
 pub(crate) fn empty(text: &str, palette: &Palette) -> Div {
-    div().py_4().text_size(px(14.)).text_color(palette.faint).child(text.to_owned())
+    div().py_4().text_size(ui(14.)).text_color(palette.faint).child(text.to_owned())
 }
 
 /* === Tests === */

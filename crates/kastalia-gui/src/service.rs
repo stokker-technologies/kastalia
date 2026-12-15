@@ -30,7 +30,7 @@ use gpui_kit::*;
 use crate::agents::{Admit, Agents, FLASH, Identity, PRESENCE};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
-use crate::theme::SLAB;
+use crate::theme::{SLAB, ui};
 use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job, Server, ServerOptions};
 
 /* === Constants === */
@@ -170,7 +170,7 @@ impl Outliner {
                 }
             };
             dialog
-                .title(div().font_family(SLAB).text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Allow Agent Edits?"))
+                .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Allow Agent Edits?"))
                 .w(px(440.))
                 .overlay(true)
                 .overlay_closable(true)
@@ -179,19 +179,19 @@ impl Outliner {
                 .child(
                     v_stack()
                         .gap_3()
-                        .text_size(px(14.))
+                        .text_size(ui(14.))
                         .child(
                             h_stack()
                                 .gap_2()
                                 .child(crate::page::agent_badge(&identity))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(identity.name.clone()))
-                                .child(div().text_color(palette.muted).text_size(px(12.)).child(identity.principal.clone())),
+                                .child(div().text_color(palette.muted).text_size(ui(12.)).child(identity.principal.clone())),
                         )
                         .child(div().child(format!(
                             "{} wants to change the graph \"{graph}\". Its edits show here as it makes them, and you can undo them from Agent Activity.",
                             identity.name
                         )))
-                        .child(div().text_color(palette.muted).text_size(px(13.)).child("Your answer is remembered for this graph.")),
+                        .child(div().text_color(palette.muted).text_size(ui(13.)).child("Your answer is remembered for this graph.")),
                 )
                 .footer(
                     h_stack()
