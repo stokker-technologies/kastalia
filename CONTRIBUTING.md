@@ -46,6 +46,10 @@ while the project is in early development. Merging that pull request releases it
 validates the merge, Release tags it, fast-forwards `main` to the tag, and publishes the installers
 through `publish.yml`. A manual run of Publish rebuilds an existing tag.
 
+The repository must allow GitHub Actions to create pull requests (Settings > Actions > General >
+Workflow permissions), or provide a `RELEASE_TOKEN` secret that can. Publish leaves the GitHub
+release as a draft, so a maintainer publishes it after checking the assets.
+
 ## Reporting Issues
 
 Open an issue with your platform, the Kastalia version (Help > About) and the steps to reproduce.
