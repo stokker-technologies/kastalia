@@ -7,7 +7,7 @@
  * ***
  */
 
-// The left sidebar: the graph switcher, search and create, navigation entries the user can hide,
+// The left sidebar: the product banner, the graph switcher, search and create, navigation entries the user can hide,
 // favorites, recent pages, Settings and the theme toggle.
 
 /* === Modules === */
@@ -17,6 +17,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::sync::{Arc, LazyLock};
 
 // Third Party Imports
 use gpui_kit::component::Sizable;
@@ -33,6 +34,10 @@ use kastalia_domain::NodeId;
 /* === Constants === */
 
 const WIDTH: f32 = 252.;
+
+/// The app icon the installers ship, shown in the banner at the top of the sidebar.
+static LOGO: LazyLock<Arc<Image>> =
+    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../../../assets/icons/128x128.png").to_vec())));
 
 /// The navigation entries: settings key, label, icon and route.
 pub(crate) const NAVIGATION: [(&str, &str, &str, Route); 6] = [
@@ -67,6 +72,7 @@ impl Outliner {
             .bg(palette.sidebar)
             .border_r_1()
             .border_color(palette.rule)
+            .child(self.render_banner())
             .child(self.render_switcher(cx))
             .child(
                 v_stack()
@@ -83,6 +89,23 @@ impl Outliner {
                     .child(self.render_recent(cx)),
             )
             .child(self.render_footer(cx))
+    }
+
+    /// The logo and product name across the top of the sidebar.
+    fn render_banner(&self) -> impl IntoElement {
+        let palette = self.palette;
+        h_stack()
+            .id("sidebar-banner")
+            .gap_2p5()
+            .px_5()
+            .pt_4()
+            .pb_3()
+            .border_b_1()
+            .border_color(palette.rule)
+            .child(img(LOGO.clone()).size(px(28.)).flex_none())
+            .child(
+                div().font_family(SLAB).font_weight(FontWeight::BOLD).text_size(px(18.)).text_color(palette.ink).child(crate::product!()),
+            )
     }
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -103,19 +126,6 @@ impl Outliner {
                     .rounded(px(2.))
                     .cursor_pointer()
                     .hover(|row| row.bg(palette.plate))
-                    .child(
-                        div()
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(2.))
-                            .bg(palette.ink)
-                            .text_color(palette.ground)
-                            .font_family(SLAB)
-                            .font_weight(FontWeight::BOLD)
-                            .child("Σ"),
-                    )
                     .child(
                         v_stack()
                             .flex_1()
@@ -143,13 +153,11 @@ impl Outliner {
                             let current = name == self.graph_name;
                             let target = name.clone();
                             NavRow::new(SharedString::from(format!("graph-{name}")), name)
-                                .icon("database", Some(palette.faint))
                                 .active(current)
                                 .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&target, window, cx)))
                         }))
                         .child(
                             NavRow::new("manage-graphs", "Manage Graphs…")
-                                .icon("settings-2", Some(palette.faint))
                                 .on_click(cx.listener(|this, _, window, cx| this.navigate(Route::Graphs, window, cx))),
                         ),
                 )
