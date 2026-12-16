@@ -46,8 +46,8 @@ while the project is in early development. Merging that pull request releases it
 validates the merge, Release tags it, fast-forwards `main` to the tag, and publishes the installers
 through `publish.yml`. A manual run of Publish rebuilds an existing tag.
 
-Release opens the review with the `RELEASE_TOKEN` secret (the Stokker organisation provides one)
-so that CI validates it like any other pull request. Without that secret it falls back to the job
+Release opens the review with a `RELEASE_TOKEN` secret (a fine-grained token with Contents and
+Pull requests write) so that CI validates it like any other pull request. Without that secret it falls back to the job
 token, which needs Actions allowed to create pull requests (Settings > Actions > General >
 Workflow permissions), and GitHub then holds the review's CI until a maintainer approves it. Publish stages the GitHub
 release as a draft and publishes it once its assets match what the run built, as dokime does.
