@@ -74,6 +74,7 @@ rusqlite = { workspace = true }
 # Logging
 
 # Utilities
+sha2 = { workspace = true }
 
 # Serialization
 

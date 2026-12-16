@@ -11,6 +11,8 @@
 
 /* === Modules === */
 
+mod fixture_graph;
+mod fixtures;
 mod reopen;
 
 /* === Re-Exports === */

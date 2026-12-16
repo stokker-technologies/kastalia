@@ -725,19 +725,7 @@ pub(crate) fn write(
             )?;
         }
     }
-    // Removed Properties Stay as Null Tombstones, So a Later Change Still Has a Row to Resolve Against.
-    transaction
-        .execute("UPDATE properties SET type = NULL, value_text = NULL, value = NULL WHERE node = ?1 AND value IS NOT NULL", [&key])?;
-    for (name, property) in &node.properties {
-        let value = encode_property(property);
-        let stored = decode_property(&value).unwrap_or_else(|| property.clone());
-        let (name, member) = name.split_once('/').unwrap_or((name, ""));
-        transaction.execute(
-            "INSERT INTO properties (node, key, member, type, value_text, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (node, key, member) DO UPDATE SET type = excluded.type, value_text = excluded.value_text, value = excluded.value",
-            params![key, name, member, stored.kind.as_str(), stored.value, value.encode_to_vec()],
-        )?;
-    }
+    write_properties(transaction, &key, node)?;
     if files {
         write_files(transaction, &key, node, at)?;
     }
@@ -753,6 +741,48 @@ pub(crate) fn write(
         transaction.execute(
             "INSERT INTO refs (source, position, target_name, kind) VALUES (?1, ?2, ?3, ?4)",
             params![key, i64::try_from(index).unwrap_or(i64::MAX), normalize(&reference.title), kind],
+        )?;
+    }
+    Ok(())
+}
+
+/// Brings a node's property rows in line with its properties, touching only the rows that changed.
+///
+/// A newer build may store a value this build cannot decode, such as a new `PropertyValue` variant,
+/// or a known variant with fields this build does not know. [`Store`] leaves such values out of the
+/// graph, so the node's properties never mention them. Rewriting every row would tombstone the first
+/// and drop the unknown fields of the second, so rows that are unchanged, or that this build cannot
+/// read, keep their stored bytes. A property the graph does set replaces whatever row holds its key.
+fn write_properties(transaction: &Transaction<'_>, key: &str, node: &Node) -> Result<()> {
+    let mut stored: BTreeMap<String, Option<Property>> = BTreeMap::new();
+    let mut statement = transaction.prepare("SELECT key, member, value FROM properties WHERE node = ?1 AND value IS NOT NULL")?;
+    let mut rows = statement.query([key])?;
+    while let Some(row) = rows.next()? {
+        let value: Vec<u8> = row.get(2)?;
+        let property = kastalia_protocol::decode::<proto::PropertyValue>(&value).ok().and_then(|value| decode_property(&value));
+        stored.insert(property_key(&row.get::<_, String>(0)?, &row.get::<_, String>(1)?), property);
+    }
+    // Removed Properties Stay as Null Tombstones, So a Later Change Still Has a Row to Resolve Against.
+    for (name, property) in &stored {
+        if property.is_some() && !node.properties.contains_key(name) {
+            let (name, member) = name.split_once('/').unwrap_or((name, ""));
+            transaction.execute(
+                "UPDATE properties SET type = NULL, value_text = NULL, value = NULL WHERE node = ?1 AND key = ?2 AND member = ?3",
+                params![key, name, member],
+            )?;
+        }
+    }
+    for (name, property) in &node.properties {
+        let value = encode_property(property);
+        let projection = decode_property(&value).unwrap_or_else(|| property.clone());
+        if stored.get(name).is_some_and(|previous| previous.as_ref() == Some(&projection)) {
+            continue;
+        }
+        let (name, member) = name.split_once('/').unwrap_or((name, ""));
+        transaction.execute(
+            "INSERT INTO properties (node, key, member, type, value_text, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (node, key, member) DO UPDATE SET type = excluded.type, value_text = excluded.value_text, value = excluded.value",
+            params![key, name, member, projection.kind.as_str(), projection.value, value.encode_to_vec()],
         )?;
     }
     Ok(())
@@ -962,5 +992,90 @@ mod tests {
             let property = Property { kind, value: value.into() };
             assert_eq!(decode_property(&encode_property(&property)), Some(property));
         }
+    }
+
+    /// The stored bytes of one property row, or `None` for a tombstone or a missing row.
+    fn stored_value(store: &Store, node: NodeId, key: &str) -> Option<Vec<u8>> {
+        store
+            .connection
+            .query_row("SELECT value FROM properties WHERE node = ?1 AND key = ?2", params![node.to_string(), key], |row| row.get(0))
+            .optional()
+            .unwrap()
+            .flatten()
+    }
+
+    #[test]
+    fn values_a_newer_build_wrote_survive_edits_by_an_older_build() {
+        let mut store = Store::open_in_memory().unwrap();
+        let (graph, [rust, ..]) = outline();
+        store.sync(&graph, context(&[])).unwrap();
+        // A Newer Build Wrote a `PropertyValue` Variant This Build Lacks (Field 99), and a Known Number
+        // With an Extra Field This Build Lacks.
+        let unknown_variant = vec![0x98, 0x06, 0x01];
+        let mut unknown_field = encode_property(&Property {
+            kind: PropertyKind::Number,
+            value: "3".into(),
+        })
+        .encode_to_vec();
+        unknown_field.extend([0x98, 0x06, 0x01]);
+        store
+            .connection
+            .execute(
+                "INSERT INTO properties (node, key, member, type, value_text, value) VALUES (?1, 'future', '', 'future', 'x', ?2)",
+                params![rust.to_string(), unknown_variant],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute("UPDATE properties SET value = ?2 WHERE node = ?1 AND key = 'rating'", params![rust.to_string(), unknown_field])
+            .unwrap();
+        let mut graph = store.reload().unwrap().clone();
+        assert!(!graph.node(rust).unwrap().properties.contains_key("future"), "an unknown variant reads as absent");
+
+        let status = Property {
+            kind: PropertyKind::Text,
+            value: "todo".into(),
+        };
+        let ops = apply(
+            &mut graph,
+            SetProperty {
+                node: rust,
+                key: "status".into(),
+                value: Some(status),
+            },
+        );
+        store.sync(&graph, context(&ops)).unwrap();
+        assert_eq!(stored_value(&store, rust, "future"), Some(unknown_variant.clone()), "the unknown variant is kept");
+        assert_eq!(stored_value(&store, rust, "rating"), Some(unknown_field), "an unchanged value keeps its unknown fields");
+        assert!(stored_value(&store, rust, "status").is_some());
+
+        let ops = apply(
+            &mut graph,
+            SetProperty {
+                node: rust,
+                key: "status".into(),
+                value: None,
+            },
+        );
+        store.sync(&graph, context(&ops)).unwrap();
+        assert_eq!(stored_value(&store, rust, "status"), None, "a removed property becomes a tombstone");
+        assert_eq!(stored_value(&store, rust, "future"), Some(unknown_variant), "removing another property keeps it");
+
+        let replacement = Property {
+            kind: PropertyKind::Text,
+            value: "now".into(),
+        };
+        let ops = apply(
+            &mut graph,
+            SetProperty {
+                node: rust,
+                key: "future".into(),
+                value: Some(replacement.clone()),
+            },
+        );
+        store.sync(&graph, context(&ops)).unwrap();
+        let value = stored_value(&store, rust, "future").unwrap();
+        let decoded = decode_property(&kastalia_protocol::decode(&value).unwrap());
+        assert_eq!(decoded, Some(replacement), "setting the key replaces the unknown value");
     }
 }
