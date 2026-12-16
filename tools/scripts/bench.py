@@ -7,7 +7,12 @@
 # ***
 
 
-"""Runs the criterion benchmarks and compares each median against the saved dev baseline."""
+"""Runs the criterion benchmarks and compares each median against the dev baseline.
+
+The baseline is the one saved by --refresh-baseline, or, with --against, the given revision measured
+on this machine just before the current tree. Wall-clock medians from two different runners differ by
+tens of percent with no code change, so CI always passes --against.
+"""
 
 # === Imports === #
 
@@ -18,6 +23,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # Third Party Imports
@@ -47,12 +53,9 @@ REGRESSION_PERCENT = 20.0
 def main() -> int:
     """Measure every benchmark, report its change from the baseline, and fail on a regression."""
     arguments = parse()
-    command = ["cargo", "bench", "--locked", "--workspace", "--bench", "*", "--", "--save-baseline", CURRENT]
-    if arguments.quick:
-        command.append("--quick")
-    if arguments.select:
-        command.append(arguments.select)
-    if subprocess.run(command).returncode != 0:
+    if arguments.against and not measure_revision(arguments.against, arguments):
+        return 1
+    if subprocess.run(bench_command(CURRENT, arguments)).returncode != 0:
         return 1
     rows = compare()
     regressions = [name for name, _, change in rows if change is not None and change > arguments.threshold]
@@ -71,8 +74,33 @@ def parse() -> argparse.Namespace:
     parser.add_argument("--select", help="Only benchmarks whose name matches this filter")
     parser.add_argument("--quick", action="store_true", help="Fewer samples, for a local look")
     parser.add_argument("--refresh-baseline", action="store_true", help="Save this run as the baseline when it has no regression")
+    parser.add_argument("--against", help="Measure this revision on this machine first and compare against it")
     parser.add_argument("--threshold", type=float, default=REGRESSION_PERCENT, help="Percent slowdown that fails the run")
     return parser.parse_args()
+
+
+def bench_command(baseline: str, arguments: argparse.Namespace) -> list[str]:
+    command = ["cargo", "bench", "--locked", "--workspace", "--bench", "*", "--", "--save-baseline", baseline]
+    if arguments.quick:
+        command.append("--quick")
+    if arguments.select:
+        command.append(arguments.select)
+    return command
+
+
+def measure_revision(revision: str, arguments: argparse.Namespace) -> bool:
+    """Save the revision's measurements as the baseline, sharing this tree's target directory so only workspace crates rebuild."""
+    shutil.rmtree(CRITERION, ignore_errors=True)
+    target = Path("target").resolve()
+    environment = dict(os.environ, CARGO_TARGET_DIR=str(target), CRITERION_HOME=str(target / "criterion"))
+    with tempfile.TemporaryDirectory() as directory:
+        worktree = Path(directory) / "baseline"
+        if subprocess.run(["git", "worktree", "add", "--detach", str(worktree), revision]).returncode != 0:
+            return False
+        try:
+            return subprocess.run(bench_command(BASELINE, arguments), cwd=worktree, env=environment).returncode == 0
+        finally:
+            subprocess.run(["git", "worktree", "remove", "--force", str(worktree)])
 
 
 def compare() -> list[tuple[str, float, float | None]]:

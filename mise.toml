@@ -96,8 +96,9 @@ usage = """
 flag "--select <filter>" help="Only Benchmarks Matching the Filter"
 flag "--quick" help="Take Fewer Samples"
 flag "--refresh-baseline" help="Save the Run as the Baseline When Nothing Regressed"
+flag "--against <revision>" help="Measure This Revision on This Machine First and Compare Against It"
 """
-run = "python tools/scripts/bench.py{% if usage.select %} --select {{usage.select}}{% endif %}{% if usage.quick %} --quick{% endif %}{% if usage.refresh_baseline %} --refresh-baseline{% endif %}"
+run = "python tools/scripts/bench.py{% if usage.select %} --select {{usage.select}}{% endif %}{% if usage.quick %} --quick{% endif %}{% if usage.refresh_baseline %} --refresh-baseline{% endif %}{% if usage.against %} --against {{usage.against}}{% endif %}"
 
 [tasks.generate]
 description = "Generate Checked-In Protocol Bindings"
