@@ -56,6 +56,7 @@ mod slash;
 mod syntax;
 mod system;
 mod tasks;
+mod templates;
 mod text;
 mod theme;
 mod updates;

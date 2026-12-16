@@ -21,6 +21,7 @@
 use time::{Date, Month, OffsetDateTime};
 
 // Local Imports
+use kastalia_domain::template::Variables;
 
 /* === Constants === */
 
@@ -61,6 +62,24 @@ pub fn title(date: Date) -> String {
     format!("{} {day}{suffix}, {}", month(date.month()), date.year())
 }
 
+/// What template variables stand for now, for a template inserted into the page titled `page`.
+pub fn variables(page: &str) -> Variables {
+    let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    variables_at(now, page)
+}
+
+/// What template variables stand for at `now`, for a template inserted into the page titled `page`.
+pub fn variables_at(now: OffsetDateTime, page: &str) -> Variables {
+    let today = now.date();
+    Variables {
+        today: title(today),
+        yesterday: title(today.previous_day().unwrap_or(today)),
+        tomorrow: title(today.next_day().unwrap_or(today)),
+        time: format!("{:02}:{:02}", now.hour(), now.minute()),
+        page: page.to_owned(),
+    }
+}
+
 /* === Private Functions === */
 
 fn month(month: Month) -> &'static str {
@@ -94,5 +113,14 @@ mod tests {
         assert_eq!(title(date!(2026 - 03 - 22)), "Mar 22nd, 2026");
         assert_eq!(title(date!(2026 - 03 - 11)), "Mar 11th, 2026");
         assert_eq!(key(date!(2026 - 12 - 12)), 20_261_212);
+    }
+
+    #[test]
+    fn template_variables_name_the_days_around_now_and_the_minute() {
+        let variables = variables_at(time::macros::datetime!(2026-12-31 09:05 UTC), "Acme");
+        assert_eq!(variables.today, "Dec 31st, 2026");
+        assert_eq!(variables.yesterday, "Dec 30th, 2026");
+        assert_eq!(variables.tomorrow, "Jan 1st, 2027");
+        assert_eq!((variables.time.as_str(), variables.page.as_str()), ("09:05", "Acme"));
     }
 }

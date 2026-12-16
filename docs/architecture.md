@@ -162,7 +162,8 @@ The workspace checks an edit before committing it, so a refused edit returns a t
 
 Edits that people experience as one action are one edit, so one undo takes them back:
 `SplitBlock` for Enter, `MergeBlock` for Backspace at the start of a block, `NestBlock` for
-Tab under a folded sibling, and `ImportPage` for each imported page.
+Tab under a folded sibling, `ImportPage` for each imported page, and `PasteBlocks` for an
+inserted template.
 
 ## Tasks
 
@@ -172,6 +173,26 @@ holding a `Clock` (start, end, principal). `kastalia_domain::task` reads tasks a
 change into one `SetProperties` edit that also starts or stops the clock, so undo, SQLite, the op log
 and sync treat tasks like any other properties. [docs/tasks.md](tasks.md) describes the model, the
 app, the importer mapping and the service calls.
+
+## Templates
+
+A block or a page with a `template` property is a template named by its value; Logseq calls the same
+thing a template. `kastalia_domain::template` lists them (`Graph::templates`, `find_template`,
+ignoring case) and turns one into a `PasteBlocks` edit with `instantiate`: a page template brings
+its blocks, a block template its children, or itself when it has none. Inserted into an empty block,
+the first copied block fills it and its children go beneath it; the rest, or all of them when the
+block has text, follow it as siblings. Copies get fresh ids, keep their folds and properties, and
+drop the `template` name and time logs. `expand` fills variables in the copied text as it goes:
+`<% today %>`, `<% yesterday %>` and `<% tomorrow %>` link the journal day, `<% time %>` is the
+local time, and `<% current page %>` links the page; unknown variables stay as written. The runtime
+supplies their values (`journal::variables`), so the domain keeps no clock. Tasks inside a template
+are left out of the Tasks view.
+
+In the app, `/make-template` names the edited block in a dialog (an empty name makes it a plain
+block again), a template block shows its name under its text with a button to remove it, and a page
+becomes a template through its `template` page property. Every template joins the slash palette as
+a Templates command, `/template-<name>` with the template's name as its label, so `/template` lists
+them all and typing a name finds one. These templates are unrelated to PDF export templates.
 
 ## Import
 
@@ -238,7 +259,8 @@ unchanged.
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |
 | `diagram` | Asking `kastalia-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
-| `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins |
+| `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
+| `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
 | `export` | The Export PDF dialog (page, format, template), drawing diagrams for print and writing the PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
@@ -298,8 +320,8 @@ incrementally as it edits; blocks at rest are highlighted once per language, tex
 cached (`Highlights`), and blocks over 64 KB stay plain.
 
 Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2
-Diagram, Drawing), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File) and
-Format (Strong, Emphasis, Raw). Each command has a kebab-case id, such as `/d2-diagram`,
+Diagram, Drawing), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File),
+Format (Strong, Emphasis, Raw) and Templates (Make Template, then one command per template). Each command has a kebab-case id, such as `/d2-diagram`,
 `/code-block` or `/page-ref`, shown beside its Title Case label. Letters after the slash filter by
 id, then by words in the id or label, then by aliases such as `bold`, then by letters in order. Up and Down move, Enter or Tab
 insert, and Escape closes it and keeps the slash. A command replaces the slash and its filter, so
