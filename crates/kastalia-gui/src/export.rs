@@ -7,10 +7,12 @@
  * ***
  */
 
-// Exporting a page to PDF or PDF/A-2b through `kastalia-export`. A graph has no single document
+// Exporting pages to PDF or PDF/A-2b through `kastalia-export`. A graph has no single document
 // to print, so File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
-// dialog, which asks which page (the open one by default), the format and the template, then where
-// to save. D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
+// dialog. It lists the pages as their tree, then the journals, with the open page and the pages
+// filed under it ticked; ticking a page ticks its branch. The ticked pages export as one PDF in
+// tree order, each page's children after it. The dialog also picks the format and the template,
+// then asks where to save. D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
 // outlined, because D2 must never run in the app's process. Templates are `.typ` files or folders
 // in the config directory's `templates` folder.
 
@@ -21,6 +23,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 // Third Party Imports
@@ -37,6 +40,7 @@ use crate::derived::PageRow;
 use crate::system;
 use crate::theme::{Palette, ui};
 use kastalia_domain::NodeId;
+use kastalia_domain::namespace::Hierarchy;
 use kastalia_export::{Diagram, Diagrams, Exporter, Standard, Template};
 
 /* === Constants === */
@@ -54,10 +58,22 @@ const LISTED: usize = 200;
 
 /* === Structs === */
 
+/// One row of the dialog's page list: the page, how deep it sits in the tree, and the title shown.
+#[derive(Clone, Debug)]
+struct Listed {
+    row: PageRow,
+    depth: usize,
+    shown: String,
+}
+
 /// The Export PDF dialog's fields, kept by the outliner between frames.
 pub struct ExportForm {
     pub search: Entity<InputState>,
-    pub page: Option<NodeId>,
+
+    /// The ticked pages, and the page the dialog opened on, which titles the file.
+    pub pages: HashSet<NodeId>,
+    pub focus: Option<NodeId>,
+    pub scroll: ScrollHandle,
     pub standard: Standard,
     pub busy: bool,
     pub error: Option<String>,
@@ -73,7 +89,9 @@ impl ExportForm {
     pub fn new(window: &mut Window, cx: &mut Context<Outliner>) -> Self {
         Self {
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search pages")),
-            page: None,
+            pages: HashSet::new(),
+            focus: None,
+            scroll: ScrollHandle::new(),
             standard: Standard::Pdf,
             busy: false,
             error: None,
@@ -82,10 +100,14 @@ impl ExportForm {
 }
 
 impl Outliner {
-    /// Opens the Export PDF dialog on `page`, or on the shown page when `None`, as `standard`.
+    /// Opens the Export PDF dialog on `page`, or on the shown page when `None`, as `standard`, with
+    /// that page and the pages filed under it ticked.
     pub(crate) fn open_export(&mut self, page: Option<NodeId>, standard: Standard, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
-        self.export.page = page.or_else(|| self.exported_page());
+        let focus = page.or_else(|| self.exported_page());
+        let hierarchy = self.derived.hierarchy(&self.workspace);
+        self.export.pages = focus.map(|page| branch(&hierarchy, page).into_iter().collect()).unwrap_or_default();
+        self.export.focus = focus;
         self.export.standard = standard;
         self.export.busy = false;
         self.export.error = None;
@@ -96,6 +118,11 @@ impl Outliner {
             entity.update(cx, |this, cx| this.render_export(cx)).into_any_element()
         });
         self.export.search.update(cx, |input, cx| input.focus(window, cx));
+        // The Open Page May Sit Far Down a Long Tree, So the List Starts at It.
+        let pages = self.derived.pages(&self.workspace);
+        if let Some(index) = focus.and_then(|page| listed(&pages, &hierarchy, "").iter().position(|listed| listed.row.id == page)) {
+            self.export.scroll.scroll_to_item(index.saturating_sub(2));
+        }
     }
 
     /// Redraws the dialog's page list as the search changes.
@@ -110,48 +137,72 @@ impl Outliner {
         let outliner = cx.entity().downgrade();
         let query = self.export.search.read(cx).value().to_string();
         let pages = self.derived.pages(&self.workspace);
-        let selected = self.export.page.and_then(|page| pages.iter().find(|row| row.id == page).cloned());
-        let rows = listed(&pages, &query, selected.as_ref().map(|row| row.id));
+        let hierarchy = self.derived.hierarchy(&self.workspace);
+        let rows = listed(&pages, &hierarchy, &query);
         let more = rows.len() > LISTED;
+        let ticked: Vec<&PageRow> = pages.iter().filter(|row| self.export.pages.contains(&row.id)).collect();
         let template = self.settings.export_template.clone();
         let templates = self.export_templates();
         let (standard, busy) = (self.export.standard, self.export.busy);
         let section = |title: &'static str| div().pt_1().child(label(title, &palette));
         let list = v_stack()
             .id("export-pages")
-            .h(px(232.))
+            .track_scroll(&self.export.scroll)
+            .h(px(260.))
             .overflow_y_scroll()
             .p_1()
             .border_1()
             .border_color(palette.rule)
             .rounded(px(3.))
             .when(rows.is_empty(), |list| list.child(div().p_2().text_size(ui(13.)).text_color(palette.faint).child("No page matches.")))
-            .children(rows.into_iter().take(LISTED).map(|row| {
-                let chosen = Some(row.id) == self.export.page;
+            .children(rows.into_iter().take(LISTED).map(|listed| {
+                let chosen = self.export.pages.contains(&listed.row.id);
                 let outliner = outliner.clone();
-                let id = row.id;
+                let id = listed.row.id;
+                let children = !hierarchy.children_of(id).is_empty();
                 h_stack()
                     .id(SharedString::from(format!("export-page-{id}")))
                     .gap_2()
-                    .px_2()
+                    .pl(px(8. + listed.depth as f32 * 18.))
+                    .pr_2()
                     .h(px(30.))
                     .flex_shrink_0()
                     .rounded(px(2.))
                     .cursor_pointer()
                     .text_size(ui(13.5))
-                    .when(chosen, |row| row.bg(palette.plate).font_weight(FontWeight::MEDIUM))
+                    .when(chosen, |row| row.font_weight(FontWeight::MEDIUM))
+                    .when(Some(id) == self.export.focus, |row| row.bg(palette.plate))
                     .hover(move |row| row.bg(palette.plate))
+                    .child(
+                        div()
+                            .size(ui(15.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if chosen { palette.accent } else { palette.faint })
+                            .when(chosen, |tick| tick.bg(palette.accent).child(icon("check", palette.ground, 11.))),
+                    )
                     .child(icon(
-                        if row.journal { "calendar-days" } else { "file-text" },
+                        if listed.row.journal {
+                            "calendar-days"
+                        } else if children {
+                            "folder"
+                        } else {
+                            "file-text"
+                        },
                         if chosen { palette.accent } else { palette.muted },
                         15.,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
-                    .child(div().text_size(ui(12.)).text_color(palette.faint).child(blocks(row.blocks)))
+                    .child(div().flex_1().min_w_0().truncate().child(listed.shown))
+                    .child(div().text_size(ui(12.)).text_color(palette.faint).child(blocks(listed.row.blocks)))
                     .on_click(move |_, _, cx| {
                         outliner
                             .update(cx, |this, cx| {
-                                this.export.page = Some(id);
+                                let hierarchy = this.derived.hierarchy(&this.workspace);
+                                toggle(&mut this.export.pages, &hierarchy, id);
                                 this.export.error = None;
                                 cx.notify();
                             })
@@ -159,6 +210,20 @@ impl Outliner {
                     })
             }))
             .when(more, |list| list.child(div().p_2().text_size(ui(12.)).text_color(palette.faint).child("Type to find more pages.")));
+        let bulk = |id: &'static str, text: &'static str, all: bool| {
+            let outliner = outliner.clone();
+            Button::new(id).label(text).xsmall().ghost().on_click(move |_, _, cx| {
+                outliner
+                    .update(cx, |this, cx| {
+                        this.export.pages = match all {
+                            true => this.derived.pages(&this.workspace).iter().filter(|row| !row.journal).map(|row| row.id).collect(),
+                            false => HashSet::new(),
+                        };
+                        cx.notify();
+                    })
+                    .ok();
+            })
+        };
         let format = |id: &'static str, text: &'static str, target: Standard| {
             let outliner = outliner.clone();
             Button::new(id).label(text).small().outline().selected(standard == target).on_click(move |_, _, cx| {
@@ -170,18 +235,28 @@ impl Outliner {
                     .ok();
             })
         };
-        let summary = match &selected {
-            Some(row) => format!(
-                "Exports {} with its {} as paragraphs, nested blocks indented, with its formulas, drawings, diagrams and attachments. References from other pages are left out.",
+        let summary = match ticked.as_slice() {
+            [] => "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned(),
+            [row] => format!(
+                "Exports {} with its {} as paragraphs, nested blocks indented, with its formulas, drawings, diagrams and attachments.",
                 row.title,
                 blocks(row.blocks)
             ),
-            None => "Choose the page to export. A PDF holds one page and the blocks nested in it.".to_owned(),
+            rows => format!(
+                "Exports {} pages with {} into one PDF, each page followed by the pages filed under it.",
+                rows.len(),
+                blocks(rows.iter().map(|row| row.blocks).sum())
+            ),
         };
+        let none = ticked.is_empty();
         v_stack()
             .gap_2()
             .text_size(ui(14.))
-            .child(section("Page"))
+            .child(h_stack().child(div().flex_1().child(section("Pages"))).child(bulk("export-all", "Select All Pages", true)).child(bulk(
+                "export-none",
+                "Clear",
+                false,
+            )))
             .child(Input::new(&self.export.search).small())
             .child(list)
             .child(div().text_size(ui(12.)).text_color(palette.muted).child(summary))
@@ -222,7 +297,7 @@ impl Outliner {
                         .label(if busy { "Exporting…" } else { "Export…" })
                         .small()
                         .primary()
-                        .disabled(selected.is_none() || busy)
+                        .disabled(none || busy)
                         .on_click(move |_, window, cx| {
                             outliner.update(cx, |this, cx| this.choose_export_path(window, cx)).ok();
                         }),
@@ -231,22 +306,35 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// Asks where to save the chosen page, then exports it there.
+    /// The ticked pages in tree order, then the ticked journals, each with its depth below the
+    /// other ticked pages.
+    fn exported_pages(&self) -> Vec<(NodeId, usize)> {
+        let hierarchy = self.derived.hierarchy(&self.workspace);
+        let journals: Vec<NodeId> = self.derived.pages(&self.workspace).iter().filter(|row| row.journal).map(|row| row.id).collect();
+        ordered(&hierarchy, &journals, &self.export.pages)
+    }
+
+    /// Asks where to save the ticked pages, then exports them there. The file is named after the
+    /// page the dialog opened on when it is ticked, otherwise after the first page.
     fn choose_export_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.export.page else { return };
+        let pages = self.exported_pages();
+        let Some(&(first, _)) = pages.first() else { return };
+        let named = self.export.focus.filter(|focus| self.export.pages.contains(focus)).unwrap_or(first);
         let standard = self.export.standard;
-        let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default());
+        let title = self.workspace.read(|graph| graph.node(named).map(|node| node.title.clone()).unwrap_or_default());
         let chosen = cx.prompt_for_new_path(&system::downloads(), Some(&file_name(&title, standard)));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else { return };
-            this.update_in(cx, |this, window, cx| this.export_to(page, standard, path, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.export_to(pages, standard, path, window, cx)).ok();
         })
         .detach();
     }
 
-    /// Draws `page`'s diagrams in the workers, then writes the PDF to `path` and closes the dialog.
-    fn export_to(&mut self, page: NodeId, standard: Standard, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let sources = self.workspace.read(|graph| kastalia_export::document::diagram_sources(graph, page));
+    /// Draws the diagrams of `pages` in the workers, then writes the PDF to `path` and closes the
+    /// dialog.
+    fn export_to(&mut self, pages: Vec<(NodeId, usize)>, standard: Standard, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
+        let sources = self.workspace.read(|graph| kastalia_export::document::diagram_sources_of(graph, &ids));
         let service = self.diagrams.service();
         let theme = crate::diagram::theme(&paper());
         self.export.busy = true;
@@ -257,8 +345,11 @@ impl Outliner {
             let (diagrams, undrawn) = drawing.await;
             this.update_in(cx, |this, window, cx| {
                 this.export.busy = false;
-                let title = this.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default());
-                match this.write_pdf(page, standard, &diagrams, &path) {
+                let title = match pages.as_slice() {
+                    [(page, _)] => this.workspace.read(|graph| graph.node(*page).map(|node| node.title.clone()).unwrap_or_default()),
+                    pages => format!("{} pages", pages.len()),
+                };
+                match this.write_pdf(&pages, standard, &diagrams, &path) {
                     Ok(()) => {
                         window.close_dialog(cx);
                         let note = match undrawn {
@@ -286,13 +377,13 @@ impl Outliner {
         }
     }
 
-    fn write_pdf(&self, page: NodeId, standard: Standard, diagrams: &Diagrams, path: &Path) -> Result<(), String> {
+    fn write_pdf(&self, pages: &[(NodeId, usize)], standard: Standard, diagrams: &Diagrams, path: &Path) -> Result<(), String> {
         let template = self.export_template()?;
         let exporter = Exporter::new();
         let blobs = self.workspace.blobs();
         let pdf = self
             .workspace
-            .read(|graph| exporter.export_page(graph, page, blobs, standard, &template, diagrams))
+            .read(|graph| exporter.export_pages(graph, pages, blobs, standard, &template, diagrams))
             .map_err(|error| error.to_string())?;
         std::fs::write(path, pdf).map_err(|error| error.to_string())
     }
@@ -361,16 +452,81 @@ fn paper() -> Palette {
     }
 }
 
-/// The pages whose title holds `query`, ignoring case, with `selected` first.
-fn listed(pages: &[PageRow], query: &str, selected: Option<NodeId>) -> Vec<PageRow> {
+/// The dialog's page list. Without a query: the named pages as their tree, every branch open, then
+/// the journals. With one: every page whose full title holds it, ignoring case, flat.
+fn listed(pages: &[PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed> {
     let query = query.trim().to_lowercase();
-    let mut rows: Vec<PageRow> =
-        pages.iter().filter(|row| query.is_empty() || row.title.to_lowercase().contains(&query)).cloned().collect();
-    if let Some(index) = rows.iter().position(|row| Some(row.id) == selected) {
-        let row = rows.remove(index);
-        rows.insert(0, row);
+    if !query.is_empty() {
+        return pages
+            .iter()
+            .filter(|row| row.title.to_lowercase().contains(&query))
+            .map(|row| Listed {
+                row: row.clone(),
+                depth: 0,
+                shown: row.title.clone(),
+            })
+            .collect();
     }
-    rows
+    let by_id: std::collections::HashMap<NodeId, &PageRow> = pages.iter().map(|row| (row.id, row)).collect();
+    let tree = hierarchy.rows(|_| true).into_iter().filter_map(|(page, depth)| {
+        let row = by_id.get(&page)?;
+        let shown = if depth == 0 { row.title.clone() } else { row.short.clone() };
+        Some(Listed { row: (*row).clone(), depth, shown })
+    });
+    let journals = pages.iter().filter(|row| row.journal).map(|row| Listed {
+        row: row.clone(),
+        depth: 0,
+        shown: row.title.clone(),
+    });
+    tree.chain(journals).collect()
+}
+
+/// `page` and every page filed under it, `page` first.
+fn branch(hierarchy: &Hierarchy, page: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack = vec![page];
+    while let Some(next) = stack.pop() {
+        if out.contains(&next) {
+            continue;
+        }
+        out.push(next);
+        stack.extend(hierarchy.children_of(next).iter().rev());
+    }
+    out
+}
+
+/// Ticks `page` and its branch, or unticks them when `page` is ticked.
+fn toggle(pages: &mut HashSet<NodeId>, hierarchy: &Hierarchy, page: NodeId) {
+    let ticked = pages.contains(&page);
+    for page in branch(hierarchy, page) {
+        if ticked {
+            pages.remove(&page);
+        } else {
+            pages.insert(page);
+        }
+    }
+}
+
+/// The ticked pages in tree order, then the ticked `journals`, each with the number of ticked
+/// pages above it in the tree: 0 for a page whose parent is not exported.
+fn ordered(hierarchy: &Hierarchy, journals: &[NodeId], ticked: &HashSet<NodeId>) -> Vec<(NodeId, usize)> {
+    let mut out = Vec::new();
+    // Each Entry Carries How Many Ticked Pages Sit Above It.
+    let mut stack: Vec<(NodeId, usize)> = hierarchy.roots.iter().rev().map(|root| (*root, 0)).collect();
+    let mut seen = HashSet::new();
+    while let Some((page, above)) = stack.pop() {
+        if !seen.insert(page) {
+            continue;
+        }
+        let chosen = ticked.contains(&page);
+        if chosen {
+            out.push((page, above));
+        }
+        let below = above + usize::from(chosen);
+        stack.extend(hierarchy.children_of(page).iter().rev().map(|child| (*child, below)));
+    }
+    out.extend(journals.iter().filter(|journal| ticked.contains(journal)).map(|journal| (*journal, 0)));
+    out
 }
 
 fn blocks(count: usize) -> String {
@@ -430,16 +586,55 @@ mod tests {
         }
     }
 
+    /// Projects > Acme > Q1, Projects > Beta, a flat page Rust and one journal.
+    fn tree() -> (kastalia_domain::Graph, Vec<PageRow>, [NodeId; 5]) {
+        use kastalia_domain::{Graph, Node, namespace};
+        let mut graph = Graph::default();
+        let ids = [(); 5].map(|_| NodeId::generate());
+        let titles = ["Projects", "Projects/Acme", "Projects/Acme/Q1", "Projects/Beta", "Rust"];
+        let parents = [None, Some(0), Some(1), Some(0), None];
+        let mut rows = Vec::new();
+        for (index, title) in titles.iter().enumerate() {
+            let mut node = Node::page(*title, None);
+            if let Some(parent) = parents[index] {
+                node.properties.insert(namespace::PARENT.into(), namespace::parent_property(ids[parent]));
+            }
+            graph.nodes.insert(ids[index], node);
+            rows.push(PageRow { id: ids[index], ..row(title, false) });
+        }
+        for row in &mut rows {
+            row.short = graph.short_title(row.id);
+        }
+        rows.push(row("Dec 13th, 2026", true));
+        (graph, rows, ids)
+    }
+
     #[::core::prelude::v1::test]
-    fn the_page_list_filters_by_title_and_puts_the_chosen_page_first() {
-        let pages = vec![row("Rust", false), row("Typst Notes", false), row("Dec 13th, 2026", true)];
-        let chosen = pages[2].id;
-        let all = listed(&pages, "", Some(chosen));
-        assert_eq!(all.iter().map(|row| row.title.as_str()).collect::<Vec<_>>(), ["Dec 13th, 2026", "Rust", "Typst Notes"]);
-        let found = listed(&pages, " TYPST ", Some(chosen));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].title, "Typst Notes");
-        assert!(listed(&pages, "nothing", None).is_empty());
+    fn the_page_list_is_the_tree_then_journals_and_a_query_lists_flat() {
+        let (graph, rows, _) = tree();
+        let hierarchy = graph.hierarchy();
+        let all = listed(&rows, &hierarchy, "");
+        let shown: Vec<(&str, usize)> = all.iter().map(|listed| (listed.shown.as_str(), listed.depth)).collect();
+        assert_eq!(shown, [("Projects", 0), ("Acme", 1), ("Q1", 2), ("Beta", 1), ("Rust", 0), ("Dec 13th, 2026", 0)]);
+        let found = listed(&rows, &hierarchy, " acme ");
+        assert_eq!(found.iter().map(|listed| listed.shown.as_str()).collect::<Vec<_>>(), ["Projects/Acme", "Projects/Acme/Q1"]);
+        assert!(listed(&rows, &hierarchy, "nothing").is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn ticking_a_page_ticks_its_branch_and_exports_follow_the_tree() {
+        let (graph, rows, [projects, acme, q1, beta, rust]) = tree();
+        let hierarchy = graph.hierarchy();
+        let journal = rows.last().unwrap().id;
+        let mut ticked: HashSet<NodeId> = branch(&hierarchy, acme).into_iter().collect();
+        assert_eq!(ticked, HashSet::from([acme, q1]));
+        assert_eq!(ordered(&hierarchy, &[journal], &ticked), [(acme, 0), (q1, 1)]);
+        toggle(&mut ticked, &hierarchy, projects);
+        ticked.insert(rust);
+        ticked.insert(journal);
+        assert_eq!(ordered(&hierarchy, &[journal], &ticked), [(projects, 0), (acme, 1), (q1, 2), (beta, 1), (rust, 0), (journal, 0)]);
+        toggle(&mut ticked, &hierarchy, acme);
+        assert_eq!(ordered(&hierarchy, &[journal], &ticked), [(projects, 0), (beta, 1), (rust, 0), (journal, 0)]);
     }
 
     #[::core::prelude::v1::test]

@@ -38,6 +38,23 @@
 // A nested block at `depth` (1 for a top-level block's child). Top-level blocks are plain paragraphs.
 #let nested(depth, body) = block(inset: (left: depth * 1.4em), spacing: 1.1em, body)
 
+// A further page in an export of several pages: its title, set smaller the deeper it sits under
+// the exported pages above it (`depth` 0 for a page whose parent is not exported), then its
+// properties. A page at depth 0 starts on a new sheet.
+#let section(title: none, properties: (), depth: 0) = {
+  if depth == 0 { pagebreak(weak: true) }
+  let size = if depth <= 1 { 17pt } else if depth == 2 { 14pt } else { 12pt }
+  block(above: 2em, below: 0.9em, sticky: true, text(font: "Roboto Slab", size: size, fill: ink, title))
+  if properties.len() > 0 {
+    block(below: 1.2em, grid(
+      columns: 2,
+      column-gutter: 1.4em,
+      row-gutter: 0.55em,
+      ..properties.map(((name, value)) => (text(fill: muted, name), value)).flatten(),
+    ))
+  }
+}
+
 // The page: its style, its title and its properties (an array of (name, value) string pairs).
 #let template(title: none, properties: (), body) = {
   set page(paper: "a4", margin: (x: 2.2cm, top: 2.4cm, bottom: 2.6cm), numbering: "1", number-align: right)

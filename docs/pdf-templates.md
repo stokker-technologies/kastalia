@@ -48,6 +48,7 @@ the same name:
 | `reference(body)` | A `[[page reference]]` |
 | `tag(body)` | A `#tag` |
 | `attachment(name, size)` | A file attached to a block that is not an image |
+| `section(title: none, properties: (), depth: 0)` | Each page after the first in an export of several pages; `depth` counts its exported ancestors |
 | `nested(depth, body)` | A child block, `depth` levels down; top-level blocks are plain paragraphs |
 
 Code blocks are `raw` elements with `block: true` and their fence's language, so a template styles

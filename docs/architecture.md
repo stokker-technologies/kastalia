@@ -139,8 +139,10 @@ cannot be drawn inside the exporter (D2 may end the process), so the app draws a
 `kastalia_diagram::outlined`, and passes them to `Exporter::export_page`; a diagram that does not
 draw is printed as its source. A graph has no single document to print, so the app exports one page
 at a time: File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
-dialog, which picks the page (the open one, or today's journal, by default), the format and the
-template before asking where to save.
+dialog. It lists the page tree (then the journals) with the open page and its branch ticked, and
+ticking a page ticks its branch; the ticked pages export as one PDF in tree order through
+`Exporter::export_pages`, each page after the first opening with the template's `section` helper.
+The dialog also picks the format and the template before asking where to save.
 
 ## Edits and History
 

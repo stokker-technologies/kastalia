@@ -40,6 +40,9 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 /// the template applied to the page.
 const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template/template.typ\": *\n";
 
+/// Page properties that are app bookkeeping, not content, so exports leave them out.
+const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
+
 /// The language of fences that hold D2 diagrams.
 pub const DIAGRAM: &str = "d2";
 
@@ -131,26 +134,71 @@ pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
 /// The Typst document for `page` with the drawn `diagrams` in place of their source, or `None`
 /// when the graph has no such page. A diagram missing from `diagrams` is written as code.
 pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Document> {
-    let node = graph.node(page)?;
+    write_pages(graph, &[(page, 0)], diagrams)
+}
+
+/// One Typst document for several pages, each given with its depth in the exported tree (0 for a
+/// page whose parent is not exported). The first page titles the document through the template;
+/// each later one starts with the `section` helper, its title set by its depth, then its blocks.
+/// `None` when the graph has none of the pages.
+pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams) -> Option<Document> {
+    let pages: Vec<_> = pages.iter().filter_map(|&(page, depth)| Some((graph.node(page)?, depth))).collect();
+    let (first, _) = pages.first()?;
     let mut out = Document {
         source: PREAMBLE.to_owned(),
         ..Document::default()
     };
-    let _ = writeln!(out.source, "#set document(title: {})", string(&node.title));
-    let _ = write!(out.source, "#show: template.with(title: {}, properties: (", string(&node.title));
-    for (name, property) in node.properties.iter().filter(|(name, _)| name.as_str() != FAVORITE) {
+    let _ = writeln!(out.source, "#set document(title: {})", string(&first.title));
+    let _ = writeln!(
+        out.source,
+        "#show: template.with(title: {}, properties: {})
+",
+        string(&first.title),
+        properties(first)
+    );
+    for (index, (node, depth)) in pages.iter().enumerate() {
+        if index > 0 {
+            let _ = writeln!(
+                out.source,
+                "#section(title: {}, properties: {}, depth: {depth})
+",
+                string(&node.title),
+                properties(node)
+            );
+        }
+        for &child in &node.children {
+            block(graph, child, 0, diagrams, &mut out);
+        }
+    }
+    Some(out)
+}
+
+/// A page's properties as a Typst array of (name, value) string pairs, checkboxes as Yes or No.
+fn properties(node: &kastalia_domain::Node) -> String {
+    let mut out = String::from("(");
+    for (name, property) in node.properties.iter().filter(|(name, _)| !HIDDEN.contains(&name.as_str())) {
         let value = match property.kind {
             PropertyKind::Checkbox if property.value == "true" => "Yes",
             PropertyKind::Checkbox => "No",
             _ => property.value.as_str(),
         };
-        let _ = write!(out.source, "({}, {}), ", string(name), string(value));
+        let _ = write!(out, "({}, {}), ", string(name), string(value));
     }
-    out.source.push_str("))\n\n");
-    for &child in &node.children {
-        block(graph, child, 0, diagrams, &mut out);
+    out.push(')');
+    out
+}
+
+/// Every D2 source of `pages`, in order without repeats.
+pub fn diagram_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for &page in pages {
+        for source in diagram_sources(graph, page) {
+            if !out.contains(&source) {
+                out.push(source);
+            }
+        }
     }
-    Some(out)
+    out
 }
 
 /// The D2 sources of `page`'s diagram blocks, in outline order without repeats: what to draw

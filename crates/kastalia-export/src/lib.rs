@@ -142,7 +142,16 @@ impl Exporter {
     pub fn export_page(
         &self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template, diagrams: &Diagrams,
     ) -> Result<Vec<u8>> {
-        let document = document::write_with(graph, page, diagrams).ok_or(Error::NoPage)?;
+        self.export_pages(graph, &[(page, 0)], blobs, standard, template, diagrams)
+    }
+
+    /// One PDF of several pages, each with its depth in the exported tree, in the order given (see
+    /// [`document::write_pages`]); otherwise as [`Exporter::export_page`].
+    pub fn export_pages(
+        &self, graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, standard: Standard, template: &Template,
+        diagrams: &Diagrams,
+    ) -> Result<Vec<u8>> {
+        let document = document::write_pages(graph, pages, diagrams).ok_or(Error::NoPage)?;
         let mut assets = Assets::new(template)?;
         for hash in &document.images {
             if let Ok(bytes) = blobs.get(hash) {
@@ -444,6 +453,36 @@ mod tests {
         let (graph, page) = fenced();
         let diagrams = Diagrams::from([("a -> b".to_owned(), Diagram { svg: "not svg".to_owned(), width: 10. })]);
         let pdf = Exporter::new().export_page(&graph, page, &Memory::default(), Standard::Pdf, &Template::default(), &diagrams).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn several_pages_export_as_one_document_with_sections_by_depth() {
+        let mut graph = Graph::default();
+        let mut ids = Vec::new();
+        for (title, text) in [("Projects", "Overview"), ("Projects/Acme", "Kickoff"), ("Projects/Acme/Q1", "Plan")] {
+            let page = NodeId::generate();
+            let mut node = Node::page(title, None);
+            if let Some(&parent) = ids.last() {
+                node.properties.insert(kastalia_domain::namespace::PARENT.into(), kastalia_domain::namespace::parent_property(parent));
+            }
+            let block = NodeId::generate();
+            graph.nodes.insert(block, Node::block(page, text));
+            node.children.push(block);
+            graph.nodes.insert(page, node);
+            ids.push(page);
+        }
+        let pages = [(ids[0], 0), (ids[1], 1), (ids[2], 2)];
+        let document = document::write_pages(&graph, &pages, &Diagrams::new()).unwrap();
+        assert!(document.source.contains("#show: template.with(title: \"Projects\", properties: ())"));
+        assert!(document.source.contains("#section(title: \"Projects/Acme\", properties: (), depth: 1)"));
+        assert!(document.source.contains("#section(title: \"Projects/Acme/Q1\", properties: (), depth: 2)"));
+        assert!(!document.source.contains("\"parent\""), "the parent link is bookkeeping, not a property to print");
+        let kickoff = document.source.find("Kickoff").unwrap();
+        assert!(document.source.find("Overview").unwrap() < kickoff && kickoff < document.source.find("Plan").unwrap());
+        let pdf = Exporter::new()
+            .export_pages(&graph, &pages, &Memory::default(), Standard::Pdf, &Template::default(), &Diagrams::new())
+            .unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
