@@ -15,6 +15,7 @@ rust = { version = "1.100.0", components = "clippy,rustfmt", profile = "minimal"
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.150"
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
 "github:bnjbvr/cargo-machete" = "0.9.2"
+sccache = "0.19.0"
 
 # Formatting and Linting
 "aqua:bufbuild/buf" = "1.75.0"
@@ -159,6 +160,11 @@ hide = true
 description = "Print the Latest Release's Notes"
 usage = 'flag "--output <path>" help="Write the Notes to a File"'
 run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
+
+[tasks."ci:prune-caches"]
+hide = true
+description = "Delete Superseded GitHub Actions Caches"
+run = "python tools/scripts/cache_prune.py"
 
 [tasks."release:mode"]
 hide = true

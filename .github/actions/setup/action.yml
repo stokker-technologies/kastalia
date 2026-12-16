@@ -1,8 +1,12 @@
 name: Setup
-description: Install the Locked mise Tools, Linux GPUI Libraries and the Cargo Download Cache
+description: Install the Locked mise Tools, Linux GPUI Libraries, the Cargo Download Cache and the Compiler Cache
 inputs:
   tools:
     description: Tools to Install, Every Locked Tool When Empty
+    required: false
+    default: ''
+  compiler-cache:
+    description: Compiler Cache Purpose to Restore and Wrap rustc With, None When Empty
     required: false
     default: ''
 outputs:
@@ -12,6 +16,12 @@ outputs:
   cargo-cache-primary-key:
     description: Cargo Download Cache Key
     value: ${{ steps.cargo.outputs.cache-primary-key }}
+  compiler-cache-hit:
+    description: Observed Compiler Cache Hit
+    value: ${{ steps.compiler.outputs.cache-hit }}
+  compiler-cache-primary-key:
+    description: Compiler Cache Key
+    value: ${{ steps.compiler.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
@@ -33,9 +43,24 @@ runs:
         ${{ env.CARGO_HOME }}/git/db
       key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       restore-keys: cargo-${{ runner.os }}-
+  # sccache Addresses Entries by Compiler and Arguments, So the Key Names Only the Lockfiles and a Changed Lockfile Starts From the Newest Copy.
+  - id: compiler
+    name: Cache / Compiler
+    if: inputs.compiler-cache != ''
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    with:
+      path: ${{ env.SCCACHE_DIR }}
+      key: sccache-${{ runner.os }}-${{ inputs.compiler-cache }}-${{ hashFiles('Cargo.lock', 'mise.lock') }}
+      restore-keys: sccache-${{ runner.os }}-${{ inputs.compiler-cache }}-
+  # Only the Default Branch Saves the Tool Cache; Reviews and Releases Restore dev's Copy.
   - name: Install Tools
     uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
     with:
       install: true
       install_args: ${{ inputs.tools }}
       cache: true
+      cache_save: ${{ github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}
+  - name: Wrap rustc With the Compiler Cache
+    if: inputs.compiler-cache != ''
+    shell: bash
+    run: echo "RUSTC_WRAPPER=$(mise which sccache)" >> "$GITHUB_ENV"

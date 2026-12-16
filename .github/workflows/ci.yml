@@ -1,5 +1,6 @@
 name: CI
-run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'CI / Draft Review' || 'CI / Validation' }}
+run-name: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && 'CI / Closed Review' || github.event_name == 'pull_request'
+  && github.event.pull_request.draft && 'CI / Draft Review' || 'CI / Validation' }}
 'on':
   push:
     branches:
@@ -10,6 +11,7 @@ run-name: ${{ github.event_name == 'pull_request' && github.event.pull_request.d
     - synchronize
     - reopened
     - ready_for_review
+    - closed
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -18,28 +20,35 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_TERM_COLOR: always
   CARGO_HOME: ${{ github.workspace }}/.cache/cargo
+  SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+  SCCACHE_CACHE_SIZE: 8G
+  # Only dev Pushes and Manual dev Runs Write Caches; Reviews Restore dev's Copies Through GitHub's Default Branch Scope.
+  SAVE_CACHES: ${{ github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}
 jobs:
   check:
     name: Check / Repository
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - id: setup
       uses: ./.github/actions/setup
+      with:
+        compiler-cache: check
     - name: Check Formatting, Lint and Generated Bindings
       run: mise run check
+    - name: Report Compiler Cache Use
+      if: ${{ !cancelled() }}
+      run: sccache --show-stats
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      if: success() && github.ref == 'refs/heads/dev' && steps.setup.outputs.cargo-cache-hit != 'true'
+      if: success() && env.SAVE_CACHES == 'true' && steps.setup.outputs.compiler-cache-hit != 'true'
       with:
-        key: ${{ steps.setup.outputs.cargo-cache-primary-key }}
-        path: |-
-          ${{ env.CARGO_HOME }}/registry/index
-          ${{ env.CARGO_HOME }}/registry/cache
-          ${{ env.CARGO_HOME }}/git/db
+        key: ${{ steps.setup.outputs.compiler-cache-primary-key }}
+        path: ${{ env.SCCACHE_DIR }}
   test:
     name: Test / ${{ matrix.platform }}
-    needs: [check]
+    if: github.event.action != 'closed'
     strategy:
       fail-fast: false
       matrix:
@@ -57,12 +66,22 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - id: setup
       uses: ./.github/actions/setup
+      with:
+        compiler-cache: test
     - name: Test Every Crate
       run: mise run test
     - name: Build the Desktop Application
       run: mise run build
+    - name: Report Compiler Cache Use
+      if: ${{ !cancelled() }}
+      run: sccache --show-stats
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      if: success() && github.ref == 'refs/heads/dev' && steps.setup.outputs.cargo-cache-hit != 'true'
+      if: success() && env.SAVE_CACHES == 'true' && steps.setup.outputs.compiler-cache-hit != 'true'
+      with:
+        key: ${{ steps.setup.outputs.compiler-cache-primary-key }}
+        path: ${{ env.SCCACHE_DIR }}
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: success() && env.SAVE_CACHES == 'true' && steps.setup.outputs.cargo-cache-hit != 'true'
       with:
         key: ${{ steps.setup.outputs.cargo-cache-primary-key }}
         path: |-
@@ -71,13 +90,16 @@ jobs:
           ${{ env.CARGO_HOME }}/git/db
   python-sdk:
     name: Test / Python SDK
-    needs: [check]
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    # Restores the Linux Test Job's Compiler Cache, Which Already Holds kastalia-serve's Dev Build, Without Writing One of Its Own.
     - id: setup
       uses: ./.github/actions/setup
+      with:
+        compiler-cache: test
     - name: Install uv
       run: python -m pip install --user uv==0.11.32
     - name: Check the Python SDK
@@ -88,7 +110,7 @@ jobs:
     name: Check / CI / Required
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always()
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     needs: [check, test, python-sdk]
     steps:
     - name: Require Every Job
@@ -97,6 +119,29 @@ jobs:
       run: |-
         echo "$RESULTS"
         if echo "$RESULTS" | grep -Eq '"result": "(failure|cancelled)"'; then exit 1; fi
+  prune-caches:
+    # Keeps Only the Newest Cache of Each Family, So the Storage Budget Never Turns the Cache Read Only and Strands Every Job Cold.
+    name: Check / CI / Caches
+    needs: [required]
+    if: ${{ !cancelled() && (github.event_name == 'push' && github.ref == 'refs/heads/dev' || github.event_name == 'pull_request' && github.event.action
+      == 'closed' && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
+      with:
+        install: true
+        install_args: python
+        cache_save: false
+    - name: Prune Superseded Caches
+      continue-on-error: true
+      run: mise run ci:prune-caches
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
