@@ -94,15 +94,21 @@ def mode() -> dict[str, str]:
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and not validated(head):
         print(f"{head[:7]} has no green dev validation yet; run again once CI passes", flush=True)
         return skip
+    # A review prepared from an older revision would undo whatever dev gained since, such as a merged
+    # release review, so only the newest dev revision may prepare one. Tagging stays open to any run.
+    stale = git("ls-remote", "origin", "refs/heads/dev").split()[:1] != [head]
     if remote_tag(name):
         # Released: refresh the review of the next version when commits since warrant one.
         if bumped_version() == version:
             print(f"{name} is released and nothing since warrants a new version", flush=True)
             return skip
-        return {"mode": "prepare", "sha": head, "version": version}
-    review = merged_review(name, head)
-    if review is not None:
-        return {"mode": "tag", "sha": review["merge_commit_sha"], "version": version}
+    else:
+        review = merged_review(name, head)
+        if review is not None:
+            return {"mode": "tag", "sha": review["merge_commit_sha"], "version": version}
+    if stale:
+        print(f"{head[:7]} is no longer the tip of dev; the newest revision prepares the review", flush=True)
+        return skip
     return {"mode": "prepare", "sha": head, "version": version}
 
 
