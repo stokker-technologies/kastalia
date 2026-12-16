@@ -18,14 +18,15 @@
 // Standard Library Imports
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 // Third Party Imports
 
 // Local Imports
 
-use kastalia_domain::{Graph, Hierarchy, NodeId};
+use crate::page_list::{Filter, Order};
+use kastalia_domain::{Graph, Hierarchy, NodeId, Property, PropertyKind, Sort, metadata};
 use kastalia_runtime::Workspace;
 
 /* === Constants === */
@@ -40,7 +41,7 @@ pub type Groups = Rc<Vec<(NodeId, Vec<NodeId>)>>;
 /* === Structs === */
 
 /// One row of the all-pages table.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PageRow {
     pub id: NodeId,
     pub title: String,
@@ -49,6 +50,15 @@ pub struct PageRow {
     pub journal: bool,
     pub blocks: usize,
     pub references: usize,
+
+    /// The page's own tags, as written.
+    pub tags: Vec<String>,
+
+    /// Property values by key, as text, for property columns.
+    pub attributes: BTreeMap<String, String>,
+
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// Graph queries for views, each computed once per workspace revision on first use.
@@ -65,6 +75,7 @@ struct Cache {
     tags: Option<Rc<Vec<(String, usize)>>>,
     pages: Option<Rc<Vec<PageRow>>>,
     hierarchy: Option<Rc<Hierarchy>>,
+    listed: Option<(Filter, Order, Rc<Vec<PageRow>>)>,
     reversals: Option<(bool, bool)>,
     linked: HashMap<NodeId, Groups>,
     unlinked: HashMap<NodeId, Groups>,
@@ -104,6 +115,7 @@ impl Derived {
                             .into_iter()
                             .filter_map(|id| {
                                 let node = graph.node(id)?;
+                                let stamp = workspace.stamp(id);
                                 Some(PageRow {
                                     id,
                                     title: node.title.clone(),
@@ -111,6 +123,15 @@ impl Derived {
                                     journal: node.journal.is_some(),
                                     blocks: graph.block_count(id),
                                     references: workspace.index().reference_count(id),
+                                    tags: metadata::tags(node),
+                                    attributes: node
+                                        .properties
+                                        .iter()
+                                        .filter(|(key, _)| !metadata::is_reserved(key))
+                                        .map(|(key, property)| (key.clone(), attribute_text(graph, property)))
+                                        .collect(),
+                                    created_at: stamp.created_at,
+                                    updated_at: stamp.updated_at,
                                 })
                             })
                             .collect()
@@ -125,6 +146,38 @@ impl Derived {
     /// Named pages as a tree of namespaces.
     pub fn hierarchy(&self, workspace: &Workspace) -> Rc<Hierarchy> {
         self.with(workspace, |cache| cache.hierarchy.get_or_insert_with(|| Rc::new(workspace.read(Graph::hierarchy))).clone())
+    }
+
+    /// The pages All Pages lists for `filter`, in `order`. The unsorted order is named pages by
+    /// title, then journals.
+    pub fn listed(&self, workspace: &Workspace, filter: &Filter, order: &Order) -> Rc<Vec<PageRow>> {
+        let rows = self.pages(workspace);
+        self.with(workspace, |cache| {
+            if let Some((cached_filter, cached_order, listed)) = &cache.listed
+                && cached_filter == filter
+                && cached_order == order
+            {
+                return listed.clone();
+            }
+            let by_id: HashMap<NodeId, &PageRow> = rows.iter().map(|row| (row.id, row)).collect();
+            let mut listed: Vec<PageRow> = if order.sort == Sort::Default {
+                let selected: HashSet<NodeId> = if filter.tags.is_empty() && filter.attributes.is_empty() {
+                    by_id.keys().copied().collect()
+                } else {
+                    workspace.query(&filter.query(&Order::default())).into_iter().collect()
+                };
+                rows.iter().filter(|row| selected.contains(&row.id)).cloned().collect()
+            } else {
+                workspace.query(&filter.query(order)).into_iter().filter_map(|id| by_id.get(&id).map(|row| (*row).clone())).collect()
+            };
+            listed.retain(|row| filter.matches(&row.title));
+            if order.sort == Sort::Default && order.descending {
+                listed.reverse();
+            }
+            let listed = Rc::new(listed);
+            cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
+            listed
+        })
     }
 
     /// Whether there is an edit to undo, and one to redo.
@@ -166,5 +219,15 @@ impl Derived {
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// A property value as a cell shows it: a page link as the page's title, anything else as stored.
+fn attribute_text(graph: &Graph, property: &Property) -> String {
+    match property.kind {
+        PropertyKind::Node => NodeId::parse(property.value.trim())
+            .and_then(|id| graph.node(id))
+            .map_or_else(|| property.value.clone(), |node| node.title.clone()),
+        _ => property.value.clone(),
+    }
+}
 
 /* === Tests === */

@@ -35,6 +35,32 @@ Child Pages section. Opening a slash title such as `Projects/Acme` creates the m
 in one `ArrangePages` edit, and `Workspace::arrange_namespaces` files the slash titles of older graphs
 and imports the same way ([storage](storage.md#page-namespaces)).
 
+## Metadata
+
+Pages and blocks describe themselves in the shape Harmos' `Metadata` and dokime use, so All Pages,
+queries, the SDKs and MCP sort and filter the same fields (`kastalia_domain::metadata`):
+
+| Field | Page | Block |
+| --- | --- | --- |
+| identity | the UUID | the UUID |
+| `identifier` | readable, from the title: `projects/kastalia-v2`, a journal's `2026-12-16` | none |
+| `label` | the title | none: the text is the label |
+| `description` | the `description` property | none |
+| `tags` | the `tags` property's members | the `tags` property's members, then the `#tags` in its text |
+| `attributes` | every other property | every other property |
+| `created_at` / `updated_at` | the node row's times; `updated_at` counts the page's blocks | the node row's times |
+
+Description and tags are ordinary properties, so they undo, sync, import and migrate like any
+other and need no schema change. Times live in SQLite, not in the graph, so every replica applies
+the same operations; the store keeps them in memory beside its mirror and rolls block writes up to
+their page. `Graph::query` selects pages or blocks by tags (all must match), attribute conditions
+(present, or equal ignoring case; a page link also matches its page's title) and time bounds, and
+sorts by label, a time or an attribute (numbers numerically, missing values last). The workspace's
+`metadata` and `query` supply the times. All Pages reads its filter line as `#tag`, `key: value`,
+`key:` and title words, shows each `key` as a column, and sorts by a click on Title, Updated,
+Created or a property column, showing the namespace tree only while no filter or sort is set; the page header shows the description and the page's tags, and the
+property line takes `tags: a, b` and `description: …`.
+
 ## Markup
 
 `kastalia_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,

@@ -92,6 +92,8 @@ class Outline:
 
 PropertyValue: TypeAlias = "str | int | float | bool | datetime.date | Ref | Clock"
 OutlineItem: TypeAlias = "str | Outline"
+Instant: TypeAlias = "datetime.datetime | int"
+"""A point in time: an aware ``datetime``, or Unix milliseconds."""
 
 
 @dataclass(frozen=True)
@@ -175,6 +177,57 @@ class Graph:
         response = self._call("GetPage", pb.GetPageRequest(id=id))
         return response.page if response.HasField("page") else None
 
+    def page_by_identifier(self, identifier: str) -> pb.PageInfo | None:
+        """The page whose readable identifier is ``identifier``, such as ``projects/kastalia``."""
+        response = self._call("GetPage", pb.GetPageRequest(identifier=identifier))
+        return response.page if response.HasField("page") else None
+
+    def query_pages(
+        self,
+        *,
+        tags: Iterable[str] = (),
+        attributes: Mapping[str, str | None] | None = None,
+        created_after: Instant | None = None,
+        created_before: Instant | None = None,
+        updated_after: Instant | None = None,
+        updated_before: Instant | None = None,
+        sort: str | None = None,
+        descending: bool = False,
+        limit: int = 0,
+    ) -> list[pb.PageInfo]:
+        """Pages that carry every tag in ``tags`` and meet ``attributes``, in the order ``sort`` gives.
+
+        ``attributes`` maps a property key to the value it must hold (ignoring case; a page link
+        also matches its page's title), or to ``None`` to only require the key. Times are
+        ``datetime`` values or Unix milliseconds. ``sort`` is ``"label"``, ``"created_at"``,
+        ``"updated_at"``, any other attribute key, or ``None`` for journals newest first and then
+        titles. Each page carries its ``metadata``: identifier, label, description, tags,
+        attributes, ``created_at_ms`` and ``updated_at_ms``.
+        """
+        query = _query(
+            tags, attributes, created_after, created_before, updated_after, updated_before, sort, descending, limit
+        )
+        return list(self._call("QueryPages", pb.QueryPagesRequest(query=query)).pages)
+
+    def query_blocks(
+        self,
+        *,
+        tags: Iterable[str] = (),
+        attributes: Mapping[str, str | None] | None = None,
+        created_after: Instant | None = None,
+        created_before: Instant | None = None,
+        updated_after: Instant | None = None,
+        updated_before: Instant | None = None,
+        sort: str | None = None,
+        descending: bool = False,
+        limit: int = 0,
+    ) -> list[pb.BlockInfo]:
+        """Blocks selected like :meth:`query_pages`; a block's tags include the ``#tags`` in its text."""
+        query = _query(
+            tags, attributes, created_after, created_before, updated_after, updated_before, sort, descending, limit
+        )
+        return list(self._call("QueryBlocks", pb.QueryBlocksRequest(query=query)).blocks)
+
     def tree(self, page: str) -> pb.Page:
         """A page with its whole outline."""
         return self._call("GetTree", pb.GetTreeRequest(page=page)).page
@@ -205,7 +258,7 @@ class Graph:
         return list(self._call("Search", pb.SearchRequest(query=query, limit=limit)).hits)
 
     def tags(self) -> list[pb.Tag]:
-        """Every tag used in block text, with its use count."""
+        """Every tag, from block text and ``tags`` properties, with how many pages and blocks carry it."""
         return list(self._call("ListTags", pb.ListTagsRequest()).tags)
 
     def tasks(self, statuses: Iterable[str] = ()) -> list[pb.BlockInfo]:
@@ -218,8 +271,12 @@ class Graph:
         return list(self._call("ListTasks", request).blocks)
 
     def tagged(self, tag: str) -> list[pb.BlockInfo]:
-        """Blocks that use ``tag``, written with or without its ``#``."""
+        """Blocks tagged ``tag``, written with or without its ``#``, in their text or ``tags`` property."""
         return list(self._call("ListTagged", pb.ListTaggedRequest(tag=tag)).blocks)
+
+    def tagged_pages(self, tag: str) -> list[pb.PageInfo]:
+        """Pages whose ``tags`` property holds ``tag``, in page order."""
+        return list(self._call("ListTagged", pb.ListTaggedRequest(tag=tag)).pages)
 
     def backlinks(self, page: str) -> list[pb.Backlinks]:
         """Blocks on other pages that reference ``page``, grouped by page."""
@@ -351,6 +408,14 @@ class Graph:
         """Pin a page to Favorites, or unpin it."""
         self._call("SetFavorite", pb.SetFavoriteRequest(page=page, favorite=favorite))
 
+    def set_description(self, page: str, description: str) -> None:
+        """Set a page's description, or remove it when ``description`` is blank."""
+        self._call("SetDescription", pb.SetDescriptionRequest(page=page, description=description))
+
+    def set_tags(self, node: str, tags: Iterable[str]) -> None:
+        """Make ``tags`` a page's or block's own tags. A block's inline ``#tags`` stay in its text."""
+        self._call("SetTags", pb.SetTagsRequest(node=node, tags=list(tags)))
+
     def attach(self, node: str, name: str, data: bytes) -> pb.File:
         """Attach ``data`` to a page or block as a file named ``name``."""
         return self._call("AttachFile", pb.AttachFileRequest(node=node, name=name, data=data)).file
@@ -457,6 +522,52 @@ def _status(status: str | None) -> int:
     if status.lower() not in TASK_STATUSES:
         raise ValueError(f"{status!r} is not a status; use todo, doing, done or canceled")
     return pb.TaskStatus.Value(f"TASK_STATUS_{status.upper()}")
+
+
+_SORTS = {
+    "label": pb.QUERY_SORT_LABEL,
+    "created_at": pb.QUERY_SORT_CREATED_AT,
+    "updated_at": pb.QUERY_SORT_UPDATED_AT,
+}
+
+
+def _instant(time: Instant | None) -> int | None:
+    if time is None:
+        return None
+    return _ms(time) if isinstance(time, datetime.datetime) else int(time)
+
+
+def _query(
+    tags: Iterable[str],
+    attributes: Mapping[str, str | None] | None,
+    created_after: Instant | None,
+    created_before: Instant | None,
+    updated_after: Instant | None,
+    updated_before: Instant | None,
+    sort: str | None,
+    descending: bool,
+    limit: int,
+) -> pb.NodeQuery:
+    query = pb.NodeQuery(tags=list(tags), descending=descending, limit=limit)
+    for key, wanted in (attributes or {}).items():
+        condition = query.attributes.add(key=key)
+        if wanted is not None:
+            condition.value = wanted
+    for name, time in (
+        ("created_after_ms", created_after),
+        ("created_before_ms", created_before),
+        ("updated_after_ms", updated_after),
+        ("updated_before_ms", updated_before),
+    ):
+        ms = _instant(time)
+        if ms is not None:
+            setattr(query, name, ms)
+    if sort in _SORTS:
+        query.sort = _SORTS[sort]
+    elif sort:
+        query.sort = pb.QUERY_SORT_ATTRIBUTE
+        query.sort_attribute = sort
+    return query
 
 
 def _time(ms: int) -> datetime.datetime:

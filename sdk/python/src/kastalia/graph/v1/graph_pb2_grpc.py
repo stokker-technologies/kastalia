@@ -52,6 +52,16 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.GetPageRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.GetPageResponse.FromString,
                 _registered_method=True)
+        self.QueryPages = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/QueryPages',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryPagesRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryPagesResponse.FromString,
+                _registered_method=True)
+        self.QueryBlocks = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/QueryBlocks',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksResponse.FromString,
+                _registered_method=True)
         self.GetTree = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/GetTree',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.GetTreeRequest.SerializeToString,
@@ -187,6 +197,16 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetFavoriteRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetFavoriteResponse.FromString,
                 _registered_method=True)
+        self.SetDescription = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/SetDescription',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetDescriptionRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetDescriptionResponse.FromString,
+                _registered_method=True)
+        self.SetTags = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/SetTags',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTagsRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTagsResponse.FromString,
+                _registered_method=True)
         self.AttachFile = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/AttachFile',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.AttachFileRequest.SerializeToString,
@@ -231,6 +251,20 @@ class GraphServiceServicer:
 
     def GetPage(self, request, context):
         """Finds a page by title or id.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def QueryPages(self, request, context):
+        """Pages that meet a query's tag, attribute and time conditions, in its order.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def QueryBlocks(self, request, context):
+        """Blocks that meet a query's tag, attribute and time conditions, in its order.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -425,6 +459,20 @@ class GraphServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def SetDescription(self, request, context):
+        """Sets or removes a page's description.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SetTags(self, request, context):
+        """Replaces a page's or block's own tags (its `tags` property).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def AttachFile(self, request, context):
         """Attaches a file to a page or block.
         """
@@ -470,6 +518,16 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.GetPage,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.GetPageRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.GetPageResponse.SerializeToString,
+            ),
+            'QueryPages': grpc.unary_unary_rpc_method_handler(
+                    servicer.QueryPages,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryPagesRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryPagesResponse.SerializeToString,
+            ),
+            'QueryBlocks': grpc.unary_unary_rpc_method_handler(
+                    servicer.QueryBlocks,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksResponse.SerializeToString,
             ),
             'GetTree': grpc.unary_unary_rpc_method_handler(
                     servicer.GetTree,
@@ -606,6 +664,16 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetFavoriteRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetFavoriteResponse.SerializeToString,
             ),
+            'SetDescription': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetDescription,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetDescriptionRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetDescriptionResponse.SerializeToString,
+            ),
+            'SetTags': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetTags,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTagsRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTagsResponse.SerializeToString,
+            ),
             'AttachFile': grpc.unary_unary_rpc_method_handler(
                     servicer.AttachFile,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.AttachFileRequest.FromString,
@@ -711,6 +779,60 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/GetPage',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.GetPageRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.GetPageResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def QueryPages(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/QueryPages',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryPagesRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryPagesResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def QueryBlocks(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/QueryBlocks',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -1440,6 +1562,60 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/SetFavorite',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.SetFavoriteRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.SetFavoriteResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetDescription(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/SetDescription',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.SetDescriptionRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.SetDescriptionResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetTags(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/SetTags',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTagsRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.SetTagsResponse.FromString,
             options,
             channel_credentials,
             insecure,

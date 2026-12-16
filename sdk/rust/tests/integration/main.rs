@@ -148,6 +148,42 @@ async fn search_tags_and_references() {
 }
 
 #[tokio::test]
+async fn metadata_queries_sort_and_filter() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let odyssey = graph.create_page("The Odyssey", &[]).await.unwrap();
+    let iliad = graph.create_page("Iliad", &[Outline::new("War #epic")]).await.unwrap();
+    graph.set_description(&odyssey, "Homecoming").await.unwrap();
+    graph.set_tags(&odyssey, &["Epic", "#Homer"]).await.unwrap();
+    graph.set_tags(&iliad, &["epic"]).await.unwrap();
+
+    let found = graph.page_by_identifier("the-odyssey").await.unwrap().unwrap();
+    let metadata = found.metadata.unwrap();
+    assert_eq!(metadata.label.as_deref(), Some("The Odyssey"));
+    assert_eq!(metadata.description.as_deref(), Some("Homecoming"));
+    assert_eq!(metadata.tags, ["Epic", "Homer"]);
+    assert!(metadata.created_at_ms > 0 && metadata.updated_at_ms >= metadata.created_at_ms);
+
+    let epic = proto::NodeQuery {
+        tags: vec!["EPIC".into()],
+        sort: proto::QuerySort::CreatedAt as i32,
+        descending: true,
+        ..proto::NodeQuery::default()
+    };
+    let pages: Vec<String> = graph.query_pages(epic.clone()).await.unwrap().into_iter().map(|page| page.id).collect();
+    assert_eq!(pages, [iliad.clone(), odyssey.clone()]);
+    let blocks = graph.query_blocks(epic).await.unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].metadata.as_ref().unwrap().tags, ["epic"]);
+    assert_eq!(graph.tagged_pages("homer").await.unwrap().len(), 1);
+    let missing = proto::NodeQuery {
+        sort: proto::QuerySort::Attribute as i32,
+        ..proto::NodeQuery::default()
+    };
+    assert!(graph.query_pages(missing).await.is_err(), "an attribute sort needs its attribute");
+}
+
+#[tokio::test]
 async fn edits_belong_to_their_principal() {
     let served = Served::start(false);
     let mut alice = served.client("agent:alice").await;

@@ -172,6 +172,25 @@ impl Client {
         Ok(self.service.get_page(pb::GetPageRequest { page }).await?.into_inner().page)
     }
 
+    /// The page whose readable identifier is `identifier`, such as `projects/kastalia`.
+    pub async fn page_by_identifier(&mut self, identifier: &str) -> Result<Option<pb::PageInfo>> {
+        let page = Some(pb::get_page_request::Page::Identifier(identifier.to_owned()));
+        Ok(self.service.get_page(pb::GetPageRequest { page }).await?.into_inner().page)
+    }
+
+    /// Pages that meet `query`'s tag, attribute and time conditions, in its order, each with its
+    /// metadata.
+    pub async fn query_pages(&mut self, query: pb::NodeQuery) -> Result<Vec<pb::PageInfo>> {
+        let request = pb::QueryPagesRequest { query: Some(query) };
+        Ok(self.service.query_pages(request).await?.into_inner().pages)
+    }
+
+    /// Blocks that meet `query`'s tag, attribute and time conditions, in its order.
+    pub async fn query_blocks(&mut self, query: pb::NodeQuery) -> Result<Vec<pb::BlockInfo>> {
+        let request = pb::QueryBlocksRequest { query: Some(query) };
+        Ok(self.service.query_blocks(request).await?.into_inner().blocks)
+    }
+
     /// A page with its whole outline.
     pub async fn tree(&mut self, page: &str) -> Result<pb::Page> {
         let response = self.service.get_tree(pb::GetTreeRequest { page: page.to_owned() }).await?.into_inner();
@@ -208,14 +227,19 @@ impl Client {
         Ok(self.service.search(request).await?.into_inner().hits)
     }
 
-    /// Every tag used in block text, with its use count.
+    /// Every tag, from block text and `tags` properties, with how many pages and blocks carry it.
     pub async fn tags(&mut self) -> Result<Vec<pb::Tag>> {
         Ok(self.service.list_tags(pb::ListTagsRequest {}).await?.into_inner().tags)
     }
 
-    /// Blocks that use `tag`, written with or without its `#`.
+    /// Blocks tagged `tag`, written with or without its `#`, in their text or `tags` property.
     pub async fn tagged(&mut self, tag: &str) -> Result<Vec<pb::BlockInfo>> {
         Ok(self.service.list_tagged(pb::ListTaggedRequest { tag: tag.to_owned() }).await?.into_inner().blocks)
+    }
+
+    /// Pages whose `tags` property holds `tag`, in page order.
+    pub async fn tagged_pages(&mut self, tag: &str) -> Result<Vec<pb::PageInfo>> {
+        Ok(self.service.list_tagged(pb::ListTaggedRequest { tag: tag.to_owned() }).await?.into_inner().pages)
     }
 
     /// Tasks in page and outline order, only those with one of `statuses` unless it is empty. Each
@@ -383,6 +407,26 @@ impl Client {
     /// Pins a page to Favorites, or unpins it.
     pub async fn set_favorite(&mut self, page: &str, favorite: bool) -> Result<()> {
         self.service.set_favorite(pb::SetFavoriteRequest { page: page.to_owned(), favorite }).await?;
+        Ok(())
+    }
+
+    /// Sets a page's description, or removes it when `description` is blank.
+    pub async fn set_description(&mut self, page: &str, description: &str) -> Result<()> {
+        let request = pb::SetDescriptionRequest {
+            page: page.to_owned(),
+            description: description.to_owned(),
+        };
+        self.service.set_description(request).await?;
+        Ok(())
+    }
+
+    /// Makes `tags` a page's or block's own tags. A block's inline `#tags` stay in its text.
+    pub async fn set_tags(&mut self, node: &str, tags: &[&str]) -> Result<()> {
+        let request = pb::SetTagsRequest {
+            node: node.to_owned(),
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        };
+        self.service.set_tags(request).await?;
         Ok(())
     }
 

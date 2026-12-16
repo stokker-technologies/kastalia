@@ -48,6 +48,7 @@ pub use values::{Outline, Position, Value, properties};
 /// The service's messages, as generated from `proto/kastalia/graph/v1/graph.proto`.
 pub use kastalia_protocol::graph::v1 as proto;
 pub use kastalia_protocol::graph::v1::{
-    Backlinks, Block, BlockInfo, Change, ChangeCause, File, GraphInfo, Hit, NodeKind, OpKind, Page, PageInfo, Tag, TaskStatus,
+    AttributeCondition, Backlinks, Block, BlockInfo, Change, ChangeCause, File, GraphInfo, Hit, Metadata, NodeKind, NodeQuery, OpKind,
+    Page, PageInfo, QuerySort, Tag, TaskStatus,
 };
 pub use kastalia_protocol::model::v1::{Clock, Date, PropertyValue};

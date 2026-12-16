@@ -39,9 +39,11 @@ use crate::components::{
 };
 use crate::fenced::Fenced;
 use crate::math::Shown;
+use crate::page_list::tag_pill;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::metadata;
 use kastalia_domain::namespace::PARENT;
 use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
@@ -161,15 +163,16 @@ impl Outliner {
             let properties: Vec<_> = node
                 .properties
                 .iter()
-                // The Parent Shows as the Path Above the Title.
-                .filter(|(key, _)| key.as_str() != FAVORITE && key.as_str() != PARENT)
+                // The Parent Shows as the Path Above the Title; Description and Tags Show Under It.
+                .filter(|(key, _)| key.as_str() != FAVORITE && key.as_str() != PARENT && !metadata::is_reserved(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let path: Vec<(NodeId, String)> =
                 graph.page_ancestors(page).into_iter().map(|above| (above, graph.short_title(above))).collect();
-            Some((graph.short_title(page), path, properties))
+            let description = node.properties.get(metadata::DESCRIPTION).map(|property| property.value.clone());
+            Some((graph.short_title(page), path, description, metadata::tags(node), properties))
         });
-        let Some((title, path, properties)) = shown else { return column().child("This page no longer exists.") };
+        let Some((title, path, description, tags, properties)) = shown else { return column().child("This page no longer exists.") };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         column()
             .pt_10()
@@ -206,6 +209,52 @@ impl Outliner {
                             .dropdown_menu_with_anchor(Anchor::TopLeft, self.page_menu(page, cx)),
                     ),
             )
+            .when_some(description, |page_column, description| {
+                page_column.child(
+                    h_stack()
+                        .id("description")
+                        .group("description")
+                        .gap_2()
+                        .pb_2()
+                        .text_size(ui(15.))
+                        .text_color(palette.muted)
+                        .child(div().child(description))
+                        .child(
+                            div()
+                                .id("remove-description")
+                                .cursor_pointer()
+                                .opacity(0.)
+                                .group_hover("description", |style| style.opacity(1.))
+                                .child(icon("x", palette.faint, 13.))
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_description(page, "", cx))),
+                        ),
+                )
+            })
+            .when(!tags.is_empty(), |page_column| {
+                page_column.child(h_stack().flex_wrap().gap_1p5().pb_3().children(tags.iter().map(|tag| {
+                    let (opened, removed) = (tag.clone(), tag.clone());
+                    h_stack()
+                        .id(SharedString::from(format!("page-tag-{tag}")))
+                        .group("page-tag")
+                        .gap_1()
+                        .cursor_pointer()
+                        .child(tag_pill(tag, &palette))
+                        .child(
+                            div()
+                                .id("remove-tag")
+                                .opacity(0.)
+                                .group_hover("page-tag", |style| style.opacity(1.))
+                                .child(icon("x", palette.faint, 12.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_tag(page, &removed, cx);
+                                })),
+                        )
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            this.open_title(&opened, event.modifiers().shift, window, cx)
+                        }))
+                })))
+            })
             .child(
                 v_stack()
                     .pb_4()

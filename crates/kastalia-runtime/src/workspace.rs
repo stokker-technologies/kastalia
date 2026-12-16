@@ -35,8 +35,8 @@ use kastalia_blobs::{BlobStore, Folder, Memory};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::namespace;
 use kastalia_domain::{
-    ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, NodeId, Op, PageParent, Patch, Rebase,
-    Settled, Slot,
+    ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, Patch,
+    Query, Rebase, Settled, Slot, Stamp,
 };
 use kastalia_storage::{Cause, Context, Envelope, Store, decode_op};
 
@@ -842,6 +842,21 @@ impl Workspace {
     /// The store, for reads such as the change log.
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// When `id` was created and last changed; a page counts its blocks' changes.
+    pub fn stamp(&self, id: NodeId) -> Stamp {
+        self.store.stamp(id)
+    }
+
+    /// The metadata of the live node `id`: identity, label, description, tags, attributes and times.
+    pub fn metadata(&self, id: NodeId) -> Option<Metadata> {
+        self.read(|graph| graph.metadata(id, self.store.stamp(id)))
+    }
+
+    /// The live nodes `query` selects, in its order.
+    pub fn query(&self, query: &Query) -> Vec<NodeId> {
+        self.read(|graph| graph.query(query, |id| self.store.stamp(id)))
     }
 }
 

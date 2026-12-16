@@ -88,14 +88,14 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | Tool | Scope | Does |
 | --- | --- | --- |
 | `search` | read | Pages by title, then blocks by text |
-| `list_pages` | read | Page titles and ids, optionally filtered by a title prefix |
-| `get_page` | read | A page's properties and block tree, by title or id |
+| `list_pages` | read | Pages with their metadata, filtered by title prefix, tags, properties and created or updated times, sorted by title, a time or a property |
+| `get_page` | read | A page's metadata and block tree, by title, id or identifier |
 | `get_block` | read | One block with its page, parent and position |
 | `list_journals` | read | The most recent journal days |
 | `get_journal` | read | A day's journal tree, today unless a date is given |
 | `get_backlinks` | read | Blocks that link to a page, grouped by page, and optionally unlinked mentions |
-| `list_tags` | read | Tags with their use counts |
-| `get_tagged` | read | Blocks carrying a tag |
+| `list_tags` | read | Tags, from block text and page or block tags, with how many pages and blocks carry each |
+| `get_tagged` | read | Pages and blocks carrying a tag |
 | `list_tasks` | read | Tasks with status, priority, dates and logged time; open ones unless statuses are given |
 | `create_page` | write | A page with a nested outline, as one undoable edit |
 | `append_blocks` | write | A nested outline at the end of a page, or of today's journal |
@@ -104,8 +104,17 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | `move_block` | write | A block under a new parent at a position |
 | `delete_block` | write | A block and its children |
 | `set_property` | write | Set or remove a typed property on a page or block |
+| `set_description` | write | Set or remove a page's description |
+| `set_tags` | write | Replace a page's or block's own tags; a block's inline `#tags` stay in its text |
 | `set_task_status` | write | Move a block to a task status; Doing starts the agent's clock, leaving it stops it |
 | `undo` / `redo` | write | The agent's own last edit |
+
+Pages and blocks carry their [metadata](architecture.md#metadata) flattened into the view:
+`identifier` (pages), `description` (pages), `tags`, `properties` (the other attributes),
+`created_at` and `updated_at` as RFC 3339 UTC. `list_pages` takes `tags`, `properties` (key to
+value, or to `null` to require the key), `created_after`/`created_before`/`updated_after`/
+`updated_before` (`YYYY-MM-DD` or RFC 3339), `sort` (`title`, `created_at`, `updated_at` or a
+property key) and `descending`.
 
 Tool names are snake_case, the MCP convention (decided 2026-12-13); slash commands stay kebab-case.
 Positions are `first`, `last`, an index, or `before`/`after` a sibling id. Property values are

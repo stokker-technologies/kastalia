@@ -8,6 +8,14 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class QuerySort(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    QUERY_SORT_UNSPECIFIED: _ClassVar[QuerySort]
+    QUERY_SORT_LABEL: _ClassVar[QuerySort]
+    QUERY_SORT_CREATED_AT: _ClassVar[QuerySort]
+    QUERY_SORT_UPDATED_AT: _ClassVar[QuerySort]
+    QUERY_SORT_ATTRIBUTE: _ClassVar[QuerySort]
+
 class NodeKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     NODE_KIND_UNSPECIFIED: _ClassVar[NodeKind]
@@ -41,6 +49,11 @@ class OpKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     OP_KIND_DELETE: _ClassVar[OpKind]
     OP_KIND_UNDELETE: _ClassVar[OpKind]
     OP_KIND_FILE: _ClassVar[OpKind]
+QUERY_SORT_UNSPECIFIED: QuerySort
+QUERY_SORT_LABEL: QuerySort
+QUERY_SORT_CREATED_AT: QuerySort
+QUERY_SORT_UPDATED_AT: QuerySort
+QUERY_SORT_ATTRIBUTE: QuerySort
 NODE_KIND_UNSPECIFIED: NodeKind
 NODE_KIND_PAGE: NodeKind
 NODE_KIND_BLOCK: NodeKind
@@ -78,6 +91,30 @@ class ListPagesRequest(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class QueryPagesRequest(_message.Message):
+    __slots__ = ("query",)
+    QUERY_FIELD_NUMBER: _ClassVar[int]
+    query: NodeQuery
+    def __init__(self, query: _Optional[_Union[NodeQuery, _Mapping]] = ...) -> None: ...
+
+class QueryPagesResponse(_message.Message):
+    __slots__ = ("pages",)
+    PAGES_FIELD_NUMBER: _ClassVar[int]
+    pages: _containers.RepeatedCompositeFieldContainer[PageInfo]
+    def __init__(self, pages: _Optional[_Iterable[_Union[PageInfo, _Mapping]]] = ...) -> None: ...
+
+class QueryBlocksRequest(_message.Message):
+    __slots__ = ("query",)
+    QUERY_FIELD_NUMBER: _ClassVar[int]
+    query: NodeQuery
+    def __init__(self, query: _Optional[_Union[NodeQuery, _Mapping]] = ...) -> None: ...
+
+class QueryBlocksResponse(_message.Message):
+    __slots__ = ("blocks",)
+    BLOCKS_FIELD_NUMBER: _ClassVar[int]
+    blocks: _containers.RepeatedCompositeFieldContainer[BlockInfo]
+    def __init__(self, blocks: _Optional[_Iterable[_Union[BlockInfo, _Mapping]]] = ...) -> None: ...
+
 class ListPagesResponse(_message.Message):
     __slots__ = ("pages",)
     PAGES_FIELD_NUMBER: _ClassVar[int]
@@ -85,12 +122,14 @@ class ListPagesResponse(_message.Message):
     def __init__(self, pages: _Optional[_Iterable[_Union[PageInfo, _Mapping]]] = ...) -> None: ...
 
 class GetPageRequest(_message.Message):
-    __slots__ = ("title", "id")
+    __slots__ = ("title", "id", "identifier")
     TITLE_FIELD_NUMBER: _ClassVar[int]
     ID_FIELD_NUMBER: _ClassVar[int]
+    IDENTIFIER_FIELD_NUMBER: _ClassVar[int]
     title: str
     id: str
-    def __init__(self, title: _Optional[str] = ..., id: _Optional[str] = ...) -> None: ...
+    identifier: str
+    def __init__(self, title: _Optional[str] = ..., id: _Optional[str] = ..., identifier: _Optional[str] = ...) -> None: ...
 
 class GetPageResponse(_message.Message):
     __slots__ = ("page",)
@@ -185,10 +224,12 @@ class ListTaggedRequest(_message.Message):
     def __init__(self, tag: _Optional[str] = ...) -> None: ...
 
 class ListTaggedResponse(_message.Message):
-    __slots__ = ("blocks",)
+    __slots__ = ("blocks", "pages")
     BLOCKS_FIELD_NUMBER: _ClassVar[int]
+    PAGES_FIELD_NUMBER: _ClassVar[int]
     blocks: _containers.RepeatedCompositeFieldContainer[BlockInfo]
-    def __init__(self, blocks: _Optional[_Iterable[_Union[BlockInfo, _Mapping]]] = ...) -> None: ...
+    pages: _containers.RepeatedCompositeFieldContainer[PageInfo]
+    def __init__(self, blocks: _Optional[_Iterable[_Union[BlockInfo, _Mapping]]] = ..., pages: _Optional[_Iterable[_Union[PageInfo, _Mapping]]] = ...) -> None: ...
 
 class ListTasksRequest(_message.Message):
     __slots__ = ("statuses",)
@@ -428,6 +469,30 @@ class SetFavoriteResponse(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class SetDescriptionRequest(_message.Message):
+    __slots__ = ("page", "description")
+    PAGE_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    page: str
+    description: str
+    def __init__(self, page: _Optional[str] = ..., description: _Optional[str] = ...) -> None: ...
+
+class SetDescriptionResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class SetTagsRequest(_message.Message):
+    __slots__ = ("node", "tags")
+    NODE_FIELD_NUMBER: _ClassVar[int]
+    TAGS_FIELD_NUMBER: _ClassVar[int]
+    node: str
+    tags: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, node: _Optional[str] = ..., tags: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class SetTagsResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
 class AttachFileRequest(_message.Message):
     __slots__ = ("node", "name", "data")
     NODE_FIELD_NUMBER: _ClassVar[int]
@@ -489,7 +554,7 @@ class GraphInfo(_message.Message):
     def __init__(self, id: _Optional[str] = ..., path: _Optional[str] = ..., read_only: _Optional[bool] = ..., principal: _Optional[str] = ...) -> None: ...
 
 class PageInfo(_message.Message):
-    __slots__ = ("id", "title", "journal", "properties", "block_count")
+    __slots__ = ("id", "title", "journal", "properties", "block_count", "metadata")
     class PropertiesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -502,12 +567,71 @@ class PageInfo(_message.Message):
     JOURNAL_FIELD_NUMBER: _ClassVar[int]
     PROPERTIES_FIELD_NUMBER: _ClassVar[int]
     BLOCK_COUNT_FIELD_NUMBER: _ClassVar[int]
+    METADATA_FIELD_NUMBER: _ClassVar[int]
     id: str
     title: str
     journal: _property_pb2.Date
     properties: _containers.MessageMap[str, _property_pb2.PropertyValue]
     block_count: int
-    def __init__(self, id: _Optional[str] = ..., title: _Optional[str] = ..., journal: _Optional[_Union[_property_pb2.Date, _Mapping]] = ..., properties: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., block_count: _Optional[int] = ...) -> None: ...
+    metadata: Metadata
+    def __init__(self, id: _Optional[str] = ..., title: _Optional[str] = ..., journal: _Optional[_Union[_property_pb2.Date, _Mapping]] = ..., properties: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., block_count: _Optional[int] = ..., metadata: _Optional[_Union[Metadata, _Mapping]] = ...) -> None: ...
+
+class Metadata(_message.Message):
+    __slots__ = ("identifier", "label", "description", "tags", "attributes", "created_at_ms", "updated_at_ms")
+    class AttributesEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: _property_pb2.PropertyValue
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[_property_pb2.PropertyValue, _Mapping]] = ...) -> None: ...
+    IDENTIFIER_FIELD_NUMBER: _ClassVar[int]
+    LABEL_FIELD_NUMBER: _ClassVar[int]
+    DESCRIPTION_FIELD_NUMBER: _ClassVar[int]
+    TAGS_FIELD_NUMBER: _ClassVar[int]
+    ATTRIBUTES_FIELD_NUMBER: _ClassVar[int]
+    CREATED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_AT_MS_FIELD_NUMBER: _ClassVar[int]
+    identifier: str
+    label: str
+    description: str
+    tags: _containers.RepeatedScalarFieldContainer[str]
+    attributes: _containers.MessageMap[str, _property_pb2.PropertyValue]
+    created_at_ms: int
+    updated_at_ms: int
+    def __init__(self, identifier: _Optional[str] = ..., label: _Optional[str] = ..., description: _Optional[str] = ..., tags: _Optional[_Iterable[str]] = ..., attributes: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., created_at_ms: _Optional[int] = ..., updated_at_ms: _Optional[int] = ...) -> None: ...
+
+class NodeQuery(_message.Message):
+    __slots__ = ("tags", "attributes", "created_after_ms", "created_before_ms", "updated_after_ms", "updated_before_ms", "sort", "sort_attribute", "descending", "limit")
+    TAGS_FIELD_NUMBER: _ClassVar[int]
+    ATTRIBUTES_FIELD_NUMBER: _ClassVar[int]
+    CREATED_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
+    CREATED_BEFORE_MS_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_AFTER_MS_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_BEFORE_MS_FIELD_NUMBER: _ClassVar[int]
+    SORT_FIELD_NUMBER: _ClassVar[int]
+    SORT_ATTRIBUTE_FIELD_NUMBER: _ClassVar[int]
+    DESCENDING_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    tags: _containers.RepeatedScalarFieldContainer[str]
+    attributes: _containers.RepeatedCompositeFieldContainer[AttributeCondition]
+    created_after_ms: int
+    created_before_ms: int
+    updated_after_ms: int
+    updated_before_ms: int
+    sort: QuerySort
+    sort_attribute: str
+    descending: bool
+    limit: int
+    def __init__(self, tags: _Optional[_Iterable[str]] = ..., attributes: _Optional[_Iterable[_Union[AttributeCondition, _Mapping]]] = ..., created_after_ms: _Optional[int] = ..., created_before_ms: _Optional[int] = ..., updated_after_ms: _Optional[int] = ..., updated_before_ms: _Optional[int] = ..., sort: _Optional[_Union[QuerySort, str]] = ..., sort_attribute: _Optional[str] = ..., descending: _Optional[bool] = ..., limit: _Optional[int] = ...) -> None: ...
+
+class AttributeCondition(_message.Message):
+    __slots__ = ("key", "value")
+    KEY_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    key: str
+    value: str
+    def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
 
 class Page(_message.Message):
     __slots__ = ("info", "blocks")
@@ -518,7 +642,7 @@ class Page(_message.Message):
     def __init__(self, info: _Optional[_Union[PageInfo, _Mapping]] = ..., blocks: _Optional[_Iterable[_Union[Block, _Mapping]]] = ...) -> None: ...
 
 class Block(_message.Message):
-    __slots__ = ("id", "content", "collapsed", "properties", "files", "children")
+    __slots__ = ("id", "content", "collapsed", "properties", "files", "children", "metadata")
     class PropertiesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -532,16 +656,18 @@ class Block(_message.Message):
     PROPERTIES_FIELD_NUMBER: _ClassVar[int]
     FILES_FIELD_NUMBER: _ClassVar[int]
     CHILDREN_FIELD_NUMBER: _ClassVar[int]
+    METADATA_FIELD_NUMBER: _ClassVar[int]
     id: str
     content: str
     collapsed: bool
     properties: _containers.MessageMap[str, _property_pb2.PropertyValue]
     files: _containers.RepeatedCompositeFieldContainer[File]
     children: _containers.RepeatedCompositeFieldContainer[Block]
-    def __init__(self, id: _Optional[str] = ..., content: _Optional[str] = ..., collapsed: _Optional[bool] = ..., properties: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., files: _Optional[_Iterable[_Union[File, _Mapping]]] = ..., children: _Optional[_Iterable[_Union[Block, _Mapping]]] = ...) -> None: ...
+    metadata: Metadata
+    def __init__(self, id: _Optional[str] = ..., content: _Optional[str] = ..., collapsed: _Optional[bool] = ..., properties: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., files: _Optional[_Iterable[_Union[File, _Mapping]]] = ..., children: _Optional[_Iterable[_Union[Block, _Mapping]]] = ..., metadata: _Optional[_Union[Metadata, _Mapping]] = ...) -> None: ...
 
 class BlockInfo(_message.Message):
-    __slots__ = ("id", "content", "page", "parent", "index", "collapsed", "properties", "files", "child_count")
+    __slots__ = ("id", "content", "page", "parent", "index", "collapsed", "properties", "files", "child_count", "metadata")
     class PropertiesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -558,6 +684,7 @@ class BlockInfo(_message.Message):
     PROPERTIES_FIELD_NUMBER: _ClassVar[int]
     FILES_FIELD_NUMBER: _ClassVar[int]
     CHILD_COUNT_FIELD_NUMBER: _ClassVar[int]
+    METADATA_FIELD_NUMBER: _ClassVar[int]
     id: str
     content: str
     page: str
@@ -567,7 +694,8 @@ class BlockInfo(_message.Message):
     properties: _containers.MessageMap[str, _property_pb2.PropertyValue]
     files: _containers.RepeatedCompositeFieldContainer[File]
     child_count: int
-    def __init__(self, id: _Optional[str] = ..., content: _Optional[str] = ..., page: _Optional[str] = ..., parent: _Optional[str] = ..., index: _Optional[int] = ..., collapsed: _Optional[bool] = ..., properties: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., files: _Optional[_Iterable[_Union[File, _Mapping]]] = ..., child_count: _Optional[int] = ...) -> None: ...
+    metadata: Metadata
+    def __init__(self, id: _Optional[str] = ..., content: _Optional[str] = ..., page: _Optional[str] = ..., parent: _Optional[str] = ..., index: _Optional[int] = ..., collapsed: _Optional[bool] = ..., properties: _Optional[_Mapping[str, _property_pb2.PropertyValue]] = ..., files: _Optional[_Iterable[_Union[File, _Mapping]]] = ..., child_count: _Optional[int] = ..., metadata: _Optional[_Union[Metadata, _Mapping]] = ...) -> None: ...
 
 class File(_message.Message):
     __slots__ = ("id", "hash", "name", "mime", "size")

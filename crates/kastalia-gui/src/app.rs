@@ -42,6 +42,7 @@ use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::metadata;
 use kastalia_domain::{
     EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
     SetProperty, SplitBlock,
@@ -133,6 +134,7 @@ pub struct Outliner {
     pub(crate) code_language: Entity<InputState>,
     pub(crate) finder: Entity<InputState>,
     pub(crate) new_property: Entity<InputState>,
+    pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
     // The in-window menu bar; macOS shows the menus in the system bar instead.
     pub(crate) menu_bar: Option<Entity<AppMenuBar>>,
@@ -244,7 +246,8 @@ impl Outliner {
             Some(dir) => (crate::registry::prepare(dir, &data_dir), Box::new(Keychain::default())),
             None => (Registry::default(), Box::new(Session::default())),
         };
-        let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property, as key: value"));
+        let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property as key: value, or tags: a, b"));
+        let page_list = crate::page_list::PageList::new(window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
             cx.subscribe_in(&code, window, Self::on_code),
@@ -252,6 +255,7 @@ impl Outliner {
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&template_name, window, Self::on_template_name),
+            cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
@@ -309,6 +313,7 @@ impl Outliner {
             code_language,
             finder,
             new_property,
+            page_list,
             focus,
             menu_bar: None,
             status,
@@ -652,6 +657,26 @@ impl Outliner {
         };
         let (key, value) = (key.trim().to_lowercase(), value.trim().to_owned());
         if key.is_empty() {
+            return;
+        }
+        // Tags and the Description Are the Page's Metadata: Tags Add to the Page's Own, Split by Commas.
+        let result = match key.as_str() {
+            metadata::TAGS | "tag" => {
+                let mut tags = self.workspace.read(|graph| graph.node(page).map(metadata::tags).unwrap_or_default());
+                tags.extend(value.split(',').map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()));
+                match self.workspace.read(|graph| metadata::set_tags(graph, page, &tags)) {
+                    Some(edit) => Some(self.workspace.apply(edit)),
+                    None => Some(Ok(())),
+                }
+            }
+            metadata::DESCRIPTION => Some(self.workspace.apply(metadata::set_description(page, &value))),
+            _ => None,
+        };
+        if let Some(result) = result {
+            if self.report(result).is_some() {
+                self.new_property.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            cx.notify();
             return;
         }
         let kind = infer_kind(&value);
@@ -1047,6 +1072,37 @@ impl Outliner {
         });
         let result = self.workspace.apply(SetProperty { node: page, key: FAVORITE.into(), value });
         self.report(result);
+        cx.notify();
+    }
+
+    /// Sets a page's description, or removes it when `description` is blank.
+    pub(crate) fn set_description(&mut self, page: NodeId, description: &str, cx: &mut Context<Self>) {
+        let result = self.workspace.apply(metadata::set_description(page, description));
+        self.report(result);
+        cx.notify();
+    }
+
+    /// Takes `tag` off a page's or block's own tags.
+    pub(crate) fn remove_tag(&mut self, node: NodeId, tag: &str, cx: &mut Context<Self>) {
+        let key = metadata::tag_key(tag);
+        let edit = self.workspace.read(|graph| {
+            let node_tags =
+                graph.node(node).map(|found| metadata::property_tags(found).map(|(member, _)| member.to_owned()).collect::<Vec<_>>())?;
+            let kept: Vec<String> = node_tags.into_iter().filter(|member| *member != key).collect();
+            // Keep Each Remaining Tag as Written.
+            let written: Vec<String> = graph
+                .node(node)
+                .map(metadata::tags)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|tag| kept.contains(&metadata::tag_key(tag)))
+                .collect();
+            metadata::set_tags(graph, node, &written)
+        });
+        if let Some(edit) = edit {
+            let result = self.workspace.apply(edit);
+            self.report(result);
+        }
         cx.notify();
     }
 

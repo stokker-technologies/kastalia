@@ -25,7 +25,30 @@ use kastalia::{Date, Outline, Position, PropertyValue, Value, proto};
 
 /* === Structs === */
 
-/// A page with its properties and block tree.
+/// What a page or block is: its own tags, other properties and times. Pages add a readable
+/// identifier and a description; a page's title and a block's content are their labels.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct MetadataView {
+    /// A page's readable identifier, such as `projects/kastalia`; `get_page` accepts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The `tags` property's tags, then for a block the `#tags` in its text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Every other property (the metadata's attributes), by key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, Json>,
+    /// When it was created, as RFC 3339 UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// When it last changed, as RFC 3339 UTC; a page counts its blocks' changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+/// A page with its metadata and block tree.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PageView {
     pub id: String,
@@ -33,8 +56,8 @@ pub struct PageView {
     /// The day, as `YYYY-MM-DD`, for a journal page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journal: Option<String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub properties: BTreeMap<String, Json>,
+    #[serde(flatten)]
+    pub metadata: MetadataView,
     pub blocks: Vec<BlockView>,
 }
 
@@ -45,8 +68,8 @@ pub struct BlockView {
     pub content: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub properties: BTreeMap<String, Json>,
+    #[serde(flatten)]
+    pub metadata: MetadataView,
     /// Names of attached files.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
@@ -61,8 +84,10 @@ pub struct PageSummary {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub journal: Option<String>,
-    /// Top-level blocks.
+    /// Blocks on the page, at every depth.
     pub blocks: u32,
+    #[serde(flatten)]
+    pub metadata: MetadataView,
 }
 
 /// One block with where it sits.
@@ -78,8 +103,8 @@ pub struct BlockDetail {
     pub children: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub properties: BTreeMap<String, Json>,
+    #[serde(flatten)]
+    pub metadata: MetadataView,
 }
 
 /// A block's id and text, as a reference or tag hit lists it.
@@ -187,6 +212,20 @@ pub struct PositionInput {
 
 /* === Implementations === */
 
+impl MetadataView {
+    pub fn from_message(metadata: Option<proto::Metadata>) -> Self {
+        let Some(metadata) = metadata else { return Self::default() };
+        Self {
+            identifier: metadata.identifier,
+            description: metadata.description,
+            tags: metadata.tags,
+            properties: properties(&metadata.attributes),
+            created_at: instant(metadata.created_at_ms),
+            updated_at: instant(metadata.updated_at_ms),
+        }
+    }
+}
+
 impl PageView {
     pub fn from_message(page: proto::Page) -> Self {
         let info = page.info.unwrap_or_default();
@@ -194,7 +233,7 @@ impl PageView {
             id: info.id,
             title: info.title,
             journal: info.journal.as_ref().map(day),
-            properties: properties(&info.properties),
+            metadata: MetadataView::from_message(info.metadata),
             blocks: page.blocks.into_iter().map(BlockView::from_message).collect(),
         }
     }
@@ -206,7 +245,7 @@ impl BlockView {
             id: block.id,
             content: block.content,
             collapsed: block.collapsed,
-            properties: properties(&block.properties),
+            metadata: MetadataView::from_message(block.metadata),
             files: block.files.into_iter().map(|file| file.name).collect(),
             children: block.children.into_iter().map(Self::from_message).collect(),
         }
@@ -220,6 +259,7 @@ impl From<proto::PageInfo> for PageSummary {
             id: page.id,
             title: page.title,
             blocks: page.block_count,
+            metadata: MetadataView::from_message(page.metadata),
         }
     }
 }
@@ -227,7 +267,7 @@ impl From<proto::PageInfo> for PageSummary {
 impl From<proto::BlockInfo> for BlockDetail {
     fn from(block: proto::BlockInfo) -> Self {
         Self {
-            properties: properties(&block.properties),
+            metadata: MetadataView::from_message(block.metadata),
             id: block.id,
             content: block.content,
             page: block.page,
@@ -398,6 +438,32 @@ pub fn value_from_json(json: &Json) -> Result<Option<Value>, String> {
     }))
 }
 
+/// Unix milliseconds as RFC 3339 UTC; `None` for an unknown time.
+pub fn instant(ms: i64) -> Option<String> {
+    if ms <= 0 {
+        return None;
+    }
+    let time = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()?;
+    time.format(&time::format_description::well_known::Rfc3339).ok()
+}
+
+/// RFC 3339 or `YYYY-MM-DD` (midnight UTC) as Unix milliseconds.
+pub fn parse_instant(text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    let time = match time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339) {
+        Ok(time) => time,
+        Err(_) => parse_day(text).ok().and_then(date).ok_or_else(|| format!("{text:?} is not a YYYY-MM-DD day or an RFC 3339 time"))?,
+    };
+    i64::try_from(time.unix_timestamp_nanos() / 1_000_000).map_err(|_| format!("{text:?} is out of range"))
+}
+
+/// Midnight UTC of `day`.
+fn date(day: Date) -> Option<time::OffsetDateTime> {
+    let month = time::Month::try_from(u8::try_from(day.month).ok()?).ok()?;
+    let date = time::Date::from_calendar_date(day.year, month, u8::try_from(day.day).ok()?).ok()?;
+    Some(date.midnight().assume_utc())
+}
+
 /// A properties map as JSON values, by key.
 pub fn properties(properties: &HashMap<String, PropertyValue>) -> BTreeMap<String, Json> {
     kastalia::properties(properties).iter().map(|(key, value)| (key.clone(), value_to_json(value))).collect()
@@ -407,9 +473,15 @@ pub fn properties(properties: &HashMap<String, PropertyValue>) -> BTreeMap<Strin
 /// as a nested list, each ending in its id as `<!-- id -->` so an agent can edit what it read.
 pub fn markdown(page: &PageView) -> String {
     let mut text = format!("# {}\n", page.title);
-    if !page.properties.is_empty() {
+    if let Some(description) = &page.metadata.description {
+        text.push_str(&format!("\n{description}\n"));
+    }
+    if !page.metadata.tags.is_empty() || !page.metadata.properties.is_empty() {
         text.push('\n');
-        for (key, value) in &page.properties {
+        if !page.metadata.tags.is_empty() {
+            text.push_str(&format!("tags:: {}\n", page.metadata.tags.join(", ")));
+        }
+        for (key, value) in &page.metadata.properties {
             text.push_str(&format!("{key}:: {}\n", inline(value)));
         }
     }
@@ -429,7 +501,7 @@ fn write_block(text: &mut String, block: &BlockView, depth: usize) {
     for line in lines {
         text.push_str(&format!("{indent}  {line}\n"));
     }
-    for (key, value) in &block.properties {
+    for (key, value) in &block.metadata.properties {
         text.push_str(&format!("{indent}  {key}:: {}\n", inline(value)));
     }
     for child in &block.children {
@@ -479,18 +551,26 @@ mod tests {
             id: "p".into(),
             title: "Reading".into(),
             journal: None,
-            properties: BTreeMap::from([("due".into(), serde_json::json!({ "date": "2026-12-24" }))]),
+            metadata: MetadataView {
+                description: Some("What to read next".into()),
+                tags: vec!["Books".into()],
+                properties: BTreeMap::from([("due".into(), serde_json::json!({ "date": "2026-12-24" }))]),
+                ..MetadataView::default()
+            },
             blocks: vec![BlockView {
                 id: "a".into(),
                 content: "Books\nsecond line".into(),
                 collapsed: false,
-                properties: BTreeMap::new(),
+                metadata: MetadataView::default(),
                 files: Vec::new(),
                 children: vec![BlockView {
                     id: "b".into(),
                     content: "The Odyssey".into(),
                     collapsed: false,
-                    properties: BTreeMap::from([("rating".into(), serde_json::json!(5.0))]),
+                    metadata: MetadataView {
+                        properties: BTreeMap::from([("rating".into(), serde_json::json!(5.0))]),
+                        ..MetadataView::default()
+                    },
                     files: Vec::new(),
                     children: Vec::new(),
                 }],
@@ -498,7 +578,7 @@ mod tests {
         };
         assert_eq!(
             markdown(&page),
-            "# Reading\n\ndue:: 2026-12-24\n\n- Books <!-- a -->\n  second line\n  - The Odyssey <!-- b -->\n    rating:: 5.0\n"
+            "# Reading\n\nWhat to read next\n\ntags:: Books\ndue:: 2026-12-24\n\n- Books <!-- a -->\n  second line\n  - The Odyssey <!-- b -->\n    rating:: 5.0\n"
         );
     }
 

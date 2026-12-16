@@ -26,8 +26,8 @@ use kastalia_protocol::model::v1 as model_pb;
 use crate::error::{Error, Result};
 use crate::graph::Outline;
 use crate::model::{
-    Backlinks, Block, BlockInfo, Cause, Change, Date, File, Hit, Month, NodeId, NodeKind, OpKind, Page, PageInfo, Position, Properties,
-    Status, Tag, Value,
+    Backlinks, Block, BlockInfo, Bounds, Cause, Change, Condition, Date, File, Hit, Metadata, Month, NodeId, NodeKind, OpKind, Page,
+    PageInfo, Position, Properties, Query, Sort, Status, Tag, Value,
 };
 
 /* === Constants === */
@@ -103,6 +103,56 @@ pub fn properties(properties: &Properties) -> HashMap<String, model_pb::Property
     properties.iter().map(|(key, property)| (key.clone(), value(property))).collect()
 }
 
+pub fn metadata(metadata: &Metadata) -> pb::Metadata {
+    pb::Metadata {
+        identifier: metadata.identifier.clone(),
+        label: metadata.label.clone(),
+        description: metadata.description.clone(),
+        tags: metadata.tags.clone(),
+        attributes: properties(&metadata.attributes),
+        created_at_ms: metadata.created_at,
+        updated_at_ms: metadata.updated_at,
+    }
+}
+
+/// A query sent by a client.
+pub fn query(query: Option<&pb::NodeQuery>) -> Result<Query> {
+    let Some(query) = query else { return Ok(Query::default()) };
+    let sort = match query.sort() {
+        pb::QuerySort::Unspecified => Sort::Default,
+        pb::QuerySort::Label => Sort::Label,
+        pb::QuerySort::CreatedAt => Sort::CreatedAt,
+        pb::QuerySort::UpdatedAt => Sort::UpdatedAt,
+        pb::QuerySort::Attribute if query.sort_attribute.trim().is_empty() => {
+            return Err(Error::Invalid("sorting by an attribute needs sort_attribute".into()));
+        }
+        pb::QuerySort::Attribute => Sort::Attribute(query.sort_attribute.trim().to_owned()),
+    };
+    Ok(Query {
+        kind: None,
+        tags: query.tags.clone(),
+        attributes: query
+            .attributes
+            .iter()
+            .map(|condition| Condition {
+                key: condition.key.clone(),
+                value: condition.value.clone(),
+            })
+            .collect(),
+        created: Bounds {
+            after: query.created_after_ms,
+            before: query.created_before_ms,
+        },
+        updated: Bounds {
+            after: query.updated_after_ms,
+            before: query.updated_before_ms,
+        },
+        sort,
+        descending: query.descending,
+        limit: (query.limit > 0).then(|| usize::try_from(query.limit).unwrap_or(usize::MAX)),
+    })
+}
+
 pub fn file(file: &File) -> pb::File {
     pb::File {
         id: file.id.to_string(),
@@ -120,6 +170,7 @@ pub fn page_info(page: &PageInfo) -> pb::PageInfo {
         journal: page.journal.map(date),
         properties: properties(&page.properties),
         block_count: count(page.block_count),
+        metadata: Some(metadata(&page.metadata)),
     }
 }
 
@@ -131,6 +182,7 @@ pub fn block(block: &Block) -> pb::Block {
         properties: properties(&block.properties),
         files: block.files.iter().map(file).collect(),
         children: block.children.iter().map(self::block).collect(),
+        metadata: Some(metadata(&block.metadata)),
     }
 }
 
@@ -152,6 +204,7 @@ pub fn block_info(block: &BlockInfo) -> pb::BlockInfo {
         properties: properties(&block.properties),
         files: block.files.iter().map(file).collect(),
         child_count: count(block.child_count),
+        metadata: Some(metadata(&block.metadata)),
     }
 }
 
