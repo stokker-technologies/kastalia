@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.3] - 2026-12-16
+
+
+### Added
+
+- Typeset blocks as paragraphs and add PDF export templates (#28)
+- Add a sidebar logo banner and drop icons from the graph switcher (#27)
+- Load the app's name, logos and themes from an installed theme pack (#29)
+- Render release notes as formatted Markdown (#26)
+
+
+### Changed
+
+- Note the Actions pull request permission and draft releases
+- Publish the draft release once its assets match, as dokime does
+- Explain why release reviews use RELEASE_TOKEN
+- Describe the release token without naming an organisation
+
+
+### Fixed
+
+- Keep runner tool caches out of the release review
+- Report failed commands with their error output
+- Report a finished PDF export as a note, not a problem (#24)
+- Scale all interface text with the text size setting (#25)
+- Keep values a newer build wrote, and pin the format with fixtures (#31)
+
 ## [0.1.2] - 2026-12-14
 
 
