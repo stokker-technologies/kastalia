@@ -78,6 +78,9 @@ pub enum Error {
 
     #[error("node {0} is a journal page, which has no parent page")]
     NotNamespaced(NodeId),
+
+    #[error("the template {0:?} has no blocks to insert")]
+    EmptyTemplate(String),
 }
 
 /* === Traits === */

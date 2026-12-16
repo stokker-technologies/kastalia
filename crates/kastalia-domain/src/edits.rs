@@ -106,6 +106,7 @@ edits! {
     // New Edits Go Last, So Recorded Variants Keep Their Positions.
     DeletePage,
     SetProperties,
+    PasteBlocks,
     ArrangePages,
 }
 
@@ -257,6 +258,17 @@ pub struct DetachFile {
 pub struct ImportPage {
     pub page: NodeId,
     pub create: Option<NewPage>,
+    pub properties: Vec<Entry>,
+    pub blocks: Vec<ImportedBlock>,
+}
+
+/// Fills a block and inserts an outline beside and beneath it as one step, as inserting a template
+/// does: `block` takes `content` and `properties`, and each of `blocks` goes under a live node or
+/// under a block listed before it. Blocks are listed parents first.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PasteBlocks {
+    pub block: NodeId,
+    pub content: String,
     pub properties: Vec<Entry>,
     pub blocks: Vec<ImportedBlock>,
 }
@@ -857,21 +869,41 @@ impl Lower for ImportPage {
             }));
         }
         ops.extend(self.properties.iter().map(|entry| value(self.page, entry)));
+        create_blocks(&self.blocks, &mut ops);
+        ops
+    }
+}
+
+impl Lower for PasteBlocks {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require_block(self.block)?;
+        let mut placed = std::collections::HashSet::new();
         for block in &self.blocks {
-            ops.push(Op::Create(CreateNode {
-                id: block.id,
-                kind: Kind::Block,
-                parent: Some(block.parent),
-                order: block.order.clone(),
-                title: String::new(),
-                content: block.content.clone(),
-                journal: None,
-            }));
-            if block.collapsed {
-                ops.push(Op::Fold(SetFold { node: block.id, collapsed: true }));
+            graph.require_absent(block.id)?;
+            if !placed.contains(&block.parent) {
+                graph.require(block.parent)?;
             }
-            ops.extend(block.properties.iter().map(|entry| value(block.id, entry)));
+            check_order(block.id, &block.order)?;
+            if !placed.insert(block.id) {
+                return Err(Error::NodeTaken(block.id));
+            }
         }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops = vec![Op::Text(SetText {
+            node: self.block,
+            text: self.content.clone(),
+        })];
+        ops.extend(self.properties.iter().map(|entry| {
+            Op::Value(SetValue {
+                node: self.block,
+                key: entry.key.clone(),
+                value: Some(entry.value.clone()),
+            })
+        }));
+        create_blocks(&self.blocks, &mut ops);
         ops
     }
 }
@@ -1204,6 +1236,31 @@ fn wrap(edit: Edit) -> Edit {
 
 fn project(edit: &Edit) -> Option<&Edit> {
     Some(edit)
+}
+
+/// The operations that create `blocks`, listed parents first, with their folds and properties.
+fn create_blocks(blocks: &[ImportedBlock], ops: &mut Vec<Op>) {
+    for block in blocks {
+        ops.push(Op::Create(CreateNode {
+            id: block.id,
+            kind: Kind::Block,
+            parent: Some(block.parent),
+            order: block.order.clone(),
+            title: String::new(),
+            content: block.content.clone(),
+            journal: None,
+        }));
+        if block.collapsed {
+            ops.push(Op::Fold(SetFold { node: block.id, collapsed: true }));
+        }
+        ops.extend(block.properties.iter().map(|entry| {
+            Op::Value(SetValue {
+                node: block.id,
+                key: entry.key.clone(),
+                value: Some(entry.value.clone()),
+            })
+        }));
+    }
 }
 
 fn check_order(node: NodeId, key: &str) -> Result<(), Error> {
