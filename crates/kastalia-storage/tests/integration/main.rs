@@ -13,6 +13,7 @@
 
 mod fixture_graph;
 mod fixtures;
+mod layout;
 mod reopen;
 
 /* === Re-Exports === */

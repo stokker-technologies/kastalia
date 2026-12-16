@@ -25,6 +25,7 @@ use rusqlite::{Connection, Transaction, params};
 
 // Local Imports
 use crate::error::{Error, Result};
+use crate::layout::{self, OpenOutcome};
 use crate::store::{decode_property, encode_property};
 use kastalia_domain::markup::{ReferenceKind, normalize, references};
 use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, order};
@@ -33,6 +34,10 @@ use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, order};
 
 /// The schema version this build writes. Readers check `meta.schema_version` against it.
 pub const VERSION: i64 = 4;
+
+/// The oldest schema version this build upgrades. Raising it drops a migration path, so it moves
+/// only with a release note telling users of older graphs which build to open them with first.
+pub const MINIMUM: i64 = 1;
 
 /// `PRAGMA application_id`: "SYLL" in ASCII, so file tools can recognize a Kastalia graph.
 pub const APPLICATION_ID: i32 = 0x5359_4C4C;
@@ -247,18 +252,17 @@ type Migration = fn(&Transaction<'_>) -> Result<()>;
 
 /* === Public Functions === */
 
-/// Opens the connection for live readers and brings the database to [`VERSION`].
+/// Opens the connection for live readers and brings the database to [`VERSION`], reporting how it
+/// opened as a Harmos [`OpenOutcome`]. A database this build cannot read, written by a newer build
+/// or not a graph at all, is refused untouched.
 ///
 /// WAL lets agents and other tools read while the app writes; a reader sees whole transactions only.
-pub fn migrate(connection: &mut Connection) -> Result<()> {
+pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
+    let found = classify(connection)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if found > VERSION {
-        return Err(Error::UnsupportedVersion { found, supported: VERSION });
-    }
     if found > 0 && found < VERSION {
         back_up(connection, found)?;
     }
@@ -283,10 +287,36 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
         params![NodeId::generate().to_string(), NodeId::generate().to_string()],
     )?;
     transaction.commit()?;
-    Ok(())
+    Ok(match found {
+        0 => OpenOutcome::Current,
+        found if found == VERSION => OpenOutcome::Current,
+        found => OpenOutcome::Upgraded {
+            from: version(found),
+            to: version(VERSION),
+        },
+    })
+}
+
+/// The schema version a database holds, 0 for an empty one that becomes a fresh graph, checked
+/// against [`layout::format`] without touching the file: a newer, too old or foreign database is
+/// refused as [`Error::Incompatible`].
+pub fn classify(connection: &Connection) -> Result<i64> {
+    let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let application_id: i32 = connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let tables: i64 = connection.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'", [], |row| row.get(0))?;
+    if found == 0 && tables == 0 && application_id == 0 {
+        return Ok(0);
+    }
+    let stamped = if layout::recognized(application_id) { u32::try_from(found).ok() } else { None };
+    layout::format().classify(stamped).map_err(|refusal| Error::Incompatible(Box::new(refusal)))?;
+    Ok(found)
 }
 
 /* === Private Functions === */
+
+fn version(value: i64) -> std::num::NonZeroU32 {
+    u32::try_from(value).ok().and_then(std::num::NonZeroU32::new).expect("migrated schema versions start at 1")
+}
 
 /// Copies a database about to be migrated next to itself as `<name>.v<found>-backup.db.bak`, so the
 /// graph as the older build left it survives the migration. An in-memory database has nothing to keep.

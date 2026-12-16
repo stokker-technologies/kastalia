@@ -13,6 +13,7 @@
 
 pub mod access;
 pub mod error;
+pub mod layout;
 pub mod schema;
 pub mod store;
 pub mod sync;
@@ -21,6 +22,7 @@ pub mod sync;
 
 pub use access::{Invite, Peer, Role};
 pub use error::{Error, Result};
+pub use layout::GraphLayout;
 pub use store::{Cause, ChangeRecord, Context, Store};
 pub use sync::{Envelope, Log, decode_op};
 

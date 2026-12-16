@@ -18,6 +18,11 @@ Every page, block, property and reference is a row you can query with ordinary S
 - `PRAGMA application_id` is `0x53594C4C` ("SYLL").
 - `meta.schema_version` holds the schema version as text. `PRAGMA user_version` holds the same
   number. A reader should refuse a version newer than the one it understands.
+- The database is a Harmos storage layout with format id `kastalia.graph`; its layout version is
+  the schema version. Opening reports a Harmos `OpenOutcome`: current, upgraded from an older
+  version, or refused. A refused database (newer than the build, older than `schema::MINIMUM`, or
+  not a graph: another application id, or tables without a version) is left untouched.
+  `Workspace::storage_status` reports the database and its blob root, one line each.
 
 Only the app writes. Tools that want to change a graph go through the graph service
 ([SDKs](sdk.md)), which records each change in the undo history. Writing rows behind the app's back
@@ -170,6 +175,13 @@ stays. A store that cannot list its blobs, such as a bucket, collects nothing ye
 an S3-compatible bucket under `<prefix>/<first two hash characters>/<hash>`, with a local cache
 laid out like the folder.
 
+Every blob root carries a stamp, `kastalia-blobs.format` at its top (an object under the prefix in a
+bucket), holding `kastalia.blobs <version>`. It is the root's Harmos layout: this build writes
+version 1, the layout every release has written. A root without a stamp was written before stamps
+existed, so it opens as version 1 and gains the stamp. A root stamped with a newer version or
+another format is refused without being touched. A read-only reader checks the stamp but never
+writes it. The in-memory store declares `kastalia.blobs.memory`.
+
 ### `refs`
 
 References are derived from block text on every write, so they never disagree with `content`.
@@ -279,10 +291,11 @@ are checked in at `crates/kastalia-protocol/src/model/v1.rs`. `mise run generate
 
 ## Compatibility Rules
 
-Within a schema version, the app only adds:
+Within a schema version, the schema itself never changes, and the data only grows:
 
-1. **Tables and columns may be added** with a default, and indexes may be added. Readers must
-   select columns by name and ignore unknown tables and columns.
+1. **Tables, columns and indexes are added with a new schema version** whose step only adds them,
+   so the fingerprint `storage.lock` pins for each released version stays true. Columns are added
+   with a default. Readers must select columns by name and ignore unknown tables and columns.
 2. **Existing columns keep their name, type and meaning.** Nothing is renamed or repurposed in place.
 3. **Enumerated text values may grow.** For example, a new `kind`, `type` or `cause` may appear.
    Readers must skip rows with values they don't know instead of failing.
@@ -310,6 +323,21 @@ version:
 - Every schema version from 4 on has a golden fixture graph, recorded by a released build, in
   `crates/kastalia-storage/tests/fixtures`. The tests migrate a copy of each one to the current
   version and check it reads back the same graph.
+- Each crate that owns a layout commits a Harmos `storage.lock`: `crates/kastalia-storage/storage.lock`
+  for the database and `crates/kastalia-blobs/storage.lock` for blob roots. It pins a fingerprint
+  per released layout version (for the database, every table, index and trigger definition with
+  the user version and application id). Harmos's `conformance::formats::check` fails when a layout
+  changes without a version bump, when a released version disappears, or when a database upgraded
+  from the version 1 fixture differs from a fresh one. A new version is appended to the lock with
+  `HARMOS_UPDATE_LOCK=1 cargo test -p kastalia-storage --test integration layout`; existing entries
+  never change.
+- No downgrade steps are declared. Going back to an older build means opening the backup the
+  migration left, so `StorageLayout::downgrade` refuses as irreversible.
+
+Harmos's managed state, the graph and its undo history, lives in memory only, so no `graph.edit`
+transaction revision is ever written. Once Kastalia persists that journal or its snapshots, each
+released revision of `Edit` is kept as a `Superseded` shape registered with
+`StateCatalog::superseded`, so older journal entries upgrade on replay instead of refusing the root.
 
 ## History
 

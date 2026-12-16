@@ -45,8 +45,10 @@ kastalia-update = { path = "crates/kastalia-update", version = "=0.1.3" }
 kastalia = { path = "sdk/rust", version = "=0.1.3" }
 
 # Git
-# Harmos dev With Blocking Calls and the Applied Feed, Pinned by Commit Until It Is Released. Only Managed State Is Used, So Default Features Stay Off.
-harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", rev = "84aa07c7a9d2c77eadc72c4f469ac1a809af6a15", version = "=0.1.31", default-features = false }
+# Harmos 0.1.35 (Storage Layouts and Superseded Shapes), Pinned by Its dev Commit Until It Reaches crates.io.
+# Only Managed State Is Used, So Default Features Stay Off; harmos-storage Gives the Layout Contract and Its Conformance.
+harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
+harmos-storage = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 
 # Error Handling
 thiserror = { version = "2.0.21", default-features = false }

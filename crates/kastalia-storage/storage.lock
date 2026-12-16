@@ -1,0 +1,5 @@
+# Stored formats released by this crate. Entries are append-only.
+# Checked by harmos_storage::conformance::formats::check; set HARMOS_UPDATE_LOCK=1 to append.
+
+[layout."kastalia.graph"]
+4 = "sha256:716cad0582aa30a9ee3eeeef5387b0e0e5f2c497b52ca48475b4c926bea510b3"

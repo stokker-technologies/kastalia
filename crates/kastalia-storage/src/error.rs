@@ -38,8 +38,10 @@ pub enum Error {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
-    #[error("graph database version {found} is newer than this build supports ({supported})")]
-    UnsupportedVersion { found: i64, supported: i64 },
+    /// The database is not a graph this build can open: written by a newer build, older than the
+    /// oldest version it upgrades, or not a graph at all. The file is left untouched.
+    #[error(transparent)]
+    Incompatible(Box<harmos_storage::Incompatible>),
 
     #[error("graph database version {found} must be opened for writing once to reach version {supported}")]
     NeedsMigration { found: i64, supported: i64 },

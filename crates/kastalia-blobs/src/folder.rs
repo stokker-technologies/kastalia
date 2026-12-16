@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 // Third Party Imports
 
 // Local Imports
+use crate::layout::{self, LayoutFingerprint, OpenOutcome, STAMP, StorageFormat, StorageLayout};
 use crate::{BlobStore, Error, Result, check, hash, relative};
+use harmos_storage::StorageFuture;
 
 /* === Constants === */
 
@@ -38,6 +40,7 @@ use crate::{BlobStore, Error, Result, check, hash, relative};
 #[derive(Clone, Debug)]
 pub struct Folder {
     root: PathBuf,
+    outcome: OpenOutcome,
 }
 
 /* === Enums === */
@@ -47,9 +50,37 @@ pub struct Folder {
 /* === Implementations === */
 
 impl Folder {
-    /// A store rooted at `root`; the folder is created with the first blob.
+    /// A store rooted at `root` without reading its stamp, for a disposable folder such as a cache;
+    /// the folder is created with the first blob. A graph's files open with [`Folder::open`].
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            outcome: OpenOutcome::Current,
+        }
+    }
+
+    /// Opens the root a graph keeps its files in: reads its stamp, refuses a layout this build cannot
+    /// read without touching it, and stamps a new or unstamped root with this build's layout.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        let (found, outcome) = read_stamp(&root)?;
+        let stamp = root.join(STAMP);
+        if found.as_deref() != Some(layout::stamp().as_str()) {
+            fs::create_dir_all(&root)?;
+            let mut temporary = tempfile::NamedTempFile::new_in(&root)?;
+            temporary.write_all(layout::stamp().as_bytes())?;
+            temporary.as_file().sync_all()?;
+            temporary.persist(&stamp).map_err(|error| error.error)?;
+        }
+        Ok(Self { root, outcome })
+    }
+
+    /// Opens a root beside the process that writes it, such as a read-only reader of a graph:
+    /// refuses a layout this build cannot read, and never writes the stamp.
+    pub fn open_read_only(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        let (_, outcome) = read_stamp(&root)?;
+        Ok(Self { root, outcome })
     }
 
     /// The folder the blobs live in.
@@ -74,6 +105,20 @@ impl Folder {
             Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(()),
             Err(error) => Err(error.error.into()),
         }
+    }
+}
+
+impl StorageLayout for Folder {
+    fn format(&self) -> StorageFormat {
+        layout::format()
+    }
+
+    fn open_outcome(&self) -> OpenOutcome {
+        self.outcome.clone()
+    }
+
+    fn layout_fingerprint(&self) -> StorageFuture<'_, LayoutFingerprint> {
+        Box::pin(async { Ok(layout::fingerprint()) })
     }
 }
 
@@ -140,5 +185,16 @@ impl BlobStore for Folder {
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// The stamp at `root`, if any, and how a root carrying it opens.
+fn read_stamp(root: &Path) -> Result<(Option<String>, OpenOutcome)> {
+    let found = match fs::read_to_string(root.join(STAMP)) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let outcome = layout::classify(found.as_deref())?;
+    Ok((found, outcome))
+}
 
 /* === Tests === */
