@@ -13,6 +13,7 @@
 
 pub mod error;
 pub mod folder;
+pub mod layout;
 pub mod memory;
 #[cfg(feature = "s3")]
 pub mod s3;
@@ -21,6 +22,7 @@ pub mod s3;
 
 pub use error::{Error, Result};
 pub use folder::Folder;
+pub use layout::{OpenOutcome, StorageLayout};
 pub use memory::Memory;
 #[cfg(feature = "s3")]
 pub use s3::S3;
@@ -52,7 +54,10 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// Bytes stored under their SHA-256, so equal files share one blob and a blob never changes.
 ///
 /// The calls block: the workspace calls them from the UI thread, as it does Harmos.
-pub trait BlobStore: Send + Sync {
+///
+/// Every store is a Harmos [`StorageLayout`]: it declares the format of its root and how opening it
+/// went, so callers report an upgrade and refuse a root a newer build wrote.
+pub trait BlobStore: StorageLayout {
     /// Stores `bytes` and returns their hash. Storing bytes the store already has does nothing.
     fn put(&self, bytes: &[u8]) -> Result<String>;
 

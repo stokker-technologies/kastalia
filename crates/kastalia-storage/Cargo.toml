@@ -30,6 +30,7 @@ kastalia-domain = { workspace = true }
 kastalia-protocol = { workspace = true }
 
 # Git
+harmos-storage = { workspace = true }
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
@@ -88,6 +89,7 @@ tempfile = { workspace = true, default-features = true }
 # Concurrency
 
 # Async
+tokio = { workspace = true, features = ["rt"] }
 
 # Networking
 

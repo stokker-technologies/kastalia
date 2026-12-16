@@ -149,7 +149,7 @@ impl OpenOptions {
                 let store = Store::open_read_only(&database)?;
                 let index = Index::build(store.graph());
                 let version = store.data_version()?;
-                let blobs: Box<dyn BlobStore> = Box::new(Folder::new(files_folder(&database)));
+                let blobs: Box<dyn BlobStore> = Box::new(Folder::open_read_only(files_folder(&database))?);
                 Inner::Reader(Reader {
                     store,
                     index,

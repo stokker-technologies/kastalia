@@ -128,7 +128,7 @@ impl HostService {
     pub fn share(&self, hosted: Hosted) -> crate::Result<()> {
         let log = Log::open(&hosted.database)?;
         let graph = Arc::new(Graph {
-            blobs: Folder::new(&hosted.files),
+            blobs: Folder::open(&hosted.files)?,
             log: Mutex::new(log),
             changed: watch::channel(0).0,
             presence: broadcast::channel(256).0,
