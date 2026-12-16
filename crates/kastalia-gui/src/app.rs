@@ -141,6 +141,9 @@ pub struct Outliner {
     pub(crate) pairing: bool,
     pub(crate) linked_open: bool,
     pub(crate) unlinked_open: bool,
+    pub(crate) child_pages_open: bool,
+    // Pages whose child pages All Pages shows; the others are folded.
+    pub(crate) expanded_pages: std::collections::HashSet<NodeId>,
     pub(crate) graph_menu: bool,
     pub(crate) layout: Option<crate::views::GraphLayout>,
     // The Graph View node under the pointer, by its index in the layout.
@@ -305,6 +308,8 @@ impl Outliner {
             pairing: false,
             linked_open: true,
             unlinked_open: false,
+            child_pages_open: true,
+            expanded_pages: std::collections::HashSet::new(),
             graph_menu: false,
             layout: None,
             graph_hover: None,
@@ -1075,6 +1080,7 @@ impl Outliner {
             return;
         };
         crate::collect(&workspace);
+        crate::arrange(&mut workspace);
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }

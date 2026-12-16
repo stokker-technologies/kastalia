@@ -187,6 +187,8 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
             Err(error) => return Err(error.into()),
         }
     }
+    // Namespaced Titles Come Over Flat; Filing Them Under Their Parents Is One More Undoable Step.
+    workspace.arrange_namespaces()?;
     Ok(report)
 }
 

@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 // Local Imports
 use crate::error::Error;
 use crate::graph::{File, FileId, Graph, Kind, Node, NodeId, Property};
+use crate::markup::normalize;
+use crate::namespace::{PARENT, parent_property};
 use crate::order;
 
 /* === Constants === */
@@ -104,6 +106,7 @@ edits! {
     // New Edits Go Last, So Recorded Variants Keep Their Positions.
     DeletePage,
     SetProperties,
+    ArrangePages,
 }
 
 /* === Type Aliases === */
@@ -184,6 +187,23 @@ pub struct DeleteBlock {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeletePage {
     pub page: NodeId,
+}
+
+/// Files pages under parent pages as one step: creates the pages listed in `create`, each with one
+/// empty block, then sets or, with no parent, clears each `parents` link. Opening `Projects/Acme/Q1`
+/// is one of these, creating whichever of `Projects`, `Projects/Acme` and the page itself are missing
+/// and linking each to the one before.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ArrangePages {
+    pub create: Vec<CreatePage>,
+    pub parents: Vec<PageParent>,
+}
+
+/// One link of an [`ArrangePages`] edit: `page` goes under `parent`, or to the top level with none.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PageParent {
+    pub page: NodeId,
+    pub parent: Option<NodeId>,
 }
 
 /// Folds or unfolds a block's children.
@@ -709,6 +729,81 @@ impl Lower for DetachFile {
     }
 }
 
+impl Lower for ArrangePages {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let mut created: HashMap<NodeId, String> = HashMap::new();
+        let mut titles: Vec<String> = Vec::new();
+        for page in &self.create {
+            if page.journal.is_some() {
+                return Err(Error::NotNamespaced(page.page));
+            }
+            page.check(graph)?;
+            let title = normalize(&page.title);
+            if titles.contains(&title) {
+                return Err(Error::TitleTaken(page.title.clone()));
+            }
+            for id in [page.page, page.block] {
+                if created.contains_key(&id) || self.create.iter().filter(|other| other.page == id || other.block == id).count() > 1 {
+                    return Err(Error::NodeTaken(id));
+                }
+            }
+            titles.push(title);
+            created.insert(page.page, page.title.clone());
+        }
+        // A Page Can Be Filed Only Among Named Pages, Live or Created Here.
+        let named = |id: NodeId| match graph.node(id) {
+            Some(node) if node.kind == Kind::Page && node.journal.is_none() => Ok(()),
+            Some(node) if node.kind == Kind::Page => Err(Error::NotNamespaced(id)),
+            Some(_) => Err(Error::NotAPage(id)),
+            None if created.contains_key(&id) => Ok(()),
+            None => Err(Error::UnknownNode(id)),
+        };
+        let mut links: HashMap<NodeId, Option<NodeId>> = HashMap::new();
+        for link in &self.parents {
+            named(link.page)?;
+            if let Some(parent) = link.parent {
+                named(parent)?;
+            }
+            links.insert(link.page, link.parent);
+        }
+        // The Links After This Edit May Not Loop Back to a Page They Start From.
+        let parent_of = |page: NodeId| match links.get(&page) {
+            Some(parent) => *parent,
+            None => graph.node(page).and_then(|_| graph.page_parent(page)),
+        };
+        for link in &self.parents {
+            let mut current = link.parent;
+            let mut steps = 0;
+            while let Some(parent) = current {
+                if parent == link.page {
+                    return Err(Error::PageCycle {
+                        page: link.page,
+                        parent: link.parent.unwrap_or(parent),
+                    });
+                }
+                steps += 1;
+                if steps > graph.nodes.len() + self.create.len() {
+                    break;
+                }
+                current = parent_of(parent);
+            }
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops: Vec<Op> = self.create.iter().flat_map(Lower::ops).collect();
+        ops.extend(self.parents.iter().map(|link| {
+            Op::Value(SetValue {
+                node: link.page,
+                key: PARENT.to_owned(),
+                value: link.parent.map(parent_property),
+            })
+        }));
+        ops
+    }
+}
+
 impl Lower for ImportPage {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         match &self.create {
@@ -1153,6 +1248,90 @@ mod tests {
             op.apply(&mut copy);
         }
         assert_eq!(copy, graph);
+    }
+
+    #[test]
+    fn arranging_pages_creates_links_and_undoes() {
+        let mut graph = Graph::default();
+        let page = |id: u128, title: &str| CreatePage {
+            page: NodeId(id),
+            title: title.to_owned(),
+            journal: None,
+            block: NodeId(id + 100),
+        };
+        let arrange = ArrangePages {
+            create: vec![page(1, "Projects"), page(2, "Projects/Acme")],
+            parents: vec![PageParent { page: NodeId(2), parent: Some(NodeId(1)) }],
+        };
+        let before = graph.clone();
+        let undo = commit(&mut graph, arrange);
+        assert_eq!(graph.page_parent(NodeId(2)), Some(NodeId(1)));
+        assert_eq!(graph.page_children(NodeId(1)), vec![NodeId(2)]);
+        commit(&mut graph, undo);
+        assert_eq!(graph.nodes, before.nodes);
+    }
+
+    #[test]
+    fn arranging_pages_refuses_cycles_journals_and_duplicates() {
+        let mut graph = Graph::default();
+        let page = |id: u128, title: &str| CreatePage {
+            page: NodeId(id),
+            title: title.to_owned(),
+            journal: None,
+            block: NodeId(id + 100),
+        };
+        commit(
+            &mut graph,
+            ArrangePages {
+                create: vec![page(1, "A"), page(2, "B")],
+                parents: vec![PageParent { page: NodeId(2), parent: Some(NodeId(1)) }],
+            },
+        );
+        let cycle = Edit::from(ArrangePages {
+            create: vec![],
+            parents: vec![PageParent { page: NodeId(1), parent: Some(NodeId(2)) }],
+        });
+        assert!(matches!(cycle.check(&graph), Err(Error::PageCycle { .. })));
+        let itself = Edit::from(ArrangePages {
+            create: vec![],
+            parents: vec![PageParent { page: NodeId(1), parent: Some(NodeId(1)) }],
+        });
+        assert!(matches!(itself.check(&graph), Err(Error::PageCycle { .. })));
+        let twice = Edit::from(ArrangePages {
+            create: vec![page(3, "C"), page(4, "c")],
+            parents: vec![],
+        });
+        assert!(matches!(twice.check(&graph), Err(Error::TitleTaken(_))));
+        commit(
+            &mut graph,
+            CreatePage {
+                page: NodeId(5),
+                title: "Dec 16th, 2026".into(),
+                journal: Some(20_261_216),
+                block: NodeId(6),
+            },
+        );
+        let journal = Edit::from(ArrangePages {
+            create: vec![],
+            parents: vec![PageParent { page: NodeId(5), parent: Some(NodeId(1)) }],
+        });
+        assert!(matches!(journal.check(&graph), Err(Error::NotNamespaced(_))));
+        // Moving B Back to the Top Is Allowed, and Then A Can Go Under B.
+        commit(
+            &mut graph,
+            ArrangePages {
+                create: vec![],
+                parents: vec![PageParent { page: NodeId(2), parent: None }],
+            },
+        );
+        commit(
+            &mut graph,
+            ArrangePages {
+                create: vec![],
+                parents: vec![PageParent { page: NodeId(1), parent: Some(NodeId(2)) }],
+            },
+        );
+        assert_eq!(graph.page_ancestors(NodeId(1)), vec![NodeId(2)]);
     }
 
     /// Checks and applies an edit and returns the edit that undoes it.

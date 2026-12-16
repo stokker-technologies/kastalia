@@ -1,0 +1,87 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Namespaced pages: opening `A/B` files it under `A` in one undoable edit, and older graphs are
+// arranged the same way.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+
+// Local Imports
+use kastalia_domain::CreatePage;
+use kastalia_domain::namespace::PARENT;
+use kastalia_runtime::Workspace;
+
+/* === Tests === */
+
+#[test]
+fn opening_a_namespaced_title_creates_its_parents_in_one_undoable_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+
+    let mut workspace = Workspace::open(&path).unwrap();
+    let leaf = workspace.page("Projects / Acme/Q1").unwrap();
+    let (projects, acme) = workspace.read(|graph| (graph.find_page("Projects").unwrap(), graph.find_page("Projects/Acme").unwrap()));
+    workspace.read(|graph| {
+        assert_eq!(graph.node(leaf).unwrap().title, "Projects / Acme/Q1");
+        assert_eq!(graph.page_ancestors(leaf), vec![projects, acme]);
+        assert_eq!(graph.short_title(leaf), "Q1");
+        assert_eq!(graph.page_parent(projects), None);
+    });
+    // A Sibling Reuses the Parents It Finds.
+    let beta = workspace.page("Projects/Beta").unwrap();
+    assert_eq!(workspace.read(|graph| graph.page_children(projects)), vec![acme, beta]);
+
+    assert!(workspace.undo().unwrap());
+    assert!(workspace.undo().unwrap());
+    assert_eq!(workspace.read(|graph| graph.find_page("Projects")), None);
+    assert!(workspace.redo().unwrap());
+    workspace.close().unwrap();
+
+    let workspace = Workspace::open(&path).unwrap();
+    workspace.read(|graph| {
+        assert_eq!(graph.page_ancestors(leaf), vec![projects, acme]);
+        assert_eq!(graph.find_page("Projects/Beta"), None);
+    });
+    workspace.close().unwrap();
+}
+
+#[test]
+fn arranging_files_flat_namespaced_pages_once() {
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    // Pages From Before Namespaces: Flat, With Slash Titles and a Missing Middle Page.
+    for title in ["Areas/Health/Running", "areas"] {
+        let (page, block) = (workspace.allocate(), workspace.allocate());
+        workspace
+            .apply(CreatePage {
+                page,
+                title: title.into(),
+                journal: None,
+                block,
+            })
+            .unwrap();
+    }
+    assert_eq!(workspace.arrange_namespaces().unwrap(), 2);
+    workspace.read(|graph| {
+        let running = graph.find_page("Areas/Health/Running").unwrap();
+        let health = graph.find_page("areas/health").unwrap();
+        let areas = graph.find_page("Areas").unwrap();
+        assert_eq!(graph.node(areas).unwrap().title, "areas");
+        assert_eq!(graph.page_ancestors(running), vec![areas, health]);
+        assert!(graph.node(running).unwrap().properties.contains_key(PARENT));
+    });
+    assert_eq!(workspace.arrange_namespaces().unwrap(), 0);
+}

@@ -48,6 +48,8 @@ pub(crate) struct DeletionImpact {
     pub references: usize,
     pub referencing_pages: usize,
     pub today: bool,
+    /// Pages filed directly under it, which stay and move to the top level.
+    pub child_pages: usize,
 }
 
 /* === Enums === */
@@ -68,6 +70,11 @@ impl DeletionImpact {
         if self.references > 0 {
             let (references, pages) = (plural(self.references, "reference"), plural(self.referencing_pages, "other page"));
             lines.push(format!("{references} on {pages} keep their text. Following one creates a new, empty page with this title.").into());
+        }
+        match self.child_pages {
+            0 => {}
+            1 => lines.push("Its 1 child page stays and moves to the top level of All Pages.".into()),
+            count => lines.push(format!("Its {count} child pages stay and move to the top level of All Pages.").into()),
         }
         if self.today {
             lines.push("This is today's journal. It starts again, empty, the next time you open Journals.".into());
@@ -125,6 +132,7 @@ impl Outliner {
                 references: backlinks.iter().map(|(_, blocks)| blocks.len()).sum(),
                 referencing_pages: backlinks.len(),
                 today: node.journal == Some(today),
+                child_pages: graph.page_children(page).len(),
             })
         })
     }
@@ -182,17 +190,20 @@ mod tests {
             references: 1,
             referencing_pages: 1,
             today: true,
+            child_pages: 2,
         };
         let lines = impact.paragraphs();
         assert_eq!(lines[0].as_ref(), "Delete Dec 13th, 2026 and its 3 blocks?");
         assert!(lines[1].starts_with("1 reference on 1 other page keep"));
-        assert!(lines[2].contains("today's journal"));
+        assert_eq!(lines[2].as_ref(), "Its 2 child pages stay and move to the top level of All Pages.");
+        assert!(lines[3].contains("today's journal"));
         assert_eq!(lines.last().unwrap().as_ref(), "Edit > Undo brings the page back.");
 
         let quiet = DeletionImpact {
             blocks: 0,
             references: 0,
             today: false,
+            child_pages: 0,
             ..impact
         };
         assert_eq!(quiet.paragraphs().len(), 2);

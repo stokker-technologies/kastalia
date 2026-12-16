@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 // Local Imports
 
-use kastalia_domain::{Graph, NodeId};
+use kastalia_domain::{Graph, Hierarchy, NodeId};
 use kastalia_runtime::Workspace;
 
 /* === Constants === */
@@ -44,6 +44,8 @@ pub type Groups = Rc<Vec<(NodeId, Vec<NodeId>)>>;
 pub struct PageRow {
     pub id: NodeId,
     pub title: String,
+    /// The title as it shows under its parent page, such as `Acme` for `Projects/Acme`.
+    pub short: String,
     pub journal: bool,
     pub blocks: usize,
     pub references: usize,
@@ -62,6 +64,7 @@ struct Cache {
     favorites: Option<Rc<Vec<NodeId>>>,
     tags: Option<Rc<Vec<(String, usize)>>>,
     pages: Option<Rc<Vec<PageRow>>>,
+    hierarchy: Option<Rc<Hierarchy>>,
     reversals: Option<(bool, bool)>,
     linked: HashMap<NodeId, Groups>,
     unlinked: HashMap<NodeId, Groups>,
@@ -104,6 +107,7 @@ impl Derived {
                                 Some(PageRow {
                                     id,
                                     title: node.title.clone(),
+                                    short: graph.short_title(id),
                                     journal: node.journal.is_some(),
                                     blocks: graph.block_count(id),
                                     references: workspace.index().reference_count(id),
@@ -116,6 +120,11 @@ impl Derived {
                 })
                 .clone()
         })
+    }
+
+    /// Named pages as a tree of namespaces.
+    pub fn hierarchy(&self, workspace: &Workspace) -> Rc<Hierarchy> {
+        self.with(workspace, |cache| cache.hierarchy.get_or_insert_with(|| Rc::new(workspace.read(Graph::hierarchy))).clone())
     }
 
     /// Whether there is an edit to undo, and one to redo.

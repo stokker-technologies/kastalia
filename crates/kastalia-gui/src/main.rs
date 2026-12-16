@@ -106,12 +106,22 @@ pub(crate) fn collect(workspace: &Workspace) {
     }
 }
 
+/// Files pages with namespaced titles from before namespaces under their parent pages.
+pub(crate) fn arrange(workspace: &mut Workspace) {
+    match workspace.arrange_namespaces() {
+        Ok(0) => {}
+        Ok(filed) => tracing::info!(filed, "filed namespaced pages under their parents"),
+        Err(error) => tracing::warn!(%error, "cannot file namespaced pages under their parents"),
+    }
+}
+
 fn open(path: PathBuf) -> Result<Workspace, Error> {
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
-    let workspace = Workspace::open(&path).map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    let mut workspace = Workspace::open(&path).map_err(|source| Error::Workspace { path: path.clone(), source })?;
     collect(&workspace);
+    arrange(&mut workspace);
     tracing::info!(path = %path.display(), "opened graph");
     Ok(workspace)
 }

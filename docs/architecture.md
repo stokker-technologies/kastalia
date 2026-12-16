@@ -29,6 +29,12 @@ backlinks are derived, not stored as edits. A node can carry attached files: row
 of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
 then commits the row as an `AttachFile` edit, so undo detaches it and redo finds the bytes again.
 
+A named page can be filed under another through its `parent` page property, which
+`kastalia_domain::namespace` reads as a tree for All Pages, the path above a page's title and its
+Child Pages section. Opening a slash title such as `Projects/Acme` creates the missing pages above it
+in one `ArrangePages` edit, and `Workspace::arrange_namespaces` files the slash titles of older graphs
+and imports the same way ([storage](storage.md#page-namespaces)).
+
 ## Markup
 
 `kastalia_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,
@@ -185,7 +191,8 @@ brought back.
 The Logseq reader opens `db.sqlite` read-only and walks Datascript's entity index from its
 root record, then applies the datoms added since the tree was written, so only current
 values come over. Text is converted from Markdown to Kastalia markup, `[[uuid]]` references
-become `[[Title]]`, favorites stay favorites, and hidden pages and view blocks are left out.
+become `[[Title]]`, favorites stay favorites, namespaced pages keep their whole path as their
+title and their parent, and hidden pages and view blocks are left out.
 Headings, queries, icons, assets and numbered lists have no Kastalia equivalent yet; the
 import report counts them instead. The reader refuses schema majors it was not written for.
 

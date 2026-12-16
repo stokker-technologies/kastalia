@@ -71,6 +71,9 @@ const UNSUPPORTED: &[(&str, &str)] = &[
 /// The hidden page whose blocks link the pages Logseq shows as favorites.
 const FAVORITES: &str = "$$$favorites";
 
+/// The most pages a namespaced title is read through, so a loop of parents still ends.
+const MAX_NAMESPACE_DEPTH: usize = 64;
+
 /// Blocks Logseq makes for its own views and property values, which are not notes.
 const INTERNAL_BLOCKS: &[&str] =
     &["logseq.property/view-for", "logseq.property.view/feature-type", "logseq.property/created-from-property"];
@@ -152,6 +155,27 @@ impl Database {
         self.one(entity, "block/title").and_then(Value::as_str)
     }
 
+    /// A page's title with the pages it is filed under, as `Projects/Acme` for `Acme` under
+    /// `Projects`. Logseq links a namespaced page to its parent page with `block/parent`; a block's
+    /// parent is never a page this way, since a block also has `block/page`.
+    fn page_title(&self, entity: i64) -> Option<String> {
+        let mut parts = vec![self.title(entity)?.trim().to_owned()];
+        let mut current = entity;
+        while parts.len() <= MAX_NAMESPACE_DEPTH && !self.has(current, "block/page") {
+            let Some(parent) = self.one(current, "block/parent").and_then(Value::as_int) else { break };
+            // Logseq Files Top-Level Namespaces Under Its Built-In Library Page, Which Is No Namespace.
+            let built_in = self.one(parent, "logseq.property/built-in?").and_then(Value::as_bool) == Some(true);
+            if parent == entity || built_in || self.has(parent, "block/page") {
+                break;
+            }
+            let Some(title) = self.title(parent).map(str::trim).filter(|title| !title.is_empty()) else { break };
+            parts.push(title.to_owned());
+            current = parent;
+        }
+        parts.reverse();
+        Some(parts.join("/"))
+    }
+
     fn ident(&self, entity: i64) -> Option<&str> {
         self.one(entity, "db/ident").and_then(Value::as_keyword)
     }
@@ -226,7 +250,7 @@ impl Database {
             let journal = self.one(entity, "block/journal-day").and_then(Value::as_int).and_then(|day| u32::try_from(day).ok());
             let title = match journal.and_then(journal_title) {
                 Some(title) => title,
-                None => self.title(entity).unwrap_or_default().trim().to_owned(),
+                None => self.page_title(entity).unwrap_or_default(),
             };
             let mut properties = self.properties(entity);
             if favorites.contains(&entity) {
@@ -349,14 +373,16 @@ impl Database {
             out.push_str(&rest[..start]);
             let after = &rest[start + 2..];
             let uuid = after.get(..36).filter(|_| after[36..].starts_with("]]"));
-            let title = uuid
-                .and_then(|uuid| u128::from_str_radix(&uuid.replace('-', ""), 16).ok())
-                .and_then(|uuid| self.by_uuid.get(&uuid))
-                .and_then(|entity| self.title(*entity));
+            let title =
+                uuid.and_then(|uuid| u128::from_str_radix(&uuid.replace('-', ""), 16).ok())
+                    .and_then(|uuid| self.by_uuid.get(&uuid))
+                    .and_then(|entity| {
+                        if self.has(*entity, "block/page") { self.title(*entity).map(str::to_owned) } else { self.page_title(*entity) }
+                    });
             match title {
                 Some(title) => {
                     out.push_str("[[");
-                    out.push_str(title);
+                    out.push_str(&title);
                     out.push_str("]]");
                     rest = &after[38..];
                 }

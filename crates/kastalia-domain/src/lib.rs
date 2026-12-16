@@ -18,19 +18,22 @@ pub mod fixture;
 pub mod graph;
 pub mod index;
 pub mod markup;
+pub mod namespace;
 pub mod order;
 pub mod task;
 
 /* === Re-Exports === */
 
 pub use edits::{
-    AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DeletePage, DetachFile, Edit, EditBlock, Entry, ImportPage, ImportedBlock,
-    InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, Patch, PlaceNode, PropertyChange, Rebase, SetCollapsed, SetFile, SetFold,
-    SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
+    ArrangePages, AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteNode, DeletePage, DetachFile, Edit, EditBlock, Entry, ImportPage,
+    ImportedBlock, InsertBlock, MergeBlock, MoveBlock, NestBlock, NewPage, Op, PageParent, Patch, PlaceNode, PropertyChange, Rebase,
+    SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode,
+    catalog, invert, snapshot,
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};
 pub use index::Index;
+pub use namespace::Hierarchy;
 
 /* === Imports === */
 
