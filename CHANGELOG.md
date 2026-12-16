@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.4] - 2026-12-16
+
+
+### Added
+
+- Show the Kastalia logo as the app icon (#36)
+- Replace Agent Activity with an Agent Edits panel that shows how to pair an agent (#39)
+- Adopt harmos 0.1.35 storage layouts and migrations (#38)
+- Page picker dialog, D2 diagrams and attachment cards in PDFs (#40)
+- Add block and page templates (#41)
+- Add page namespaces and a page hierarchy (#42)
+- Pick pages from the page tree and export them as one PDF (#43)
+- Give pages and blocks harmos-style metadata and sort and filter All Pages by it (#44)
+
+
+### Changed
+
+- Cache build output and save caches only from dev (#34)
+- Measure the last green nightly on the same runner before gating (#35)
+
+
+### Fixed
+
+- Prepare the release review only from the tip of dev
+- Drop the Graph caption from the sidebar graph selector (#37)
+
 ## [0.1.3] - 2026-12-16
 
 
@@ -10,6 +36,7 @@ All notable changes to this project will be documented in this file.
 - Typeset blocks as paragraphs and add PDF export templates (#28)
 - Add a sidebar logo banner and drop icons from the graph switcher (#27)
 - Load the app's name, logos and themes from an installed theme pack (#29)
+- Render release notes as formatted Markdown (#26)
 
 
 ### Changed
