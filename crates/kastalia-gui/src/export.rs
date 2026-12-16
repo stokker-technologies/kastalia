@@ -423,6 +423,7 @@ mod tests {
         PageRow {
             id: NodeId::generate(),
             title: title.into(),
+            short: title.into(),
             journal,
             blocks: 1,
             references: 0,

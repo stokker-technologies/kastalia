@@ -49,7 +49,7 @@ fn uuid(n: u32) -> String {
     format!("~u00000000-0000-4000-8000-{n:012}")
 }
 
-/// Writes a Logseq DB graph holding two pages, a journal day, a view block and a favorite, with the newest title
+/// Writes a Logseq DB graph holding two pages, one filed under the other, a journal day, a view block and a favorite, with the newest title
 /// of one block only in the tail.
 fn graph(folder: &Path) {
     let reference = uuid(12).trim_start_matches("~u").to_owned();
@@ -69,6 +69,7 @@ fn graph(folder: &Path) {
         format!(r#"[11,"~:block/title","**Ownership** and [[{reference}]]",{TX}]"#),
         format!(r#"[11,"~:block/uuid","{}",{TX}]"#, uuid(11)),
         format!(r#"[11,"~:user.property/source","book",{TX}]"#),
+        format!(r#"[12,"~:block/parent",10,{TX}]"#),
         format!(r#"[12,"~:block/tags",1,{TX}]"#),
         format!(r#"[12,"~:block/title","Borrowing",{TX}]"#),
         format!(r#"[12,"~:block/uuid","{}",{TX}]"#, uuid(12)),
@@ -133,14 +134,15 @@ fn imports_pages_outlines_and_properties_once() {
     let graph = workspace.read(kastalia_domain::Graph::clone);
     let rust = graph.find_page("Rust").unwrap();
     let blocks: Vec<&str> = graph.node(rust).unwrap().children.iter().map(|id| graph.node(*id).unwrap().content.as_str()).collect();
-    assert_eq!(blocks, ["first, edited", "*Ownership* and [[Borrowing]]"], "the tail's title wins and views are left out");
+    assert_eq!(blocks, ["first, edited", "*Ownership* and [[Rust/Borrowing]]"], "the tail's title wins and views are left out");
     let first = graph.node(graph.node(rust).unwrap().children[0]).unwrap();
     assert!(first.collapsed);
     assert_eq!(graph.node(first.children[0]).unwrap().content, "costs \\$5");
     let second = graph.node(graph.node(rust).unwrap().children[1]).unwrap();
     assert_eq!(second.properties["Source"].value, "book");
     assert_eq!(second.properties["Source"].kind, PropertyKind::Text);
-    let borrowing = graph.find_page("Borrowing").expect("a page without blocks still comes over");
+    let borrowing = graph.find_page("Rust/Borrowing").expect("a page without blocks still comes over, under its namespace");
+    assert_eq!(graph.page_parent(borrowing), Some(rust), "a Logseq namespace page stays under its parent");
     assert_eq!(graph.node(borrowing).unwrap().properties["favorite"].value, "true", "Logseq favorites stay favorites");
     assert!(graph.find_page("$$$favorites").is_none(), "hidden pages stay out");
     let day = graph.find_page("Dec 12th, 2026").unwrap();

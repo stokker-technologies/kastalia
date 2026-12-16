@@ -73,6 +73,12 @@ pub enum Error {
     #[error("node {block} cannot move under its own descendant {parent}")]
     Cycle { block: NodeId, parent: NodeId },
 
+    #[error("page {page} cannot go under {parent}, which is filed beneath it")]
+    PageCycle { page: NodeId, parent: NodeId },
+
+    #[error("node {0} is a journal page, which has no parent page")]
+    NotNamespaced(NodeId),
+
     #[error("the template {0:?} has no blocks to insert")]
     EmptyTemplate(String),
 }

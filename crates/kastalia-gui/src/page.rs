@@ -42,6 +42,7 @@ use crate::math::Shown;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::namespace::PARENT;
 use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
 
@@ -160,15 +161,19 @@ impl Outliner {
             let properties: Vec<_> = node
                 .properties
                 .iter()
-                .filter(|(key, _)| key.as_str() != FAVORITE)
+                // The Parent Shows as the Path Above the Title.
+                .filter(|(key, _)| key.as_str() != FAVORITE && key.as_str() != PARENT)
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
-            Some((node.title.clone(), properties))
+            let path: Vec<(NodeId, String)> =
+                graph.page_ancestors(page).into_iter().map(|above| (above, graph.short_title(above))).collect();
+            Some((graph.short_title(page), path, properties))
         });
-        let Some((title, properties)) = shown else { return column().child("This page no longer exists.") };
+        let Some((title, path, properties)) = shown else { return column().child("This page no longer exists.") };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         column()
             .pt_10()
+            .when(!path.is_empty(), |column| column.child(self.render_path(&path, cx)))
             .child(
                 h_stack()
                     .group("title")
@@ -217,7 +222,69 @@ impl Outliner {
             )
             .child(div().h_px().bg(palette.rule).mb_3())
             .child(self.render_outline(page, cx))
+            .child(self.render_child_pages(page, cx))
             .child(self.render_references(page, cx))
+    }
+
+    /// The pages above a namespaced page, outermost first, each a link, as `Projects / Acme`.
+    fn render_path(&self, path: &[(NodeId, String)], cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        h_stack().gap_1p5().flex_wrap().text_size(ui(13.)).text_color(palette.muted).children(path.iter().enumerate().flat_map(
+            |(position, (above, title))| {
+                let link = div()
+                    .id(("page-path", key(*above)))
+                    .cursor_pointer()
+                    .hover(|link| link.text_color(palette.link))
+                    .child(title.clone())
+                    .on_click(self.opener(*above, cx))
+                    .context_menu(self.page_menu(*above, cx))
+                    .into_any_element();
+                let separator = (position > 0).then(|| div().text_color(palette.faint).child("/").into_any_element());
+                separator.into_iter().chain(std::iter::once(link))
+            },
+        ))
+    }
+
+    /// The pages filed under `page`, as a tree, when there are any.
+    fn render_child_pages(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let hierarchy = self.derived.hierarchy(&self.workspace);
+        if hierarchy.children_of(page).is_empty() {
+            return div();
+        }
+        // Every Page Beneath, Not Only the Direct Children, Indented Under Its Parent.
+        let mut rows = Vec::new();
+        let mut stack: Vec<(NodeId, usize)> = hierarchy.children_of(page).iter().rev().map(|child| (*child, 0)).collect();
+        while let Some((child, depth)) = stack.pop() {
+            rows.push((child, depth));
+            stack.extend(hierarchy.children_of(child).iter().rev().map(|grandchild| (*grandchild, depth + 1)));
+        }
+        let titles: Vec<String> = self.workspace.read(|graph| rows.iter().map(|(child, _)| graph.short_title(*child)).collect());
+        let count = hierarchy.children_of(page).len();
+        let heading = if count == 1 { "1 Child Page".to_owned() } else { format!("{count} Child Pages") };
+        div().pt_12().child(
+            v_stack()
+                .gap_2()
+                .child(Disclosure::new("child-pages", self.child_pages_open, heading).on_click(cx.listener(|this, _, _, cx| {
+                    this.child_pages_open = !this.child_pages_open;
+                    cx.notify();
+                })))
+                .when(self.child_pages_open, |section| {
+                    section.children(rows.into_iter().zip(titles).map(|((child, depth), title)| {
+                        h_stack()
+                            .id(("child-page", key(child)))
+                            .gap_2()
+                            .pl(ui(6. + 18. * depth as f32))
+                            .py_0p5()
+                            .cursor_pointer()
+                            .hover(|row| row.text_color(palette.link))
+                            .child(icon("file-text", palette.faint, 14.))
+                            .child(title)
+                            .on_click(self.opener(child, cx))
+                            .context_menu(self.page_menu(child, cx))
+                    }))
+                }),
+        )
     }
 
     /// Today and earlier journal days, newest first, as one stream.

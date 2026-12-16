@@ -137,6 +137,9 @@ keep theirs. The app's domain model names a member as `key/member`.
 same row, for SQL queries such as `WHERE key = 'status' AND value_text = 'done'`. A reader that
 meets a `PropertyValue` variant it doesn't know should fall back to `value_text`.
 
+The page property `parent` (a `node`, holding a page's ID) files a page under another page, as
+`Projects/Acme` sits under `Projects`; see [Page Namespaces](#page-namespaces).
+
 The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar, and the block
 properties `status`, `priority`, `scheduled`, `deadline` and the multi-valued `logbook` (one `clock`
 per time log entry) as tasks; [tasks](tasks.md) describes them.
@@ -251,6 +254,39 @@ A shared graph's access list. `peers` holds each admitted device key (`key`), it
 `editor`), `created_at`, `expires_at`, `uses_left` (NULL for unlimited) and `revoked_at`.
 Revoking an invite also removes the peers it admitted. Both tables are created when missing and
 stay empty for a graph that was never shared.
+
+## Page Namespaces
+
+A named page can sit under another named page. The link is the child's `parent` page property, a
+real relation by ID, so renaming either page keeps the hierarchy. Journal pages have no parent and
+are no one's parent. Pages under a page are read with:
+
+```sql
+SELECT c.id, c.title
+FROM properties p JOIN pages c ON c.id = p.node JOIN nodes n ON n.id = c.id
+WHERE p.key = 'parent' AND p.member = '' AND p.value IS NOT NULL
+  AND p.value_text = ? AND n.deleted_at IS NULL;
+```
+
+- **Slash titles create the path.** Opening `Projects/Acme/Q1` (by following a reference, typing it
+  in search, or through the graph service) creates whichever of `Projects`, `Projects/Acme` and the
+  page itself are missing, and links each to the one before, as one undoable edit. Parts are
+  trimmed, and a title with an empty part, such as `a//b` or a URL, stays flat. Pages created above
+  another take a UUIDv5 of the graph ID and `namespace/<name>`, so two devices that open the same
+  new path offline create the same pages. The page keeps its whole title, so `[[Projects/Acme]]`
+  references it as before.
+- **Older graphs are arranged on open.** When the app opens a graph, every named page with a slash
+  title and no `parent` is filed the same way, as one edit. A page that already has a `parent`
+  keeps it. A replica leaves this to the host.
+- **Readers stay tolerant.** A `parent` that names a deleted page, a block, a journal or the page
+  itself counts as none, so the page shows at the top level. Two devices that each move a page under
+  the other can make a cycle; the app then shows the page with the lowest ID in the cycle at the
+  top level. Deleting a page leaves its child pages in place, at the top level until an undo.
+- **Logseq imports.** A Logseq DB page under another page (its `block/parent`) comes over with its
+  whole path as its title, such as `Projects/Acme`, and is then filed like any slash title.
+
+The `parent` property needs no schema change: it is an ordinary property row, logged as a `value`
+operation, so version 4 graphs carry namespaces as they are.
 
 ## Inline Markup
 

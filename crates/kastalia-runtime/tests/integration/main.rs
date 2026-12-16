@@ -12,6 +12,7 @@
 /* === Modules === */
 
 mod incremental;
+mod namespaces;
 mod persistence;
 mod sync;
 
