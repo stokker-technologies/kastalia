@@ -6079,7 +6079,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "kastalia-engine",
@@ -6094,7 +6094,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-blobs"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "object_store",
  "sha2 0.11.3",
@@ -6105,7 +6105,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-diagram"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "d2-rs-core",
@@ -6123,7 +6123,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-domain"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "harmos-runtime",
@@ -6135,7 +6135,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "kastalia-blobs",
@@ -6160,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-export"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "kastalia-blobs",
@@ -6175,7 +6175,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-gui"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "gpui-kit",
  "image",
@@ -6206,7 +6206,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-import"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "kastalia-domain",
  "kastalia-runtime",
@@ -6220,7 +6220,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-ink"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "image",
@@ -6229,7 +6229,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-math"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "thiserror 2.0.21",
@@ -6240,7 +6240,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-mcp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "axum",
  "criterion",
@@ -6260,7 +6260,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-protocol"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "prost",
  "prost-build",
@@ -6274,7 +6274,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-registry"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "keyring",
  "serde",
@@ -6288,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-runtime"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "criterion",
  "harmos-runtime",
@@ -6304,7 +6304,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-storage"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "kastalia-domain",
  "kastalia-protocol",
@@ -6317,7 +6317,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-transport"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "hyper-util",
  "iroh",
@@ -6332,7 +6332,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-update"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "flate2",
