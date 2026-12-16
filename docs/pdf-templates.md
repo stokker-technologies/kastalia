@@ -1,9 +1,9 @@
 # PDF Export Templates
 
-File > Export writes the open page as a PDF or PDF/A-2b through Typst (`kastalia-export`). Blocks are
+File > Export > Page as PDF… (or Export as PDF… in a page's menu) writes a page, chosen in the Export PDF dialog, as a PDF or PDF/A-2b through Typst (`kastalia-export`). Blocks are
 a way of writing, not part of the text, so the export shows no bullets or guides: each block is a
 paragraph, and a child block is indented under its parent. How the page looks is set by a template,
-chosen in Settings > PDF Export. Settings stores the choice in `settings.toml` as `export_template`.
+chosen in the Export PDF dialog or in Settings > PDF Export. Settings stores the choice in `settings.toml` as `export_template`.
 
 ## Where Templates Live
 
@@ -49,6 +49,10 @@ the same name:
 | `tag(body)` | A `#tag` |
 | `attachment(name, size)` | A file attached to a block that is not an image |
 | `nested(depth, body)` | A child block, `depth` levels down; top-level blocks are plain paragraphs |
+
+Code blocks are `raw` elements with `block: true` and their fence's language, so a template styles
+them with `show raw.where(block: true)`. D2 diagrams arrive as vector images with their labels
+outlined, drawn in the light theme's colours; a diagram that does not draw is printed as its source.
 
 Block text reaches Typst only as string literals, so nothing a person typed can run as Typst code;
 templates are code the person installed themselves and run with the same sandbox as the page: no

@@ -16,8 +16,24 @@
 // A #tag.
 #let tag(body) = text(fill: tag-color, body)
 
-// A file attached to a block that is not an image, by name and size.
-#let attachment(name, size) = block(above: 0.5em, below: 0.5em, text(size: 0.9em, fill: muted)[Attachment: #name · #size])
+// A file attached to a block that is not an image, by name and size: a card with the file's
+// extension as a badge, set apart from the text around it.
+#let attachment(name, size) = {
+  let parts = name.split(".")
+  let extension = if parts.len() > 1 and parts.last().len() <= 5 { upper(parts.last()) } else { "FILE" }
+  block(above: 0.6em, below: 0.6em, breakable: false, box(
+    stroke: 0.6pt + rule,
+    radius: 3pt,
+    inset: (left: 5pt, right: 9pt, y: 5pt),
+    grid(
+      columns: 2,
+      column-gutter: 7pt,
+      align: horizon,
+      box(fill: plate, radius: 2pt, inset: (x: 4pt, y: 3pt), text(font: "Roboto Mono", size: 0.7em, weight: "bold", fill: tag-color, extension)),
+      [#text(size: 0.92em, name) #h(4pt) #text(size: 0.8em, fill: muted, size)],
+    ),
+  ))
+}
 
 // A nested block at `depth` (1 for a top-level block's child). Top-level blocks are plain paragraphs.
 #let nested(depth, body) = block(inset: (left: depth * 1.4em), spacing: 1.1em, body)
@@ -29,6 +45,7 @@
   set par(leading: 0.72em, spacing: 1.1em)
   show raw: set text(font: "Roboto Mono", size: 0.92em)
   show raw.where(block: false): box.with(fill: plate, inset: (x: 3pt), outset: (y: 3pt), radius: 2pt)
+  show raw.where(block: true): block.with(width: 100%, fill: plate, inset: (x: 8pt, y: 7pt), radius: 3pt, above: 0.6em, below: 0.6em)
   show math.equation: set text(font: "New Computer Modern Math")
   if title != none {
     block(below: 1.1em, text(font: "Roboto Slab", size: 22pt, fill: ink, title))

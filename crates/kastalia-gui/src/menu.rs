@@ -89,7 +89,7 @@ impl Menus {
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
-            MenuItem::submenu(Menu::new("Export").items([MenuItem::action("PDF…", ExportPdf), MenuItem::action("PDF/A…", ExportPdfA)])),
+            MenuItem::submenu(Menu::new("Export").items([MenuItem::action("Page as PDF…", ExportPdf)])),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]);

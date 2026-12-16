@@ -110,6 +110,8 @@ pub struct Outliner {
     pub(crate) add_error: Option<String>,
     // The Share dialog's fields, and the server's sharing behind it.
     pub(crate) share: crate::share::ShareForm,
+    // The Export PDF dialog's fields.
+    pub(crate) export: crate::export::ExportForm,
     pub(crate) sharing: Box<dyn crate::share::Sharing>,
     // The graph name typed to confirm deleting it.
     pub(crate) delete_confirm: Entity<InputState>,
@@ -222,6 +224,7 @@ impl Outliner {
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let share = crate::share::ShareForm::new(window, cx);
+        let export = crate::export::ExportForm::new(window, cx);
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -237,6 +240,7 @@ impl Outliner {
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
+            cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
@@ -277,6 +281,7 @@ impl Outliner {
             add_error: None,
             delete_confirm,
             share,
+            export,
             sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
@@ -1301,8 +1306,8 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
             .on_action(cx.listener(|this, _: &JoinSharedGraph, window, cx| this.open_join(window, cx)))
-            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export_page(Standard::Pdf, window, cx)))
-            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.export_page(Standard::PdfA, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Standard::Pdf, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
