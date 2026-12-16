@@ -160,6 +160,11 @@ description = "Print the Latest Release's Notes"
 usage = 'flag "--output <path>" help="Write the Notes to a File"'
 run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
 
+[tasks."ci:prune-caches"]
+hide = true
+description = "Delete Superseded GitHub Actions Caches"
+run = "python tools/scripts/cache_prune.py"
+
 [tasks."release:mode"]
 hide = true
 description = "Decide the Release Step for the Validated dev Revision"

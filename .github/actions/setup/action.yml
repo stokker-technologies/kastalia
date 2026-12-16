@@ -1,8 +1,12 @@
 name: Setup
-description: Install the Locked mise Tools, Linux GPUI Libraries and the Cargo Download Cache
+description: Install the Locked mise Tools, Linux GPUI Libraries, the Cargo Download Cache and the Build Cache
 inputs:
   tools:
     description: Tools to Install, Every Locked Tool When Empty
+    required: false
+    default: ''
+  build-cache:
+    description: Build Cache Purpose to Restore Into target, None When Empty
     required: false
     default: ''
 outputs:
@@ -12,6 +16,12 @@ outputs:
   cargo-cache-primary-key:
     description: Cargo Download Cache Key
     value: ${{ steps.cargo.outputs.cache-primary-key }}
+  build-cache-hit:
+    description: Observed Build Cache Hit
+    value: ${{ steps.build.outputs.cache-hit }}
+  build-cache-primary-key:
+    description: Build Cache Key
+    value: ${{ steps.build.outputs.cache-primary-key }}
 runs:
   using: composite
   steps:
@@ -33,9 +43,20 @@ runs:
         ${{ env.CARGO_HOME }}/git/db
       key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       restore-keys: cargo-${{ runner.os }}-
+  # Cargo Reuses Registry Dependencies by Version and Rebuilds Only Workspace Crates, So the Key Names Only the Lockfiles and a Changed Lockfile Starts From the Newest Copy.
+  - id: build
+    name: Cache / Build
+    if: inputs.build-cache != ''
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+    with:
+      path: target
+      key: target-${{ runner.os }}-${{ inputs.build-cache }}-${{ hashFiles('Cargo.lock', 'mise.lock') }}
+      restore-keys: target-${{ runner.os }}-${{ inputs.build-cache }}-
+  # Only the Default Branch Saves the Tool Cache; Reviews and Releases Restore dev's Copy.
   - name: Install Tools
     uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
     with:
       install: true
       install_args: ${{ inputs.tools }}
       cache: true
+      cache_save: ${{ github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}
