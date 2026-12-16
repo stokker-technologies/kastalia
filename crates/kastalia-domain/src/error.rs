@@ -72,6 +72,9 @@ pub enum Error {
 
     #[error("node {block} cannot move under its own descendant {parent}")]
     Cycle { block: NodeId, parent: NodeId },
+
+    #[error("the template {0:?} has no blocks to insert")]
+    EmptyTemplate(String),
 }
 
 /* === Traits === */

@@ -289,9 +289,10 @@ impl Outliner {
                 && node.children.is_empty()
                 && node.files.is_empty()
                 && node.properties.is_empty();
-            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node)))
+            let template = node.properties.get(kastalia_domain::template::TEMPLATE).map(|name| name.value.clone());
+            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node), template))
         });
-        let Some((rendered, parent, collapsed, files, spacer, task)) = shown else { return div().into_any_element() };
+        let Some((rendered, parent, collapsed, files, spacer, task, template)) = shown else { return div().into_any_element() };
         let text = match rendered {
             Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
             Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
@@ -321,11 +322,13 @@ impl Outliner {
                 .into_any_element(),
             None => text,
         };
+        let badge = template.map(|name| self.render_template_badge(id, name, cx).into_any_element());
         let chips = task.as_ref().and_then(|task| self.render_task_chips(id, task, cx));
         let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));
         let body = v_stack()
             .w_full()
             .child(text)
+            .when_some(badge, |body, badge| body.child(badge))
             .when_some(chips, |body, chips| body.child(div().pl(px(22.)).child(chips)))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
             .when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));

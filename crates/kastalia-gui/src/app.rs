@@ -106,6 +106,9 @@ pub struct Outliner {
     // The Add Graph dialog's state.
     pub(crate) add_mode: crate::add_graph::AddMode,
     pub(crate) add_name: Entity<InputState>,
+    /// The Make Template dialog's name field, and the block it names.
+    pub(crate) template_name: Entity<InputState>,
+    pub(crate) template_target: Option<NodeId>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
     // The Share dialog's fields, and the server's sharing behind it.
@@ -161,6 +164,8 @@ pub struct Outliner {
     pub(crate) slash: Option<crate::slash::Slash>,
     pub(crate) slash_dismissed: Option<usize>,
     pub(crate) commands: crate::slash::Commands,
+    /// The commands with the graph's templates, read as the palette opened.
+    pub(crate) slash_commands: crate::slash::Commands,
 
     /// Drawings at rest, outlined, and the drawing open for drawing.
     pub(crate) inks: crate::drawing::Inks,
@@ -220,6 +225,7 @@ impl Outliner {
         let code_language = Self::language_field(window, cx);
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let share = crate::share::ShareForm::new(window, cx);
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
@@ -237,6 +243,7 @@ impl Outliner {
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
+            cx.subscribe_in(&template_name, window, Self::on_template_name),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
@@ -273,6 +280,8 @@ impl Outliner {
             remote_auth: Auth::Password,
             add_mode: crate::add_graph::AddMode::Create,
             add_name,
+            template_name,
+            template_target: None,
             add_location: PathBuf::new(),
             add_error: None,
             delete_confirm,
@@ -311,6 +320,7 @@ impl Outliner {
             slash: None,
             slash_dismissed: None,
             commands: crate::slash::Commands::default(),
+            slash_commands: crate::slash::Commands::default(),
             inks: crate::drawing::Inks::default(),
             highlights: crate::syntax::Highlights::default(),
             sketch: None,
@@ -1395,7 +1405,7 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
-    use kastalia_domain::EditBlock;
+    use kastalia_domain::{EditBlock, InsertBlock};
     use kastalia_registry::Auth;
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
@@ -1611,6 +1621,71 @@ mod tests {
             let graph = this.workspace.read(kastalia_domain::Graph::clone);
             assert!(graph.node(second).is_none(), "one undo removes the block enter made");
             assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn templates_are_made_from_the_palette_and_inserted_as_one_undo(cx: &mut TestAppContext) {
+        use kastalia_domain::template::TEMPLATE;
+        let (window, outliner) = open(cx);
+        // A Templates Page With a Meeting Block Whose Child Holds a Variable, and an Empty Block on Today.
+        let (today, first, template, page) = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            let first = this.workspace.read(|graph| graph.node(today).unwrap().children[0]);
+            let page = this.workspace.page("Templates").unwrap();
+            let template = this.workspace.read(|graph| graph.node(page).unwrap().children[0]);
+            let child = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(template, 0, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block: child,
+                    parent: template,
+                    order,
+                    content: "Notes for <% current page %>".into(),
+                })
+                .unwrap();
+            (today, first, template, page)
+        });
+
+        // `/make-template` Opens the Naming Dialog With the Block's First Line; Enter Names It.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| window.click(("block", key(template)), cx));
+        act(window, cx, |window, cx| window.input("/make-tem", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.template_target, Some(template));
+            assert_eq!(this.template_name.read(cx).value().as_ref(), "");
+        });
+        act(window, cx, |window, cx| {
+            let input = outliner.read(cx).template_name.clone();
+            input.update(cx, |input, cx| input.set_value("Meeting", window, cx));
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            let named = this.workspace.read(|graph| graph.node(template).unwrap().properties.get(TEMPLATE).map(|name| name.value.clone()));
+            assert_eq!(named.as_deref(), Some("Meeting"));
+            assert_eq!(this.workspace.read(|graph| graph.node(template).unwrap().content.clone()), "", "the command leaves no text");
+        });
+
+        // Typing the Template's Name in an Empty Block Inserts Its Children There.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open_today(window, cx)));
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("/meet", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        let title = outliner.read_with(cx, |this, cx| {
+            let title = this.workspace.read(|graph| graph.node(today).unwrap().title.clone());
+            assert_eq!(this.editing, Some(first));
+            assert_eq!(this.editor.read(cx).value().to_string(), format!("Notes for [[{title}]]"));
+            title
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), format!("Notes for [[{title}]]"));
+            assert!(this.workspace.read(|graph| graph.tasks().is_empty()));
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "", "one undo takes the template back");
         });
     }
 
