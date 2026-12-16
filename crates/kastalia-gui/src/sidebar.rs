@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, Route, key};
-use crate::components::{NavRow, Section, h_stack, icon, label, v_stack};
+use crate::components::{NavRow, Section, h_stack, icon, v_stack};
 use crate::theme::{SLAB, ui};
 use kastalia_domain::NodeId;
 
@@ -122,12 +122,9 @@ impl Outliner {
                     .cursor_pointer()
                     .hover(|row| row.bg(palette.plate))
                     .child(
-                        v_stack()
-                            .flex_1()
-                            .child(
-                                div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(ui(15.)).child(self.graph_name.clone()),
-                            )
-                            .child(label("Graph", &palette)),
+                        v_stack().flex_1().child(
+                            div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(ui(15.)).child(self.graph_name.clone()),
+                        ),
                     )
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, palette.faint, 14.))
                     .on_click(cx.listener(|this, _, _, cx| {

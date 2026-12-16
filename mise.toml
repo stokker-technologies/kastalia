@@ -105,6 +105,10 @@ description = "Generate Checked-In Protocol Bindings"
 usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"'
 run = "cargo run --locked -q -p kastalia-protocol --example generate{% if usage.check %} -- --check{% endif %}"
 
+[tasks.icons]
+description = "Regenerate the App Icons From the Theme Pack's Icon"
+run = "uv run --script tools/scripts/icons.py"
+
 [tasks.test]
 description = "Test Every Crate"
 run = "cargo nextest run --locked --workspace"

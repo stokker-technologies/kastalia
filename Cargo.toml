@@ -151,6 +151,10 @@ tree-sitter-d2 = { version = "=0.7.2", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 
+# Build
+# Embeds the App Icon and Version Information in the Windows Executable.
+winresource = { version = "0.1.34", default-features = false }
+
 # Testing
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
