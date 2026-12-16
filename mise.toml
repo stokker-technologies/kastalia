@@ -62,9 +62,15 @@ run = [
   { task = "format --check" },
   { task = "lint" },
   { task = "generate --check" },
+  { task = "breaking" },
   "cargo-machete --skip-target-dir",
   "cargo deny --config tools/config/deny.toml check licenses bans sources",
 ]
+
+[tasks.breaking]
+description = "Check Protocol Buffers for Wire and JSON Breaking Changes Against a Released Branch"
+usage = 'flag "--against <branch>" default="main" help="Branch of the Public Repository to Compare With"'
+run = "buf breaking --against 'https://github.com/stokker-technologies/kastalia.git#branch={{usage.against}}'"
 
 [tasks.audit]
 description = "Check Dependencies Against the RustSec Advisory Database"

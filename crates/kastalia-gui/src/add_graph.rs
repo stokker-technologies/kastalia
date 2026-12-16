@@ -29,7 +29,7 @@ use kastalia_registry::{Auth, Registry, Remote, Saved};
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
-use crate::theme::MONO;
+use crate::theme::{MONO, ui};
 
 /* === Constants === */
 
@@ -107,7 +107,7 @@ impl Outliner {
                                 .min_w_0()
                                 .truncate()
                                 .font_family(MONO)
-                                .text_size(px(12.))
+                                .text_size(ui(12.))
                                 .text_color(palette.muted)
                                 .child(self.add_location.display().to_string()),
                         )
@@ -120,14 +120,14 @@ impl Outliner {
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(ui(12.))
                         .text_color(palette.faint)
                         .child("The graph gets a folder of its own here, holding its graph.db and attached files."),
                 )
                 .child(h_stack().pt_2().justify_end().child(action("add-create", "Create Graph", Self::create_from_dialog))),
             AddMode::Open => v_stack()
                 .gap_2()
-                .child(div().text_size(px(14.)).child("Choose a graph's folder, or its graph.db file. It stays where it is."))
+                .child(div().text_size(ui(14.)).child("Choose a graph's folder, or its graph.db file. It stays where it is."))
                 .child(
                     h_stack()
                         .gap_2()
@@ -160,7 +160,7 @@ impl Outliner {
                 .child(Input::new(&self.remote_secret).small())
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(ui(12.))
                         .text_color(palette.faint)
                         .child("Saved now and used once the sync server is available. The secret goes to the system keychain."),
                 )
@@ -168,7 +168,7 @@ impl Outliner {
         };
         v_stack()
             .gap_3()
-            .text_size(px(14.))
+            .text_size(ui(14.))
             .child(
                 h_stack()
                     .gap_2()
@@ -178,7 +178,7 @@ impl Outliner {
             )
             .child(body)
             .when_some(self.add_error.clone(), |dialog, error| {
-                dialog.child(div().text_size(px(13.)).text_color(palette.danger).child(error))
+                dialog.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
             .into_any_element()
     }

@@ -1,0 +1,33 @@
+# Carbon ink on warm paper, terracotta as the one interaction accent, bronze as a rare cue.
+# Colors are `#rrggbb` or `#rrggbbaa`; a color left out comes from the built-in light theme.
+
+name = "Light"
+base = "light"
+
+[colors]
+ground = "#efecdf"   # page background
+sidebar = "#e6e2d2"  # sidebar and raised panels
+plate = "#d9d4be"    # hover, selection and reference panels
+ink = "#161616"      # text
+muted = "#5b5a56"    # secondary text
+faint = "#94928b"    # bullets, guides and hints
+rule = "#16161629"   # hairlines, with alpha
+accent = "#b0563a"   # the interaction accent
+link = "#8f4128"     # references
+bronze = "#8c6f3f"   # rare material cue
+danger = "#a6463f"   # errors
+journal = "#8c6f3f"  # Graph View: journal days
+page = "#b0563a"     # Graph View: pages
+tag = "#5b7a5e"      # Graph View: tags
+
+# Code highlighting in code and diagram blocks.
+[syntax]
+keyword = "#8f4128"
+string = "#3c6e40"
+number = "#8c6f3f"       # numbers, booleans and constants
+comment = "#82817a"
+function = "#2f5a96"
+type = "#6b4f8a"         # types, constructors and enums
+property = "#161616"     # properties and labels
+punctuation = "#686762"  # operators, brackets and delimiters
+tag = "#a6463f"          # markup tags and attributes

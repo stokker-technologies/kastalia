@@ -36,7 +36,7 @@ use kastalia_update::{Install, Key, Release, Source, Version};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::settings;
-use crate::theme::{MONO, Palette};
+use crate::theme::{MONO, Palette, TEXT_SIZE, text_px, ui};
 
 /* === Constants === */
 
@@ -361,8 +361,8 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
 /// The Settings dialog's Updates section.
 pub(crate) fn settings_section(entity: &Entity<Outliner>, palette: &Palette, cx: &App) -> AnyElement {
     let this = entity.read(cx);
-    let note = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
-    let feed_line = div().truncate().font_family(MONO).text_size(px(12.)).text_color(palette.muted).child(format!(
+    let note = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
+    let feed_line = div().truncate().font_family(MONO).text_size(ui(12.)).text_color(palette.muted).child(format!(
         "Version {} · {}",
         env!("CARGO_PKG_VERSION"),
         feed(&this.settings.updates)
@@ -399,7 +399,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
     let this = entity.read(cx);
     let palette = Palette::get(cx);
     let text = |text: String| div().child(text);
-    let muted = |text: String| div().text_size(px(13.)).text_color(palette.muted).child(text);
+    let muted = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
     let action = |id: &'static str, label: &'static str, run: fn(&mut Outliner, &mut Window, &mut Context<Outliner>)| {
         let outliner = entity.downgrade();
         Button::new(id).label(label).small().primary().on_click(move |_, window, cx| {
@@ -412,7 +412,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
             .unwrap_or_else(|| concat!(env!("CARGO_PKG_REPOSITORY"), "/releases").to_owned());
         Button::new("update-page").label("Open Download Page").small().outline().on_click(move |_, _, cx| cx.open_url(&url))
     };
-    let body = v_stack().gap_3().text_size(px(14.));
+    let body = v_stack().gap_3().text_size(ui(14.));
     let current = env!("CARGO_PKG_VERSION");
     match this.updates.phase() {
         Phase::Idle | Phase::Checking => body.child(text("Checking for updates…".into())),
@@ -435,7 +435,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
                     (!this.updates.installs(&release))
                         .then(|| muted(manual_reason(&this.updates.install, this.updates.key.is_some()).into())),
                 )
-                .children(notes(&release, &palette))
+                .children(notes(&release, &palette, cx))
                 .child(buttons.child(skip))
         }
         Phase::Downloading { release, done, total } => {
@@ -475,15 +475,17 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
 }
 
 /// The release notes, rendered as Markdown, shortened and scrollable.
-fn notes(release: &Release, palette: &Palette) -> Option<Stateful<Div>> {
+fn notes(release: &Release, palette: &Palette, cx: &App) -> Option<Stateful<Div>> {
     let notes = prepare_notes(&release.notes);
     if notes.is_empty() {
         return None;
     }
-    let style = TextViewStyle::default().paragraph_gap(rems(0.5)).heading_font_size(|level, base| match level {
-        1 => base * 1.25,
-        2 => base * 1.15,
-        _ => base,
+    // Headings are sized in pixels, so follow the text size setting by hand.
+    let scale = text_px(cx) / px(TEXT_SIZE);
+    let style = TextViewStyle::default().paragraph_gap(rems(0.5)).heading_font_size(move |level, _| match level {
+        1 => px(16.) * scale,
+        2 => px(15.) * scale,
+        _ => px(14.) * scale,
     });
     Some(
         div()
@@ -494,7 +496,7 @@ fn notes(release: &Release, palette: &Palette) -> Option<Stateful<Div>> {
             .rounded_md()
             .border_1()
             .border_color(palette.rule)
-            .text_size(px(13.))
+            .text_size(ui(13.))
             .child(TextView::markdown("update-notes-text", notes).style(style).selectable(true)),
     )
 }

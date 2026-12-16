@@ -289,8 +289,12 @@ Within a schema version, the app only adds:
 4. **Protobuf follows wire and JSON compatibility** (`buf breaking` with `WIRE_JSON`). Field numbers
    and names are never changed or reused, and removed fields are `reserved`. New fields and new
    `oneof` variants are added with new numbers. Enums keep `*_UNSPECIFIED = 0` and only gain values.
-   Readers keep unknown fields and treat an unknown `oneof` variant as absent.
+   Readers keep unknown fields and treat an unknown `oneof` variant as absent. `mise run breaking`,
+   part of `mise run check` in CI, compares the proto files with the released `main` branch.
 5. **The change log is append-only.** `seq` never goes backwards and rows are never rewritten.
+6. **Writers keep what they cannot read.** The app rewrites only the property rows whose value
+   changed. A row it cannot decode, or a known value with fields it does not know, keeps its stored
+   bytes until the property is set again, so an older build never erases what a newer one wrote.
 
 Anything else, such as dropping a column or changing what a value means, needs a new schema
 version:
@@ -303,6 +307,9 @@ version:
 - An app refuses to open a graph whose version is newer than it knows, so an old build never
   damages a newer graph.
 - Each version's migration and any change to these rules are recorded here.
+- Every schema version from 4 on has a golden fixture graph, recorded by a released build, in
+  `crates/kastalia-storage/tests/fixtures`. The tests migrate a copy of each one to the current
+  version and check it reads back the same graph.
 
 ## History
 

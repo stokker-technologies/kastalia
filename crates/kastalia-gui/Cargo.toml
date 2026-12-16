@@ -192,7 +192,12 @@ icons = [
   "../../assets/icons/icon.icns",
   "../../assets/icons/icon.ico",
 ]
-resources = [{ src = "../../target/package/notices/*", target = "notices" }]
+# The Theme Pack Goes Beside the App as `theme/`: in the Install Folder on Windows, in Resources on
+# macOS and in /usr/lib/kastalia on Linux, Where the App Looks for It at Start.
+resources = [
+  { src = "../../target/package/notices/*", target = "notices" },
+  { src = "../../assets/theme", target = "theme" },
+]
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
@@ -226,4 +231,8 @@ assets = [
   { source = "../../assets/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/kastalia.png", mode = "644" },
   { source = "../../assets/icons/icon.png", dest = "/usr/share/icons/hicolor/1024x1024/apps/kastalia.png", mode = "644" },
   { source = "../../target/package/notices/*", dest = "/usr/share/doc/kastalia/", mode = "644", doc = true },
+  { source = "../../assets/theme/theme.toml", dest = "/usr/lib/kastalia/theme/theme.toml", mode = "644", config = "noreplace" },
+  { source = "../../assets/theme/themes/*", dest = "/usr/lib/kastalia/theme/themes/", mode = "644", config = "noreplace" },
+  { source = "../../assets/theme/logos/*", dest = "/usr/lib/kastalia/theme/logos/", mode = "644" },
+  { source = "../../assets/theme/icons/*", dest = "/usr/lib/kastalia/theme/icons/", mode = "644" },
 ]

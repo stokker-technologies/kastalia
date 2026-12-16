@@ -35,7 +35,7 @@ use time::OffsetDateTime;
 use crate::app::{Outliner, key};
 use crate::components::{h_stack, icon, label, v_stack};
 use crate::page::column;
-use crate::theme::{MONO, Palette, line_px};
+use crate::theme::{MONO, Palette, line_px, ui};
 use crate::views::{empty, heading};
 use kastalia_domain::NodeId;
 use kastalia_domain::task::{self, Clock, DEADLINE, Priority, SCHEDULED, Status, Task, format_duration};
@@ -193,7 +193,7 @@ impl RenderOnce for TaskChip {
             .px_1p5()
             .rounded_md()
             .bg(palette.plate)
-            .text_size(px(12.))
+            .text_size(ui(12.))
             .text_color(color)
             .child(icon(self.icon, color, 12.))
             .child(div().font_family(MONO).child(self.text))
@@ -352,7 +352,7 @@ impl Outliner {
                 .gap_0p5()
                 .pt_1()
                 .pb_1()
-                .text_size(px(12.))
+                .text_size(ui(12.))
                 .font_family(MONO)
                 .text_color(palette.muted)
                 .child(label("Time Log", &palette))
@@ -405,7 +405,7 @@ impl Outliner {
                     .px_2p5()
                     .py_0p5()
                     .rounded_md()
-                    .text_size(px(13.))
+                    .text_size(ui(13.))
                     .cursor_pointer()
                     .when(active, |chip| chip.bg(palette.plate).text_color(palette.ink))
                     .when(!active, |chip| chip.text_color(palette.muted).hover(|chip| chip.bg(palette.plate)))
@@ -427,7 +427,7 @@ impl Outliner {
                                 div()
                                     .id(("task-page", key(id)))
                                     .pl(px(36.))
-                                    .text_size(px(12.))
+                                    .text_size(ui(12.))
                                     .text_color(palette.faint)
                                     .cursor_pointer()
                                     .hover(|title| title.text_color(palette.link))
