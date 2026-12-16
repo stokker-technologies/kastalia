@@ -105,3 +105,15 @@ fn edits_undo_redo_and_persist_across_reopen() {
     assert!(!reopened.reversals().unwrap().undoable);
     reopened.close().unwrap();
 }
+
+#[test]
+fn storage_status_reports_the_database_and_its_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let workspace = Workspace::open(&path).unwrap();
+    let status = workspace.storage_status().unwrap();
+    let formats: Vec<_> = status.iter().map(|layout| layout.format.id.to_string()).collect();
+    assert_eq!(formats, ["kastalia.graph", "kastalia.blobs"]);
+    assert!(status.iter().all(|layout| layout.outcome == harmos_runtime::storage::OpenOutcome::Current));
+    assert!(status[0].to_string().starts_with("kastalia.graph layout 4 (upgrades from 1), current, sha256:"), "{}", status[0]);
+}

@@ -35,10 +35,10 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, CheckForUpdates, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
-    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight,
-    ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentEdits, ShowPagesPanel, ThemeDark,
+    ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
-use crate::settings::{self, Choice, Settings};
+use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use kastalia_domain::graph::FAVORITE;
@@ -113,6 +113,8 @@ pub struct Outliner {
     pub(crate) add_error: Option<String>,
     // The Share dialog's fields, and the server's sharing behind it.
     pub(crate) share: crate::share::ShareForm,
+    // The Export PDF dialog's fields.
+    pub(crate) export: crate::export::ExportForm,
     pub(crate) sharing: Box<dyn crate::share::Sharing>,
     // The graph name typed to confirm deleting it.
     pub(crate) delete_confirm: Entity<InputState>,
@@ -138,6 +140,8 @@ pub struct Outliner {
     // A message that reports rather than warns, shown when there is no status.
     pub(crate) notice: Option<SharedString>,
     pub(crate) right: Vec<NodeId>,
+    // Whether Agent Edits shows how to pair an agent once one has edited.
+    pub(crate) pairing: bool,
     pub(crate) linked_open: bool,
     pub(crate) unlinked_open: bool,
     pub(crate) graph_menu: bool,
@@ -228,6 +232,7 @@ impl Outliner {
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let share = crate::share::ShareForm::new(window, cx);
+        let export = crate::export::ExportForm::new(window, cx);
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -244,6 +249,7 @@ impl Outliner {
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&template_name, window, Self::on_template_name),
+            cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
@@ -286,6 +292,7 @@ impl Outliner {
             add_error: None,
             delete_confirm,
             share,
+            export,
             sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
@@ -304,6 +311,7 @@ impl Outliner {
             status,
             notice: None,
             right: Vec::new(),
+            pairing: false,
             linked_open: true,
             unlinked_open: false,
             graph_menu: false,
@@ -395,7 +403,7 @@ impl Outliner {
 
     /// Installs the menus, with the current theme checked, and shows them in the menu bar.
     pub(crate) fn refresh_menus(&mut self, cx: &mut Context<Self>) {
-        Menus::standard(&self.settings.theme).install(cx);
+        Menus::standard(&self.settings.theme, self.settings.panel).install(cx);
         if cfg!(target_os = "macos") {
             return;
         }
@@ -569,13 +577,14 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Opens the right sidebar, where Agent Activity lists what agents changed.
-    pub(crate) fn show_agent_activity(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.right_sidebar {
-            self.toggle_right(cx);
-        }
-        if self.agents.is_empty() {
-            self.notice = Some("No agent has changed this graph since it opened.".into());
+    /// Opens the right sidebar on `panel`, as View > Panels and the sidebar's tabs ask.
+    pub(crate) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        let changed = self.settings.panel != panel;
+        self.settings.panel = panel;
+        self.settings.right_sidebar = true;
+        self.save_settings();
+        if changed {
+            self.refresh_menus(cx);
         }
         cx.notify();
     }
@@ -989,8 +998,7 @@ impl Outliner {
     pub(crate) fn open_aside(&mut self, page: NodeId, cx: &mut Context<Self>) {
         self.right.retain(|open| *open != page);
         self.right.insert(0, page);
-        self.settings.right_sidebar = true;
-        cx.notify();
+        self.show_panel(Panel::Pages, cx);
     }
 
     pub(crate) fn open_today(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1311,8 +1319,8 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
             .on_action(cx.listener(|this, _: &JoinSharedGraph, window, cx| this.open_join(window, cx)))
-            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.export_page(Standard::Pdf, window, cx)))
-            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.export_page(Standard::PdfA, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Standard::Pdf, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
@@ -1321,7 +1329,8 @@ impl Render for Outliner {
                 cx.quit();
             }))
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right(cx)))
-            .on_action(cx.listener(|this, _: &ShowAgentActivity, _, cx| this.show_agent_activity(cx)))
+            .on_action(cx.listener(|this, _: &ShowPagesPanel, _, cx| this.show_panel(Panel::Pages, cx)))
+            .on_action(cx.listener(|this, _: &ShowAgentEdits, _, cx| this.show_panel(Panel::AgentEdits, cx)))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| this.set_theme(Choice::System, window, cx)))
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))

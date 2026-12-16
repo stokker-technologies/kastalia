@@ -55,6 +55,10 @@ pub struct Settings {
     /// Whether the right sidebar is open.
     pub right_sidebar: bool,
 
+    /// The panel the right sidebar shows.
+    #[serde(skip_serializing_if = "Panel::is_default")]
+    pub panel: Panel,
+
     /// How large text is drawn, in percent of normal; none is normal size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoom: Option<u16>,
@@ -113,9 +117,38 @@ pub enum Choice {
     Named(String),
 }
 
+/// A panel of the right sidebar, chosen under View > Panels.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Panel {
+    /// Pages opened beside the main column with a shift-click.
+    #[default]
+    Pages,
+
+    /// What agents changed in the open graph, and how to pair one.
+    AgentEdits,
+}
+
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Panel {
+    /// Every panel, in the order View > Panels and the sidebar's tabs list them.
+    pub const ALL: [Panel; 2] = [Panel::Pages, Panel::AgentEdits];
+
+    /// The panel's name in menus and tabs.
+    pub fn title(self) -> &'static str {
+        match self {
+            Panel::Pages => "Pages",
+            Panel::AgentEdits => "Agent Edits",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Panel::default()
+    }
+}
 
 impl Settings {
     /// Reads the settings, falling back to defaults when the file is missing or unreadable.

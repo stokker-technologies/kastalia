@@ -193,7 +193,7 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
     let role = role_from_pb(joined.role).ok_or_else(|| Error::Sync("the host granted no role".into()))?;
     let snapshot = client.get_snapshot(pb::GetSnapshotRequest { graph: graph.clone() }).await.map_err(status)?.into_inner();
     let hashes: BTreeSet<String> = snapshot.ops.iter().filter_map(attached_hash).collect();
-    let files = Folder::new(files_folder(&database));
+    let files = Folder::open(files_folder(&database))?;
     for hash in hashes {
         fetch_blob(&mut client, &graph, &files, &hash).await?;
     }
@@ -331,7 +331,7 @@ async fn session(
     let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(status_error)?.into_inner();
     let role = role_from_pb(hello.role).unwrap_or(Role::Viewer);
     hello.host_name.clone_into(host_name);
-    let files = Folder::new(files_folder(&options.database));
+    let files = Folder::open(files_folder(&options.database))?;
     let log = Log::open(&options.database)?;
 
     // Push What Waited Offline First, So the Stream Brings It Back Acknowledged.

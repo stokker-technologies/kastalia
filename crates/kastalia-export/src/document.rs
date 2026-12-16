@@ -23,6 +23,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -39,9 +40,16 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 /// the template applied to the page.
 const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template/template.typ\": *\n";
 
+/// The language of fences that hold D2 diagrams.
+pub const DIAGRAM: &str = "d2";
+
 /* === Macros === */
 
 /* === Type Aliases === */
+
+/// Drawn diagrams by their D2 source. The exporter cannot draw D2 itself (it may end the process),
+/// so the caller draws the page's diagrams, named by [`diagram_sources`], and passes them in.
+pub type Diagrams = HashMap<String, Diagram>;
 
 /* === Structs === */
 
@@ -55,6 +63,14 @@ pub struct Document {
 
     /// Parts that may fail to compile, with what replaces each.
     pub fallbacks: Vec<Fallback>,
+}
+
+/// A drawn diagram: SVG with its text already outlined, so no fonts are needed, and its width in
+/// pixels (a pixel is 0.75 pt, as on screen at 96 dpi).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagram {
+    pub svg: String,
+    pub width: f32,
 }
 
 /// A span of the source that may not compile, and the plain text that replaces it if it does not.
@@ -106,8 +122,15 @@ impl Document {
 
 /* === Public Functions === */
 
-/// The Typst document for `page`, or `None` when the graph has no such page.
+/// The Typst document for `page`, or `None` when the graph has no such page. Diagrams are written
+/// as their source, as code.
 pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
+    write_with(graph, page, &Diagrams::new())
+}
+
+/// The Typst document for `page` with the drawn `diagrams` in place of their source, or `None`
+/// when the graph has no such page. A diagram missing from `diagrams` is written as code.
+pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Document> {
     let node = graph.node(page)?;
     let mut out = Document {
         source: PREAMBLE.to_owned(),
@@ -125,16 +148,38 @@ pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
     }
     out.source.push_str("))\n\n");
     for &child in &node.children {
-        block(graph, child, 0, &mut out);
+        block(graph, child, 0, diagrams, &mut out);
     }
     Some(out)
+}
+
+/// The D2 sources of `page`'s diagram blocks, in outline order without repeats: what to draw
+/// before [`write_with`].
+pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
+    fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
+        let Some(node) = graph.node(id) else { return };
+        if let Some(fence) = fence(&node.content).filter(|fence| fence.language == DIAGRAM)
+            && !fence.body.trim().is_empty()
+            && !out.iter().any(|source| source == fence.body)
+        {
+            out.push(fence.body.to_owned());
+        }
+        for &child in &node.children {
+            walk(graph, child, out);
+        }
+    }
+    let mut out = Vec::new();
+    for &child in graph.node(page).map(|node| node.children.as_slice()).unwrap_or_default() {
+        walk(graph, child, &mut out);
+    }
+    out
 }
 
 /* === Private Functions === */
 
 /// One block as a paragraph, indented by `depth` when nested, then its files and children under it.
 /// Blocks are a way of writing, not part of the text, so paper shows no bullets or guides.
-fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
+fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, out: &mut Document) {
     let Some(node) = graph.node(id) else { return };
     let empty = node.content.trim().is_empty();
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
@@ -143,8 +188,12 @@ fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
             let _ = writeln!(out.source, "#nested({depth})[");
         }
         if !empty {
-            match fence(&node.content).filter(|fence| fence.language == kastalia_ink::LANGUAGE) {
-                Some(fence) => drawing(fence.body, out),
+            match fence(&node.content) {
+                Some(fence) if fence.language == kastalia_ink::LANGUAGE => drawing(fence.body, out),
+                Some(fence) => match diagrams.get(fence.body).filter(|_| fence.language == DIAGRAM) {
+                    Some(diagram) => self::diagram(diagram, fence.body, out),
+                    None => out.source.push_str(&code(fence.language, fence.body)),
+                },
                 None => {
                     for inline in parse(&node.content) {
                         self::inline(&inline, out);
@@ -179,7 +228,7 @@ fn block(graph: &Graph, id: NodeId, depth: usize, out: &mut Document) {
         }
     }
     for &child in &node.children {
-        self::block(graph, child, depth + 1, out);
+        self::block(graph, child, depth + 1, diagrams, out);
     }
 }
 
@@ -215,6 +264,30 @@ fn drawing(body: &str, out: &mut Document) {
         range: start..out.source.len(),
         text: "#text(fill: muted)[Drawing]".to_owned(),
     });
+}
+
+/// A drawn D2 diagram as vector SVG at its own size or the column's width, whichever is smaller,
+/// falling back to its source as code.
+fn diagram(diagram: &Diagram, source: &str, out: &mut Document) {
+    let start = out.source.len();
+    let _ = write!(
+        out.source,
+        "#layout(size => block(above: 0.6em, below: 0.6em, image(bytes({}), format: \"svg\", width: calc.min({:.1}pt, size.width))))",
+        string(&diagram.svg),
+        diagram.width * 0.75
+    );
+    out.fallbacks.push(Fallback {
+        range: start..out.source.len(),
+        text: code(DIAGRAM, source),
+    });
+}
+
+/// A fenced block's body as a code block, highlighted where Typst knows `language`.
+fn code(language: &str, body: &str) -> String {
+    match language {
+        "" => format!("#raw({}, block: true)", string(body)),
+        language => format!("#raw({}, block: true, lang: {})", string(body), string(language)),
+    }
 }
 
 /// One styled run of block text.

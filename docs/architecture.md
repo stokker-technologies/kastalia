@@ -127,8 +127,14 @@ in a world with only that document, the built-in helpers, the template's files, 
 Mono, New Computer Modern Math) and the page's images from the blob store, so exports match on every
 platform and work offline. When a formula or image fails, its fallback, the source as raw text or
 an attachment line, is swapped in and the page compiled again. `typst-pdf` writes plain PDF or
-PDF/A-2b; veraPDF accepts the PDF/A output. File > Export in the app saves the open page, or today's
-journal from the journals stream.
+PDF/A-2b; veraPDF accepts the PDF/A output. Fenced code becomes Typst code blocks. D2 diagrams
+cannot be drawn inside the exporter (D2 may end the process), so the app draws a page's diagrams
+(`document::diagram_sources`) in the diagram workers, in the light theme with labels outlined by
+`kastalia_diagram::outlined`, and passes them to `Exporter::export_page`; a diagram that does not
+draw is printed as its source. A graph has no single document to print, so the app exports one page
+at a time: File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
+dialog, which picks the page (the open one, or today's journal, by default), the format and the
+template before asking where to save.
 
 ## Edits and History
 
@@ -243,7 +249,8 @@ unchanged.
 | --- | --- |
 | `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
-| `page` | Page, journal and reference rendering, and the right sidebar |
+| `page` | Page, journal and reference rendering |
+| `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | All pages, tags, properties and the graph view |
 | `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker and the Tasks view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
@@ -255,7 +262,7 @@ unchanged.
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
-| `export` | File > Export: the save dialog and writing the shown page as PDF or PDF/A |
+| `export` | The Export PDF dialog (page, format, template), drawing diagrams for print and writing the PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
 | `pack` | The theme pack: finding the installed `theme/` folder, its name, logos and themes, and the compiled-in fallback |
@@ -267,7 +274,7 @@ unchanged.
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |
-| `agents` | Agent identities, approvals, presence (cursor on the last changed block, change flashes) and Agent Activity |
+| `agents` | Agent identities, approvals, presence (cursor on the last changed block, change flashes) and the Agent Edits list |
 | `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 

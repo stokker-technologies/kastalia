@@ -23,7 +23,7 @@ use gpui_kit::{App, Menu, MenuItem};
 
 // Local Imports
 use crate::app::{AttachToBlock, RedoEdit, UndoEdit};
-use crate::settings::Choice;
+use crate::settings::{Choice, Panel};
 
 /* === Constants === */
 
@@ -42,7 +42,8 @@ gpui_kit::actions!(
         OpenSettings,
         Quit,
         ToggleRightSidebar,
-        ShowAgentActivity,
+        ShowPagesPanel,
+        ShowAgentEdits,
         ThemeSystem,
         ThemeLight,
         ThemeDark,
@@ -77,8 +78,8 @@ pub struct Menus(Vec<Menu>);
 /* === Implementations === */
 
 impl Menus {
-    /// File, Edit, View, Go and Help, with `theme` checked under View.
-    pub fn standard(theme: &Choice) -> Self {
+    /// File, Edit, View, Go and Help, with `theme` and the right sidebar's `panel` checked under View.
+    pub fn standard(theme: &Choice, panel: Panel) -> Self {
         let named = |name: &str| matches!(theme, Choice::Named(current) if current == name);
         let file = Menu::new("File").items([
             MenuItem::action("New Graph…", NewGraph),
@@ -89,7 +90,7 @@ impl Menus {
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
-            MenuItem::submenu(Menu::new("Export").items([MenuItem::action("PDF…", ExportPdf), MenuItem::action("PDF/A…", ExportPdfA)])),
+            MenuItem::submenu(Menu::new("Export").items([MenuItem::action("Page as PDF…", ExportPdf)])),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]);
@@ -103,7 +104,10 @@ impl Menus {
             ]),
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),
-                MenuItem::action("Agent Activity", ShowAgentActivity),
+                MenuItem::submenu(Menu::new("Panels").items(Panel::ALL.map(|each| match each {
+                    Panel::Pages => checked(each.title(), ShowPagesPanel, panel == each),
+                    Panel::AgentEdits => checked(each.title(), ShowAgentEdits, panel == each),
+                }))),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
@@ -203,7 +207,7 @@ mod tests {
 
     #[test]
     fn additions_join_their_menu_or_go_before_help() {
-        let menus = Menus::standard(&Choice::System).add("Go", [MenuItem::separator()]).add("Plugins", []);
+        let menus = Menus::standard(&Choice::System, Panel::Pages).add("Go", [MenuItem::separator()]).add("Plugins", []);
         let expected = ["File", "Edit", "View", "Go", "Plugins", "Help"];
         assert_eq!(menus.names().iter().rev().take(expected.len()).rev().collect::<Vec<_>>(), expected);
     }

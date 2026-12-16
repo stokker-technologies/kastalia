@@ -32,6 +32,7 @@ s3 = ["dep:object_store", "dep:tokio"]
 # Local
 
 # Git
+harmos-storage = { workspace = true }
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
@@ -90,6 +91,7 @@ object_store = { workspace = true, optional = true, features = ["aws"] }
 # Concurrency
 
 # Async
+tokio = { workspace = true, features = ["rt"] }
 
 # Networking
 

@@ -1,0 +1,8 @@
+# Stored formats released by this crate. Entries are append-only.
+# Checked by harmos_storage::conformance::formats::check; set HARMOS_UPDATE_LOCK=1 to append.
+
+[layout."kastalia.blobs"]
+1 = "sha256:6d02d213b8a4947db43c82a812911d8ac691bfdcfc44f6b3e9ba979907a85aea"
+
+[layout."kastalia.blobs.memory"]
+1 = "sha256:c12908560e5b8de4e9675cc984c71ab2840c2075b1eeab0a830d50244d371708"

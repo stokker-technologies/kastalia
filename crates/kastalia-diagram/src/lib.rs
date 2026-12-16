@@ -281,6 +281,13 @@ pub fn rasterize(svg: &str, scale: f32) -> Result<Raster> {
     })
 }
 
+/// `svg` with its text turned into outlines, and its width in logical pixels, for documents such as
+/// PDF exports that draw it as vector art without D2's fonts.
+pub fn outlined(svg: &str) -> Result<(String, f32)> {
+    let tree = usvg::Tree::from_str(svg, options()).map_err(|error| Error::Image(error.to_string()))?;
+    Ok((tree.to_string(&usvg::WriteOptions::default()), tree.size().width()))
+}
+
 /// `svg` as a PNG at `scale`, for the clipboard and for saving.
 pub fn png(svg: &str, scale: f32) -> Result<Vec<u8>> {
     let raster = rasterize(svg, scale)?;
@@ -449,6 +456,16 @@ mod tests {
         // Labels Are Drawn: Some Pixels Carry the Theme's Text Colour (#112233).
         assert!(two.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[..3] == [0x11, 0x22, 0x33] && pixel[3] == 255));
         assert!(png(&svg, 1.).unwrap().starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn outlines_labels_into_paths_for_documents() {
+        let svg = draw("client -> api", &theme()).unwrap();
+        let (outlined, width) = outlined(&svg).unwrap();
+        assert!(width > 0.);
+        assert!(!outlined.contains("<text"), "labels become paths, so documents need no fonts");
+        assert!(outlined.contains("<path"));
+        assert!(outlined.contains("#112233"));
     }
 
     #[test]

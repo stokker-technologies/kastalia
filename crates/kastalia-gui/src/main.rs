@@ -45,6 +45,7 @@ mod menu;
 mod pack;
 mod page;
 mod page_menu;
+mod panels;
 mod peers;
 mod registry;
 mod service;

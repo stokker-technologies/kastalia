@@ -24,7 +24,7 @@ pub mod template;
 
 /* === Re-Exports === */
 
-pub use document::Document;
+pub use document::{Diagram, Diagrams, Document};
 pub use error::{Error, Result};
 pub use template::Template;
 
@@ -133,7 +133,16 @@ impl Exporter {
     pub fn export_with(
         &self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template,
     ) -> Result<Vec<u8>> {
-        let document = document::write(graph, page).ok_or(Error::NoPage)?;
+        self.export_page(graph, page, blobs, standard, template, &Diagrams::new())
+    }
+
+    /// The PDF of `page` in `template`, with its attached images read from `blobs` and its D2
+    /// diagrams taken from `diagrams` (see [`document::diagram_sources`]); a diagram missing there
+    /// is printed as its source.
+    pub fn export_page(
+        &self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template, diagrams: &Diagrams,
+    ) -> Result<Vec<u8>> {
+        let document = document::write_with(graph, page, diagrams).ok_or(Error::NoPage)?;
         let mut assets = Assets::new(template)?;
         for hash in &document.images {
             if let Ok(bytes) = blobs.get(hash) {
@@ -396,6 +405,45 @@ mod tests {
         let mut assets = Assets::new(&Template::default()).unwrap();
         assets.files.extend(files);
         let pdf = Exporter::new().pdf(&document, &assets, Standard::Pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    /// A page with a D2 diagram, a broken diagram and a Rust code block.
+    fn fenced() -> (Graph, NodeId) {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        let mut node = Node::page("Fences", None);
+        for content in ["```d2\na -> b\n```", "```d2\nbroken\n```", "```rust\nfn main() {}\n```", "```\nplain\n```"] {
+            let id = NodeId::generate();
+            graph.nodes.insert(id, Node::block(page, content));
+            node.children.push(id);
+        }
+        graph.nodes.insert(page, node);
+        (graph, page)
+    }
+
+    /// A small outlined diagram, as the app passes one in.
+    const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\" viewBox=\"0 0 120 60\"><rect x=\"4\" y=\"4\" width=\"50\" height=\"30\" fill=\"#0055AA\"/><path d=\"M54 19 L110 19\" stroke=\"#112233\"/></svg>";
+
+    #[::core::prelude::v1::test]
+    fn diagrams_export_as_vector_images_and_code_as_code_blocks() {
+        let (graph, page) = fenced();
+        assert_eq!(document::diagram_sources(&graph, page), vec!["a -> b".to_owned(), "broken".to_owned()]);
+        let diagrams = Diagrams::from([("a -> b".to_owned(), Diagram { svg: SVG.to_owned(), width: 120. })]);
+        let document = document::write_with(&graph, page, &diagrams).unwrap();
+        assert!(document.source.contains("format: \"svg\", width: calc.min(90.0pt, size.width)"));
+        assert!(document.source.contains("#raw(\"broken\", block: true, lang: \"d2\")"), "an undrawn diagram is printed as code");
+        assert!(document.source.contains("#raw(\"fn main() {}\", block: true, lang: \"rust\")"));
+        assert!(document.source.contains("#raw(\"plain\", block: true)"));
+        let pdf = Exporter::new().export_page(&graph, page, &Memory::default(), Standard::PdfA, &Template::default(), &diagrams).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_diagram_that_fails_to_typeset_falls_back_to_its_source() {
+        let (graph, page) = fenced();
+        let diagrams = Diagrams::from([("a -> b".to_owned(), Diagram { svg: "not svg".to_owned(), width: 10. })]);
+        let pdf = Exporter::new().export_page(&graph, page, &Memory::default(), Standard::Pdf, &Template::default(), &diagrams).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 

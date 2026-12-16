@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 // Third Party Imports
 use harmos_runtime::Response;
 use harmos_runtime::state::{Focus, Link, Position, PrincipalId, Reversals, Transaction};
+use harmos_runtime::storage::StorageLayout;
+use harmos_runtime::storage::tools::LayoutStatus;
 
 // Local Imports
 use crate::application::{Runtime, StateManager};
@@ -138,7 +140,7 @@ impl Workspace {
     /// edits.
     pub fn open_as(path: impl AsRef<Path>, principal: &str) -> Result<Self> {
         let path = path.as_ref();
-        Self::open_with_as(path, Box::new(Folder::new(files_folder(path))), principal)
+        Self::open_with_as(path, Box::new(Folder::open(files_folder(path))?), principal)
     }
 
     /// Opens the graph database at `path` with attached files kept in `blobs`, such as a bucket.
@@ -717,6 +719,26 @@ impl Workspace {
     /// The store that holds attached files' bytes, for viewers that need them or a local file.
     pub fn blobs(&self) -> &dyn BlobStore {
         self.blobs.as_ref()
+    }
+
+    /// The Harmos layout of each storage root behind this graph, the database and then its files:
+    /// the format and version, whether opening upgraded it, and its fingerprint. Displaying an entry
+    /// gives one line for a status command or an About box.
+    pub fn storage_status(&self) -> Result<Vec<LayoutStatus>> {
+        let graph = self.store.layout()?;
+        let files = self.executor.block_on(self.blobs.layout_fingerprint()).map_err(|error| Error::Layout(error.to_string()))?;
+        Ok(vec![
+            LayoutStatus {
+                format: graph.format(),
+                outcome: graph.outcome().clone(),
+                fingerprint: graph.fingerprint(),
+            },
+            LayoutStatus {
+                format: self.blobs.format(),
+                outcome: self.blobs.open_outcome(),
+                fingerprint: files,
+            },
+        ])
     }
 
     /// The store, for reads such as the change log.

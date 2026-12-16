@@ -23,7 +23,9 @@ use std::sync::Mutex;
 // Third Party Imports
 
 // Local Imports
+use crate::layout::{self, LayoutFingerprint, OpenOutcome, StorageFormat, StorageLayout};
 use crate::{BlobStore, Error, Folder, Result, check, hash};
+use harmos_storage::StorageFuture;
 
 /* === Constants === */
 
@@ -45,6 +47,20 @@ pub struct Memory {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl StorageLayout for Memory {
+    fn format(&self) -> StorageFormat {
+        layout::memory_format()
+    }
+
+    fn open_outcome(&self) -> OpenOutcome {
+        OpenOutcome::Current
+    }
+
+    fn layout_fingerprint(&self) -> StorageFuture<'_, LayoutFingerprint> {
+        Box::pin(async { Ok(LayoutFingerprint::of(layout::MEMORY_FORMAT.as_bytes())) })
+    }
+}
 
 impl BlobStore for Memory {
     fn put(&self, bytes: &[u8]) -> Result<String> {

@@ -89,7 +89,8 @@ impl Outliner {
                     graph.node(page).and_then(|node| node.properties.get(FAVORITE)).is_some_and(|property| property.value == "true")
                 })
             });
-            let (open, aside, star, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+            let (open, aside, star, export, delete) =
+                (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
             menu.item(PopupMenuItem::new("Open").on_click(move |_, window, cx| {
                 open.update(cx, |this, cx| this.open(page, window, cx)).ok();
             }))
@@ -98,6 +99,10 @@ impl Outliner {
             }))
             .item(PopupMenuItem::new(if favorite { "Remove From Favorites" } else { "Add to Favorites" }).on_click(move |_, _, cx| {
                 star.update(cx, |this, cx| this.toggle_favorite(page, cx)).ok();
+            }))
+            .separator()
+            .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {
+                export.update(cx, |this, cx| this.open_export(Some(page), kastalia_export::Standard::Pdf, window, cx)).ok();
             }))
             .separator()
             .item(PopupMenuItem::new("Delete Page…").icon(Icon::empty().path("icons/trash.svg")).on_click(

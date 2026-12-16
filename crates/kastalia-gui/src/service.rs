@@ -129,8 +129,8 @@ impl Outliner {
         };
         let first = self.agents.is_empty();
         self.agents.record(&changes, describe, Instant::now());
-        if first && !self.agents.is_empty() && !self.settings.right_sidebar {
-            self.notice = Some("An agent is editing this graph. View > Agent Activity shows its changes.".into());
+        if first && !self.agents.is_empty() && !(self.settings.right_sidebar && self.settings.panel == crate::settings::Panel::AgentEdits) {
+            self.notice = Some("An agent is editing this graph. View > Panels > Agent Edits shows its changes.".into());
         }
         for delay in [FLASH, PRESENCE] {
             cx.spawn(async move |this, cx| {
@@ -188,7 +188,7 @@ impl Outliner {
                                 .child(div().text_color(palette.muted).text_size(ui(12.)).child(identity.principal.clone())),
                         )
                         .child(div().child(format!(
-                            "{} wants to change the graph \"{graph}\". Its edits show here as it makes them, and you can undo them from Agent Activity.",
+                            "{} wants to change the graph \"{graph}\". Its edits show here as it makes them, and you can undo them from the Agent Edits panel.",
                             identity.name
                         )))
                         .child(div().text_color(palette.muted).text_size(ui(13.)).child("Your answer is remembered for this graph.")),
@@ -242,7 +242,7 @@ impl Outliner {
         self.save_settings();
     }
 
-    /// Takes back `principal`'s latest edit, as the person asked from Agent Activity.
+    /// Takes back `principal`'s latest edit, as the person asked from the Agent Edits panel.
     pub(crate) fn undo_agent(&mut self, principal: &str, cx: &mut Context<Self>) {
         let seen = Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).last_change().ok();
         match self.workspace.undo_as(principal) {

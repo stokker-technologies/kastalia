@@ -267,7 +267,7 @@ Known limits of this first version:
   could write under another device's id. Envelopes should be bound to the caller's key.
 - A viewer's local edits are refused in the app; the operation log could still hold unsent rows
   written by other tools, which the host refuses.
-- Agent Activity undo does not cover a peer's changes, which arrive under `sync`.
+- Agent Edits undo does not cover a peer's changes, which arrive under `sync`.
 - `meta.device_id` still lives in the graph file; the transport identity is per installation.
 
 ## Open Questions

@@ -161,6 +161,11 @@ impl Diagrams {
         State::Pending
     }
 
+    /// The workers and cache behind these diagrams, for drawing outside the window, such as exports.
+    pub fn service(&self) -> Arc<kastalia_diagram::Diagrams> {
+        self.service.clone()
+    }
+
     /// The diagram `source` if it is drawn, without asking for it.
     pub fn ready(&self, source: &str) -> Option<Shown> {
         match self.states.borrow().get(source) {

@@ -55,6 +55,9 @@ pub enum Error {
 
     #[error(transparent)]
     Blob(#[from] kastalia_blobs::Error),
+
+    #[error("storage layout: {0}")]
+    Layout(String),
 }
 
 /* === Traits === */

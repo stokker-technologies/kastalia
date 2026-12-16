@@ -49,6 +49,10 @@ pub enum Error {
 
     #[error("remote blob store: {0}")]
     Remote(String),
+
+    /// The root holds a layout this build cannot read, such as one a newer build wrote. It is left untouched.
+    #[error(transparent)]
+    Incompatible(Box<harmos_storage::Incompatible>),
 }
 
 /* === Traits === */

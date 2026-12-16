@@ -27,6 +27,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 // Local Imports
 use crate::error::{Error, Result};
+use crate::layout::{GraphLayout, OpenOutcome};
 use crate::schema;
 use crate::sync::Envelope;
 use kastalia_domain::markup::{ReferenceKind, normalize, references};
@@ -57,6 +58,9 @@ pub struct Store {
 
     /// The latest sequence number in the log.
     pub(crate) head: i64,
+
+    /// How the database opened: current, upgraded from an older schema, or read as it is.
+    outcome: OpenOutcome,
 }
 
 /// Who made a change, why, and the operations it performed, for the change log.
@@ -138,19 +142,19 @@ impl Store {
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let found = schema::classify(&connection)?;
         if found != schema::VERSION {
             return Err(Error::NeedsMigration { found, supported: schema::VERSION });
         }
-        Self::load(connection)
+        Self::load(connection, OpenOutcome::Current)
     }
 
     fn with(mut connection: Connection) -> Result<Self> {
-        schema::migrate(&mut connection)?;
-        Self::load(connection)
+        let outcome = schema::migrate(&mut connection)?;
+        Self::load(connection, outcome)
     }
 
-    fn load(connection: Connection) -> Result<Self> {
+    fn load(connection: Connection, outcome: OpenOutcome) -> Result<Self> {
         let meta =
             |key: &str| -> Result<String> { Ok(connection.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))?) };
         let graph_id = parse_id(&meta("graph_id")?)?;
@@ -170,9 +174,16 @@ impl Store {
             hlc,
             hosting,
             head,
+            outcome,
         };
         store.mirror = store.read()?;
         Ok(store)
+    }
+
+    /// The database as a Harmos storage layout: its format, how this open went and the fingerprint
+    /// of its schema now. Reads the schema once per call, so opening a store costs nothing extra.
+    pub fn layout(&self) -> Result<GraphLayout> {
+        GraphLayout::read(&self.connection, self.outcome.clone())
     }
 
     /// A number that changes whenever another connection commits to the database, from SQLite's
