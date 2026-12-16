@@ -50,7 +50,6 @@ use kastalia_domain::{File, NodeId};
 /// The readable column width of a page.
 const COLUMN: f32 = 780.;
 
-const RIGHT_WIDTH: f32 = 400.;
 /// Horizontal text inset of a medium gpui-component multi-line editor.
 const EDITOR_INSET_X: f32 = 10.;
 /// Vertical text inset of a medium gpui-component multi-line editor.
@@ -561,105 +560,6 @@ impl Outliner {
                 this.open(page, window, cx);
             }
         })
-    }
-
-    /// Pages opened side by side; the page open in the main column is left out.
-    /// Agent Activity: each agent with its recent changes, newest first. A change opens its page;
-    /// Undo Last takes back that agent's latest edit, and Stop Allowing asks again next time.
-    fn render_agent_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let now = Instant::now();
-        let titles =
-            |page: Option<NodeId>| page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone())));
-        Card::new("agent-activity", "Agent Activity").children(self.agents.by_agent().into_iter().enumerate().map(
-            |(index, (identity, changes))| {
-                let principal = identity.principal.clone();
-                let allowed = self.agents.approved().contains(&principal);
-                let header = h_stack()
-                    .gap_2()
-                    .pt_1()
-                    .child(agent_badge(&identity))
-                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(identity.name.clone()))
-                    .child(Button::new(("agent-undo", index)).label("Undo Last").xsmall().ghost().on_click(cx.listener({
-                        let principal = principal.clone();
-                        move |this, _, _, cx| this.undo_agent(&principal, cx)
-                    })))
-                    .when(allowed, |row| {
-                        row.child(Button::new(("agent-revoke", index)).label("Stop Allowing").xsmall().ghost().on_click(cx.listener({
-                            let principal = principal.clone();
-                            move |this, _, _, cx| this.revoke_agent(&principal, cx)
-                        })))
-                    });
-                let rows = changes.into_iter().take(12).enumerate().map(|(row, change)| {
-                    let page = change.page;
-                    let place = titles(page).filter(|title| !title.is_empty()).map(|title| format!(" on {title}")).unwrap_or_default();
-                    let text = change.text.lines().next().unwrap_or("").chars().take(80).collect::<String>();
-                    v_stack()
-                        .id(SharedString::from(format!("agent-change-{index}-{row}")))
-                        .pl(px(26.))
-                        .py_0p5()
-                        .rounded_md()
-                        .when(page.is_some(), |item| item.cursor_pointer().hover(|style| style.bg(palette.plate)))
-                        .child(div().text_size(ui(13.)).text_color(palette.ink).truncate().child(if text.is_empty() {
-                            format!("{} a block{place}", change.what)
-                        } else {
-                            format!("{} \u{201c}{text}\u{201d}{place}", change.what)
-                        }))
-                        .child(div().text_size(ui(11.)).text_color(palette.faint).child(crate::agents::ago(change.at, now)))
-                        .when_some(page, |item, page| item.on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx))))
-                });
-                v_stack().gap_0p5().child(header).children(rows)
-            },
-        ))
-    }
-
-    pub(crate) fn render_right(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let shown: Vec<(NodeId, String)> = self.workspace.read(|graph| {
-            let open = self.right.iter().copied().filter(|page| self.route != Route::Page(*page));
-            open.filter_map(|page| Some((page, graph.node(page)?.title.clone()))).collect()
-        });
-        v_stack()
-            .id("right")
-            .w(ui(RIGHT_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .bg(palette.sidebar)
-            .border_l_1()
-            .border_color(palette.rule)
-            .child(
-                h_stack()
-                    .h(px(40.))
-                    .px_4()
-                    .child(div().flex_1().child(label("Sidebar", &palette)))
-                    .child(ToolButton::new("right-close", "x").on_click(cx.listener(|this, _, _, cx| this.toggle_right(cx)))),
-            )
-            .child(
-                v_stack()
-                    .id("right-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_4()
-                    .pb_4()
-                    .gap_4()
-                    .when(!self.agents.is_empty(), |stack| stack.child(self.render_agent_activity(cx)))
-                    .when(shown.is_empty() && self.agents.is_empty(), |stack| {
-                        stack.child(
-                            div().text_size(ui(13.)).text_color(palette.faint).child("Shift-click a page or a reference to open it here."),
-                        )
-                    })
-                    .children(shown.into_iter().map(|(page, title)| {
-                        Card::new(("aside", key(page)), title)
-                            .page()
-                            .on_title(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
-                            .action(ToolButton::new("close", "x").on_click(cx.listener(move |this, _, _, cx| {
-                                this.right.retain(|open| *open != page);
-                                cx.notify();
-                            })))
-                            .child(self.render_outline(page, cx))
-                    })),
-            )
     }
 }
 

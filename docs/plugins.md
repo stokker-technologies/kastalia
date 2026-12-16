@@ -97,7 +97,7 @@ for rollback.
 - Packages are signed by their publisher, and a marketplace countersigns what it lists, so the app
   checks both for marketplace installs and the publisher's signature alone for other sources.
 - A plugin shows in the graph like an agent (see [MCP](mcp.md#presence-and-agent-activity)): its
-  edits flash in its colour and appear in Agent Activity, where they can be undone.
+  edits flash in its colour and appear in Agent Edits, where they can be undone.
 
 ## Events for Integrations
 
