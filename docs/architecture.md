@@ -222,7 +222,8 @@ unchanged.
 | --- | --- |
 | `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
-| `page` | Page, journal and reference rendering, and the right sidebar |
+| `page` | Page, journal and reference rendering |
+| `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | All pages, tags, properties and the graph view |
 | `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker and the Tasks view |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
@@ -245,7 +246,7 @@ unchanged.
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |
-| `agents` | Agent identities, approvals, presence (cursor on the last changed block, change flashes) and Agent Activity |
+| `agents` | Agent identities, approvals, presence (cursor on the last changed block, change flashes) and the Agent Edits list |
 | `system` | The operating system's default-app opener and Downloads folder |
 | `settings` | Theme choice, hidden navigation entries, recent pages and the last graph |
 

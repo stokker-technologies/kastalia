@@ -28,6 +28,14 @@ A client configuration for stdio is the command and its arguments, for example i
 { "mcpServers": { "notes": { "command": "kastalia-mcp", "args": ["--graph", "/path/to/graph"] } } }
 ```
 
+### Pairing From the App
+
+View > Panels > Agent Edits shows how to pair an agent with the open graph, with a Copy button on
+each snippet: a `claude mcp add` command for Claude Code and an `mcpServers` block for Claude
+Desktop, Cursor and most other agents. Both name the graph's folder and the `kastalia-mcp` installed
+beside the app, so the agent needs nothing on its `PATH`. The steps stay in the panel until an
+agent edits, then fold behind Pair Another Agent.
+
 `--graph` finds the service from `graph.db.endpoint` (see [SDKs](sdk.md#discovery-and-authentication)).
 `--principal` names the agent (`agent:mcp` by default, such as `agent:claude`), `--read-only`
 offers only the reading tools, and `--http-token` makes the HTTP transport require
@@ -47,18 +55,18 @@ The first time an agent writes to a graph open in the app, the app holds the cal
 "Allow Agent Edits?", naming the agent. Allow runs the held calls and remembers the agent for that
 graph (`agents` in the app's `settings.toml`); Don't Allow, or closing the dialog, answers the held
 calls with `PERMISSION_DENIED` and refuses the agent's later writes until the app restarts. Reads
-never ask. Agent Activity's Stop Allowing forgets an approval. The engine marks each call as a read
+never ask. Stop Allowing in the Agent Edits panel forgets an approval. The engine marks each call as a read
 or a write (`Access`), and the graph's owner decides (`Job::run` or `Job::decline`), so
 `kastalia-serve`, which the person starts on purpose, runs every call.
 
-### Presence and Agent Activity
+### Presence and Agent Edits
 
 Agents show in the open graph like collaborators (see [collaboration](collaboration.md#presence)):
 each principal gets a name, badge and colour from its id (`agent:claude-code` is "Claude Code",
 "CC"). Agents write whole edits rather than keystrokes, so instead of faking typing, the agent's
 cursor, a caret and a name tag in its colour, slides onto the block it last changed and stays for
-45 seconds, and every block it changes flashes in its colour for 2.4 seconds. View > Agent Activity
-opens the right sidebar's list of recent changes per agent: a change opens its page, Undo Last
+45 seconds, and every block it changes flashes in its colour for 2.4 seconds. View > Panels > Agent Edits
+(or the Agent Edits tab of the right sidebar) lists recent changes per agent: a change opens its page, Undo Last
 takes back that agent's latest edit, and Stop Allowing revokes its approval. The app learns all
 this from the change log after each agent call it runs, so the person's own edits pay nothing.
 
@@ -126,7 +134,7 @@ named by title is looked up first, and `get_journal` and `append_blocks` first f
 ## Next Steps
 
 - Grants in graph settings enforced by the service, so approvals travel with the graph.
-- Reverting all of one agent's edits since a point, and diffs in Agent Activity.
+- Reverting all of one agent's edits since a point, and diffs in Agent Edits.
 - Several graphs per server, one tool argument choosing among the granted graphs.
 - Remote graphs through `kastalia-server` with OAuth for streamable HTTP.
 - Prompts (daily review, summarize page) once the tools settle.

@@ -35,10 +35,10 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, CheckForUpdates, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
-    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentActivity, ThemeDark, ThemeLight,
-    ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentEdits, ShowPagesPanel, ThemeDark,
+    ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
-use crate::settings::{self, Choice, Settings};
+use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use kastalia_domain::graph::FAVORITE;
@@ -135,6 +135,8 @@ pub struct Outliner {
     // A message that reports rather than warns, shown when there is no status.
     pub(crate) notice: Option<SharedString>,
     pub(crate) right: Vec<NodeId>,
+    // Whether Agent Edits shows how to pair an agent once one has edited.
+    pub(crate) pairing: bool,
     pub(crate) linked_open: bool,
     pub(crate) unlinked_open: bool,
     pub(crate) graph_menu: bool,
@@ -295,6 +297,7 @@ impl Outliner {
             status,
             notice: None,
             right: Vec::new(),
+            pairing: false,
             linked_open: true,
             unlinked_open: false,
             graph_menu: false,
@@ -385,7 +388,7 @@ impl Outliner {
 
     /// Installs the menus, with the current theme checked, and shows them in the menu bar.
     pub(crate) fn refresh_menus(&mut self, cx: &mut Context<Self>) {
-        Menus::standard(&self.settings.theme).install(cx);
+        Menus::standard(&self.settings.theme, self.settings.panel).install(cx);
         if cfg!(target_os = "macos") {
             return;
         }
@@ -559,13 +562,14 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Opens the right sidebar, where Agent Activity lists what agents changed.
-    pub(crate) fn show_agent_activity(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.right_sidebar {
-            self.toggle_right(cx);
-        }
-        if self.agents.is_empty() {
-            self.notice = Some("No agent has changed this graph since it opened.".into());
+    /// Opens the right sidebar on `panel`, as View > Panels and the sidebar's tabs ask.
+    pub(crate) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        let changed = self.settings.panel != panel;
+        self.settings.panel = panel;
+        self.settings.right_sidebar = true;
+        self.save_settings();
+        if changed {
+            self.refresh_menus(cx);
         }
         cx.notify();
     }
@@ -979,8 +983,7 @@ impl Outliner {
     pub(crate) fn open_aside(&mut self, page: NodeId, cx: &mut Context<Self>) {
         self.right.retain(|open| *open != page);
         self.right.insert(0, page);
-        self.settings.right_sidebar = true;
-        cx.notify();
+        self.show_panel(Panel::Pages, cx);
     }
 
     pub(crate) fn open_today(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1311,7 +1314,8 @@ impl Render for Outliner {
                 cx.quit();
             }))
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right(cx)))
-            .on_action(cx.listener(|this, _: &ShowAgentActivity, _, cx| this.show_agent_activity(cx)))
+            .on_action(cx.listener(|this, _: &ShowPagesPanel, _, cx| this.show_panel(Panel::Pages, cx)))
+            .on_action(cx.listener(|this, _: &ShowAgentEdits, _, cx| this.show_panel(Panel::AgentEdits, cx)))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| this.set_theme(Choice::System, window, cx)))
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))
