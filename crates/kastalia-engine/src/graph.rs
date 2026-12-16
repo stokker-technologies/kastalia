@@ -29,16 +29,16 @@ use std::time::{Duration, Instant};
 use crate::error::{Error, Result};
 use crate::model::{
     self, Backlinks, BlockInfo, Cause, Change, Date, File, FileId, Hit, NodeId, NodeKind, OpKind, Page, PageInfo, Position, Status, Tag,
-    Value,
+    Value, View,
 };
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{normalize, plain};
-use kastalia_domain::task;
 use kastalia_domain::{
-    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, SetCollapsed,
-    SetProperty,
+    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Query,
+    SetCollapsed, SetProperty,
 };
+use kastalia_domain::{metadata, task};
 use kastalia_runtime::{Workspace, files_folder, journal};
 use kastalia_storage::{ChangeRecord, Store};
 
@@ -308,6 +308,23 @@ impl<'w> Graph<'w> {
         self.view(|graph, index| index.find_page(title).and_then(|id| page_info(graph, id)))
     }
 
+    /// The page whose readable identifier is `identifier`, such as `projects/kastalia`.
+    pub fn page_by_identifier(&self, identifier: &str) -> Option<PageInfo> {
+        self.view(|graph, _| graph.find_identifier(identifier).and_then(|id| page_info(graph, id)))
+    }
+
+    /// Pages that meet `query`'s tag, attribute and time conditions, in its order.
+    pub fn query_pages(&self, query: &Query) -> Vec<PageInfo> {
+        let query = Query { kind: Some(Kind::Page), ..query.clone() };
+        self.view(|graph, _| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect())
+    }
+
+    /// Blocks that meet `query`'s tag, attribute and time conditions, in its order.
+    pub fn query_blocks(&self, query: &Query) -> Vec<BlockInfo> {
+        let query = Query { kind: Some(Kind::Block), ..query.clone() };
+        self.view(|graph, _| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+    }
+
     /// The page with id `id`.
     pub fn page_by_id(&self, id: NodeId) -> Option<PageInfo> {
         self.view(|graph, _| page_info(graph, id))
@@ -399,14 +416,22 @@ impl<'w> Graph<'w> {
         })
     }
 
-    /// Every tag used in block text, by name, with its use count.
+    /// Every tag, from block text and `tags` properties, by name, with how many nodes carry it.
     pub fn tags(&self) -> Vec<Tag> {
         self.view(|_, index| index.tags().into_iter().map(|(name, count)| Tag { name, count }).collect())
     }
 
-    /// Blocks that tag `tag`, written with or without its `#`.
+    /// Blocks tagged `tag`, written with or without its `#`, in their text or their `tags` property.
     pub fn tagged(&self, tag: &str) -> Vec<BlockInfo> {
         self.view(|graph, index| index.tagged(tag).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+    }
+
+    /// Pages whose `tags` property holds `tag`, in page order.
+    pub fn tagged_pages(&self, tag: &str) -> Vec<PageInfo> {
+        self.query_pages(&Query {
+            tags: vec![tag.to_owned()],
+            ..Query::default()
+        })
     }
 
     /// Every task, in page and outline order, optionally only those with one of `statuses`. A task's
@@ -604,6 +629,25 @@ impl<'w> Graph<'w> {
         self.commit(edit)
     }
 
+    /// Sets a page's description, or removes it when `description` is blank.
+    pub fn set_description(&mut self, page: NodeId, description: &str) -> Result<()> {
+        if self.page_by_id(page).is_none() {
+            return Err(Error::Missing { kind: "page", id: page });
+        }
+        self.commit(metadata::set_description(page, description))
+    }
+
+    /// Makes `tags` the `tags` property of a page or block, as one undoable step. A block's inline
+    /// `#tags` are part of its text and stay.
+    pub fn set_tags(&mut self, node: NodeId, tags: &[String]) -> Result<()> {
+        let edit = self.view(|graph, _| graph.node(node).is_some().then(|| metadata::set_tags(graph, node, tags)));
+        match edit {
+            None => Err(Error::Missing { kind: "node", id: node }),
+            Some(None) => Ok(()),
+            Some(Some(edit)) => self.commit(edit),
+        }
+    }
+
     /// Pins a page to the sidebar's Favorites, or unpins it.
     pub fn set_favorite(&mut self, page: NodeId, favorite: bool) -> Result<()> {
         if self.page_by_id(page).is_none() {
@@ -663,12 +707,18 @@ impl<'w> Graph<'w> {
         }
     }
 
-    fn view<R>(&self, read: impl FnOnce(&Model, &Index) -> R) -> R {
+    fn view<R>(&self, read: impl FnOnce(&View<'_>, &Index) -> R) -> R {
         match (&self.inner, self.workspace()) {
-            (Inner::Reader(reader), _) => read(reader.store.graph(), &reader.index),
+            (Inner::Reader(reader), _) => read(
+                &View {
+                    graph: reader.store.graph(),
+                    store: &reader.store,
+                },
+                &reader.index,
+            ),
             (_, Some(workspace)) => {
-                let index = workspace.index();
-                workspace.read(|graph| read(graph, index))
+                let (index, store) = (workspace.index(), workspace.store());
+                workspace.read(|graph| read(&View { graph, store }, index))
             }
             (_, None) => unreachable!("only a reader has no workspace"),
         }
@@ -758,11 +808,11 @@ fn database(path: &Path, create: bool) -> Result<PathBuf> {
     Ok(database)
 }
 
-fn page_info(graph: &Model, id: NodeId) -> Option<PageInfo> {
+fn page_info(graph: &View<'_>, id: NodeId) -> Option<PageInfo> {
     graph.node(id).filter(|node| node.kind == Kind::Page).map(|node| model::page_info(graph, id, node))
 }
 
-fn group(graph: &Model, groups: Vec<(NodeId, Vec<NodeId>)>) -> Vec<Backlinks> {
+fn group(graph: &View<'_>, groups: Vec<(NodeId, Vec<NodeId>)>) -> Vec<Backlinks> {
     groups
         .into_iter()
         .map(|(page, blocks)| Backlinks {

@@ -29,8 +29,11 @@ use serde_json::Value as Json_;
 // Local Imports
 use crate::views::{
     self, BacklinkGroup, BlockDetail, BlockLine, HitView, OutlineInput, PageSummary, PageView, PositionInput, TagView, TaskView,
+    parse_instant,
 };
+use kastalia::proto;
 use kastalia::{Client, Date, TaskStatus};
+use std::collections::BTreeMap;
 
 /* === Constants === */
 
@@ -84,14 +87,53 @@ pub struct ListPagesArgs {
     /// Include journal days too.
     #[serde(default)]
     pub journals: bool,
+    /// Only pages carrying every one of these tags, with or without #, ignoring case.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Only pages whose property matches: key to value (ignoring case; a page link also matches the
+    /// linked page's title), or key to null to only require the property.
+    #[serde(default)]
+    pub properties: BTreeMap<String, Option<String>>,
+    /// Only pages created or changed at or after / before these times: YYYY-MM-DD or RFC 3339.
+    #[serde(default)]
+    pub created_after: Option<String>,
+    #[serde(default)]
+    pub created_before: Option<String>,
+    #[serde(default)]
+    pub updated_after: Option<String>,
+    #[serde(default)]
+    pub updated_before: Option<String>,
+    /// `title`, `created_at`, `updated_at`, or a property key; journals newest first, then titles,
+    /// when left out.
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// Reverse the order; pages without a sorted property stay last.
+    #[serde(default)]
+    pub descending: bool,
     /// At most this many pages; 200 when left out.
     #[serde(default)]
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct DescriptionArgs {
+    /// The page's title, id or identifier.
+    pub page: String,
+    /// The description; empty removes it.
+    pub description: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TagsArgs {
+    /// The page's or block's id, or a page's title or identifier.
+    pub node: String,
+    /// The node's own tags, replacing the ones it has; a block's inline #tags stay in its text.
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct PageArgs {
-    /// The page's title or id.
+    /// The page's title, id or identifier.
     pub page: String,
 }
 
@@ -229,7 +271,10 @@ pub struct Tags {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Blocks {
+pub struct Tagged {
+    /// Pages whose own tags hold the tag.
+    pub pages: Vec<PageSummary>,
+    /// Blocks tagged in their text or their own tags.
     pub blocks: Vec<BlockLine>,
 }
 
@@ -301,9 +346,12 @@ impl GraphTools {
             Err(error) if error.code() == Some(kastalia::Code::InvalidArgument) => {}
             Err(error) => return Err(fail(error)),
         }
-        match client.page(page).await.map_err(fail)? {
+        if let Some(found) = client.page(page).await.map_err(fail)? {
+            return Ok(found.id);
+        }
+        match client.page_by_identifier(page).await.map_err(fail)? {
             Some(found) => Ok(found.id),
-            None => Err(format!("no page is titled or has the id {page:?}")),
+            None => Err(format!("no page is titled, has the id or has the identifier {page:?}")),
         }
     }
 
@@ -329,11 +377,36 @@ impl GraphTools {
         }))
     }
 
-    /// Lists pages with their ids, by title.
+    /// Lists pages with their ids, tags, description, properties and times; filters by tags,
+    /// properties and times, and sorts by title, time or a property.
     #[tool(annotations(read_only_hint = true))]
     async fn list_pages(&self, Parameters(args): Parameters<ListPagesArgs>) -> Answer<Pages> {
         let prefix = args.prefix.as_deref().map(str::to_lowercase);
-        let pages = self.client().pages().await.map_err(fail)?;
+        let time = |text: &Option<String>| text.as_deref().map(parse_instant).transpose();
+        let (sort, sort_attribute) = match args.sort.as_deref().map(str::trim) {
+            None | Some("") => (proto::QuerySort::Unspecified, String::new()),
+            Some("title" | "label") => (proto::QuerySort::Label, String::new()),
+            Some("created_at") => (proto::QuerySort::CreatedAt, String::new()),
+            Some("updated_at") => (proto::QuerySort::UpdatedAt, String::new()),
+            Some(key) => (proto::QuerySort::Attribute, key.to_owned()),
+        };
+        let query = proto::NodeQuery {
+            tags: args.tags.clone(),
+            attributes: args
+                .properties
+                .iter()
+                .map(|(key, value)| proto::AttributeCondition { key: key.clone(), value: value.clone() })
+                .collect(),
+            created_after_ms: time(&args.created_after)?,
+            created_before_ms: time(&args.created_before)?,
+            updated_after_ms: time(&args.updated_after)?,
+            updated_before_ms: time(&args.updated_before)?,
+            sort: sort as i32,
+            sort_attribute,
+            descending: args.descending,
+            limit: 0,
+        };
+        let pages = self.client().query_pages(query).await.map_err(fail)?;
         let pages = pages
             .into_iter()
             .filter(|page| args.journals || page.journal.is_none())
@@ -398,7 +471,7 @@ impl GraphTools {
         Ok(Json(Backlinks { linked, unlinked }))
     }
 
-    /// Lists tags with how many blocks carry each.
+    /// Lists tags, from block text and page or block tags, with how many pages and blocks carry each.
     #[tool(annotations(read_only_hint = true))]
     async fn list_tags(&self) -> Answer<Tags> {
         let tags = self.client().tags().await.map_err(fail)?;
@@ -407,11 +480,14 @@ impl GraphTools {
         }))
     }
 
-    /// Lists blocks carrying a tag.
+    /// Lists the pages and blocks carrying a tag.
     #[tool(annotations(read_only_hint = true))]
-    async fn get_tagged(&self, Parameters(args): Parameters<TagArgs>) -> Answer<Blocks> {
-        let blocks = self.client().tagged(&args.tag).await.map_err(fail)?;
-        Ok(Json(Blocks {
+    async fn get_tagged(&self, Parameters(args): Parameters<TagArgs>) -> Answer<Tagged> {
+        let mut client = self.client();
+        let blocks = client.tagged(&args.tag).await.map_err(fail)?;
+        let pages = client.tagged_pages(&args.tag).await.map_err(fail)?;
+        Ok(Json(Tagged {
+            pages: pages.into_iter().map(PageSummary::from).collect(),
             blocks: blocks.into_iter().map(BlockLine::from).collect(),
         }))
     }
@@ -501,6 +577,28 @@ impl GraphTools {
             None => client.remove_property(&args.node, &args.key).await.map_err(fail)?,
         }
         Ok(Json(Changed { id: args.node }))
+    }
+
+    /// Sets a page's description; an empty one removes it.
+    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    async fn set_description(&self, Parameters(args): Parameters<DescriptionArgs>) -> Answer<Changed> {
+        let id = self.resolve(&args.page).await?;
+        self.client().set_description(&id, &args.description).await.map_err(fail)?;
+        Ok(Json(Changed { id }))
+    }
+
+    /// Replaces a page's or block's own tags. A block's inline #tags are part of its text: change
+    /// them with update_block.
+    #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
+    async fn set_tags(&self, Parameters(args): Parameters<TagsArgs>) -> Answer<Changed> {
+        let mut client = self.client();
+        let id = match client.block(&args.node).await {
+            Ok(Some(block)) => block.id,
+            _ => self.resolve(&args.node).await?,
+        };
+        let tags: Vec<&str> = args.tags.iter().map(String::as_str).collect();
+        client.set_tags(&id, &tags).await.map_err(fail)?;
+        Ok(Json(Changed { id }))
     }
 
     /// Moves a block to a task status as one undoable edit: doing starts your time log entry, and any

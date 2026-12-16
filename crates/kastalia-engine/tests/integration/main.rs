@@ -154,3 +154,45 @@ fn task_status_logs_time_that_survives_reopening() {
     assert_eq!(clocks(&graph), logged, "the time log is stored as typed values");
     assert_eq!(graph.block(block).unwrap().properties["status"], Value::Text("done".into()));
 }
+
+#[test]
+fn metadata_sorts_and_filters_pages() {
+    use kastalia_engine::model::{Condition, Query, Sort};
+
+    let mut graph = Graph::in_memory().unwrap();
+    let book = graph.create_page("Dune", &[Outline::new("Spice #scifi")]).unwrap();
+    let film = graph.create_page("Arrival", &[]).unwrap();
+    graph.set_description(book, "A desert planet").unwrap();
+    graph.set_tags(book, &["Book".into(), "#SciFi".into()]).unwrap();
+    graph.set_tags(film, &["Film".into(), "scifi".into()]).unwrap();
+    graph.set_property(film, "rating", 5.0).unwrap();
+    graph.set_property(book, "rating", 4.0).unwrap();
+
+    let info = graph.page_by_identifier("dune").unwrap();
+    assert_eq!(info.metadata.label.as_deref(), Some("Dune"));
+    assert_eq!(info.metadata.description.as_deref(), Some("A desert planet"));
+    assert_eq!(info.metadata.tags, ["Book", "SciFi"]);
+    assert_eq!(info.metadata.attributes.keys().collect::<Vec<_>>(), ["rating"]);
+    assert!(info.metadata.created_at > 0);
+
+    let ids = |pages: Vec<kastalia_engine::model::PageInfo>| pages.into_iter().map(|page| page.id).collect::<Vec<_>>();
+    let scifi = Query {
+        tags: vec!["scifi".into()],
+        ..Query::default()
+    };
+    assert_eq!(ids(graph.query_pages(&scifi)), [film, book]);
+    let rated = Query {
+        sort: Sort::Attribute("rating".into()),
+        descending: true,
+        attributes: vec![Condition { key: "rating".into(), value: None }],
+        ..Query::default()
+    };
+    assert_eq!(ids(graph.query_pages(&rated)), [film, book]);
+    // The Block's Inline Tag and Both Pages' Property Tags Count Toward the Tag.
+    assert_eq!(graph.tags().iter().find(|tag| tag.name.eq_ignore_ascii_case("scifi")).unwrap().count, 3);
+    assert_eq!(graph.tagged("scifi").len(), 1);
+    assert_eq!(ids(graph.tagged_pages("#SCIFI")), [film, book]);
+    let block = graph.query_blocks(&scifi);
+    assert_eq!(block.len(), 1);
+    assert_eq!(block[0].metadata.label, None);
+}

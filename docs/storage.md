@@ -82,7 +82,7 @@ deleted block are removed, since they are derived. Readers filter `deleted_at IS
 | `id` | TEXT PK | UUIDv7 |
 | `kind` | TEXT | `page` or `block` |
 | `created_at` | INTEGER | Taken from the UUIDv7; for a derived UUIDv5, the time the node was first written |
-| `updated_at` | INTEGER | Last write of any of the node's rows |
+| `updated_at` | INTEGER | Last write of any of the node's rows; a page's metadata also counts its blocks' rows |
 | `deleted_at` | INTEGER NULL | When the node was deleted; `NULL` while live |
 | `deleted_with` | TEXT NULL | The root of the deletion that took the node, which is the node itself or a deleted ancestor |
 
@@ -139,6 +139,11 @@ meets a `PropertyValue` variant it doesn't know should fall back to `value_text`
 
 The page property `parent` (a `node`, holding a page's ID) files a page under another page, as
 `Projects/Acme` sits under `Projects`; see [Page Namespaces](#page-namespaces).
+
+A node's own tags are the multi-valued `tags` property: one member per tag, keyed by the lowercase
+tag, with the tag as written as its `text` value (empty means the member key). A page's description
+is the `text` property `description`. Both are ordinary property rows, so the metadata needs no
+table of its own; see [architecture](architecture.md#metadata).
 
 The app reads the page property `favorite` (a checkbox) to pin pages to the sidebar, and the block
 properties `status`, `priority`, `scheduled`, `deadline` and the multi-valued `logbook` (one `clock`

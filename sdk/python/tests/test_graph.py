@@ -94,6 +94,33 @@ def test_search_tags_and_references(graph: kastalia.Graph) -> None:
     assert graph.references(backlinks[0].blocks[0].id) == ["Homer", "todo"]
 
 
+def test_metadata_queries(graph: kastalia.Graph) -> None:
+    odyssey = graph.create_page("The Odyssey", [])
+    iliad = graph.create_page("Iliad", ["War #epic"])
+    graph.set_description(odyssey, "Homecoming")
+    graph.set_tags(odyssey, ["Epic", "#Homer"])
+    graph.set_tags(iliad, ["epic"])
+    graph.set_property(iliad, "rating", 5)
+    graph.set_property(odyssey, "rating", 4)
+
+    found = graph.page_by_identifier("the-odyssey")
+    assert found is not None
+    assert found.metadata.label == "The Odyssey"
+    assert found.metadata.description == "Homecoming"
+    assert list(found.metadata.tags) == ["Epic", "Homer"]
+    assert "rating" in found.metadata.attributes
+    assert found.metadata.created_at_ms > 0
+
+    newest = graph.query_pages(tags=["EPIC"], sort="created_at", descending=True)
+    assert [page.id for page in newest] == [iliad, odyssey]
+    by_rating = graph.query_pages(attributes={"rating": None}, sort="rating")
+    assert [page.id for page in by_rating] == [odyssey, iliad]
+    assert [page.id for page in graph.query_pages(attributes={"rating": "5"})] == [iliad]
+    blocks = graph.query_blocks(tags=["epic"])
+    assert len(blocks) == 1 and not blocks[0].metadata.HasField("label")
+    assert [page.id for page in graph.tagged_pages("homer")] == [odyssey]
+
+
 def test_edits_belong_to_their_principal(served: Path) -> None:
     with (
         kastalia.connect(served, principal="agent:alice") as alice,

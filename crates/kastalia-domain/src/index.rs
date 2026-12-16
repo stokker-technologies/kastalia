@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::graph::{Graph, Kind, NodeId};
 use crate::markup::{self, ReferenceKind, normalize};
+use crate::metadata;
 
 /* === Constants === */
 
@@ -55,6 +56,10 @@ pub struct Index {
     /// Pages by normalized title, and each page's key, to update it on a rename.
     pages: HashMap<String, NodeId>,
     keys: HashMap<NodeId, String>,
+
+    /// Each node's `tags` property, as normalized key and tag as written, and the nodes carrying each.
+    owned: HashMap<NodeId, Vec<(String, String)>>,
+    owners: HashMap<String, BTreeSet<NodeId>>,
 }
 
 /* === Enums === */
@@ -76,6 +81,18 @@ impl Index {
         for id in ids {
             self.forget(id);
             let Some(node) = graph.node(id) else { continue };
+            let owned: Vec<(String, String)> = metadata::property_tags(node)
+                .map(|(member, property)| {
+                    let tag = if property.value.trim().is_empty() { member } else { property.value.trim() };
+                    (metadata::tag_key(tag), tag.to_owned())
+                })
+                .collect();
+            if !owned.is_empty() {
+                for (key, _) in &owned {
+                    self.owners.entry(key.clone()).or_default().insert(id);
+                }
+                self.owned.insert(id, owned);
+            }
             match node.kind {
                 Kind::Page => {
                     let key = normalize(&node.title);
@@ -100,6 +117,14 @@ impl Index {
     }
 
     fn forget(&mut self, id: NodeId) {
+        for (key, _) in self.owned.remove(&id).unwrap_or_default() {
+            if let Some(nodes) = self.owners.get_mut(&key) {
+                nodes.remove(&id);
+                if nodes.is_empty() {
+                    self.owners.remove(&key);
+                }
+            }
+        }
         if let Some(entry) = self.entries.remove(&id) {
             for (key, _, _) in entry.references {
                 if let Some(blocks) = self.targets.get_mut(&key) {
@@ -147,32 +172,38 @@ impl Index {
         group(graph, page, blocks)
     }
 
-    /// Blocks whose text tags `tag` (`#tag` or `#[[Multi Word]]`), ignoring case, in id order.
+    /// Nodes tagged `tag`, ignoring case and a leading `#`: blocks whose text tags it (`#tag` or
+    /// `#[[Multi Word]]`) and pages or blocks whose `tags` property holds it, in id order.
     pub fn tagged(&self, tag: &str) -> Vec<NodeId> {
-        let key = normalize(tag.trim_start_matches('#'));
-        let Some(blocks) = self.targets.get(&key) else { return Vec::new() };
-        blocks
-            .iter()
-            .copied()
-            .filter(|id| {
+        let key = metadata::tag_key(tag);
+        let mut out: BTreeSet<NodeId> = self.owners.get(&key).cloned().unwrap_or_default();
+        if let Some(blocks) = self.targets.get(&key) {
+            out.extend(blocks.iter().copied().filter(|id| {
                 self.entries
                     .get(id)
                     .is_some_and(|entry| entry.references.iter().any(|(k, _, kind)| *k == key && *kind == ReferenceKind::Tag))
-            })
-            .collect()
+            }));
+        }
+        out.into_iter().collect()
     }
 
-    /// Every tag in block text, by normalized name, with its display title and use count.
+    /// Every tag, from block text and from `tags` properties, with its display title and how many
+    /// nodes carry it; a node that tags the same tag twice counts once.
     pub fn tags(&self) -> Vec<(String, usize)> {
-        let mut counts: BTreeMap<&str, (String, usize)> = BTreeMap::new();
-        for entry in self.entries.values() {
+        let mut counts: BTreeMap<&str, (String, BTreeSet<NodeId>)> = BTreeMap::new();
+        for (id, entry) in &self.entries {
             for (key, title, kind) in &entry.references {
                 if *kind == ReferenceKind::Tag {
-                    counts.entry(key).or_insert_with(|| (title.clone(), 0)).1 += 1;
+                    counts.entry(key).or_insert_with(|| (title.clone(), BTreeSet::new())).1.insert(*id);
                 }
             }
         }
-        counts.into_values().collect()
+        for (id, owned) in &self.owned {
+            for (key, title) in owned {
+                counts.entry(key).or_insert_with(|| (title.clone(), BTreeSet::new())).1.insert(*id);
+            }
+        }
+        counts.into_values().map(|(title, nodes)| (title, nodes.len())).collect()
     }
 }
 

@@ -17,7 +17,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,7 +32,7 @@ use crate::schema;
 use crate::sync::Envelope;
 use kastalia_domain::markup::{ReferenceKind, normalize, references};
 use kastalia_domain::task::Clock as TimeLog;
-use kastalia_domain::{File, FileId, Graph, Kind, Node, NodeId, Op, Property, PropertyKind};
+use kastalia_domain::{File, FileId, Graph, Kind, Node, NodeId, Op, Property, PropertyKind, Stamp};
 use kastalia_protocol::model::v1 as proto;
 
 /* === Constants === */
@@ -58,6 +58,9 @@ pub struct Store {
 
     /// The latest sequence number in the log.
     pub(crate) head: i64,
+
+    /// When each node was created and last written, from its row; a page's includes its blocks.
+    stamps: HashMap<NodeId, Stamp>,
 
     /// How the database opened: current, upgraded from an older schema, or read as it is.
     outcome: OpenOutcome,
@@ -175,8 +178,10 @@ impl Store {
             hosting,
             head,
             outcome,
+            stamps: HashMap::new(),
         };
         store.mirror = store.read()?;
+        store.stamps = store.read_stamps()?;
         Ok(store)
     }
 
@@ -196,6 +201,7 @@ impl Store {
     /// connection writes. Returns the graph as now stored.
     pub fn reload(&mut self) -> Result<&Graph> {
         self.mirror = self.read()?;
+        self.stamps = self.read_stamps()?;
         Ok(&self.mirror)
     }
 
@@ -207,6 +213,12 @@ impl Store {
     /// The graph as last stored.
     pub fn graph(&self) -> &Graph {
         &self.mirror
+    }
+
+    /// When `id` was created and last changed, in Unix milliseconds. A page counts as changed when
+    /// any of its blocks is written. A node this store has not written reads as zero.
+    pub fn stamp(&self, id: NodeId) -> Stamp {
+        self.stamps.get(&id).copied().unwrap_or_default()
     }
 
     /// The graph's id, the same on every device that holds it.
@@ -240,12 +252,14 @@ impl Store {
             .collect();
         let transaction = self.connection.transaction()?;
         let mut changed = 0;
+        let mut written = Vec::new();
         for id in ids {
             let current = graph.node(id).map(|node| (node, false)).or_else(|| graph.tombstone(id).map(|node| (node, true)));
             let stored = self.mirror.node(id).map(|node| (node, false)).or_else(|| self.mirror.tombstone(id).map(|node| (node, true)));
             match current {
                 None if stored.is_some() => {
                     transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.to_string()])?;
+                    written.push((id, self.mirror.page_of(id)));
                     self.mirror.nodes.remove(&id);
                     self.mirror.tombstones.remove(&id);
                     changed += 1;
@@ -262,6 +276,7 @@ impl Store {
                         // Most Writes Leave a Node's Files Alone; Their Rows Are Rewritten Only When They Changed.
                         let files = stored.is_none_or(|(stored, _)| stored.files != node.files);
                         write(&transaction, graph, id, node, root, files, at)?;
+                        written.push((id, graph.page_of(id).or_else(|| self.mirror.page_of(id))));
                         changed += 1;
                     }
                     let (insert, remove) = if deleted {
@@ -289,6 +304,21 @@ impl Store {
         log(&transaction, self.device, &mut clock, context, at)?;
         transaction.commit()?;
         (self.counter, self.hlc, self.head) = (clock.counter, clock.hlc, clock.head);
+        for (id, page) in written {
+            if graph.node(id).is_none() {
+                self.stamps.remove(&id);
+            } else {
+                let created = match id.created_ms() {
+                    0 => at,
+                    ms => ms,
+                };
+                let stamp = self.stamps.entry(id).or_insert(Stamp { created_at: created, updated_at: at });
+                stamp.updated_at = stamp.updated_at.max(at);
+            }
+            if let Some(stamp) = page.filter(|page| *page != id).and_then(|page| self.stamps.get_mut(&page)) {
+                stamp.updated_at = stamp.updated_at.max(at);
+            }
+        }
         Ok(changed)
     }
 
@@ -421,6 +451,32 @@ impl Store {
             }
         }
         Ok(graph)
+    }
+
+    /// Every live node's creation and change times, pages rolled up over their blocks.
+    fn read_stamps(&self) -> Result<HashMap<NodeId, Stamp>> {
+        let mut stamps = HashMap::new();
+        let mut statement = self.connection.prepare("SELECT id, created_at, updated_at FROM nodes WHERE deleted_at IS NULL")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let stamp = Stamp {
+                created_at: row.get(1)?,
+                updated_at: row.get(2)?,
+            };
+            stamps.insert(parse_id(&row.get::<_, String>(0)?)?, stamp);
+        }
+        // Deleted Blocks Count Too: Deleting One Changes Its Page.
+        let mut statement = self.connection.prepare(
+            "SELECT blocks.page, MAX(nodes.updated_at) FROM blocks JOIN nodes ON nodes.id = blocks.id WHERE blocks.page IS NOT NULL GROUP BY blocks.page",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let Some(page) = NodeId::parse(&row.get::<_, String>(0)?) else { continue };
+            if let Some(stamp) = stamps.get_mut(&page) {
+                stamp.updated_at = stamp.updated_at.max(row.get(1)?);
+            }
+        }
+        Ok(stamps)
     }
 
     /// The node ids of live blocks referencing `title`, read from the stored reference index.

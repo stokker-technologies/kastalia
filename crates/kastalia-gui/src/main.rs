@@ -44,6 +44,7 @@ mod math;
 mod menu;
 mod pack;
 mod page;
+mod page_list;
 mod page_menu;
 mod panels;
 mod peers;

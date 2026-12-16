@@ -15,6 +15,38 @@ pub struct GetGraphResponse {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListPagesRequest {}
+/// Asks for the pages a query selects.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct QueryPagesRequest {
+    /// The conditions and order.
+    #[prost(message, optional, tag = "1")]
+    pub query: ::core::option::Option<NodeQuery>,
+}
+/// The pages a query selected.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct QueryPagesResponse {
+    /// The pages, in the query's order.
+    #[prost(message, repeated, tag = "1")]
+    pub pages: ::prost::alloc::vec::Vec<PageInfo>,
+}
+/// Asks for the blocks a query selects.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct QueryBlocksRequest {
+    /// The conditions and order.
+    #[prost(message, optional, tag = "1")]
+    pub query: ::core::option::Option<NodeQuery>,
+}
+/// The blocks a query selected.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct QueryBlocksResponse {
+    /// The blocks, in the query's order.
+    #[prost(message, repeated, tag = "1")]
+    pub blocks: ::prost::alloc::vec::Vec<BlockInfo>,
+}
 /// Every page.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -28,7 +60,7 @@ pub struct ListPagesResponse {
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetPageRequest {
     /// How the page is named.
-    #[prost(oneof = "get_page_request::Page", tags = "1, 2")]
+    #[prost(oneof = "get_page_request::Page", tags = "1, 2, 3")]
     pub page: ::core::option::Option<get_page_request::Page>,
 }
 /// Nested message and enum types in `GetPageRequest`.
@@ -43,6 +75,9 @@ pub mod get_page_request {
         /// The page's id.
         #[prost(string, tag = "2")]
         Id(::prost::alloc::string::String),
+        /// The page's readable identifier, such as `projects/kastalia`.
+        #[prost(string, tag = "3")]
+        Identifier(::prost::alloc::string::String),
     }
 }
 /// The page, when found.
@@ -164,13 +199,16 @@ pub struct ListTaggedRequest {
     #[prost(string, tag = "1")]
     pub tag: ::prost::alloc::string::String,
 }
-/// Blocks that use a tag.
+/// Blocks and pages that carry a tag.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ListTaggedResponse {
-    /// The blocks.
+    /// Blocks tagged in their text or their `tags` property.
     #[prost(message, repeated, tag = "1")]
     pub blocks: ::prost::alloc::vec::Vec<BlockInfo>,
+    /// Pages whose `tags` property holds the tag, in page order.
+    #[prost(message, repeated, tag = "2")]
+    pub pages: ::prost::alloc::vec::Vec<PageInfo>,
 }
 /// Which tasks to list.
 #[allow(clippy::all)]
@@ -486,6 +524,37 @@ pub struct SetFavoriteRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetFavoriteResponse {}
+/// A page's new description.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetDescriptionRequest {
+    /// The page's id.
+    #[prost(string, tag = "1")]
+    pub page: ::prost::alloc::string::String,
+    /// The description; blank removes it.
+    #[prost(string, tag = "2")]
+    pub description: ::prost::alloc::string::String,
+}
+/// The description was set or removed.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetDescriptionResponse {}
+/// A page's or block's new tags.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTagsRequest {
+    /// The page's or block's id.
+    #[prost(string, tag = "1")]
+    pub node: ::prost::alloc::string::String,
+    /// The tags, with or without `#`; duplicates ignoring case are dropped. A block's inline `#tags`
+    /// are part of its text and stay.
+    #[prost(string, repeated, tag = "2")]
+    pub tags: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// The tags were set.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTagsResponse {}
 /// A file to attach.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -586,6 +655,86 @@ pub struct PageInfo {
     /// Live blocks on the page, at every depth.
     #[prost(uint32, tag = "5")]
     pub block_count: u32,
+    /// What the page is: identifier, label, description, tags, attributes and times.
+    #[prost(message, optional, tag = "6")]
+    pub metadata: ::core::option::Option<Metadata>,
+}
+/// What a page or block is, in the shape Harmos and dokime use. Pages and blocks share tags,
+/// attributes and times; only pages have an identifier, a label and a description.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Metadata {
+    /// A page's readable identifier, derived from its title; unset for a block.
+    #[prost(string, optional, tag = "1")]
+    pub identifier: ::core::option::Option<::prost::alloc::string::String>,
+    /// A page's title; unset for a block, whose text is its label.
+    #[prost(string, optional, tag = "2")]
+    pub label: ::core::option::Option<::prost::alloc::string::String>,
+    /// A page's description.
+    #[prost(string, optional, tag = "3")]
+    pub description: ::core::option::Option<::prost::alloc::string::String>,
+    /// The `tags` property's tags, then for a block the `#tags` in its text, unique ignoring case.
+    #[prost(string, repeated, tag = "4")]
+    pub tags: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Every property but `description` and the `tags/<tag>` members, by key.
+    #[prost(map = "string, message", tag = "5")]
+    pub attributes: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        crate::model::v1::PropertyValue,
+    >,
+    /// When the node was created, in Unix milliseconds.
+    #[prost(int64, tag = "6")]
+    pub created_at_ms: i64,
+    /// When the node last changed, in Unix milliseconds; a page counts its blocks' changes.
+    #[prost(int64, tag = "7")]
+    pub updated_at_ms: i64,
+}
+/// Which nodes a query selects and their order. Every condition must hold.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct NodeQuery {
+    /// Tags the node must all carry, with or without `#`, ignoring case.
+    #[prost(string, repeated, tag = "1")]
+    pub tags: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Attribute conditions the node must all meet.
+    #[prost(message, repeated, tag = "2")]
+    pub attributes: ::prost::alloc::vec::Vec<AttributeCondition>,
+    /// Only nodes created at or after this time, in Unix milliseconds.
+    #[prost(int64, optional, tag = "3")]
+    pub created_after_ms: ::core::option::Option<i64>,
+    /// Only nodes created at or before this time.
+    #[prost(int64, optional, tag = "4")]
+    pub created_before_ms: ::core::option::Option<i64>,
+    /// Only nodes changed at or after this time.
+    #[prost(int64, optional, tag = "5")]
+    pub updated_after_ms: ::core::option::Option<i64>,
+    /// Only nodes changed at or before this time.
+    #[prost(int64, optional, tag = "6")]
+    pub updated_before_ms: ::core::option::Option<i64>,
+    /// The order.
+    #[prost(enumeration = "QuerySort", tag = "7")]
+    pub sort: i32,
+    /// The attribute to sort by, for `QUERY_SORT_ATTRIBUTE`.
+    #[prost(string, tag = "8")]
+    pub sort_attribute: ::prost::alloc::string::String,
+    /// Whether to reverse the order; nodes without a sorted attribute stay last.
+    #[prost(bool, tag = "9")]
+    pub descending: bool,
+    /// At most this many results; 0 for all.
+    #[prost(uint32, tag = "10")]
+    pub limit: u32,
+}
+/// An attribute a node must have, optionally with a value.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AttributeCondition {
+    /// The key; a multi-valued key such as `logbook` matches any member.
+    #[prost(string, tag = "1")]
+    pub key: ::prost::alloc::string::String,
+    /// The value to match, ignoring case; a page link also matches the page's title. Unset matches
+    /// any value.
+    #[prost(string, optional, tag = "2")]
+    pub value: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// A page with its outline.
 #[allow(clippy::all)]
@@ -623,6 +772,9 @@ pub struct Block {
     /// Child blocks in outline order.
     #[prost(message, repeated, tag = "6")]
     pub children: ::prost::alloc::vec::Vec<Block>,
+    /// What the block is: tags, attributes and times.
+    #[prost(message, optional, tag = "7")]
+    pub metadata: ::core::option::Option<Metadata>,
 }
 /// One block without its children, with where it sits.
 #[allow(clippy::all)]
@@ -658,6 +810,9 @@ pub struct BlockInfo {
     /// How many children it has.
     #[prost(uint32, tag = "9")]
     pub child_count: u32,
+    /// What the block is: tags, attributes and times.
+    #[prost(message, optional, tag = "10")]
+    pub metadata: ::core::option::Option<Metadata>,
 }
 /// A file attached to a page or block.
 #[allow(clippy::all)]
@@ -700,7 +855,7 @@ pub struct Tag {
     /// The tag as first written.
     #[prost(string, tag = "1")]
     pub name: ::prost::alloc::string::String,
-    /// How many blocks use it.
+    /// How many pages and blocks carry it.
     #[prost(uint32, tag = "2")]
     pub count: u32,
 }
@@ -799,6 +954,48 @@ pub mod position {
         /// Just after this sibling's id.
         #[prost(string, tag = "5")]
         After(::prost::alloc::string::String),
+    }
+}
+/// The order of a query's results.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum QuerySort {
+    /// Journals newest first, then pages by title; blocks by page, then creation.
+    Unspecified = 0,
+    /// By label: a page's title or a block's plain text.
+    Label = 1,
+    /// By creation time.
+    CreatedAt = 2,
+    /// By last change.
+    UpdatedAt = 3,
+    /// By `sort_attribute`'s value, numbers numerically.
+    Attribute = 4,
+}
+impl QuerySort {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "QUERY_SORT_UNSPECIFIED",
+            Self::Label => "QUERY_SORT_LABEL",
+            Self::CreatedAt => "QUERY_SORT_CREATED_AT",
+            Self::UpdatedAt => "QUERY_SORT_UPDATED_AT",
+            Self::Attribute => "QUERY_SORT_ATTRIBUTE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "QUERY_SORT_UNSPECIFIED" => Some(Self::Unspecified),
+            "QUERY_SORT_LABEL" => Some(Self::Label),
+            "QUERY_SORT_CREATED_AT" => Some(Self::CreatedAt),
+            "QUERY_SORT_UPDATED_AT" => Some(Self::UpdatedAt),
+            "QUERY_SORT_ATTRIBUTE" => Some(Self::Attribute),
+            _ => None,
+        }
     }
 }
 /// Whether a node is a page or a block.
@@ -1131,6 +1328,58 @@ pub mod graph_service_client {
             let mut req = request.into_request();
             req.extensions_mut()
                 .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "GetPage"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Pages that meet a query's tag, attribute and time conditions, in its order.
+        pub async fn query_pages(
+            &mut self,
+            request: impl tonic::IntoRequest<super::QueryPagesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::QueryPagesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/QueryPages",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "QueryPages"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Blocks that meet a query's tag, attribute and time conditions, in its order.
+        pub async fn query_blocks(
+            &mut self,
+            request: impl tonic::IntoRequest<super::QueryBlocksRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::QueryBlocksResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/QueryBlocks",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.graph.v1.GraphService", "QueryBlocks"),
+                );
             self.inner.unary(req, path, codec).await
         }
         /// Reads a page with its whole outline.
@@ -1840,6 +2089,58 @@ pub mod graph_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Sets or removes a page's description.
+        pub async fn set_description(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetDescriptionRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetDescriptionResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/SetDescription",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.graph.v1.GraphService", "SetDescription"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Replaces a page's or block's own tags (its `tags` property).
+        pub async fn set_tags(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetTagsRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetTagsResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/SetTags",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "SetTags"));
+            self.inner.unary(req, path, codec).await
+        }
         /// Attaches a file to a page or block.
         pub async fn attach_file(
             &mut self,
@@ -1970,6 +2271,22 @@ pub mod graph_service_server {
             &self,
             request: tonic::Request<super::GetPageRequest>,
         ) -> std::result::Result<tonic::Response<super::GetPageResponse>, tonic::Status>;
+        /// Pages that meet a query's tag, attribute and time conditions, in its order.
+        async fn query_pages(
+            &self,
+            request: tonic::Request<super::QueryPagesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::QueryPagesResponse>,
+            tonic::Status,
+        >;
+        /// Blocks that meet a query's tag, attribute and time conditions, in its order.
+        async fn query_blocks(
+            &self,
+            request: tonic::Request<super::QueryBlocksRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::QueryBlocksResponse>,
+            tonic::Status,
+        >;
         /// Reads a page with its whole outline.
         async fn get_tree(
             &self,
@@ -2186,6 +2503,19 @@ pub mod graph_service_server {
             tonic::Response<super::SetFavoriteResponse>,
             tonic::Status,
         >;
+        /// Sets or removes a page's description.
+        async fn set_description(
+            &self,
+            request: tonic::Request<super::SetDescriptionRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetDescriptionResponse>,
+            tonic::Status,
+        >;
+        /// Replaces a page's or block's own tags (its `tags` property).
+        async fn set_tags(
+            &self,
+            request: tonic::Request<super::SetTagsRequest>,
+        ) -> std::result::Result<tonic::Response<super::SetTagsResponse>, tonic::Status>;
         /// Attaches a file to a page or block.
         async fn attach_file(
             &self,
@@ -2410,6 +2740,96 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetPageSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/QueryPages" => {
+                    #[allow(non_camel_case_types)]
+                    struct QueryPagesSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::QueryPagesRequest>
+                    for QueryPagesSvc<T> {
+                        type Response = super::QueryPagesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::QueryPagesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::query_pages(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = QueryPagesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/QueryBlocks" => {
+                    #[allow(non_camel_case_types)]
+                    struct QueryBlocksSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::QueryBlocksRequest>
+                    for QueryBlocksSvc<T> {
+                        type Response = super::QueryBlocksResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::QueryBlocksRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::query_blocks(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = QueryBlocksSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
@@ -3630,6 +4050,96 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SetFavoriteSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/SetDescription" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetDescriptionSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::SetDescriptionRequest>
+                    for SetDescriptionSvc<T> {
+                        type Response = super::SetDescriptionResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetDescriptionRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::set_description(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetDescriptionSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/SetTags" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetTagsSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::SetTagsRequest>
+                    for SetTagsSvc<T> {
+                        type Response = super::SetTagsResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetTagsRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::set_tags(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetTagsSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

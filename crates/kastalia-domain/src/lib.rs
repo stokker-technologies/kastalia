@@ -18,6 +18,7 @@ pub mod fixture;
 pub mod graph;
 pub mod index;
 pub mod markup;
+pub mod metadata;
 pub mod namespace;
 pub mod order;
 pub mod task;
@@ -34,6 +35,7 @@ pub use edits::{
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};
 pub use index::Index;
+pub use metadata::{Bounds, Condition, Metadata, Query, Sort, Stamp};
 pub use namespace::Hierarchy;
 
 /* === Imports === */

@@ -457,14 +457,13 @@ impl Graph {
         out
     }
 
-    /// Every tag used in block text, by normalized name, with its display title and use count.
+    /// Every tag, from block text and from `tags` properties, with its display title and how many
+    /// nodes carry it, by normalized name.
     pub fn tags(&self) -> Vec<(String, usize)> {
         let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for node in self.nodes.values() {
-            for reference in references(&node.content) {
-                if reference.kind == markup::ReferenceKind::Tag {
-                    counts.entry(normalize(&reference.title)).or_insert_with(|| (reference.title.clone(), 0)).1 += 1;
-                }
+            for tag in crate::metadata::tags(node) {
+                counts.entry(crate::metadata::tag_key(&tag)).or_insert_with(|| (tag, 0)).1 += 1;
             }
         }
         counts.into_values().collect()

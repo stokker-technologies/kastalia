@@ -20,14 +20,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 // Third Party Imports
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, key};
-use crate::components::{Chip, h_stack, icon, label, v_stack};
-use crate::derived::PageRow;
+use crate::components::{Chip, h_stack, v_stack};
 use crate::page::column;
 use crate::theme::{MONO, Palette, SLAB, ui};
 use kastalia_domain::markup::normalize;
@@ -171,72 +169,6 @@ impl GraphLayout {
 }
 
 impl Outliner {
-    /// Every page: named pages as a tree of namespaces, each folded until opened, then journals.
-    pub(crate) fn render_all_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let pages = self.derived.pages(&self.workspace);
-        let hierarchy = self.derived.hierarchy(&self.workspace);
-        let by_id: HashMap<NodeId, &PageRow> = pages.iter().map(|row| (row.id, row)).collect();
-        let tree = hierarchy.rows(|page| self.expanded_pages.contains(&page));
-        let journals = pages.iter().filter(|row| row.journal).map(|row| (row.id, 0));
-        column()
-            .pt_10()
-            .child(heading("All Pages", &format!("{} pages", pages.len())))
-            .child(
-                h_stack()
-                    .px_2()
-                    .pb_1()
-                    .border_b_1()
-                    .border_color(palette.rule)
-                    .child(div().flex_1().child(label("Title", &palette)))
-                    .child(div().w(px(90.)).child(label("Blocks", &palette)))
-                    .child(div().w(px(90.)).child(label("References", &palette))),
-            )
-            .children(tree.into_iter().chain(journals).filter_map(|(id, depth)| {
-                let page = by_id.get(&id)?;
-                let children = hierarchy.children_of(id).len();
-                let open = self.expanded_pages.contains(&id);
-                let twisty = div().id(("page-fold", key(id))).w(ui(16.)).flex_shrink_0().when(children > 0, |twisty| {
-                    twisty.cursor_pointer().child(icon(if open { "chevron-down" } else { "chevron-right" }, palette.muted, 14.)).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if !this.expanded_pages.remove(&id) {
-                                this.expanded_pages.insert(id);
-                            }
-                            cx.notify();
-                        }),
-                    )
-                });
-                Some(
-                    h_stack()
-                        .id(("page-row", key(id)))
-                        .px_2()
-                        .h(px(34.))
-                        .border_b_1()
-                        .border_color(palette.rule)
-                        .cursor_pointer()
-                        .hover(|row| row.bg(palette.plate))
-                        .child(
-                            h_stack()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .pl(ui(18. * depth as f32))
-                                .child(twisty)
-                                .child(icon(if page.journal { "calendar-days" } else { "file-text" }, palette.faint, 14.))
-                                .child(div().truncate().child(page.short.clone()))
-                                .when(children > 0, |row| {
-                                    row.child(div().text_size(ui(12.)).text_color(palette.faint).child(children.to_string()))
-                                }),
-                        )
-                        .child(numeral(page.blocks, &palette))
-                        .child(numeral(page.references, &palette))
-                        .on_click(self.opener(id, cx))
-                        .context_menu(self.page_menu(id, cx)),
-                )
-            }))
-    }
-
     pub(crate) fn render_tags(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let tags = self.derived.tags(&self.workspace);

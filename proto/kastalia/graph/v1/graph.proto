@@ -31,6 +31,10 @@ service GraphService {
   rpc ListPages(ListPagesRequest) returns (ListPagesResponse);
   // Finds a page by title or id.
   rpc GetPage(GetPageRequest) returns (GetPageResponse);
+  // Pages that meet a query's tag, attribute and time conditions, in its order.
+  rpc QueryPages(QueryPagesRequest) returns (QueryPagesResponse);
+  // Blocks that meet a query's tag, attribute and time conditions, in its order.
+  rpc QueryBlocks(QueryBlocksRequest) returns (QueryBlocksResponse);
   // Reads a page with its whole outline.
   rpc GetTree(GetTreeRequest) returns (GetTreeResponse);
   // Lists journal pages, newest first.
@@ -90,6 +94,10 @@ service GraphService {
   rpc SetTaskStatus(SetTaskStatusRequest) returns (SetTaskStatusResponse);
   // Pins a page to Favorites or unpins it.
   rpc SetFavorite(SetFavoriteRequest) returns (SetFavoriteResponse);
+  // Sets or removes a page's description.
+  rpc SetDescription(SetDescriptionRequest) returns (SetDescriptionResponse);
+  // Replaces a page's or block's own tags (its `tags` property).
+  rpc SetTags(SetTagsRequest) returns (SetTagsResponse);
   // Attaches a file to a page or block.
   rpc AttachFile(AttachFileRequest) returns (AttachFileResponse);
   // Detaches a file.
@@ -114,6 +122,30 @@ message GetGraphResponse {
 // Asks for every page.
 message ListPagesRequest {}
 
+// Asks for the pages a query selects.
+message QueryPagesRequest {
+  // The conditions and order.
+  NodeQuery query = 1;
+}
+
+// The pages a query selected.
+message QueryPagesResponse {
+  // The pages, in the query's order.
+  repeated PageInfo pages = 1;
+}
+
+// Asks for the blocks a query selects.
+message QueryBlocksRequest {
+  // The conditions and order.
+  NodeQuery query = 1;
+}
+
+// The blocks a query selected.
+message QueryBlocksResponse {
+  // The blocks, in the query's order.
+  repeated BlockInfo blocks = 1;
+}
+
 // Every page.
 message ListPagesResponse {
   // The pages, journals newest first, then by title.
@@ -128,6 +160,8 @@ message GetPageRequest {
     string title = 1;
     // The page's id.
     string id = 2;
+    // The page's readable identifier, such as `projects/kastalia`.
+    string identifier = 3;
   }
 }
 
@@ -220,10 +254,12 @@ message ListTaggedRequest {
   string tag = 1;
 }
 
-// Blocks that use a tag.
+// Blocks and pages that carry a tag.
 message ListTaggedResponse {
-  // The blocks.
+  // Blocks tagged in their text or their `tags` property.
   repeated BlockInfo blocks = 1;
+  // Pages whose `tags` property holds the tag, in page order.
+  repeated PageInfo pages = 2;
 }
 
 // Which tasks to list.
@@ -459,6 +495,29 @@ message SetFavoriteRequest {
 // The page was pinned or unpinned.
 message SetFavoriteResponse {}
 
+// A page's new description.
+message SetDescriptionRequest {
+  // The page's id.
+  string page = 1;
+  // The description; blank removes it.
+  string description = 2;
+}
+
+// The description was set or removed.
+message SetDescriptionResponse {}
+
+// A page's or block's new tags.
+message SetTagsRequest {
+  // The page's or block's id.
+  string node = 1;
+  // The tags, with or without `#`; duplicates ignoring case are dropped. A block's inline `#tags`
+  // are part of its text and stay.
+  repeated string tags = 2;
+}
+
+// The tags were set.
+message SetTagsResponse {}
+
 // A file to attach.
 message AttachFileRequest {
   // The page's or block's id.
@@ -530,6 +589,60 @@ message PageInfo {
   map<string, kastalia.model.v1.PropertyValue> properties = 4;
   // Live blocks on the page, at every depth.
   uint32 block_count = 5;
+  // What the page is: identifier, label, description, tags, attributes and times.
+  Metadata metadata = 6;
+}
+
+// What a page or block is, in the shape Harmos and dokime use. Pages and blocks share tags,
+// attributes and times; only pages have an identifier, a label and a description.
+message Metadata {
+  // A page's readable identifier, derived from its title; unset for a block.
+  optional string identifier = 1;
+  // A page's title; unset for a block, whose text is its label.
+  optional string label = 2;
+  // A page's description.
+  optional string description = 3;
+  // The `tags` property's tags, then for a block the `#tags` in its text, unique ignoring case.
+  repeated string tags = 4;
+  // Every property but `description` and the `tags/<tag>` members, by key.
+  map<string, kastalia.model.v1.PropertyValue> attributes = 5;
+  // When the node was created, in Unix milliseconds.
+  int64 created_at_ms = 6;
+  // When the node last changed, in Unix milliseconds; a page counts its blocks' changes.
+  int64 updated_at_ms = 7;
+}
+
+// Which nodes a query selects and their order. Every condition must hold.
+message NodeQuery {
+  // Tags the node must all carry, with or without `#`, ignoring case.
+  repeated string tags = 1;
+  // Attribute conditions the node must all meet.
+  repeated AttributeCondition attributes = 2;
+  // Only nodes created at or after this time, in Unix milliseconds.
+  optional int64 created_after_ms = 3;
+  // Only nodes created at or before this time.
+  optional int64 created_before_ms = 4;
+  // Only nodes changed at or after this time.
+  optional int64 updated_after_ms = 5;
+  // Only nodes changed at or before this time.
+  optional int64 updated_before_ms = 6;
+  // The order.
+  QuerySort sort = 7;
+  // The attribute to sort by, for `QUERY_SORT_ATTRIBUTE`.
+  string sort_attribute = 8;
+  // Whether to reverse the order; nodes without a sorted attribute stay last.
+  bool descending = 9;
+  // At most this many results; 0 for all.
+  uint32 limit = 10;
+}
+
+// An attribute a node must have, optionally with a value.
+message AttributeCondition {
+  // The key; a multi-valued key such as `logbook` matches any member.
+  string key = 1;
+  // The value to match, ignoring case; a page link also matches the page's title. Unset matches
+  // any value.
+  optional string value = 2;
 }
 
 // A page with its outline.
@@ -554,6 +667,8 @@ message Block {
   repeated File files = 5;
   // Child blocks in outline order.
   repeated Block children = 6;
+  // What the block is: tags, attributes and times.
+  Metadata metadata = 7;
 }
 
 // One block without its children, with where it sits.
@@ -576,6 +691,8 @@ message BlockInfo {
   repeated File files = 8;
   // How many children it has.
   uint32 child_count = 9;
+  // What the block is: tags, attributes and times.
+  Metadata metadata = 10;
 }
 
 // A file attached to a page or block.
@@ -606,7 +723,7 @@ message Backlinks {
 message Tag {
   // The tag as first written.
   string name = 1;
-  // How many blocks use it.
+  // How many pages and blocks carry it.
   uint32 count = 2;
 }
 
@@ -672,6 +789,20 @@ message Position {
 }
 
 // === Enums === //
+
+// The order of a query's results.
+enum QuerySort {
+  // Journals newest first, then pages by title; blocks by page, then creation.
+  QUERY_SORT_UNSPECIFIED = 0;
+  // By label: a page's title or a block's plain text.
+  QUERY_SORT_LABEL = 1;
+  // By creation time.
+  QUERY_SORT_CREATED_AT = 2;
+  // By last change.
+  QUERY_SORT_UPDATED_AT = 3;
+  // By `sort_attribute`'s value, numbers numerically.
+  QUERY_SORT_ATTRIBUTE = 4;
+}
 
 // Whether a node is a page or a block.
 enum NodeKind {

@@ -427,6 +427,7 @@ mod tests {
             journal,
             blocks: 1,
             references: 0,
+            ..PageRow::default()
         }
     }
 

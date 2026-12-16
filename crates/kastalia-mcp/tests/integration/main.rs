@@ -121,7 +121,7 @@ async fn read_only_servers_offer_only_reading_tools() {
     let reader = served.agent(Scope::Read).await;
     let all = writer.tools().await;
     let reading = reader.tools().await;
-    assert_eq!(all.len(), 20);
+    assert_eq!(all.len(), 22);
     assert_eq!(
         reading,
         [
@@ -200,6 +200,44 @@ async fn agents_write_and_read_outlines() {
     let view = agent.ok("get_page", json!({ "page": page })).await;
     assert!(view.get("properties").is_none());
     assert_eq!(view["blocks"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn agents_tag_describe_and_query_pages() {
+    let served = Served::start();
+    let agent = served.agent(Scope::Write).await;
+    let odyssey = agent.ok("create_page", json!({ "title": "The Odyssey" })).await["id"].as_str().unwrap().to_owned();
+    let iliad = agent.ok("create_page", json!({ "title": "Iliad", "blocks": [{ "content": "Wrath #epic" }] })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    agent.ok("set_description", json!({ "page": "the-odyssey", "description": "Homecoming" })).await;
+    agent.ok("set_tags", json!({ "node": odyssey, "tags": ["Epic", "#Homer"] })).await;
+    agent.ok("set_tags", json!({ "node": "Iliad", "tags": ["epic"] })).await;
+    agent.ok("set_property", json!({ "node": iliad, "key": "rating", "value": 5 })).await;
+    agent.ok("set_property", json!({ "node": odyssey, "key": "rating", "value": 4 })).await;
+
+    let view = agent.ok("get_page", json!({ "page": "the-odyssey" })).await;
+    assert_eq!(view["identifier"], "the-odyssey");
+    assert_eq!(view["description"], "Homecoming");
+    assert_eq!(view["tags"], json!(["Epic", "Homer"]));
+    assert_eq!(view["properties"], json!({ "rating": 4.0 }));
+    assert!(view["created_at"].as_str().unwrap().ends_with('Z'));
+
+    let ids = |pages: &serde_json::Value| -> Vec<String> {
+        pages["pages"].as_array().unwrap().iter().map(|page| page["id"].as_str().unwrap().to_owned()).collect()
+    };
+    let epic = agent.ok("list_pages", json!({ "tags": ["EPIC"], "sort": "rating", "descending": true })).await;
+    assert_eq!(ids(&epic), [iliad.clone(), odyssey.clone()]);
+    let rated = agent.ok("list_pages", json!({ "properties": { "rating": "4" } })).await;
+    assert_eq!(ids(&rated), std::slice::from_ref(&odyssey));
+    let newest = agent.ok("list_pages", json!({ "sort": "created_at", "descending": true, "created_after": "2000-01-01" })).await;
+    assert_eq!(ids(&newest), [iliad.clone(), odyssey.clone()]);
+    assert!(agent.call("list_pages", json!({ "updated_after": "yesterday" })).await.is_err());
+
+    let tagged = agent.ok("get_tagged", json!({ "tag": "epic" })).await;
+    assert_eq!(tagged["pages"].as_array().unwrap().len(), 2);
+    assert_eq!(tagged["blocks"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@
 
 /* === Re-Exports === */
 
-pub use kastalia_domain::{FileId, NodeId};
+pub use kastalia_domain::{Bounds, Condition, FileId, NodeId, Query, Sort};
 pub use time::{Date, Month};
 
 /* === Imports === */
@@ -26,7 +26,8 @@ use std::collections::BTreeMap;
 
 // Local Imports
 pub use kastalia_domain::task::{Clock, Priority, Status};
-use kastalia_domain::{Graph as Model, Node, Property, PropertyKind};
+use kastalia_domain::{Graph as Model, Node, Property, PropertyKind, Stamp};
+use kastalia_storage::Store;
 
 /* === Constants === */
 
@@ -39,6 +40,34 @@ pub type Properties = BTreeMap<String, Value>;
 
 /* === Structs === */
 
+/// What a page or block is, in the shape Harmos and dokime use. Pages and blocks share the tags,
+/// attributes and timestamps; only a page has a readable identifier, a label and a description, since
+/// a block's text is its label.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Metadata {
+    /// A page's readable identifier, derived from its title, such as `projects/kastalia`; `None` for
+    /// a block. The UUID stays the node's identity.
+    pub identifier: Option<String>,
+
+    /// A page's title; `None` for a block.
+    pub label: Option<String>,
+
+    /// A page's description.
+    pub description: Option<String>,
+
+    /// The `tags` property's tags, then for a block the `#tags` in its text, unique ignoring case.
+    pub tags: Vec<String>,
+
+    /// Every property but `description` and the `tags/<tag>` members.
+    pub attributes: Properties,
+
+    /// When the node was created, in Unix milliseconds.
+    pub created_at: i64,
+
+    /// When the node last changed, in Unix milliseconds; a page counts its blocks' changes.
+    pub updated_at: i64,
+}
+
 /// A page without its blocks, as lists and lookups return it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageInfo {
@@ -48,10 +77,13 @@ pub struct PageInfo {
     /// The journal day for a journal page.
     pub journal: Option<Date>,
 
+    /// Every property, by key, including those [`Metadata`] lifts out.
     pub properties: Properties,
 
     /// Live blocks on the page, at every depth.
     pub block_count: usize,
+
+    pub metadata: Metadata,
 }
 
 /// A page with its outline.
@@ -75,6 +107,7 @@ pub struct Block {
     pub properties: Properties,
     pub files: Vec<File>,
     pub children: Vec<Block>,
+    pub metadata: Metadata,
 }
 
 /// One block without its children, with where it sits.
@@ -96,6 +129,7 @@ pub struct BlockInfo {
     pub properties: Properties,
     pub files: Vec<File>,
     pub child_count: usize,
+    pub metadata: Metadata,
 }
 
 /// A file attached to a page or block. Its bytes live in the graph's blob store under `hash`.
@@ -121,12 +155,19 @@ pub struct Backlinks {
     pub blocks: Vec<BlockInfo>,
 }
 
-/// A tag used in block text, with how many blocks use it.
+/// A tag, from block text or a `tags` property, with how many pages and blocks carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     /// The tag as first written, such as `Project` for `#Project`.
     pub name: String,
     pub count: usize,
+}
+
+/// The graph as one read sees it: the nodes, and the store's timestamps for their metadata. It
+/// dereferences to the graph.
+pub(crate) struct View<'a> {
+    pub graph: &'a Model,
+    pub store: &'a Store,
 }
 
 /// One search result.
@@ -239,6 +280,20 @@ pub enum OpKind {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl std::ops::Deref for View<'_> {
+    type Target = Model;
+
+    fn deref(&self) -> &Model {
+        self.graph
+    }
+}
+
+impl View<'_> {
+    pub(crate) fn stamp(&self, id: NodeId) -> Stamp {
+        self.store.stamp(id)
+    }
+}
 
 impl Value {
     pub(crate) fn from_property(property: &Property) -> Self {
@@ -359,17 +414,31 @@ pub(crate) fn files(node: &Node) -> Vec<File> {
         .collect()
 }
 
-pub(crate) fn page_info(graph: &Model, id: NodeId, node: &Node) -> PageInfo {
+pub(crate) fn metadata(view: &View<'_>, id: NodeId) -> Metadata {
+    let Some(found) = view.graph.metadata(id, view.store.stamp(id)) else { return Metadata::default() };
+    Metadata {
+        identifier: found.identifier,
+        label: found.label,
+        description: found.description,
+        tags: found.tags,
+        attributes: found.attributes.iter().map(|(key, value)| (key.clone(), Value::from_property(value))).collect(),
+        created_at: found.created_at,
+        updated_at: found.updated_at,
+    }
+}
+
+pub(crate) fn page_info(graph: &View<'_>, id: NodeId, node: &Node) -> PageInfo {
     PageInfo {
         id,
         title: node.title.clone(),
         journal: node.journal.and_then(journal_date),
         properties: properties(node),
         block_count: graph.block_count(id),
+        metadata: metadata(graph, id),
     }
 }
 
-pub(crate) fn block_tree(graph: &Model, id: NodeId) -> Option<Block> {
+pub(crate) fn block_tree(graph: &View<'_>, id: NodeId) -> Option<Block> {
     let node = graph.node(id)?;
     Some(Block {
         id,
@@ -378,10 +447,11 @@ pub(crate) fn block_tree(graph: &Model, id: NodeId) -> Option<Block> {
         properties: properties(node),
         files: files(node),
         children: node.children.iter().filter_map(|child| block_tree(graph, *child)).collect(),
+        metadata: metadata(graph, id),
     })
 }
 
-pub(crate) fn block_info(graph: &Model, id: NodeId) -> Option<BlockInfo> {
+pub(crate) fn block_info(graph: &View<'_>, id: NodeId) -> Option<BlockInfo> {
     let node = graph.node(id).filter(|node| node.kind == kastalia_domain::Kind::Block)?;
     let (parent, index) = graph.position(id)?;
     Some(BlockInfo {
@@ -394,6 +464,7 @@ pub(crate) fn block_info(graph: &Model, id: NodeId) -> Option<BlockInfo> {
         properties: properties(node),
         files: files(node),
         child_count: node.children.len(),
+        metadata: metadata(graph, id),
     })
 }
 

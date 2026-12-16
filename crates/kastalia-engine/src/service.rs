@@ -138,10 +138,31 @@ impl GraphService for GraphServer {
             let found = match page {
                 Some(Page::Title(title)) => graph.page(&title),
                 Some(Page::Id(id)) => graph.page_by_id(convert::id(&id)?),
-                None => return Err(Error::Invalid("name the page by title or id".into())),
+                Some(Page::Identifier(identifier)) => graph.page_by_identifier(&identifier),
+                None => return Err(Error::Invalid("name the page by title, id or identifier".into())),
             };
             Ok(pb::GetPageResponse {
                 page: found.as_ref().map(convert::page_info),
+            })
+        })
+        .await
+    }
+
+    async fn query_pages(&self, request: Request<pb::QueryPagesRequest>) -> CallResult<pb::QueryPagesResponse> {
+        let query = convert::query(request.get_ref().query.as_ref());
+        self.call(&request, move |graph| {
+            Ok(pb::QueryPagesResponse {
+                pages: graph.query_pages(&query?).iter().map(convert::page_info).collect(),
+            })
+        })
+        .await
+    }
+
+    async fn query_blocks(&self, request: Request<pb::QueryBlocksRequest>) -> CallResult<pb::QueryBlocksResponse> {
+        let query = convert::query(request.get_ref().query.as_ref());
+        self.call(&request, move |graph| {
+            Ok(pb::QueryBlocksResponse {
+                blocks: graph.query_blocks(&query?).iter().map(convert::block_info).collect(),
             })
         })
         .await
@@ -220,6 +241,7 @@ impl GraphService for GraphServer {
         self.call(&request, move |graph| {
             Ok(pb::ListTaggedResponse {
                 blocks: graph.tagged(&tag).iter().map(convert::block_info).collect(),
+                pages: graph.tagged_pages(&tag).iter().map(convert::page_info).collect(),
             })
         })
         .await
@@ -456,6 +478,24 @@ impl GraphService for GraphServer {
         self.edit(&request, move |graph| {
             graph.set_favorite(convert::id(&page)?, favorite)?;
             Ok(pb::SetFavoriteResponse {})
+        })
+        .await
+    }
+
+    async fn set_description(&self, request: Request<pb::SetDescriptionRequest>) -> CallResult<pb::SetDescriptionResponse> {
+        let pb::SetDescriptionRequest { page, description } = request.get_ref().clone();
+        self.edit(&request, move |graph| {
+            graph.set_description(convert::id(&page)?, &description)?;
+            Ok(pb::SetDescriptionResponse {})
+        })
+        .await
+    }
+
+    async fn set_tags(&self, request: Request<pb::SetTagsRequest>) -> CallResult<pb::SetTagsResponse> {
+        let pb::SetTagsRequest { node, tags } = request.get_ref().clone();
+        self.edit(&request, move |graph| {
+            graph.set_tags(convert::id(&node)?, &tags)?;
+            Ok(pb::SetTagsResponse {})
         })
         .await
     }

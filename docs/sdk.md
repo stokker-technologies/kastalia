@@ -62,14 +62,22 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Group | Calls |
 | --- | --- |
 | Graph | `GetGraph` (id, path, principal, read-only, last change) |
-| Pages | `ListPages`, `GetPage` (by title or id), `GetTree`, `ListJournals`, `ListFavorites` |
-| Blocks | `GetBlock`, `ListChildren` |
+| Pages | `ListPages`, `GetPage` (by title, id or identifier), `QueryPages`, `GetTree`, `ListJournals`, `ListFavorites` |
+| Blocks | `GetBlock`, `ListChildren`, `QueryBlocks` |
 | Search and links | `Search` (pages first, then blocks), `ListTags`, `ListTagged`, `ListBacklinks`, `ListUnlinkedReferences`, `ListReferences` |
 | Tasks | `ListTasks` (optionally by status), `SetTaskStatus` (starts or stops the caller's time log entry; see [tasks](tasks.md)) |
 | Files | `ReadFile` (bytes by hash) |
 | Changes | `ListChanges(after)`, `WatchChanges(after)` (server stream of change batches) |
-| Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `EnsureJournal`, `AppendOutline`, `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `AttachFile`, `DetachFile` |
+| Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `EnsureJournal`, `AppendOutline`, `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `SetDescription`, `SetTags`, `AttachFile`, `DetachFile` |
 | History | `Undo`, `Redo` |
+
+Every `PageInfo`, `Block` and `BlockInfo` carries a `Metadata` message in the shape Harmos and
+dokime use: `identifier`, `label` and `description` (pages only), `tags`, `attributes` and
+`created_at_ms`/`updated_at_ms`; see [architecture](architecture.md#metadata). `QueryPages` and
+`QueryBlocks` take a `NodeQuery`: tags the node must all carry, attribute conditions (a key, and
+optionally a value), created and updated bounds, a `QuerySort` (label, created, updated or an
+attribute), `descending` and `limit`. The Rust SDK sends `NodeQuery` as is; the Python SDK takes
+keyword arguments (`graph.query_pages(tags=["book"], attributes={"rating": None}, sort="rating")`).
 
 Positions are `first`, `last`, an index, or `before`/`after` a sibling. Property values reuse the
 storage format's `kastalia.model.v1.PropertyValue` (text, number, checkbox, date, node, clock). Errors map
