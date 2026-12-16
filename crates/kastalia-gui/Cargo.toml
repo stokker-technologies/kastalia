@@ -84,6 +84,9 @@ image = { workspace = true }
 
 # === Build Dependencies === #
 
+[build-dependencies]
+winresource = { workspace = true }
+
 # === Dev Dependencies === #
 
 [dev-dependencies]

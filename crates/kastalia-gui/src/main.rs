@@ -148,6 +148,8 @@ fn main() -> ExitCode {
                 title: Some(pack::Pack::get(cx).name()),
                 ..Default::default()
             }),
+            app_id: Some(APP_ID.to_owned()),
+            icon: window_icon(),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
@@ -157,6 +159,26 @@ fn main() -> ExitCode {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
     });
     ExitCode::SUCCESS
+}
+
+/// The desktop entry's name on Linux, so Wayland compositors and X11 docks match the window to
+/// `kastalia.desktop` and show its icon; it is also the X11 window class.
+const APP_ID: &str = "kastalia";
+
+/// The window icon X11 shows in title bars, docks and the window switcher. Wayland takes the icon
+/// from the desktop entry, Windows from the executable (see `build.rs`) and macOS from the bundle.
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        return None;
+    }
+    let png = include_bytes!("../../../assets/icons/128x128@2x.png");
+    match image::load_from_memory_with_format(png, image::ImageFormat::Png) {
+        Ok(icon) => Some(std::sync::Arc::new(icon.into_rgba8())),
+        Err(error) => {
+            tracing::warn!(%error, "cannot decode the window icon");
+            None
+        }
+    }
 }
 
 /// Logs to `kastalia.log` in the data directory, since the app has no console window, or to standard
