@@ -16,6 +16,7 @@
 mod error;
 pub mod graph;
 pub mod model;
+pub mod server;
 pub mod sync;
 
 /* === Re-Exports === */

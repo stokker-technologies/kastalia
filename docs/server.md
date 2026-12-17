@@ -1,0 +1,82 @@
+# Kastalia Server
+
+Status: Phase 1, accounts and sync. [server-deployment.md](server-deployment.md) holds the longer
+design; this page describes what `kastalia-server` does today and how to run it.
+
+`kastalia-server` hosts graphs for accounts. Desktop apps keep a full replica of each graph and
+sync through the server with the same sync service that powers Share from This PC
+([sync.md](sync.md)), here over gRPC and gRPC-Web on one HTTP port, so it works behind proxies
+and edges that drop HTTP/2 trailers.
+
+## Accounts Without Passwords
+
+Kastalia keeps no passwords and sends no email. An account is a thin record (id, name, operator
+flag) that owns graphs and signed-in devices.
+
+- **Setup code.** A server with no operator prints a setup code at start (or uses
+  `KASTALIA_OWNER_CODE`). Redeeming it creates the first account, an operator. It works once, for
+  24 hours; a restart prints a new one while there is still no operator.
+- **Invites.** An operator mints an invite code (in the app, or `kastalia-server invite --name Ana`).
+  Redeeming it creates a new account. Invites work once, for 7 days.
+- **Another device.** A signed-in device mints a pairing code (10 minutes) that signs another
+  device in to the same account. Or the new device asks to sign in and shows a short code, and a
+  signed-in device approves it (`BeginSignIn`, `ApproveSignIn`, `CompleteSignIn`).
+- **Device tokens.** Each signed-in device gets one opaque token. The server stores only its
+  SHA-256 hash and checks it on every call; a token unused for 90 days stops working, and any of
+  the account's devices can revoke another.
+
+Sign-in through an OIDC provider and pushing accounts from another service come in a later phase.
+
+## Graphs
+
+Each graph has one owner account. The server keeps it at `graphs/<id>/graph.db` with its files
+beside it, sequences every push, and serves it only to the owner's devices; other accounts get
+`permission denied`. Sharing a server graph with other accounts comes in a later phase.
+
+Deleting a graph moves its folder to `deleted/`, from where an operator can still recover it.
+
+## Running It
+
+The image is `ghcr.io/stokker-technologies/kastalia-server`, for `linux/amd64` and `linux/arm64`,
+tagged with each release's version and `latest`. It runs as a non-root user with its data on the
+`/data` volume.
+
+```sh
+docker run -d --name kastalia -p 8080:8080 -v kastalia-data:/data ghcr.io/stokker-technologies/kastalia-server
+docker logs kastalia            # shows the setup code
+```
+
+[`crates/kastalia-server/compose.yaml`](../crates/kastalia-server/compose.yaml) does the same with
+Docker Compose, and can build the image from a checkout. Put the server behind HTTPS before using it
+over the internet; platforms such as Railway terminate TLS for you.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `KASTALIA_DATA` | `/data` in the image, `./data` otherwise | Where the account database, the server key and the graphs live |
+| `KASTALIA_ADDRESS` | `0.0.0.0:$PORT`, or `0.0.0.0:8080` | Where to listen |
+| `KASTALIA_SERVER_NAME` | `Kastalia Server` | The name devices show |
+| `KASTALIA_OWNER_CODE` | none | A fixed setup code instead of a printed one, for platforms where logs are awkward to read |
+
+Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v1.AccountService` and
+`kastalia.sync.v1.SyncService`, `/healthz`, and `/.well-known/kastalia` (name, version, protocol).
+
+### Commands
+
+The binary also manages accounts from the same data folder, while the server runs or not:
+
+```sh
+docker exec kastalia kastalia-server invite --name Ana      # a code that creates Ana's account
+docker exec kastalia kastalia-server accounts               # ids, names and roles
+docker exec kastalia kastalia-server pair <account id>      # signs a device in to that account
+```
+
+### Backups
+
+Back up the whole data folder. `server.key` matters as much as the databases: every account's key
+on its graphs derives from it, so a server restored without it no longer recognizes graph owners.
+Stop the container, or copy with SQLite's backup tools, so the databases are consistent.
+
+## Exactly One Process per Volume
+
+Each graph is opened for writing by one process, which holds `graph.db.lock`. Run one replica per
+volume; a second server on the same volume cannot open the graphs.

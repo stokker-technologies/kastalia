@@ -17,6 +17,8 @@
 
 /* === Modules === */
 
+pub mod web;
+
 /* === Re-Exports === */
 
 pub use iroh::{EndpointAddr, EndpointId, PublicKey, RelayUrl, SecretKey, TransportAddr};

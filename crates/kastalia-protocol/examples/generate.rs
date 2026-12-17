@@ -32,6 +32,8 @@ const GRAPH: &str = "kastalia/graph/v1/graph.proto";
 const GRAPH_OUTPUT: &str = "kastalia.graph.v1.rs";
 const SYNC: &str = "kastalia/sync/v1/sync.proto";
 const SYNC_OUTPUT: &str = "kastalia.sync.v1.rs";
+const SERVER: &str = "kastalia/server/v1/server.proto";
+const SERVER_OUTPUT: &str = "kastalia.server.v1.rs";
 
 /* === Macros === */
 
@@ -70,13 +72,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .build_transport(false)
         .out_dir(services.path())
         .extern_path(".kastalia.model.v1", "crate::model::v1")
-        .compile_with_config(config, &[proto.join(GRAPH), proto.join(SYNC)], std::slice::from_ref(&proto))?;
+        .compile_with_config(config, &[proto.join(GRAPH), proto.join(SYNC), proto.join(SERVER)], std::slice::from_ref(&proto))?;
 
     let mut stale = Vec::new();
     for (folder, generated, destination) in [
         (output.path(), OUTPUT, "src/model/v1.rs"),
         (services.path(), GRAPH_OUTPUT, "src/graph/v1.rs"),
         (services.path(), SYNC_OUTPUT, "src/sync/v1.rs"),
+        (services.path(), SERVER_OUTPUT, "src/server/v1.rs"),
     ] {
         let generated = fs::read_to_string(folder.join(generated))?;
         let destination = crate_root.join(destination);

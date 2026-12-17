@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Server
+//
+// The account service of `kastalia-server`: signing devices in, an account's devices and graphs,
+// and one-time codes. Graph content travels over `kastalia.sync.v1` on the same port. Every call
+// except `GetServerInfo`, `RedeemCode`, `BeginSignIn` and `CompleteSignIn` carries the device's
+// token as `authorization: Bearer <token>`. Every call is unary, so the service works over gRPC-Web.
+
+syntax = "proto3";
+
+package kastalia.server.v1;
+
+// === Options === //
+
+option csharp_namespace = "Kastalia.Server.V1";
+
+// === Services === //
+
+// Accounts, devices, codes and graphs on a server.
+service AccountService {
+  // Says what the server is and how people sign in to it. Needs no token.
+  rpc GetServerInfo(GetServerInfoRequest) returns (GetServerInfoResponse);
+  // Trades a setup, invite or pairing code for a device token.
+  rpc RedeemCode(RedeemCodeRequest) returns (RedeemCodeResponse);
+  // Starts a sign-in that a signed-in device approves with the returned user code.
+  rpc BeginSignIn(BeginSignInRequest) returns (BeginSignInResponse);
+  // Polls a sign-in that `BeginSignIn` started.
+  rpc CompleteSignIn(CompleteSignInRequest) returns (CompleteSignInResponse);
+  // Approves or denies a waiting sign-in for the caller's account.
+  rpc ApproveSignIn(ApproveSignInRequest) returns (ApproveSignInResponse);
+  // Reads the caller's account.
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
+  // Makes a one-time code that pairs another device with the caller's account.
+  rpc CreatePairingCode(CreatePairingCodeRequest) returns (CreatePairingCodeResponse);
+  // Makes a one-time code that creates a new account. Operators only.
+  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
+  // Lists the caller's signed-in devices.
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+  // Signs one of the caller's devices out, the calling device included.
+  rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse);
+  // Lists the graphs the caller owns.
+  rpc ListGraphs(ListGraphsRequest) returns (ListGraphsResponse);
+  // Creates a graph on the server, or adopts a local graph's id so it uploads as itself.
+  rpc CreateGraph(CreateGraphRequest) returns (CreateGraphResponse);
+  // Deletes one of the caller's graphs on the server. Replicas keep their copies.
+  rpc DeleteGraph(DeleteGraphRequest) returns (DeleteGraphResponse);
+}
+
+// === Requests and Responses === //
+
+// Asks what the server is.
+message GetServerInfoRequest {}
+
+// What the server is and how to sign in.
+message GetServerInfoResponse {
+  // The deployment's name, such as "Dana's Notes".
+  string name = 1;
+  // The server's version, such as "0.1.5".
+  string version = 2;
+  // The `kastalia.sync.v1` revision the server speaks.
+  uint32 protocol = 3;
+  // How people can sign in: "code" always, "oidc" when an issuer is configured.
+  repeated string sign_in = 4;
+}
+
+// A code to trade for a device token.
+message RedeemCodeRequest {
+  // The code, as printed or shown; case, spaces and dashes do not matter.
+  string code = 1;
+  // The device's name, such as "Dana's Laptop".
+  string device_name = 2;
+}
+
+// The device the code signed in.
+message RedeemCodeResponse {
+  // The new device and its token.
+  SignedIn signed_in = 1;
+}
+
+// Starts a sign-in approved elsewhere.
+message BeginSignInRequest {
+  // The device's name, shown to the person who approves it.
+  string device_name = 1;
+}
+
+// What the new device shows and polls with.
+message BeginSignInResponse {
+  // The secret the new device polls with.
+  string request = 1;
+  // The short code a person types on a signed-in device, such as "WDJB-MJHT".
+  string user_code = 2;
+  // Seconds until the request expires.
+  uint32 expires_in = 3;
+  // Seconds to wait between polls.
+  uint32 interval = 4;
+}
+
+// Polls a sign-in.
+message CompleteSignInRequest {
+  // The secret `BeginSignIn` returned.
+  string request = 1;
+}
+
+// Where a sign-in stands.
+message CompleteSignInResponse {
+  // Where the sign-in stands.
+  SignInState state = 1;
+  // The new device and its token, once, when the state is approved.
+  SignedIn signed_in = 2;
+}
+
+// Approves or denies a waiting sign-in.
+message ApproveSignInRequest {
+  // The code the waiting device shows.
+  string user_code = 1;
+  // Whether to approve it; false denies it.
+  bool approve = 2;
+}
+
+// The sign-in that was approved or denied.
+message ApproveSignInResponse {
+  // The name the waiting device gave.
+  string device_name = 1;
+}
+
+// Asks for the caller's account.
+message WhoAmIRequest {}
+
+// The caller's account.
+message WhoAmIResponse {
+  // The caller's account.
+  Account account = 1;
+  // The calling device's id.
+  string device = 2;
+}
+
+// Asks for a pairing code.
+message CreatePairingCodeRequest {}
+
+// A pairing code for the caller's account.
+message CreatePairingCodeResponse {
+  // The one-time code.
+  Code code = 1;
+}
+
+// Asks for an invite that creates an account.
+message CreateInviteRequest {
+  // The new account's name.
+  string name = 1;
+  // Whether the new account operates the server.
+  bool operator = 2;
+}
+
+// An invite code.
+message CreateInviteResponse {
+  // The one-time code.
+  Code code = 1;
+}
+
+// Asks for the caller's devices.
+message ListDevicesRequest {}
+
+// The caller's devices.
+message ListDevicesResponse {
+  // The signed-in devices, newest first.
+  repeated Device devices = 1;
+}
+
+// Signs a device out.
+message RevokeDeviceRequest {
+  // The device's id.
+  string id = 1;
+}
+
+// The device is signed out.
+message RevokeDeviceResponse {}
+
+// Asks for the caller's graphs.
+message ListGraphsRequest {}
+
+// The caller's graphs.
+message ListGraphsResponse {
+  // The graphs, by name.
+  repeated Graph graphs = 1;
+}
+
+// Creates a graph.
+message CreateGraphRequest {
+  // The graph's name.
+  string name = 1;
+  // The graph id to adopt, from a local graph; empty for a new id.
+  string id = 2;
+}
+
+// The created graph.
+message CreateGraphResponse {
+  // The created graph.
+  Graph graph = 1;
+}
+
+// Deletes a graph.
+message DeleteGraphRequest {
+  // The graph's id.
+  string id = 1;
+}
+
+// The graph is deleted.
+message DeleteGraphResponse {}
+
+// === Messages === //
+
+// A signed-in device and its token.
+message SignedIn {
+  // The device token. Shown once; the server keeps only its hash.
+  string token = 1;
+  // The account the device belongs to.
+  Account account = 2;
+  // The new device's id.
+  string device = 3;
+}
+
+// A person on the server.
+message Account {
+  // The account's id.
+  string id = 1;
+  // The account's display name.
+  string name = 2;
+  // The account's email, when an issuer gave one.
+  string email = 3;
+  // Whether the account operates the server.
+  bool operator = 4;
+}
+
+// A one-time code.
+message Code {
+  // The code, such as "K7QF-2M9X-PL4D".
+  string code = 1;
+  // When it expires, in Unix milliseconds.
+  int64 expires_at = 2;
+}
+
+// A signed-in device.
+message Device {
+  // The device's id.
+  string id = 1;
+  // The device's name.
+  string name = 2;
+  // When it signed in, in Unix milliseconds.
+  int64 created_at = 3;
+  // When it last called the server, in Unix milliseconds.
+  int64 last_used_at = 4;
+  // Whether this is the calling device.
+  bool current = 5;
+}
+
+// A graph on the server.
+message Graph {
+  // The graph's id.
+  string id = 1;
+  // The graph's name.
+  string name = 2;
+  // When it was created, in Unix milliseconds.
+  int64 created_at = 3;
+}
+
+// === Enums === //
+
+// Where a sign-in started with `BeginSignIn` stands.
+enum SignInState {
+  // Not set.
+  SIGN_IN_STATE_UNSPECIFIED = 0;
+  // Waiting for a signed-in device to approve it.
+  SIGN_IN_STATE_PENDING = 1;
+  // Approved; the response carries the token.
+  SIGN_IN_STATE_APPROVED = 2;
+  // Denied by the person asked.
+  SIGN_IN_STATE_DENIED = 3;
+  // Expired, or already completed.
+  SIGN_IN_STATE_EXPIRED = 4;
+}
