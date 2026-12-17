@@ -1,0 +1,80 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+//! The server's settings, from `KASTALIA_*` environment variables.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/* === Constants === */
+
+const DEFAULT_PORT: u16 = 8080;
+
+/* === Structs === */
+
+/// What a server needs to start.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The folder that holds the account database, the server key and every graph.
+    pub data: PathBuf,
+
+    /// Where to listen for gRPC, gRPC-Web and health checks.
+    pub address: SocketAddr,
+
+    /// The name devices show for this server, such as "Dana's Kastalia".
+    pub name: String,
+
+    /// A fixed setup code for the first operator, instead of one printed at start.
+    pub owner_code: Option<String>,
+
+    /// How long a device may go unused before its token stops working.
+    pub device_idle: Duration,
+}
+
+/* === Implementations === */
+
+impl Config {
+    /// Settings from the environment: `KASTALIA_DATA` (default `./data`), `KASTALIA_ADDRESS`
+    /// (default `0.0.0.0:$PORT`, or port 8080), `KASTALIA_SERVER_NAME` and `KASTALIA_OWNER_CODE`.
+    pub fn from_env() -> Result<Self, String> {
+        let get = |key: &str| std::env::var(key).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+        let address = match get("KASTALIA_ADDRESS") {
+            Some(address) => address.parse().map_err(|error| format!("KASTALIA_ADDRESS {address:?}: {error}"))?,
+            None => {
+                let port = match get("PORT") {
+                    Some(port) => port.parse().map_err(|error| format!("PORT {port:?}: {error}"))?,
+                    None => DEFAULT_PORT,
+                };
+                SocketAddr::from(([0, 0, 0, 0], port))
+            }
+        };
+        Ok(Self {
+            data: get("KASTALIA_DATA").map_or_else(|| PathBuf::from("data"), PathBuf::from),
+            address,
+            name: get("KASTALIA_SERVER_NAME").unwrap_or_else(|| "Kastalia Server".to_owned()),
+            owner_code: get("KASTALIA_OWNER_CODE"),
+            device_idle: Duration::from_secs(90 * 24 * 60 * 60),
+        })
+    }
+
+    /// Settings for a server in `data` on a free loopback port, for tests.
+    pub fn local(data: impl Into<PathBuf>) -> Self {
+        Self {
+            data: data.into(),
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            name: "Test Server".to_owned(),
+            owner_code: None,
+            device_idle: Duration::from_secs(90 * 24 * 60 * 60),
+        }
+    }
+}

@@ -23,7 +23,9 @@ use std::time::{Duration, Instant};
 
 // Local Imports
 use kastalia_engine::model::Position;
-use kastalia_engine::sync::{Device, HostService, Hosted, Invite, Peer, PeerOptions, Replica, ReplicaOptions, Role, Status, join};
+use kastalia_engine::sync::{
+    Device, HostService, Hosted, Invite, Peer, PeerOptions, Replica, ReplicaOptions, Role, Status, Upstream, join,
+};
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_runtime::files_folder;
 
@@ -142,11 +144,13 @@ async fn a_guest_joins_edits_and_keeps_editing_while_the_host_is_away() {
     assert_eq!(on(&guest, move |graph| graph.read_file(&expected).unwrap()).await, b"attached bytes");
     assert_eq!(content(&guest, block).await.as_deref(), Some("hello"));
     let replica = Replica::start(
-        Arc::clone(&guest_peer),
         guest.clone(),
         ReplicaOptions {
             graph: id,
-            host: invite.host.clone(),
+            upstream: Upstream::Peer {
+                peer: Arc::clone(&guest_peer),
+                host: invite.host.clone(),
+            },
             database: joined.database.clone(),
         },
         "",
@@ -232,11 +236,13 @@ async fn a_viewer_follows_but_cannot_push_and_strangers_are_refused() {
     let path = folder.path().join("Notes");
     let guest = blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await;
     let replica = Replica::start(
-        Arc::clone(&guest_peer),
         guest.clone(),
         ReplicaOptions {
             graph: id,
-            host: invite.host.clone(),
+            upstream: Upstream::Peer {
+                peer: Arc::clone(&guest_peer),
+                host: invite.host.clone(),
+            },
             database: joined.database,
         },
         "",

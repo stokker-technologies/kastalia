@@ -1,0 +1,6 @@
+# Only Sources Go Into the Server Image's Build Context.
+target/
+**/target/
+.git/
+assets/
+sdk/python/

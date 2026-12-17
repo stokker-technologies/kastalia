@@ -843,6 +843,8 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
+ "serde_json",
+ "serde_path_to_error",
  "sync_wrapper",
  "tokio",
  "tower",
@@ -6305,6 +6307,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "kastalia-server"
+version = "0.1.4"
+dependencies = [
+ "axum",
+ "http",
+ "kastalia-domain",
+ "kastalia-engine",
+ "kastalia-protocol",
+ "kastalia-runtime",
+ "kastalia-storage",
+ "kastalia-transport",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tonic",
+ "tonic-web",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "kastalia-storage"
 version = "0.1.4"
 dependencies = [
@@ -6323,13 +6349,17 @@ dependencies = [
 name = "kastalia-transport"
 version = "0.1.4"
 dependencies = [
+ "http",
+ "hyper-rustls",
  "hyper-util",
  "iroh",
  "kastalia-protocol",
+ "rustls",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tonic",
+ "tonic-web",
  "tower",
  "tracing",
 ]
@@ -11327,6 +11357,24 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "tonic-build",
+]
+
+[[package]]
+name = "tonic-web"
+version = "0.14.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67eda80540de6fe4952090ef5b8cb6a8b0cd559dc60818ebb57d23e14b10966e"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body",
+ "pin-project",
+ "tokio-stream",
+ "tonic",
+ "tower-layer",
+ "tower-service",
+ "tracing",
 ]
 
 [[package]]

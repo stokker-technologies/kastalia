@@ -1,6 +1,7 @@
 # Server Deployment
 
-Status: design. Nothing here is implemented. [sync.md](sync.md) decides how graphs sync and what
+Status: design. Phase 1 (accounts with one-time codes, device tokens, per-account graphs and the
+image) is implemented and described in [server.md](server.md); the rest is not yet. [sync.md](sync.md) decides how graphs sync and what
 `kastalia-server` does. This document decides how the server ships and runs: one container image
 per release that anyone can deploy, with many users on one volume who each see only the graphs
 they may see.

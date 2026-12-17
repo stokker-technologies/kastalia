@@ -1,0 +1,636 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The server's control database: accounts, their devices, one-time codes, sign-ins waiting for
+// approval, the graphs each account owns, and the audit log. It holds no credentials but hashes:
+// device tokens and codes are stored as their SHA-256, which the caller computes. Graph content
+// lives in each graph's own database, never here.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::Path;
+
+// Third Party Imports
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+// Local Imports
+use crate::error::Result;
+use crate::store::now;
+
+/* === Constants === */
+
+/// The control database's schema version, kept in `user_version`.
+pub const VERSION: i64 = 1;
+
+const V1: &str = "
+CREATE TABLE accounts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    operator INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    disabled_at INTEGER
+);
+CREATE TABLE devices (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
+CREATE INDEX devices_account ON devices (account);
+CREATE TABLE codes (
+    hash TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('setup', 'invite', 'pairing')),
+    account TEXT REFERENCES accounts (id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    operator INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+);
+CREATE TABLE sign_ins (
+    request_hash TEXT PRIMARY KEY,
+    user_code TEXT NOT NULL UNIQUE,
+    device_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'denied', 'done')),
+    account TEXT REFERENCES accounts (id) ON DELETE CASCADE
+);
+CREATE TABLE graphs (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES accounts (id),
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+CREATE INDEX graphs_owner ON graphs (owner);
+CREATE TABLE audit (
+    seq INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    account TEXT,
+    device TEXT,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+";
+
+/* === Structs === */
+
+/// The server's control database.
+pub struct Control {
+    connection: Connection,
+}
+
+/// A person on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub operator: bool,
+    pub created_at: i64,
+    pub disabled: bool,
+}
+
+/// A signed-in device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub account: String,
+    pub name: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
+}
+
+/// What a redeemed code grants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grant {
+    pub kind: CodeKind,
+
+    /// The account a pairing code adds a device to; `None` for setup and invite codes, which
+    /// create one.
+    pub account: Option<String>,
+
+    /// The new account's name, for setup and invite codes.
+    pub name: String,
+    pub operator: bool,
+}
+
+/// One recorded action, such as a device signing in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub account: Option<String>,
+    pub action: String,
+    pub detail: String,
+}
+
+/// A graph on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphRecord {
+    pub id: String,
+    pub owner: String,
+    pub name: String,
+    pub created_at: i64,
+}
+
+/* === Enums === */
+
+/// What a one-time code is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeKind {
+    /// Creates the first operator.
+    Setup,
+
+    /// Creates a new account.
+    Invite,
+
+    /// Adds a device to an existing account.
+    Pairing,
+}
+
+/// Where a sign-in waiting for approval stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignIn {
+    Pending,
+    Approved {
+        account: String,
+        device_name: String,
+    },
+    Denied,
+
+    /// Expired, completed already, or never started.
+    Expired,
+}
+
+/* === Implementations === */
+
+impl CodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Invite => "invite",
+            Self::Pairing => "pairing",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "setup" => Self::Setup,
+            "invite" => Self::Invite,
+            "pairing" => Self::Pairing,
+            _ => return None,
+        })
+    }
+}
+
+impl Control {
+    /// Opens or creates the control database at `path`, bringing it to [`VERSION`].
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::migrate(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::migrate(Connection::open_in_memory()?)
+    }
+
+    fn migrate(mut connection: Connection) -> Result<Self> {
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if found > VERSION {
+            return Err(crate::Error::NeedsMigration { found, supported: VERSION });
+        }
+        if found < 1 {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(V1)?;
+            transaction.pragma_update(None, "user_version", 1)?;
+            transaction.commit()?;
+        }
+        Ok(Self { connection })
+    }
+
+    // --- Accounts ---
+
+    pub fn create_account(&mut self, id: &str, name: &str, email: &str, operator: bool) -> Result<Account> {
+        let created_at = now();
+        self.connection.execute(
+            "INSERT INTO accounts (id, name, email, operator, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, email, operator, created_at],
+        )?;
+        Ok(Account {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            email: email.to_owned(),
+            operator,
+            created_at,
+            disabled: false,
+        })
+    }
+
+    pub fn account(&self, id: &str) -> Result<Option<Account>> {
+        Ok(self
+            .connection
+            .query_row("SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts WHERE id = ?1", [id], account)
+            .optional()?)
+    }
+
+    /// Every account, by name.
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts ORDER BY name, id")?;
+        let rows = statement.query_map([], account)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether any account operates the server, which ends the setup code's use.
+    pub fn has_operator(&self) -> Result<bool> {
+        Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE operator = 1)", [], |row| row.get(0))?)
+    }
+
+    /// Disables an account, or enables it again, and signs out every device of a disabled one.
+    pub fn set_disabled(&mut self, id: &str, disabled: bool) -> Result<bool> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        let changed = transaction
+            .execute("UPDATE accounts SET disabled_at = CASE WHEN ?2 THEN ?3 ELSE NULL END WHERE id = ?1", params![id, disabled, at])?;
+        if disabled {
+            transaction.execute("UPDATE devices SET revoked_at = ?2 WHERE account = ?1 AND revoked_at IS NULL", params![id, at])?;
+        }
+        transaction.commit()?;
+        Ok(changed > 0)
+    }
+
+    // --- Codes ---
+
+    /// Stores a one-time code by its hash.
+    pub fn add_code(
+        &mut self, hash: &str, kind: CodeKind, account: Option<&str>, name: &str, operator: bool, expires_at: i64,
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO codes (hash, kind, account, name, operator, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![hash, kind.as_str(), account, name, operator, now(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Makes `hash` the only live setup code, replacing any earlier unused one.
+    pub fn replace_setup_code(&mut self, hash: &str, expires_at: i64) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM codes WHERE kind = 'setup' AND used_at IS NULL", [])?;
+        transaction.execute(
+            "INSERT INTO codes (hash, kind, account, name, operator, created_at, expires_at) VALUES (?1, 'setup', NULL, '', 1, ?2, ?3)
+             ON CONFLICT (hash) DO UPDATE SET used_at = NULL, expires_at = excluded.expires_at",
+            params![hash, now(), expires_at],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Uses up the live code with `hash` and returns what it grants; `None` when there is no
+    /// unused, unexpired code with that hash. A setup code is spent once any operator exists.
+    pub fn take_code(&mut self, hash: &str) -> Result<Option<Grant>> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        let found = transaction
+            .query_row(
+                "SELECT kind, account, name, operator FROM codes WHERE hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+                params![hash, at],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)),
+            )
+            .optional()?;
+        let Some((kind, account, name, operator)) = found else { return Ok(None) };
+        let Some(kind) = CodeKind::parse(&kind) else { return Ok(None) };
+        if kind == CodeKind::Setup {
+            let operator_exists: bool =
+                transaction.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE operator = 1)", [], |row| row.get(0))?;
+            if operator_exists {
+                return Ok(None);
+            }
+        }
+        transaction.execute("UPDATE codes SET used_at = ?2 WHERE hash = ?1", params![hash, at])?;
+        transaction.commit()?;
+        Ok(Some(Grant { kind, account, name, operator }))
+    }
+
+    // --- Devices ---
+
+    /// Signs a device in to `account` with the token whose hash is `token_hash`.
+    pub fn add_device(&mut self, id: &str, account: &str, name: &str, token_hash: &str) -> Result<Device> {
+        let at = now();
+        self.connection.execute(
+            "INSERT INTO devices (id, account, name, token_hash, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id, account, name, token_hash, at],
+        )?;
+        Ok(Device {
+            id: id.to_owned(),
+            account: account.to_owned(),
+            name: name.to_owned(),
+            created_at: at,
+            last_used_at: at,
+        })
+    }
+
+    /// The live device whose token hashes to `token_hash`, with its enabled account. Devices
+    /// unused for longer than `idle_ms` no longer count.
+    pub fn device_by_token(&self, token_hash: &str, idle_ms: i64) -> Result<Option<(Device, Account)>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT d.id, d.account, d.name, d.created_at, d.last_used_at,
+                        a.id, a.name, a.email, a.operator, a.created_at, a.disabled_at IS NOT NULL
+                 FROM devices d JOIN accounts a ON a.id = d.account
+                 WHERE d.token_hash = ?1 AND d.revoked_at IS NULL AND a.disabled_at IS NULL AND d.last_used_at > ?2",
+                params![token_hash, now().saturating_sub(idle_ms)],
+                |row| {
+                    let device = Device {
+                        id: row.get(0)?,
+                        account: row.get(1)?,
+                        name: row.get(2)?,
+                        created_at: row.get(3)?,
+                        last_used_at: row.get(4)?,
+                    };
+                    let account = Account {
+                        id: row.get(5)?,
+                        name: row.get(6)?,
+                        email: row.get(7)?,
+                        operator: row.get(8)?,
+                        created_at: row.get(9)?,
+                        disabled: row.get(10)?,
+                    };
+                    Ok((device, account))
+                },
+            )
+            .optional()?)
+    }
+
+    /// Records that a device called the server now.
+    pub fn touch_device(&mut self, id: &str) -> Result<()> {
+        self.connection.execute("UPDATE devices SET last_used_at = ?2 WHERE id = ?1", params![id, now()])?;
+        Ok(())
+    }
+
+    /// The account's signed-in devices, newest first.
+    pub fn devices(&self, account: &str) -> Result<Vec<Device>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, account, name, created_at, last_used_at FROM devices WHERE account = ?1 AND revoked_at IS NULL
+             ORDER BY created_at DESC, id",
+        )?;
+        let rows = statement.query_map([account], |row| {
+            Ok(Device {
+                id: row.get(0)?,
+                account: row.get(1)?,
+                name: row.get(2)?,
+                created_at: row.get(3)?,
+                last_used_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Signs out the account's device `id`; returns whether it was signed in.
+    pub fn revoke_device(&mut self, account: &str, id: &str) -> Result<bool> {
+        Ok(self.connection.execute(
+            "UPDATE devices SET revoked_at = ?3 WHERE id = ?1 AND account = ?2 AND revoked_at IS NULL",
+            params![id, account, now()],
+        )? > 0)
+    }
+
+    // --- Sign-ins Approved Elsewhere ---
+
+    pub fn begin_sign_in(&mut self, request_hash: &str, user_code: &str, device_name: &str, expires_at: i64) -> Result<()> {
+        let at = now();
+        self.connection.execute("DELETE FROM sign_ins WHERE expires_at <= ?1", [at])?;
+        self.connection.execute(
+            "INSERT INTO sign_ins (request_hash, user_code, device_name, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![request_hash, user_code, device_name, at, expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Approves or denies the waiting sign-in showing `user_code` for `account`; returns the
+    /// device's name, or `None` when no live sign-in shows that code.
+    pub fn decide_sign_in(&mut self, user_code: &str, account: &str, approve: bool) -> Result<Option<String>> {
+        let state = if approve { "approved" } else { "denied" };
+        let transaction = self.connection.transaction()?;
+        let name: Option<String> = transaction
+            .query_row(
+                "SELECT device_name FROM sign_ins WHERE user_code = ?1 AND state = 'pending' AND expires_at > ?2",
+                params![user_code, now()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if name.is_some() {
+            transaction.execute("UPDATE sign_ins SET state = ?2, account = ?3 WHERE user_code = ?1", params![user_code, state, account])?;
+        }
+        transaction.commit()?;
+        Ok(name)
+    }
+
+    /// Where the sign-in with `request_hash` stands. An approved sign-in is reported once, and is
+    /// done after that.
+    pub fn complete_sign_in(&mut self, request_hash: &str) -> Result<SignIn> {
+        let transaction = self.connection.transaction()?;
+        let found = transaction
+            .query_row(
+                "SELECT state, account, device_name FROM sign_ins WHERE request_hash = ?1 AND expires_at > ?2",
+                params![request_hash, now()],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?)),
+            )
+            .optional()?;
+        let outcome = match found {
+            Some((state, _, _)) if state == "pending" => SignIn::Pending,
+            Some((state, _, _)) if state == "denied" => SignIn::Denied,
+            Some((state, Some(account), device_name)) if state == "approved" => {
+                transaction.execute("UPDATE sign_ins SET state = 'done' WHERE request_hash = ?1", [request_hash])?;
+                SignIn::Approved { account, device_name }
+            }
+            _ => SignIn::Expired,
+        };
+        transaction.commit()?;
+        Ok(outcome)
+    }
+
+    // --- Graphs ---
+
+    pub fn add_graph(&mut self, id: &str, owner: &str, name: &str) -> Result<GraphRecord> {
+        let created_at = now();
+        self.connection
+            .execute("INSERT INTO graphs (id, owner, name, created_at) VALUES (?1, ?2, ?3, ?4)", params![id, owner, name, created_at])?;
+        Ok(GraphRecord {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+            created_at,
+        })
+    }
+
+    /// The live graph `id`, whoever owns it.
+    pub fn graph(&self, id: &str) -> Result<Option<GraphRecord>> {
+        Ok(self
+            .connection
+            .query_row("SELECT id, owner, name, created_at FROM graphs WHERE id = ?1 AND deleted_at IS NULL", [id], graph)
+            .optional()?)
+    }
+
+    /// Whether a graph with `id` ever existed, deleted ones included, so an id is never reused.
+    pub fn graph_id_taken(&self, id: &str) -> Result<bool> {
+        Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM graphs WHERE id = ?1)", [id], |row| row.get(0))?)
+    }
+
+    /// The live graphs `owner` owns, by name; every live graph when `owner` is `None`.
+    pub fn graphs(&self, owner: Option<&str>) -> Result<Vec<GraphRecord>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, owner, name, created_at FROM graphs WHERE deleted_at IS NULL AND (?1 IS NULL OR owner = ?1) ORDER BY name, id",
+        )?;
+        let rows = statement.query_map([owner], graph)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks `owner`'s graph `id` deleted; returns whether it was live.
+    pub fn delete_graph(&mut self, owner: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .connection
+            .execute("UPDATE graphs SET deleted_at = ?3 WHERE id = ?1 AND owner = ?2 AND deleted_at IS NULL", params![id, owner, now()])?
+            > 0)
+    }
+
+    // --- Audit ---
+
+    pub fn audit(&mut self, account: Option<&str>, device: Option<&str>, action: &str, detail: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO audit (at, account, device, action, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now(), account, device, action, detail],
+        )?;
+        Ok(())
+    }
+
+    /// The newest `limit` audit entries, newest first.
+    pub fn audit_log(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        let mut statement = self.connection.prepare("SELECT at, account, action, detail FROM audit ORDER BY seq DESC LIMIT ?1")?;
+        let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            Ok(AuditEntry {
+                at: row.get(0)?,
+                account: row.get(1)?,
+                action: row.get(2)?,
+                detail: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/* === Private Functions === */
+
+fn account(row: &Row<'_>) -> rusqlite::Result<Account> {
+    Ok(Account {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        email: row.get(2)?,
+        operator: row.get(3)?,
+        created_at: row.get(4)?,
+        disabled: row.get(5)?,
+    })
+}
+
+fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
+    Ok(GraphRecord {
+        id: row.get(0)?,
+        owner: row.get(1)?,
+        name: row.get(2)?,
+        created_at: row.get(3)?,
+    })
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: i64 = 86_400_000;
+
+    #[test]
+    fn a_setup_code_makes_the_first_operator_once() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.add_code("h1", CodeKind::Setup, None, "Operator", true, now() + DAY).unwrap();
+        let grant = control.take_code("h1").unwrap().unwrap();
+        assert_eq!((grant.kind, grant.operator), (CodeKind::Setup, true));
+        assert_eq!(control.take_code("h1").unwrap(), None, "a code is used once");
+        control.create_account("a1", "Dana", "", true).unwrap();
+        control.add_code("h2", CodeKind::Setup, None, "Operator", true, now() + DAY).unwrap();
+        assert_eq!(control.take_code("h2").unwrap(), None, "a setup code is spent once an operator exists");
+    }
+
+    #[test]
+    fn expired_codes_grant_nothing() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.add_code("h", CodeKind::Invite, None, "Sam", false, now() - 1).unwrap();
+        assert_eq!(control.take_code("h").unwrap(), None);
+    }
+
+    #[test]
+    fn device_tokens_find_their_account_until_revoked_or_disabled() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", true).unwrap();
+        control.add_device("d1", "a1", "Laptop", "t1").unwrap();
+        control.add_device("d2", "a1", "Desktop", "t2").unwrap();
+        assert_eq!(control.device_by_token("t1", DAY).unwrap().unwrap().1.name, "Dana");
+        assert!(control.revoke_device("a1", "d1").unwrap());
+        assert!(control.device_by_token("t1", DAY).unwrap().is_none());
+        assert_eq!(control.devices("a1").unwrap().len(), 1);
+        control.set_disabled("a1", true).unwrap();
+        assert!(control.device_by_token("t2", DAY).unwrap().is_none(), "disabling signs every device out");
+    }
+
+    #[test]
+    fn a_sign_in_is_approved_once() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        control.begin_sign_in("r1", "ABCD-EFGH", "Phone", now() + DAY).unwrap();
+        assert_eq!(control.complete_sign_in("r1").unwrap(), SignIn::Pending);
+        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true).unwrap().as_deref(), Some("Phone"));
+        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true).unwrap(), None, "decided already");
+        assert_eq!(
+            control.complete_sign_in("r1").unwrap(),
+            SignIn::Approved {
+                account: "a1".into(),
+                device_name: "Phone".into()
+            }
+        );
+        assert_eq!(control.complete_sign_in("r1").unwrap(), SignIn::Expired, "an approval is handed out once");
+    }
+
+    #[test]
+    fn graphs_belong_to_their_owner() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        control.create_account("a2", "Sam", "", false).unwrap();
+        control.add_graph("g1", "a1", "Notes").unwrap();
+        control.add_graph("g2", "a2", "Recipes").unwrap();
+        assert_eq!(control.graphs(Some("a1")).unwrap().len(), 1);
+        assert_eq!(control.graphs(None).unwrap().len(), 2);
+        assert!(!control.delete_graph("a2", "g1").unwrap(), "only the owner deletes a graph");
+        assert!(control.delete_graph("a1", "g1").unwrap());
+        assert!(control.graph("g1").unwrap().is_none());
+        assert!(control.graph_id_taken("g1").unwrap());
+    }
+}

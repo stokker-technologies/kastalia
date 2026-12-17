@@ -52,7 +52,11 @@ tokio = { workspace = true, features = ["macros", "net", "time"] }
 tokio-stream = { workspace = true }
 
 # Networking
-hyper-util = { workspace = true }
+hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
+hyper-rustls = { workspace = true }
+http = { workspace = true }
+tonic-web = { workspace = true }
+rustls = { workspace = true }
 iroh = { workspace = true }
 tonic = { workspace = true, features = ["channel", "router", "server"] }
 tower = { workspace = true }

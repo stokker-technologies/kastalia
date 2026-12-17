@@ -1,0 +1,77 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-server"
+description = "The Kastalia sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+[[bin]]
+name = "kastalia-server"
+path = "src/main.rs"
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia-domain = { workspace = true }
+kastalia-engine = { workspace = true }
+kastalia-protocol = { workspace = true }
+kastalia-runtime = { workspace = true }
+kastalia-storage = { workspace = true }
+kastalia-transport = { workspace = true }
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Utilities
+sha2 = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+
+# Serialization
+serde_json = { workspace = true }
+
+# Async
+tokio = { workspace = true, features = ["macros", "net", "signal", "time", "fs"] }
+
+# Networking
+axum = { workspace = true, features = ["http2", "json"] }
+http = { workspace = true }
+tonic = { workspace = true, features = ["codegen", "router", "server"] }
+tonic-web = { workspace = true }
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+kastalia-engine = { workspace = true }
+tempfile = { workspace = true, default-features = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+# === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+# === Lints === #
+
+[lints]
+workspace = true

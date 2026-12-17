@@ -8,7 +8,8 @@
  */
 
 // A joined graph's side of sync. [`join`] redeems an invite and builds the local replica from the
-// host's snapshot. A [`Replica`] then keeps it in step while the app runs: it follows the host's
+// host's snapshot; [`join_server`] does the same for a graph a `kastalia-server` hosts for the
+// signed-in account. A [`Replica`] then keeps it in step while the app runs: it follows the host's
 // live stream, applies what the host sequences through the graph's owner, pushes the outbox when
 // the local log changes, moves attached files both ways, and reconnects with backoff, saying what
 // it is doing in its [`Status`]. Edits made offline wait in the outbox.
@@ -23,11 +24,11 @@ use std::time::Duration;
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_client::SyncServiceClient};
+use kastalia_transport::web::{ServerAddress, Transport, peer_transport, server_transport};
 use kastalia_transport::{EndpointAddr, MAX_MESSAGE, Peer};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
-use tonic::transport::Channel;
 
 // Local Imports
 use crate::error::{Error, Result};
@@ -61,9 +62,12 @@ pub const ADDRESSES_KEY: &str = "remote_addresses";
 pub const HOST_NAME_KEY: &str = "remote_host_name";
 pub const ROLE_KEY: &str = "remote_role";
 
+/// The sync state key that records the URL of the server a replica follows, instead of a peer.
+pub const SERVER_KEY: &str = "remote_server";
+
 /* === Type Aliases === */
 
-type Client = SyncServiceClient<Channel>;
+type Client = SyncServiceClient<Transport>;
 
 /* === Structs === */
 
@@ -71,7 +75,7 @@ type Client = SyncServiceClient<Channel>;
 #[derive(Clone, Debug)]
 pub struct ReplicaOptions {
     pub graph: NodeId,
-    pub host: EndpointAddr,
+    pub upstream: Upstream,
 
     /// The replica's database, whose log is watched for local edits.
     pub database: PathBuf,
@@ -96,6 +100,13 @@ pub struct Replica {
 }
 
 /* === Enums === */
+
+/// Who sequences a replica's graph: a peer hosting it from their PC, or a server.
+#[derive(Clone)]
+pub enum Upstream {
+    Peer { peer: Arc<Peer>, host: EndpointAddr },
+    Server(ServerAddress),
+}
 
 /// What a replica is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,11 +136,11 @@ pub enum Status {
 
 impl Replica {
     /// Starts following the host. `host` is the job queue to the local graph's owner.
-    pub fn start(peer: Arc<Peer>, host: Host, options: ReplicaOptions, host_name: &str) -> Self {
+    pub fn start(host: Host, options: ReplicaOptions, host_name: &str) -> Self {
         let (status_sender, status) = watch::channel(Status::Connecting);
         let presence = broadcast::channel(256).0;
         let (here, places) = mpsc::unbounded_channel();
-        let task = tokio::spawn(follow(peer, host, options, host_name.to_owned(), status_sender, presence.clone(), places));
+        let task = tokio::spawn(follow(host, options, host_name.to_owned(), status_sender, presence.clone(), places));
         Self { status, presence, here, task }
     }
 
@@ -152,6 +163,24 @@ impl Replica {
 impl Drop for Replica {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+impl Upstream {
+    async fn client(&self) -> Result<Client> {
+        match self {
+            Self::Peer { peer, host } => peer_client(peer, host.clone()).await,
+            Self::Server(server) => server_client(server),
+        }
+    }
+}
+
+impl std::fmt::Debug for Upstream {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Peer { host, .. } => formatter.debug_struct("Peer").field("host", &host.id).finish(),
+            Self::Server(server) => formatter.debug_struct("Server").field("url", &server.url).finish(),
+        }
     }
 }
 
@@ -178,7 +207,7 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
     if database.exists() {
         return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
     }
-    let mut client = client(peer, invite.host.clone()).await?;
+    let mut client = peer_client(peer, invite.host.clone()).await?;
     let graph = invite.graph.to_string();
     let joined = client
         .join(pb::JoinRequest {
@@ -191,32 +220,14 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
         .map_err(status)?
         .into_inner();
     let role = role_from_pb(joined.role).ok_or_else(|| Error::Sync("the host granted no role".into()))?;
-    let snapshot = client.get_snapshot(pb::GetSnapshotRequest { graph: graph.clone() }).await.map_err(status)?.into_inner();
-    let hashes: BTreeSet<String> = snapshot.ops.iter().filter_map(attached_hash).collect();
-    let files = Folder::open(files_folder(&database))?;
-    for hash in hashes {
-        fetch_blob(&mut client, &graph, &files, &hash).await?;
-    }
-    let (id, head, remote, addresses) = (invite.graph, snapshot.head, invite.host.id.to_string(), addresses(&invite.host));
-    let (host_name, role_name) = (joined.host_name.clone(), role.as_str());
-    let envelopes = snapshot_envelopes(id, head, snapshot.ops);
-    let target = database.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
-        let mut workspace = Workspace::open(&target)?;
-        workspace.store_mut().adopt_graph_id(id)?;
-        workspace.apply_remote(&envelopes)?;
-        workspace.store_mut().advance(head)?;
-        let store = workspace.store_mut();
-        store.set_sync_value(REMOTE_KEY, &remote)?;
-        store.set_sync_value(ADDRESSES_KEY, &addresses)?;
-        store.set_sync_value(HOST_NAME_KEY, &host_name)?;
-        store.set_sync_value(ROLE_KEY, role_name)?;
-        workspace.close()?;
-        Ok(())
-    })
-    .await
-    .map_err(|error| Error::Sync(error.to_string()))??;
+    let values = vec![
+        (REMOTE_KEY, invite.host.id.to_string()),
+        (ADDRESSES_KEY, addresses(&invite.host)),
+        (HOST_NAME_KEY, joined.host_name.clone()),
+        (ROLE_KEY, role.as_str().to_owned()),
+    ];
+    let id = invite.graph;
+    build(&mut client, id, &database, values).await?;
     Ok(Joined {
         graph: id,
         graph_name: joined.graph_name,
@@ -224,6 +235,33 @@ pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Re
         role,
         database,
     })
+}
+
+/// Builds the replica of `graph`, which a `kastalia-server` hosts for the signed-in account, in
+/// `folder` (as `graph.db` and `files`) from the server's snapshot. The folder must not hold a graph.
+pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path) -> Result<Joined> {
+    let database = folder.join(DATABASE);
+    if database.exists() {
+        return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
+    }
+    let mut client = server_client(server)?;
+    let hello = client.hello(pb::HelloRequest { graph: graph.to_string() }).await.map_err(status)?.into_inner();
+    let role = role_from_pb(hello.role).ok_or_else(|| Error::Sync("the server granted no role".into()))?;
+    let values = vec![(SERVER_KEY, server.url.clone()), (HOST_NAME_KEY, hello.host_name.clone()), (ROLE_KEY, role.as_str().to_owned())];
+    build(&mut client, graph, &database, values).await?;
+    Ok(Joined {
+        graph,
+        graph_name: hello.graph_name,
+        host_name: hello.host_name,
+        role,
+        database,
+    })
+}
+
+/// The URL of the server a replica follows, from its sync state; `None` for one that follows a
+/// peer or nothing.
+pub fn server_url(store: &kastalia_storage::Store) -> Option<String> {
+    store.sync_value(SERVER_KEY).ok().flatten().filter(|url| !url.is_empty())
 }
 
 /// Where a replica's host is, from its sync state; `None` for a graph that follows no host.
@@ -251,9 +289,48 @@ pub fn parse_address(host: &str, addresses: &str) -> Option<EndpointAddr> {
 
 /* === Private Functions === */
 
-async fn client(peer: &Peer, host: EndpointAddr) -> Result<Client> {
+/// Writes a new replica of `graph` at `database` from the host's snapshot and the files it
+/// references, with the sync state `values` that say whom it follows.
+async fn build(client: &mut Client, graph: NodeId, database: &Path, values: Vec<(&'static str, String)>) -> Result<()> {
+    let id = graph.to_string();
+    let snapshot = client.get_snapshot(pb::GetSnapshotRequest { graph: id.clone() }).await.map_err(status)?.into_inner();
+    let hashes: BTreeSet<String> = snapshot.ops.iter().filter_map(attached_hash).collect();
+    let files = Folder::open(files_folder(database))?;
+    for hash in hashes {
+        fetch_blob(client, &id, &files, &hash).await?;
+    }
+    let head = snapshot.head;
+    let envelopes = snapshot_envelopes(graph, head, snapshot.ops);
+    let target = database.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
+        let mut workspace = Workspace::open(&target)?;
+        workspace.store_mut().adopt_graph_id(graph)?;
+        workspace.apply_remote(&envelopes)?;
+        workspace.store_mut().advance(head)?;
+        let store = workspace.store_mut();
+        for (key, value) in &values {
+            store.set_sync_value(key, value)?;
+        }
+        workspace.close()?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| Error::Sync(error.to_string()))?
+}
+
+async fn peer_client(peer: &Peer, host: EndpointAddr) -> Result<Client> {
     let channel = peer.channel(host).await.map_err(|error| Error::Sync(error.to_string()))?;
-    Ok(SyncServiceClient::new(channel).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+    Ok(sized(SyncServiceClient::new(peer_transport(channel))))
+}
+
+fn server_client(server: &ServerAddress) -> Result<Client> {
+    let (transport, origin) = server_transport(server).map_err(|error| Error::Invalid(error.to_string()))?;
+    Ok(sized(SyncServiceClient::with_origin(transport, origin)))
+}
+
+fn sized(client: Client) -> Client {
+    client.max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE)
 }
 
 fn status(status: tonic::Status) -> Error {
@@ -293,14 +370,14 @@ async fn run<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut crat
 
 /// The replica's whole life: sessions with the host, with backoff between them.
 async fn follow(
-    peer: Arc<Peer>, host: Host, options: ReplicaOptions, host_name: String, status: watch::Sender<Status>,
-    presence: broadcast::Sender<Presence>, mut places: mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
+    host: Host, options: ReplicaOptions, host_name: String, status: watch::Sender<Status>, presence: broadcast::Sender<Presence>,
+    mut places: mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
 ) {
     let mut backoff = Duration::from_millis(500);
     let mut host_name = host_name;
     loop {
         status.send_replace(Status::Connecting);
-        let outcome = session(&peer, &host, &options, &mut host_name, &status, &presence, &mut places).await;
+        let outcome = session(&host, &options, &mut host_name, &status, &presence, &mut places).await;
         match outcome {
             Err(Error::Denied(reason)) => {
                 status.send_replace(Status::Refused { reason });
@@ -323,11 +400,11 @@ async fn follow(
 /// One connection to the host: catch up, then follow the stream and push local edits until either
 /// side drops.
 async fn session(
-    peer: &Peer, host: &Host, options: &ReplicaOptions, host_name: &mut String, status: &watch::Sender<Status>,
-    presence: &broadcast::Sender<Presence>, places: &mut mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
+    host: &Host, options: &ReplicaOptions, host_name: &mut String, status: &watch::Sender<Status>, presence: &broadcast::Sender<Presence>,
+    places: &mut mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
 ) -> Result<()> {
     let graph = options.graph.to_string();
-    let mut client = client(peer, options.host.clone()).await?;
+    let mut client = options.upstream.client().await?;
     let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(status_error)?.into_inner();
     let role = role_from_pb(hello.role).unwrap_or(Role::Viewer);
     hello.host_name.clone_into(host_name);
