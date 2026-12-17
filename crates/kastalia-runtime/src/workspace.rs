@@ -851,7 +851,7 @@ impl Workspace {
 
     /// The metadata of the live node `id`: identity, label, description, tags, attributes and times.
     pub fn metadata(&self, id: NodeId) -> Option<Metadata> {
-        self.read(|graph| graph.metadata(id, self.store.stamp(id)))
+        self.read(|graph| graph.node(id).map(|node| self.index().metadata(id, node, self.store.stamp(id))))
     }
 
     /// The live nodes `query` selects, in its order.

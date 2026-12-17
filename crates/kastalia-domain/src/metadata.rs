@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 // Local Imports
 use crate::edits::{PropertyChange, SetProperties, SetProperty};
 use crate::graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+use crate::index::Index;
 use crate::markup::{self, ReferenceKind, normalize};
 
 /* === Constants === */
@@ -157,26 +158,28 @@ impl Bounds {
     }
 }
 
-impl Graph {
-    /// The metadata of the live node `id`, with its timestamps.
-    pub fn metadata(&self, id: NodeId, stamp: Stamp) -> Option<Metadata> {
-        let node = self.node(id)?;
+impl Index {
+    /// The metadata of the live node `node`, whose id is `id`, in the graph this index follows, with
+    /// its timestamps.
+    pub fn metadata(&self, id: NodeId, node: &Node, stamp: Stamp) -> Metadata {
         let page = node.kind == Kind::Page;
         let attributes =
             node.properties.iter().filter(|(key, _)| !is_reserved(key)).map(|(key, value)| (key.clone(), value.clone())).collect();
-        Some(Metadata {
+        Metadata {
             id,
             kind: node.kind,
             identifier: page.then(|| identifier(node, id)),
             label: page.then(|| node.title.clone()),
             description: page.then(|| description(node)).flatten(),
-            tags: tags(node),
+            tags: self.tags_of(id, node),
             attributes,
             created_at: stamp.created_at,
             updated_at: stamp.updated_at,
-        })
+        }
     }
+}
 
+impl Graph {
     /// The page whose readable identifier is `identifier`; the first in page order when two titles
     /// give the same one.
     pub fn find_identifier(&self, identifier: &str) -> Option<NodeId> {
@@ -461,7 +464,7 @@ mod tests {
         crate::edits::Edit::from(tags).commit_to(&mut graph).unwrap();
         set(&mut graph, id, "rating", PropertyKind::Number, "4");
         let stamp = Stamp { created_at: 1, updated_at: 2 };
-        let metadata = graph.metadata(id, stamp).unwrap();
+        let metadata = Index::build(&graph).metadata(id, graph.node(id).unwrap(), stamp);
         assert_eq!(metadata.identifier.as_deref(), Some("reading-list"));
         assert_eq!(metadata.label.as_deref(), Some("Reading List"));
         assert_eq!(metadata.description.as_deref(), Some("Books to read"));
@@ -487,7 +490,7 @@ mod tests {
         .commit_to(&mut graph)
         .unwrap();
         set(&mut graph, block, "tags/rust", PropertyKind::Text, "Rust");
-        let metadata = graph.metadata(block, Stamp::default()).unwrap();
+        let metadata = Index::build(&graph).metadata(block, graph.node(block).unwrap(), Stamp::default());
         assert_eq!(metadata.tags, ["Rust", "Type Theory"]);
         assert_eq!((metadata.identifier, metadata.label, metadata.description), (None, None, None));
     }
