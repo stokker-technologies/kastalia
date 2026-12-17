@@ -16,7 +16,7 @@ default-members = ["crates/kastalia-gui"]
 # === Workspace Package === #
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 # GPUI Uses Library Features Stabilized in Rust 1.100.
 rust-version = "1.100"
@@ -28,21 +28,21 @@ publish = false
 
 [workspace.dependencies]
 # Local
-kastalia-blobs = { path = "crates/kastalia-blobs", version = "=0.1.3" }
-kastalia-diagram = { path = "crates/kastalia-diagram", version = "=0.1.3" }
-kastalia-domain = { path = "crates/kastalia-domain", version = "=0.1.3" }
-kastalia-engine = { path = "crates/kastalia-engine", version = "=0.1.3" }
-kastalia-export = { path = "crates/kastalia-export", version = "=0.1.3" }
-kastalia-import = { path = "crates/kastalia-import", version = "=0.1.3" }
-kastalia-ink = { path = "crates/kastalia-ink", version = "=0.1.3" }
-kastalia-math = { path = "crates/kastalia-math", version = "=0.1.3" }
-kastalia-protocol = { path = "crates/kastalia-protocol", version = "=0.1.3" }
-kastalia-registry = { path = "crates/kastalia-registry", version = "=0.1.3" }
-kastalia-runtime = { path = "crates/kastalia-runtime", version = "=0.1.3" }
-kastalia-storage = { path = "crates/kastalia-storage", version = "=0.1.3" }
-kastalia-transport = { path = "crates/kastalia-transport", version = "=0.1.3" }
-kastalia-update = { path = "crates/kastalia-update", version = "=0.1.3" }
-kastalia = { path = "sdk/rust", version = "=0.1.3" }
+kastalia-blobs = { path = "crates/kastalia-blobs", version = "=0.1.4" }
+kastalia-diagram = { path = "crates/kastalia-diagram", version = "=0.1.4" }
+kastalia-domain = { path = "crates/kastalia-domain", version = "=0.1.4" }
+kastalia-engine = { path = "crates/kastalia-engine", version = "=0.1.4" }
+kastalia-export = { path = "crates/kastalia-export", version = "=0.1.4" }
+kastalia-import = { path = "crates/kastalia-import", version = "=0.1.4" }
+kastalia-ink = { path = "crates/kastalia-ink", version = "=0.1.4" }
+kastalia-math = { path = "crates/kastalia-math", version = "=0.1.4" }
+kastalia-protocol = { path = "crates/kastalia-protocol", version = "=0.1.4" }
+kastalia-registry = { path = "crates/kastalia-registry", version = "=0.1.4" }
+kastalia-runtime = { path = "crates/kastalia-runtime", version = "=0.1.4" }
+kastalia-storage = { path = "crates/kastalia-storage", version = "=0.1.4" }
+kastalia-transport = { path = "crates/kastalia-transport", version = "=0.1.4" }
+kastalia-update = { path = "crates/kastalia-update", version = "=0.1.4" }
+kastalia = { path = "sdk/rust", version = "=0.1.4" }
 
 # Git
 # Harmos 0.1.35 (Storage Layouts and Superseded Shapes), Pinned by Its dev Commit Until It Reaches crates.io.
