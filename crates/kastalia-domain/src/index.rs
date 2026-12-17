@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // Local Imports
 
-use crate::graph::{Graph, Kind, NodeId};
+use crate::graph::{Graph, Kind, Node, NodeId};
 use crate::markup::{self, ReferenceKind, normalize};
 use crate::metadata;
 
@@ -190,20 +190,44 @@ impl Index {
     /// Every tag, from block text and from `tags` properties, with its display title and how many
     /// nodes carry it; a node that tags the same tag twice counts once.
     pub fn tags(&self) -> Vec<(String, usize)> {
-        let mut counts: BTreeMap<&str, (String, BTreeSet<NodeId>)> = BTreeMap::new();
+        let mut counts: BTreeMap<&str, (String, usize)> = BTreeMap::new();
         for (id, entry) in &self.entries {
-            for (key, title, kind) in &entry.references {
-                if *kind == ReferenceKind::Tag {
-                    counts.entry(key).or_insert_with(|| (title.clone(), BTreeSet::new())).1.insert(*id);
+            let owned = self.owned.get(id).map_or(&[][..], Vec::as_slice);
+            for (index, (key, title, kind)) in entry.references.iter().enumerate() {
+                let first = !entry.references[..index].iter().any(|(earlier, _, kind)| earlier == key && *kind == ReferenceKind::Tag);
+                if *kind == ReferenceKind::Tag && first && !owned.iter().any(|(owned, _)| owned == key) {
+                    counts.entry(key).or_insert_with(|| (title.clone(), 0)).1 += 1;
                 }
             }
         }
-        for (id, owned) in &self.owned {
-            for (key, title) in owned {
-                counts.entry(key).or_insert_with(|| (title.clone(), BTreeSet::new())).1.insert(*id);
+        for owned in self.owned.values() {
+            for (index, (key, title)) in owned.iter().enumerate() {
+                if !owned[..index].iter().any(|(earlier, _)| earlier == key) {
+                    counts.entry(key).or_insert_with(|| (title.clone(), 0)).1 += 1;
+                }
             }
         }
-        counts.into_values().map(|(title, nodes)| (title, nodes.len())).collect()
+        counts.into_values().collect()
+    }
+
+    /// The tags of `node`, whose id is `id`, as written and unique ignoring case: its `tags` property
+    /// members, then for a block the `#tags` in its text, read from the index rather than by parsing
+    /// the text again. A node with neither costs no lookup.
+    pub fn tags_of(&self, id: NodeId, node: &Node) -> Vec<String> {
+        let owned = metadata::property_tags(node).next().and_then(|_| self.owned.get(&id));
+        let written = (node.kind == Kind::Block && node.content.contains('#')).then(|| self.entries.get(&id)).flatten();
+        let owned = owned.into_iter().flatten().map(|(key, tag)| (key, tag));
+        let text = written.into_iter().flat_map(|entry| &entry.references);
+        let text = text.filter(|(_, _, kind)| *kind == ReferenceKind::Tag).map(|(key, title, _)| (key, title));
+        let mut seen: Vec<&str> = Vec::new();
+        let mut out = Vec::new();
+        for (key, tag) in owned.chain(text) {
+            if !seen.contains(&key.as_str()) {
+                seen.push(key);
+                out.push(tag.clone());
+            }
+        }
+        out
     }
 }
 

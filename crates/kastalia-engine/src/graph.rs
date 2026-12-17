@@ -300,39 +300,39 @@ impl<'w> Graph<'w> {
 
     /// Every page: journals newest first, then named pages by title.
     pub fn pages(&self) -> Vec<PageInfo> {
-        self.view(|graph, _| graph.pages().into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| graph.pages().into_iter().filter_map(|id| page_info(graph, id)).collect())
     }
 
     /// The page titled `title`, ignoring case and surrounding space.
     pub fn page(&self, title: &str) -> Option<PageInfo> {
-        self.view(|graph, index| index.find_page(title).and_then(|id| page_info(graph, id)))
+        self.view(|graph| graph.index.find_page(title).and_then(|id| page_info(graph, id)))
     }
 
     /// The page whose readable identifier is `identifier`, such as `projects/kastalia`.
     pub fn page_by_identifier(&self, identifier: &str) -> Option<PageInfo> {
-        self.view(|graph, _| graph.find_identifier(identifier).and_then(|id| page_info(graph, id)))
+        self.view(|graph| graph.find_identifier(identifier).and_then(|id| page_info(graph, id)))
     }
 
     /// Pages that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_pages(&self, query: &Query) -> Vec<PageInfo> {
         let query = Query { kind: Some(Kind::Page), ..query.clone() };
-        self.view(|graph, _| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect())
     }
 
     /// Blocks that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_blocks(&self, query: &Query) -> Vec<BlockInfo> {
         let query = Query { kind: Some(Kind::Block), ..query.clone() };
-        self.view(|graph, _| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
     }
 
     /// The page with id `id`.
     pub fn page_by_id(&self, id: NodeId) -> Option<PageInfo> {
-        self.view(|graph, _| page_info(graph, id))
+        self.view(|graph| page_info(graph, id))
     }
 
     /// A page with its whole outline.
     pub fn tree(&self, page: NodeId) -> Result<Page> {
-        self.view(|graph, _| {
+        self.view(|graph| {
             let info = page_info(graph, page).ok_or(Error::Missing { kind: "page", id: page })?;
             let children = graph.node(page).map(|node| node.children.clone()).unwrap_or_default();
             let blocks = children.into_iter().filter_map(|child| model::block_tree(graph, child)).collect();
@@ -342,7 +342,7 @@ impl<'w> Graph<'w> {
 
     /// Journal pages, newest first.
     pub fn journals(&self) -> Vec<PageInfo> {
-        self.view(|graph, _| graph.journals().into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| graph.journals().into_iter().filter_map(|id| page_info(graph, id)).collect())
     }
 
     /// The journal page of `date`, when it exists.
@@ -352,19 +352,19 @@ impl<'w> Graph<'w> {
 
     /// Pages pinned to the sidebar's Favorites.
     pub fn favorites(&self) -> Vec<PageInfo> {
-        self.view(|graph, _| graph.favorites().into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| graph.favorites().into_iter().filter_map(|id| page_info(graph, id)).collect())
     }
 
     // --- Blocks ---
 
     /// The block with id `id`, without its children.
     pub fn block(&self, id: NodeId) -> Option<BlockInfo> {
-        self.view(|graph, _| model::block_info(graph, id))
+        self.view(|graph| model::block_info(graph, id))
     }
 
     /// A page's or block's direct children.
     pub fn children(&self, parent: NodeId) -> Result<Vec<BlockInfo>> {
-        self.view(|graph, _| {
+        self.view(|graph| {
             let node = graph.node(parent).ok_or(Error::Missing { kind: "node", id: parent })?;
             Ok(node.children.iter().filter_map(|child| model::block_info(graph, *child)).collect())
         })
@@ -379,7 +379,7 @@ impl<'w> Graph<'w> {
         if query.is_empty() || limit == 0 {
             return Vec::new();
         }
-        self.view(|graph, _| {
+        self.view(|graph| {
             let mut hits = Vec::new();
             for id in graph.pages() {
                 let Some(node) = graph.node(id) else { continue };
@@ -418,12 +418,12 @@ impl<'w> Graph<'w> {
 
     /// Every tag, from block text and `tags` properties, by name, with how many nodes carry it.
     pub fn tags(&self) -> Vec<Tag> {
-        self.view(|_, index| index.tags().into_iter().map(|(name, count)| Tag { name, count }).collect())
+        self.view(|graph| graph.index.tags().into_iter().map(|(name, count)| Tag { name, count }).collect())
     }
 
     /// Blocks tagged `tag`, written with or without its `#`, in their text or their `tags` property.
     pub fn tagged(&self, tag: &str) -> Vec<BlockInfo> {
-        self.view(|graph, index| index.tagged(tag).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+        self.view(|graph| graph.index.tagged(tag).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
     }
 
     /// Pages whose `tags` property holds `tag`, in page order.
@@ -438,7 +438,7 @@ impl<'w> Graph<'w> {
     /// status, priority, dates and time log are its `status`, `priority`, `scheduled`, `deadline` and
     /// `logbook/<entry>` properties.
     pub fn tasks(&self, statuses: &[Status]) -> Vec<BlockInfo> {
-        self.view(|graph, _| {
+        self.view(|graph| {
             graph
                 .tasks()
                 .into_iter()
@@ -450,17 +450,17 @@ impl<'w> Graph<'w> {
 
     /// Blocks on other pages that reference `page` by `[[link]]` or `#tag`, grouped by page.
     pub fn backlinks(&self, page: NodeId) -> Vec<Backlinks> {
-        self.view(|graph, index| group(graph, index.backlinks(graph, page)))
+        self.view(|graph| group(graph, graph.index.backlinks(graph, page)))
     }
 
     /// Blocks on other pages that mention `page`'s title as plain words, grouped by page.
     pub fn unlinked_references(&self, page: NodeId) -> Vec<Backlinks> {
-        self.view(|graph, index| group(graph, index.unlinked(graph, page)))
+        self.view(|graph| group(graph, graph.index.unlinked(graph, page)))
     }
 
     /// The page titles a block's text references, as written.
     pub fn references(&self, block: NodeId) -> Vec<String> {
-        self.view(|graph, _| graph.outgoing(block))
+        self.view(|graph| graph.outgoing(block))
     }
 
     // --- Files ---
@@ -551,7 +551,7 @@ impl<'w> Graph<'w> {
     /// Appends `blocks` with their children to the end of `page`, in one edit. Returns the ids of
     /// the top-level blocks.
     pub fn append_outline(&mut self, page: NodeId, blocks: &[Outline]) -> Result<Vec<NodeId>> {
-        let last = self.view(|graph, _| {
+        let last = self.view(|graph| {
             let node = graph.node(page).filter(|node| node.kind == Kind::Page).ok_or(Error::Missing { kind: "page", id: page })?;
             Ok::<_, Error>(node.children.last().and_then(|child| graph.node(*child)).map(|child| child.order.clone()))
         })?;
@@ -568,7 +568,7 @@ impl<'w> Graph<'w> {
 
     /// Inserts a block with `content` under the page or block `parent`, at `position`.
     pub fn insert_block(&mut self, parent: NodeId, position: Position, content: &str) -> Result<NodeId> {
-        let order = self.view(|graph, _| order_for(graph, parent, position, None))?;
+        let order = self.view(|graph| order_for(graph, parent, position, None))?;
         let block = NodeId::generate();
         self.commit(InsertBlock {
             block,
@@ -588,7 +588,7 @@ impl<'w> Graph<'w> {
     /// Moves a block with its children under the page or block `parent`, at `position`.
     pub fn move_block(&mut self, block: NodeId, parent: NodeId, position: Position) -> Result<()> {
         self.require_block(block)?;
-        let order = self.view(|graph, _| order_for(graph, parent, position, Some(block)))?;
+        let order = self.view(|graph| order_for(graph, parent, position, Some(block)))?;
         self.commit(MoveBlock { block, parent, order })
     }
 
@@ -625,7 +625,7 @@ impl<'w> Graph<'w> {
         let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
         let now = i64::try_from(now).unwrap_or(i64::MAX);
         let principal = self.principal.clone();
-        let edit = self.view(|graph, _| task::set_status(graph, block, status, now, &principal, NodeId::generate()))?;
+        let edit = self.view(|graph| task::set_status(graph, block, status, now, &principal, NodeId::generate()))?;
         self.commit(edit)
     }
 
@@ -640,7 +640,7 @@ impl<'w> Graph<'w> {
     /// Makes `tags` the `tags` property of a page or block, as one undoable step. A block's inline
     /// `#tags` are part of its text and stay.
     pub fn set_tags(&mut self, node: NodeId, tags: &[String]) -> Result<()> {
-        let edit = self.view(|graph, _| graph.node(node).is_some().then(|| metadata::set_tags(graph, node, tags)));
+        let edit = self.view(|graph| graph.node(node).is_some().then(|| metadata::set_tags(graph, node, tags)));
         match edit {
             None => Err(Error::Missing { kind: "node", id: node }),
             Some(None) => Ok(()),
@@ -707,18 +707,16 @@ impl<'w> Graph<'w> {
         }
     }
 
-    fn view<R>(&self, read: impl FnOnce(&View<'_>, &Index) -> R) -> R {
+    fn view<R>(&self, read: impl FnOnce(&View<'_>) -> R) -> R {
         match (&self.inner, self.workspace()) {
-            (Inner::Reader(reader), _) => read(
-                &View {
-                    graph: reader.store.graph(),
-                    store: &reader.store,
-                },
-                &reader.index,
-            ),
+            (Inner::Reader(reader), _) => read(&View {
+                graph: reader.store.graph(),
+                store: &reader.store,
+                index: &reader.index,
+            }),
             (_, Some(workspace)) => {
                 let (index, store) = (workspace.index(), workspace.store());
-                workspace.read(|graph| read(&View { graph, store }, index))
+                workspace.read(|graph| read(&View { graph, store, index }))
             }
             (_, None) => unreachable!("only a reader has no workspace"),
         }
@@ -755,7 +753,7 @@ impl<'w> Graph<'w> {
     }
 
     fn require_block(&self, block: NodeId) -> Result<()> {
-        let found = self.view(|graph, _| graph.node(block).is_some_and(|node| node.kind == Kind::Block));
+        let found = self.view(|graph| graph.node(block).is_some_and(|node| node.kind == Kind::Block));
         match found {
             true => Ok(()),
             false => Err(Error::Missing { kind: "block", id: block }),
@@ -763,7 +761,7 @@ impl<'w> Graph<'w> {
     }
 
     fn file(&self, node: NodeId, id: FileId) -> Result<File> {
-        self.view(|graph, _| graph.node(node).and_then(|node| model::files(node).into_iter().find(|file| file.id == id)))
+        self.view(|graph| graph.node(node).and_then(|node| model::files(node).into_iter().find(|file| file.id == id)))
             .ok_or(Error::Missing { kind: "node", id: node })
     }
 }

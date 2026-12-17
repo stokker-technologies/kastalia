@@ -83,14 +83,18 @@ jobs:
         ref: dev
         fetch-depth: 0
     - uses: ./.github/actions/setup
-    # Wall-Clock Medians From Different Runners Differ by Tens of Percent, So the Last Green Nightly's Revision Is Measured on This Runner First.
+    # Wall-Clock Medians From Different Runners Differ by Tens of Percent, So the Previous Nightly's Revision Is Measured on This Runner First.
+    # A Regression Fails the Night It Lands; the Next Night Compares Against It, So an Accepted Cost Does Not Fail Every Night.
     - id: baseline
-      name: Find the Last Green Nightly
+      name: Find the Previous Nightly
       shell: bash
-      run: echo "revision=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=dev&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')" >> "$GITHUB_OUTPUT"
+      run: |-
+        revision=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=dev&status=completed&per_page=10" \
+          --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .head_sha != \"$GITHUB_SHA\")][0].head_sha // empty")
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
       env:
         GH_TOKEN: ${{ github.token }}
-    - name: Measure Against the Last Green Nightly
+    - name: Measure Against the Previous Nightly
       shell: bash
       run: mise run bench ${REVISION:+-- --against "$REVISION"}
       env:

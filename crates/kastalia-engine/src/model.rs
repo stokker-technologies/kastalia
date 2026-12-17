@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 
 // Local Imports
 pub use kastalia_domain::task::{Clock, Priority, Status};
-use kastalia_domain::{Graph as Model, Node, Property, PropertyKind, Stamp};
+use kastalia_domain::{Graph as Model, Index, Node, Property, PropertyKind, Stamp};
 use kastalia_storage::Store;
 
 /* === Constants === */
@@ -163,11 +163,13 @@ pub struct Tag {
     pub count: usize,
 }
 
-/// The graph as one read sees it: the nodes, and the store's timestamps for their metadata. It
+/// The graph as one read sees it: the nodes, the index that follows them, and the store's timestamps
+/// for their metadata. It
 /// dereferences to the graph.
 pub(crate) struct View<'a> {
     pub graph: &'a Model,
     pub store: &'a Store,
+    pub index: &'a Index,
 }
 
 /// One search result.
@@ -414,8 +416,8 @@ pub(crate) fn files(node: &Node) -> Vec<File> {
         .collect()
 }
 
-pub(crate) fn metadata(view: &View<'_>, id: NodeId) -> Metadata {
-    let Some(found) = view.graph.metadata(id, view.store.stamp(id)) else { return Metadata::default() };
+pub(crate) fn metadata(view: &View<'_>, id: NodeId, node: &Node) -> Metadata {
+    let found = view.index.metadata(id, node, view.store.stamp(id));
     Metadata {
         identifier: found.identifier,
         label: found.label,
@@ -434,7 +436,7 @@ pub(crate) fn page_info(graph: &View<'_>, id: NodeId, node: &Node) -> PageInfo {
         journal: node.journal.and_then(journal_date),
         properties: properties(node),
         block_count: graph.block_count(id),
-        metadata: metadata(graph, id),
+        metadata: metadata(graph, id, node),
     }
 }
 
@@ -447,7 +449,7 @@ pub(crate) fn block_tree(graph: &View<'_>, id: NodeId) -> Option<Block> {
         properties: properties(node),
         files: files(node),
         children: node.children.iter().filter_map(|child| block_tree(graph, *child)).collect(),
-        metadata: metadata(graph, id),
+        metadata: metadata(graph, id, node),
     })
 }
 
@@ -464,7 +466,7 @@ pub(crate) fn block_info(graph: &View<'_>, id: NodeId) -> Option<BlockInfo> {
         properties: properties(node),
         files: files(node),
         child_count: node.children.len(),
-        metadata: metadata(graph, id),
+        metadata: metadata(graph, id, node),
     })
 }
 
