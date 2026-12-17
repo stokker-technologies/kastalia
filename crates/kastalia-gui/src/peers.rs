@@ -23,8 +23,8 @@ use std::time::Instant;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Task, Window};
 use kastalia_engine::sync::{
-    Device, EndpointAddr, HostService, Hosted, Invite, Peer, PeerOptions, Presence, Relays, Replica, ReplicaOptions, Role, Status,
-    Upstream, replica,
+    Device, EndpointAddr, HostService, Hosted, Invite, Peer, PeerOptions, Presence, Relays, Replica, ReplicaOptions, Role, ServerAddress,
+    Status, Upstream, replica,
 };
 use kastalia_engine::{Graph, Host, Job};
 use kastalia_registry::{Auth, Remote};
@@ -91,7 +91,7 @@ impl Peers {
         self.tasks.clear();
     }
 
-    fn runtime(&mut self) -> std::io::Result<&tokio::runtime::Runtime> {
+    pub(crate) fn runtime(&mut self) -> std::io::Result<&tokio::runtime::Runtime> {
         if self.runtime.is_none() {
             self.runtime =
                 Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-peers").enable_all().build()?);
@@ -144,6 +144,11 @@ impl Outliner {
         let store = self.workspace.store();
         if store.is_hosting() {
             self.host_open_graph(window, cx);
+        } else if let Some(url) = replica::server_url(store) {
+            match crate::connect::server_token(self) {
+                Some((_, token)) => self.follow(Upstream::Server(ServerAddress { url, token }), window, cx),
+                None => self.status = Some("Sign in to this graph's server again: open Add Graph, then Connect to Server.".into()),
+            }
         } else if let Some(host) = replica::host_address(store) {
             self.follow_host(host, window, cx);
         }
@@ -292,11 +297,8 @@ impl Outliner {
         }
     }
 
-    /// Follows the host of the open graph.
+    /// Follows the peer that hosts the open graph.
     fn follow_host(&mut self, address: EndpointAddr, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.workspace.store();
-        let host_name = store.sync_value(replica::HOST_NAME_KEY).ok().flatten().unwrap_or_default();
-        self.peers.role = store.sync_value(replica::ROLE_KEY).ok().flatten().as_deref().and_then(Role::parse);
         let peer = match self.peers.endpoint(&self.data_dir) {
             Ok(peer) => peer,
             Err(error) => {
@@ -304,10 +306,18 @@ impl Outliner {
                 return;
             }
         };
+        self.follow(Upstream::Peer { peer, host: address }, window, cx);
+    }
+
+    /// Follows the open graph's host, a peer or a server.
+    fn follow(&mut self, upstream: Upstream, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.workspace.store();
+        let host_name = store.sync_value(replica::HOST_NAME_KEY).ok().flatten().unwrap_or_default();
+        self.peers.role = store.sync_value(replica::ROLE_KEY).ok().flatten().as_deref().and_then(Role::parse);
         let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return };
         let options = ReplicaOptions {
             graph: self.workspace.store().graph_id(),
-            upstream: Upstream::Peer { peer, host: address },
+            upstream,
             database,
         };
         let host_queue = self.pump_sync_jobs(window, cx);

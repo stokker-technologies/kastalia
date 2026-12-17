@@ -34,6 +34,7 @@ gpui_kit::actions!(
     [
         NewGraph,
         OpenGraph,
+        ConnectToServer,
         JoinSharedGraph,
         ManageGraphs,
         ImportLogseq,
@@ -84,6 +85,7 @@ impl Menus {
         let file = Menu::new("File").items([
             MenuItem::action("New Graph…", NewGraph),
             MenuItem::action("Open Graph…", OpenGraph),
+            MenuItem::action("Connect to Server…", ConnectToServer),
             MenuItem::action("Join Shared Graph…", JoinSharedGraph),
             MenuItem::action("Manage Graphs…", ManageGraphs),
             MenuItem::separator(),

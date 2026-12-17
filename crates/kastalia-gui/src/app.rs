@@ -34,9 +34,9 @@ use crate::derived::Derived;
 use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
-    About, CheckForUpdates, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq,
-    JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentEdits, ShowPagesPanel, ThemeDark,
-    ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    About, CheckForUpdates, ConnectToServer, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags,
+    GoTasks, ImportLogseq, JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentEdits,
+    ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -112,6 +112,8 @@ pub struct Outliner {
     pub(crate) template_target: Option<NodeId>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
+    // The Connect to Server form and its signed-in session.
+    pub(crate) server: crate::connect::ServerForm,
     // The Share dialog's fields, and the server's sharing behind it.
     pub(crate) share: crate::share::ShareForm,
     // The Export PDF dialog's fields.
@@ -238,6 +240,7 @@ impl Outliner {
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let share = crate::share::ShareForm::new(window, cx);
         let export = crate::export::ExportForm::new(window, cx);
+        let server = crate::connect::ServerForm::new(window, cx);
         let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
         let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
         let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
@@ -297,6 +300,7 @@ impl Outliner {
             template_target: None,
             add_location: PathBuf::new(),
             add_error: None,
+            server,
             delete_confirm,
             share,
             export,
@@ -1385,6 +1389,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
+            .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| this.open_add_graph(AddMode::Connect, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.commit_text(window, cx);

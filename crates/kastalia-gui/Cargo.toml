@@ -33,6 +33,7 @@ path = "src/main.rs"
 kastalia-diagram = { workspace = true }
 kastalia-ink = { workspace = true }
 kastalia-domain = { workspace = true }
+kastalia-protocol = { workspace = true }
 kastalia-engine = { workspace = true }
 kastalia-export = { workspace = true }
 kastalia-import = { workspace = true }
@@ -68,7 +69,8 @@ toml = { workspace = true }
 # Concurrency
 
 # Async
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tonic = { workspace = true }
 
 # Networking
 
