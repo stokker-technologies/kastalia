@@ -24,7 +24,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kastalia_registry::{Auth, Registry, Remote, Saved};
+use kastalia_registry::{Auth, Registry};
 
 // Local Imports
 use crate::app::Outliner;
@@ -63,6 +63,8 @@ impl Outliner {
         for input in [&self.add_name, &self.remote_url, &self.remote_account, &self.remote_secret] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
+        self.server.error = None;
+        self.server.shown = None;
         let outliner = cx.entity().downgrade();
         crate::dialog::open(window, cx, "Add Graph", move |_, cx| {
             outliner.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_add_graph(this.downgrade(), cx))
@@ -70,7 +72,7 @@ impl Outliner {
         self.add_name.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    fn render_add_graph(&self, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
+    fn render_add_graph(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
         let palette = self.palette;
         let mode = self.add_mode;
         let tab = |id: &'static str, text: &'static str, target: AddMode| {
@@ -135,36 +137,7 @@ impl Outliner {
                         .child(action("add-open-folder", "Choose Folder…", |this, window, cx| this.choose_existing(true, window, cx)))
                         .child(action("add-open-file", "Choose File…", |this, window, cx| this.choose_existing(false, window, cx))),
                 ),
-            AddMode::Connect => v_stack()
-                .gap_1()
-                .child(field("Name"))
-                .child(Input::new(&self.add_name).small())
-                .child(field("Server"))
-                .child(Input::new(&self.remote_url).small())
-                .child(field("Account"))
-                .child(Input::new(&self.remote_account).small())
-                .child(field("Sign In With"))
-                .child(h_stack().gap_2().children(
-                    [(Auth::Password, "Password", "auth-password"), (Auth::Token, "Token", "auth-token")].map(|(auth, text, id)| {
-                        let outliner = outliner.clone();
-                        Button::new(id).label(text).small().outline().selected(self.remote_auth == auth).on_click(move |_, _, cx| {
-                            outliner
-                                .update(cx, |this, cx| {
-                                    this.remote_auth = auth;
-                                    cx.notify();
-                                })
-                                .ok();
-                        })
-                    }),
-                ))
-                .child(Input::new(&self.remote_secret).small())
-                .child(
-                    div()
-                        .text_size(ui(12.))
-                        .text_color(palette.faint)
-                        .child("Saved now and used once the sync server is available. The secret goes to the system keychain."),
-                )
-                .child(h_stack().pt_2().justify_end().child(action("add-connect", "Add Graph", Self::connect_from_dialog))),
+            AddMode::Connect => self.render_connect(outliner.clone(), cx),
         };
         v_stack()
             .gap_3()
@@ -245,28 +218,6 @@ impl Outliner {
             }
         };
         self.finish_add(&name, window, cx);
-    }
-
-    fn connect_from_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.add_name.read(cx).value().trim().to_owned();
-        let url = self.remote_url.read(cx).value().trim().to_owned();
-        let account = self.remote_account.read(cx).value().trim().to_owned();
-        let secret = self.remote_secret.read(cx).value().to_string();
-        if url.is_empty() {
-            return self.fail_add("Enter the server's address.".to_owned(), cx);
-        }
-        if let Err(error) = self.registry.create_in(&name, &self.library()) {
-            return self.fail_add(error.to_string(), cx);
-        }
-        let remote = Remote { url, account, auth: self.remote_auth };
-        let saved = (!secret.is_empty()).then(|| self.secrets.set(&remote.secret_key(&name), &secret));
-        self.registry.set_remote(&name, Some(remote)).ok();
-        self.finish_add(&name, window, cx);
-        if let Some(Ok(Saved::Session)) = saved {
-            self.inform(concat!("No keychain is available, so the secret lasts until ", crate::product!(), " quits."));
-        } else if let Some(Err(error)) = saved {
-            self.status = Some(format!("The secret was not saved: {error}").into());
-        }
     }
 
     fn finish_add(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {

@@ -31,6 +31,7 @@ mod app;
 mod clipboard;
 mod code;
 mod components;
+mod connect;
 mod derived;
 mod diagram;
 mod dialog;

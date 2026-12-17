@@ -217,12 +217,9 @@ impl Outliner {
             .gap_2()
             .rounded(px(2.))
             .bg(palette.plate)
-            .child(
-                div()
-                    .text_size(ui(13.))
-                    .text_color(palette.muted)
-                    .child("Stored for when the sync server arrives; nothing connects yet. Secrets go to the system keychain."),
-            )
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child(
+                "Where this graph syncs. To sign in to a Kastalia server, use File > Connect to Server. Secrets go to the system keychain.",
+            ))
             .child(Input::new(&self.remote_url).small())
             .child(Input::new(&self.remote_account).small())
             .child(
