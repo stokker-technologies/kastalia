@@ -46,6 +46,9 @@ pub enum Error {
     #[error("node {0} is not a page")]
     NotAPage(NodeId),
 
+    #[error("page {0} is a journal, whose title is its date")]
+    JournalTitle(NodeId),
+
     #[error("block {0} cannot be merged: it has children or is the target")]
     NotMergeable(NodeId),
 

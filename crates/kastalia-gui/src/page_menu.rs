@@ -96,8 +96,11 @@ impl Outliner {
                     graph.node(page).and_then(|node| node.properties.get(FAVORITE)).is_some_and(|property| property.value == "true")
                 })
             });
-            let (open, aside, star, export, delete) =
-                (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+            let (open, aside, star, export, delete, rename) =
+                (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+            let journal = outliner
+                .upgrade()
+                .is_none_or(|entity| entity.read(cx).workspace.read(|graph| graph.node(page).is_none_or(|node| node.journal.is_some())));
             menu.item(PopupMenuItem::new("Open").on_click(move |_, window, cx| {
                 open.update(cx, |this, cx| this.open(page, window, cx)).ok();
             }))
@@ -106,6 +109,14 @@ impl Outliner {
             }))
             .item(PopupMenuItem::new(if favorite { "Remove From Favorites" } else { "Add to Favorites" }).on_click(move |_, _, cx| {
                 star.update(cx, |this, cx| this.toggle_favorite(page, cx)).ok();
+            }))
+            .item(PopupMenuItem::new("Rename Page").disabled(journal).on_click(move |_, window, cx| {
+                rename
+                    .update(cx, |this, cx| {
+                        this.open(page, window, cx);
+                        this.start_rename(page, window, cx);
+                    })
+                    .ok();
             }))
             .separator()
             .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {

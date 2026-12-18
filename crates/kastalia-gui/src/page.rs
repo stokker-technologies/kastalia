@@ -170,9 +170,11 @@ impl Outliner {
             let path: Vec<(NodeId, String)> =
                 graph.page_ancestors(page).into_iter().map(|above| (above, graph.short_title(above))).collect();
             let description = node.properties.get(metadata::DESCRIPTION).map(|property| property.value.clone());
-            Some((graph.short_title(page), path, description, metadata::tags(node), properties))
+            Some((graph.short_title(page), path, description, metadata::tags(node), properties, node.journal.is_some()))
         });
-        let Some((title, path, description, tags, properties)) = shown else { return column().child("This page no longer exists.") };
+        let Some((title, path, description, tags, properties, journal)) = shown else {
+            return column().child("This page no longer exists.");
+        };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         column()
             .pt_10()
@@ -182,16 +184,7 @@ impl Outliner {
                     .group("title")
                     .gap_3()
                     .pb_2()
-                    .child(
-                        div()
-                            .id("page-title")
-                            .font_family(SLAB)
-                            .text_size(ui(34.))
-                            .line_height(ui(44.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title)
-                            .context_menu(self.page_menu(page, cx)),
-                    )
+                    .child(self.render_title(page, title, journal, cx))
                     .child(
                         div()
                             .id("favorite")
@@ -276,6 +269,25 @@ impl Outliner {
     }
 
     /// The pages above a namespaced page, outermost first, each a link, as `Projects / Acme`.
+    /// The page's title, or its rename field while it is renamed. A click on a named page's title
+    /// starts renaming it; a journal's title is its date.
+    fn render_title(&self, page: NodeId, title: String, journal: bool, cx: &mut Context<Self>) -> AnyElement {
+        if self.renaming == Some(page) {
+            return title_style(div().key_context("TitleEditor").flex_1().min_w(ui(240.)))
+                .on_action(cx.listener(|this, _: &crate::rename::CancelRename, window, cx| this.cancel_rename(window, cx)))
+                .child(Input::new(&self.title_input).appearance(false).p_0().text_size(ui(34.)))
+                .into_any_element();
+        }
+        div()
+            .id("page-title")
+            .test_support()
+            .when(!journal, |title| {
+                title.cursor_text().on_click(cx.listener(move |this, _, window, cx| this.start_rename(page, window, cx)))
+            })
+            .child(title_style(div().id("page-title-text")).child(title).context_menu(self.page_menu(page, cx)))
+            .into_any_element()
+    }
+
     fn render_path(&self, path: &[(NodeId, String)], cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         h_stack().gap_1p5().flex_wrap().text_size(ui(13.)).text_color(palette.muted).children(path.iter().enumerate().flat_map(
@@ -688,6 +700,11 @@ impl Outliner {
 /* === Public Functions === */
 
 /// An agent's badge: its initials on its colour.
+/// A page title's type: the slab face, large and semibold.
+fn title_style<E: Styled>(element: E) -> E {
+    element.font_family(SLAB).text_size(ui(34.)).line_height(ui(44.)).font_weight(FontWeight::SEMIBOLD)
+}
+
 pub fn agent_badge(identity: &Identity) -> Div {
     div()
         .h(px(18.))

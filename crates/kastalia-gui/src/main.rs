@@ -52,6 +52,7 @@ mod page_menu;
 mod panels;
 mod peers;
 mod registry;
+mod rename;
 mod search;
 mod server_settings;
 mod service;

@@ -161,6 +161,9 @@ pub struct Outliner {
     pub(crate) code_language: Entity<InputState>,
     /// The search palette, opened with Ctrl+K.
     pub(crate) search: crate::search::Search,
+    /// The page whose title is being edited, and its field.
+    pub(crate) renaming: Option<NodeId>,
+    pub(crate) title_input: Entity<InputState>,
     pub(crate) new_property: Entity<InputState>,
     pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
@@ -265,6 +268,7 @@ impl Outliner {
         let code = Self::code_editor(window, cx);
         let code_language = Self::language_field(window, cx);
         let search = crate::search::Search::new(window, cx);
+        let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page title"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
@@ -286,6 +290,7 @@ impl Outliner {
             cx.subscribe_in(&code, window, Self::on_code),
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&search.input, window, Self::on_search),
+            cx.subscribe_in(&title_input, window, Self::on_title_input),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -347,6 +352,8 @@ impl Outliner {
             coding: None,
             code_language,
             search,
+            renaming: None,
+            title_input,
             new_property,
             page_list,
             focus,
@@ -2168,6 +2175,55 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             let iliad = this.workspace.index().find_page("Iliad").expect("Enter on the Create row makes the page");
             assert_eq!(this.route, Route::Page(iliad));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn renaming_a_title_rewrites_its_references_in_one_undo(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (project, block) = outliner.update(cx, |this, _| {
+            let project = this.workspace.page("Project").unwrap();
+            this.workspace.page("Taken").unwrap();
+            let notes = this.workspace.page("Notes").unwrap();
+            let block = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block,
+                    content: "see [[Project]] #Project".into(),
+                })
+                .unwrap();
+            (project, block)
+        });
+        let text = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
+        };
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(project, window, cx)));
+        act(window, cx, |window, cx| window.click("page-title", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.renaming, Some(project), "a click on the title starts renaming");
+            assert_eq!(this.title_input.read(cx).value().as_ref(), "Project");
+        });
+        act(window, cx, |window, cx| window.input("Big Project", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        assert_eq!(text(&outliner, cx), "see [[Big Project]] #[[Big Project]]");
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.renaming, None);
+            assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().title.clone()), "Big Project");
+        });
+
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(text(&outliner, cx), "see [[Project]] #Project", "one undo restores the title and the references");
+
+        // Escape Keeps the Old Title, and a Taken Title Is Refused
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_rename(project, window, cx)));
+        act(window, cx, |window, cx| window.input("Other", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_rename(project, window, cx)));
+        act(window, cx, |window, cx| window.input("taken", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().title.clone()), "Project");
+            assert_eq!(this.status.as_deref(), Some("A page named “taken” already exists."));
         });
     }
 
