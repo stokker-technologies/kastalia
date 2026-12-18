@@ -1636,6 +1636,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_long_graph_library_filters_by_name(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| {
+            for index in 0..500 {
+                this.registry.add(&format!("Graph {index}"), &std::path::PathBuf::from(format!("/graphs/{index}/graph.db"))).unwrap();
+            }
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Graphs, window, cx)));
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.try_find(("graph-open", 2usize)).is_some(), "the first rows are drawn");
+            assert!(window.try_find(("graph-open", 400usize)).is_none(), "rows off screen are not built");
+        })
+        .unwrap();
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.graph_filter.update(cx, |input, cx| input.set_value("graph 49", window, cx)));
+        });
+        outliner.read_with(cx, |this, cx| {
+            let shown: Vec<String> = this.shown_graphs(cx).into_iter().map(|(_, graph)| graph.name).collect();
+            assert_eq!(shown.len(), 11, "Graph 49 and Graph 490 to 499: {shown:?}");
+            assert!(shown.iter().all(|name| name.starts_with("Graph 49")));
+        });
+    }
+
+    #[gpui_kit::test]
     fn menu_commands_reach_the_outliner(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         outliner.update(cx, |this, _| assert!(this.menu_bar.is_some() || cfg!(target_os = "macos"), "the menu bar is shown"));

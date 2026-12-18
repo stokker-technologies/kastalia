@@ -104,7 +104,7 @@ impl Outliner {
             .collect()
     }
 
-    fn render_graph_row(&self, index: usize, graph: &kastalia_registry::Graph, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_graph_row(&self, index: usize, graph: &kastalia_registry::Graph, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
         let default = self.registry.is_default(&graph.name);
@@ -126,8 +126,14 @@ impl Outliner {
                             .id(("graph-default", index))
                             .cursor_pointer()
                             .when(!default, |star| star.opacity(0.).group_hover("graph-row", |style| style.opacity(1.)))
-                            .child(icon(if default { "star-fill" } else { "star" }, if default { palette.bronze } else { palette.faint }, 16.))
-                            .tooltip(move |window, cx| Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx))
+                            .child(icon(
+                                if default { "star-fill" } else { "star" },
+                                if default { palette.bronze } else { palette.faint },
+                                16.,
+                            ))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| this.set_default_graph(&star, cx))),
                     )
                     .child(div().flex_1().min_w_0().truncate().text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))

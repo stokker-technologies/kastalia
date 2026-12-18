@@ -135,7 +135,10 @@ impl Outliner {
                     uniform_list("server-graphs", shown, move |range, _, cx| {
                         let Some(this) = outliner.upgrade() else { return Vec::new() };
                         let this = this.read(cx);
-                        this.shown_server_graphs(cx)[range].iter().map(|graph| this.render_server_graph(graph, outliner.clone())).collect::<Vec<_>>()
+                        this.shown_server_graphs(cx)[range]
+                            .iter()
+                            .map(|graph| this.render_server_graph(graph, outliner.clone()))
+                            .collect::<Vec<_>>()
                     })
                     .with_sizing_behavior(ListSizingBehavior::Infer)
                     .max_h(px(280.))
@@ -183,7 +186,7 @@ impl Outliner {
     }
 
     /// A row of the account's graph list: its name, whether it is here, and Open or Sync Here.
-    fn render_server_graph(&self, graph: &pb::Graph, outliner: WeakEntity<Self>) -> impl IntoElement {
+    fn render_server_graph(&self, graph: &pb::Graph, outliner: WeakEntity<Self>) -> Div {
         let palette = self.palette;
         let Some(session) = &self.server.session else { return h_stack() };
         let (id, name) = (graph.id.clone(), graph.name.clone());
