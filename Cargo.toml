@@ -179,10 +179,9 @@ unimplemented = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
-# Dependencies Build With Light Optimization So GPUI Stays Responsive in Development.
+# Dependencies Build Unoptimized: a Cold Build Takes a Third of the Time, at the Cost of a Slower Debug App.
 [profile.dev.package."*"]
 debug = false
-opt-level = 1
 
 # === Patches === #
 
