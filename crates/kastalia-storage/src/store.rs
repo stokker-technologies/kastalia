@@ -339,10 +339,17 @@ impl Store {
 
     /// Change-log rows after `seq`, oldest first; pass 0 for the whole log.
     pub fn changes_since(&self, seq: i64) -> Result<Vec<ChangeRecord>> {
+        self.changes_after(seq, usize::MAX)
+    }
+
+    /// At most `limit` change-log rows after `seq`, oldest first: one page of the log, so a reader
+    /// that follows it never holds more than a page. The next page starts after the last row's `seq`.
+    pub fn changes_after(&self, seq: i64, limit: usize) -> Result<Vec<ChangeRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT seq, at, device, counter, hlc, actor, cause, edit, batch, payload, server_seq FROM changes WHERE seq > ?1 ORDER BY seq",
+            "SELECT seq, at, device, counter, hlc, actor, cause, edit, batch, payload, server_seq FROM changes WHERE seq > ?1
+             ORDER BY seq LIMIT ?2",
         )?;
-        let mut rows = statement.query([seq])?;
+        let mut rows = statement.query(params![seq, i64::try_from(limit).unwrap_or(i64::MAX)])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             let payload: Vec<u8> = row.get(9)?;
@@ -1033,6 +1040,12 @@ mod tests {
         assert!(log.windows(2).all(|pair| pair[0].hlc < pair[1].hlc));
         assert!(matches!(log[1].op.op, Some(proto::op::Op::Delete(_))));
         assert_eq!(store.changes_since(log[1].seq).unwrap().len(), 1);
+
+        let pages: Vec<Vec<i64>> = [0, log[0].seq, log[1].seq, log[2].seq]
+            .map(|after| store.changes_after(after, 2).unwrap().iter().map(|record| record.seq).collect())
+            .into();
+        let seqs: Vec<i64> = log.iter().map(|record| record.seq).collect();
+        assert_eq!(pages, vec![seqs[..2].to_vec(), seqs[1..].to_vec(), seqs[2..].to_vec(), Vec::new()]);
     }
 
     #[test]
