@@ -6319,6 +6319,7 @@ dependencies = [
  "kastalia-runtime",
  "kastalia-storage",
  "kastalia-transport",
+ "rusqlite",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
