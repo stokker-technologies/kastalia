@@ -1753,7 +1753,14 @@ mod tests {
         });
         act(window, cx, |window, cx| window.click(("block", key(first)), cx));
         // An Agent Writes the Block While It Is Open Here; Nothing Was Typed, So Escape Keeps It.
-        outliner.update(cx, |this, _| this.workspace.apply(EditBlock { block: first, content: "from an agent".into() }).unwrap());
+        outliner.update(cx, |this, _| {
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "from an agent".into(),
+                })
+                .unwrap()
+        });
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.editing, None);
