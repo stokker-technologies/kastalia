@@ -95,6 +95,9 @@ impl GraphServer {
         F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
     {
         let principal = principal(request)?;
+        if self.host.is_full() {
+            return Err(busy());
+        }
         match self.host.run(principal, access, call).await {
             Some(Outcome::Ran(result)) => result.map(Response::new).map_err(status),
             Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
@@ -316,6 +319,9 @@ impl GraphService for GraphServer {
 
     async fn watch_changes(&self, request: Request<pb::WatchChangesRequest>) -> CallResult<Self::WatchChangesStream> {
         let principal = principal(&request)?;
+        if self.host.is_full() {
+            return Err(busy());
+        }
         let mut after = request.get_ref().after;
         let host = self.host.clone();
         let mut changed = host.subscribe();
@@ -552,6 +558,10 @@ pub fn status(error: Error) -> Status {
 }
 
 /* === Private Functions === */
+
+fn busy() -> Status {
+    Status::resource_exhausted("the graph is busy; try again shortly")
+}
 
 /// The principal a request names, or [`DEFAULT_PRINCIPAL`]. The desktop user's own principal,
 /// `local`, is refused, so a client can never undo the person's edits as them.
