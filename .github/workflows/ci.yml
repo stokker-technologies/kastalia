@@ -64,7 +64,7 @@ jobs:
         tools: rust aqua:nextest-rs/nextest/cargo-nextest
     - name: Test Every Crate
       run: mise run test
-    # The Python SDK Runs Against the kastalia-serve the Test Build Just Linked, So It Costs Seconds Here Instead of Its Own Build.
+    # The Python SDK Runs Against the kastalia-serve the Test Build Just Linked, So It Costs Seconds Here Instead of a Build of Its Own.
     - name: Install uv
       if: runner.os == 'Linux'
       run: python3 -m pip install --user uv==0.11.32
