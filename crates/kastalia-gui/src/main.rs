@@ -102,7 +102,7 @@ use kastalia_runtime::Workspace;
 
 /// Frees the space of files deleted in an earlier session: with no undo history yet, nothing can
 /// bring their blobs back.
-pub(crate) fn collect(workspace: &Workspace) {
+fn collect(workspace: &Workspace) {
     match workspace.collect_blobs() {
         Ok(0) => {}
         Ok(removed) => tracing::info!(removed, "deleted blobs no file uses"),
@@ -111,7 +111,7 @@ pub(crate) fn collect(workspace: &Workspace) {
 }
 
 /// Files pages with namespaced titles from before namespaces under their parent pages.
-pub(crate) fn arrange(workspace: &mut Workspace) {
+fn arrange(workspace: &mut Workspace) {
     match workspace.arrange_namespaces() {
         Ok(0) => {}
         Ok(filed) => tracing::info!(filed, "filed namespaced pages under their parents"),
@@ -119,7 +119,7 @@ pub(crate) fn arrange(workspace: &mut Workspace) {
     }
 }
 
-fn open(path: PathBuf) -> Result<Workspace, Error> {
+pub(crate) fn open(path: PathBuf) -> Result<Workspace, Error> {
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
