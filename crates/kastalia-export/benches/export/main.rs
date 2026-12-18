@@ -25,7 +25,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 // Local Imports
 use kastalia_blobs::Memory;
 use kastalia_domain::fixture::{self, Shape};
-use kastalia_export::{Exporter, Standard, document};
+use kastalia_export::{Diagrams, Exporter, Prepared, Standard, Template, document};
 
 /* === Constants === */
 
@@ -58,7 +58,21 @@ fn export(criterion: &mut Criterion) {
     group.sample_size(20);
     group.bench_function("load_fonts", |bencher| bencher.iter(|| black_box(Exporter::new())));
     group.bench_function("write_typst", |bencher| bencher.iter(|| black_box(document::write(graph, black_box(page)))));
-    group.bench_function("pdf", |bencher| bencher.iter(|| black_box(exporter.export(graph, page, &blobs, Standard::Pdf))));
-    group.bench_function("pdf_a", |bencher| bencher.iter(|| black_box(exporter.export(graph, page, &blobs, Standard::PdfA))));
+    group.bench_function("pdf", |bencher| {
+        bencher.iter(|| {
+            black_box(
+                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new())
+                    .and_then(|prepared| exporter.export(&prepared, &Template::default(), Standard::Pdf)),
+            )
+        })
+    });
+    group.bench_function("pdf_a", |bencher| {
+        bencher.iter(|| {
+            black_box(
+                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new())
+                    .and_then(|prepared| exporter.export(&prepared, &Template::default(), Standard::PdfA)),
+            )
+        })
+    });
     group.finish();
 }
