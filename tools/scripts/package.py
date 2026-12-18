@@ -54,7 +54,10 @@ WORK = PACKAGE / "work"
 UNIVERSAL = "universal-apple-darwin"
 MAC_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 # Installer formats per operating system; rpm comes from cargo-generate-rpm, the rest from cargo-packager.
-FORMATS = {"windows": ["nsis", "wix"], "macos": ["app", "dmg"], "linux": ["deb", "appimage"]}
+FORMATS = {"windows": ["nsis", "wix"], "macos": ["app", "dmg"], "linux": ["deb", "appimage", "rpm"]}
+# The file ending each format leaves in the work directory and keeps in its release name; the app
+# bundle has none of its own, because the portable archive carries it.
+ENDINGS = {"nsis": "-setup.exe", "wix": ".msi", "dmg": ".dmg", "deb": ".deb", "appimage": ".AppImage", "rpm": ".rpm", "app": None}
 # The AppImage entry point cargo-packager copies into the AppDir.
 APPRUN_URL = "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-{arch}"
 # Paths in the packager metadata that are relative to the crate.
@@ -91,17 +94,20 @@ def main() -> int:
     shutil.rmtree(PACKAGE, ignore_errors=True)
     stage_notices()
     formats = args.formats.split(",") if args.formats else FORMATS[system]
+    unknown = sorted(set(formats) - set(ENDINGS))
+    if unknown:
+        raise SystemExit(f"error: unknown installer formats: {', '.join(unknown)}")
     config = packager_config(crate, binary, version, args.target, release)
     packager_formats = [f for f in formats if f != "rpm"]
     if "appimage" in packager_formats:
         prepare_apprun(arch_name(args.target))
     if packager_formats:
         run(["cargo", "packager", "--config", str(config.resolve()), "--formats", ",".join(packager_formats)])
-    if system == "linux" and (args.formats is None or "rpm" in formats):
+    if "rpm" in formats:
         run(["cargo", "generate-rpm", "-p", str(CRATE_DIR), "--target", args.target, "-o", str(WORK)])
 
     stem = f"{binary}-{version}-{system}-{arch_name(args.target)}"
-    collect(WORK, stem)
+    collect(WORK, stem, formats)
     portable(release, binary, stem, system)
     for path in sorted(PACKAGE.glob(f"{binary}-*")):
         print(f"packaged {path}")
@@ -118,11 +124,10 @@ def default_target() -> str:
 
 def os_name(target: str) -> str:
     """The operating system part of an output name."""
-    if "windows" in target:
-        return "windows"
-    if "apple" in target:
-        return "macos"
-    return "linux"
+    for marker, system in [("windows", "windows"), ("apple", "macos"), ("linux", "linux")]:
+        if marker in target:
+            return system
+    raise SystemExit(f"error: no installers for target {target}")
 
 
 def arch_name(target: str) -> str:
@@ -218,20 +223,13 @@ def absolute(path: str) -> str:
     return str((CRATE_DIR / path).resolve()) if "*" not in path else str((CRATE_DIR / Path(path).parent).resolve() / Path(path).name)
 
 
-def collect(work: Path, stem: str) -> None:
-    """Move the installers out of the work directory under uniform names."""
-    names = {
-        "-setup.exe": "-setup.exe",
-        ".msi": ".msi",
-        ".dmg": ".dmg",
-        ".deb": ".deb",
-        ".rpm": ".rpm",
-        ".AppImage": ".AppImage",
-    }
-    for path in work.rglob("*"):
-        for suffix, ext in names.items():
-            if path.is_file() and path.name.endswith(suffix):
-                shutil.move(path, PACKAGE / f"{stem}{ext}")
+def collect(work: Path, stem: str, formats: list[str]) -> None:
+    """Move each format's one installer out of the work directory under a uniform name."""
+    for ending in filter(None, (ENDINGS[f] for f in formats)):
+        found = [path for path in work.rglob(f"*{ending}") if path.is_file()]
+        if len(found) != 1:
+            raise SystemExit(f"error: expected one *{ending} installer in {work}, found {len(found)}")
+        shutil.move(found[0], PACKAGE / f"{stem}{ending}")
 
 
 def portable(release: Path, binary: str, stem: str, system: str) -> None:

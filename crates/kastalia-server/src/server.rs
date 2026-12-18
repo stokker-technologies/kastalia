@@ -15,9 +15,9 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -44,6 +44,9 @@ const KEY: &str = "server.key";
 
 /// The folder of hosted graphs, one subfolder per graph id.
 const GRAPHS: &str = "graphs";
+
+/// The name prefix of a graph folder still being made.
+const STAGING: &str = ".new-";
 
 /// Where deleted graphs go, so an operator can still recover one by hand.
 const DELETED: &str = "deleted";
@@ -124,6 +127,7 @@ impl Server {
             }),
         };
         let records = server.control().graphs(None)?;
+        server.tidy(&records)?;
         for record in records {
             if let Err(error) = server.host(&record) {
                 tracing::error!(graph = %record.id, %error, "cannot open a hosted graph; it stays offline");
@@ -211,51 +215,106 @@ impl Server {
         {
             return Err(Error::Invalid("a graph with this id exists on the server".into()));
         }
-        let staging = self.shared.config.data.join(GRAPHS).join(format!(".new-{}", uuid::Uuid::new_v4().simple()));
-        let mut graph = Graph::create(&staging)?;
+        let staging = self.shared.config.data.join(GRAPHS).join(format!("{STAGING}{}", uuid::Uuid::new_v4().simple()));
+        let made = self.make_graph(&staging, owner, id);
+        let id = match made {
+            Ok(id) => id,
+            Err(error) => {
+                drop(std::fs::remove_dir_all(&staging));
+                return Err(error);
+            }
+        };
+        std::fs::rename(&staging, self.graph_folder(&id)).inspect_err(|_| drop(std::fs::remove_dir_all(&staging)))?;
+        // From Here On the Folder Is This Call's: Undo Each Step on Failure.
+        let record = match self.control().add_graph(&id, &owner.id, &name) {
+            Ok(record) => record,
+            Err(error) => {
+                self.undo_create(&id, None);
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = self.host(&record) {
+            self.undo_create(&id, Some(&owner.id));
+            return Err(error);
+        }
+        self.control().audit(Some(&owner.id), None, "graph.create", &id)?;
+        Ok(record)
+    }
+
+    /// Takes back a graph `create_graph` could not finish: its record, when `owner` is given, and
+    /// its folder. What fails here the next start tidies.
+    fn undo_create(&self, id: &str, owner: Option<&str>) {
+        let undone = match owner {
+            Some(owner) => self.control().delete_graph(owner, id).map(drop).map_err(Error::from),
+            None => Ok(()),
+        };
+        if let Err(error) = undone.and_then(|()| self.retire(id)) {
+            tracing::error!(graph = %id, %error, "cannot undo a failed graph creation; the next start tidies it");
+        }
+    }
+
+    /// Makes a new graph in `staging`, hosted with `owner` as its owner; returns its id.
+    fn make_graph(&self, staging: &Path, owner: &Account, id: Option<NodeId>) -> Result<String> {
+        let mut graph = Graph::create(staging)?;
         let workspace = graph.workspace_mut()?;
         if let Some(id) = id {
             workspace.store_mut().adopt_graph_id(id)?;
         }
         workspace.start_hosting()?;
         workspace.store_mut().set_peer(&self.account_key(&owner.id).to_string(), &owner.name, Role::Owner)?;
-        let id = graph.id().to_string();
-        drop(graph);
-        std::fs::rename(&staging, self.graph_folder(&id))?;
-        let record = {
-            let mut control = self.control();
-            let record = control.add_graph(&id, &owner.id, &name)?;
-            control.audit(Some(&owner.id), None, "graph.create", &id)?;
-            record
-        };
-        self.host(&record)?;
-        Ok(record)
+        Ok(graph.id().to_string())
     }
 
-    /// Stops hosting `owner`'s graph `id` and moves its folder aside. `false` when they own no
-    /// such graph.
+    /// Stops hosting `owner`'s graph `id`; its folder moves aside once its owner thread lets go of
+    /// it, or at the next start. `false` when they own no such graph.
     pub fn delete_graph(&self, owner: &str, id: &str) -> Result<bool> {
         if !self.control().delete_graph(owner, id)? {
             return Ok(false);
         }
+        self.control().audit(Some(owner), None, "graph.delete", id)?;
         if let Some(graph) = NodeId::parse(id) {
             self.shared.sync.unshare(graph);
         }
         let removed = self.shared.hosts.lock().expect("hosts lock").remove(id);
-        drop(removed.map(|(host, _)| host));
-        let deleted = self.shared.config.data.join(DELETED);
-        std::fs::create_dir_all(&deleted)?;
-        let folder = self.graph_folder(id);
-        // The Owner Thread Lets Go of the Folder Once Its Last Job Ends.
-        for _ in 0..50 {
-            match std::fs::rename(&folder, deleted.join(format!("{id}-{}", now()))) {
-                Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        match removed {
+            // Streams Still Following the Graph Can Hold It, So the Call Does Not Wait for Them.
+            Some((host, thread)) => {
+                let (server, id) = (self.clone(), id.to_owned());
+                after_release(host, thread, move || {
+                    if let Err(error) = server.retire(&id) {
+                        tracing::error!(graph = %id, %error, "cannot move a deleted graph aside; the next start retries");
+                    }
+                })?;
+            }
+            None => self.retire(id)?,
+        }
+        Ok(true)
+    }
+
+    /// Finishes what a crash interrupted: drops half-made graphs and moves aside the folders of
+    /// graphs that are no longer live, such as one deleted while a device still followed it.
+    fn tidy(&self, live: &[GraphRecord]) -> Result<()> {
+        for entry in std::fs::read_dir(self.shared.config.data.join(GRAPHS))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(STAGING) {
+                std::fs::remove_dir_all(entry.path())?;
+            } else if !live.iter().any(|record| record.id == name) {
+                tracing::info!(graph = %name, "moving aside the folder of a graph that is no longer live");
+                self.retire(&name)?;
             }
         }
-        self.control().audit(Some(owner), None, "graph.delete", id)?;
-        Ok(true)
+        Ok(())
+    }
+
+    /// Moves graph `id`'s folder to the deleted folder, if it is still there.
+    fn retire(&self, id: &str) -> Result<()> {
+        let deleted = self.shared.config.data.join(DELETED);
+        std::fs::create_dir_all(&deleted)?;
+        match std::fs::rename(self.graph_folder(id), deleted.join(format!("{id}-{}", now()))) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 
     fn graph_folder(&self, id: &str) -> PathBuf {
@@ -294,20 +353,29 @@ impl Server {
         }
     }
 
-    /// Closes every graph and waits up to `patience` for each to let go of its files. Blocks.
+    /// Closes every graph and waits up to `patience` for them all to let go of their files. Blocks.
     pub fn close(&self, patience: Duration) {
         self.stop_serving();
         let hosts: Vec<_> = self.shared.hosts.lock().expect("hosts lock").drain().collect();
-        let deadline = Instant::now() + patience;
+        let (released, done) = mpsc::channel();
+        let mut busy = HashSet::new();
         for (id, (host, thread)) in hosts {
-            drop(host);
-            while !thread.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
+            let released = released.clone();
+            let answer = id.clone();
+            match after_release(host, thread, move || drop(released.send(answer))) {
+                Ok(()) => drop(busy.insert(id)),
+                Err(error) => tracing::warn!(graph = %id, %error, "cannot wait for a graph at shutdown"),
             }
-            match thread.is_finished() {
-                true => drop(thread.join()),
-                false => tracing::warn!(graph = %id, "a graph was still busy at shutdown"),
+        }
+        let deadline = Instant::now() + patience;
+        while !busy.is_empty() {
+            match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(id) => drop(busy.remove(&id)),
+                Err(_) => break,
             }
+        }
+        for id in busy {
+            tracing::warn!(graph = %id, "a graph was still busy at shutdown");
         }
     }
 }
@@ -320,6 +388,17 @@ pub fn now() -> i64 {
 }
 
 /* === Private Functions === */
+
+/// Drops this queue to a graph and runs `then` once its owner thread has ended, which happens when
+/// the graph's last queue is gone, on a thread of its own.
+fn after_release(host: Host, thread: JoinHandle<Graph<'static>>, then: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    drop(host);
+    std::thread::Builder::new().name("kastalia-release".into()).spawn(move || {
+        drop(thread.join());
+        then();
+    })?;
+    Ok(())
+}
 
 fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)

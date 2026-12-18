@@ -10,6 +10,8 @@
 // The endpoint file: how a client on the same machine finds the server for a graph. A server for
 // `graph.db` writes `graph.db.endpoint` beside it with its address and token, readable only by its
 // user, and removes it on stop. The SDKs read it when given a graph folder instead of an address.
+// This is the one definition of the file for the engine and the Rust SDK; the Python SDK reads the
+// same TOML.
 
 /* === Modules === */
 
@@ -18,14 +20,11 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::io::Write;
+use std::io::{Error, ErrorKind, Result, Write};
 use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use serde::{Deserialize, Serialize};
-
-// Local Imports
-use crate::error::{Error, Result};
 
 /* === Constants === */
 
@@ -55,29 +54,29 @@ pub struct Endpoint {
 /* === Implementations === */
 
 impl Endpoint {
-    /// The endpoint file for the graph database at `database`.
-    pub fn path_for(database: &Path) -> PathBuf {
+    /// The endpoint file for a graph folder or database file.
+    pub fn path_for(graph: &Path) -> PathBuf {
+        let database = if graph.is_dir() { graph.join("graph.db") } else { graph.to_owned() };
         let mut name = database.file_name().unwrap_or_default().to_owned();
         name.push(".endpoint");
         database.with_file_name(name)
     }
 
-    /// Reads the endpoint for a graph folder or database file, when a server has written one.
+    /// Reads the endpoint for a graph folder or database file; `None` when nothing serves it.
     pub fn find(graph: &Path) -> Result<Option<Self>> {
-        let database = if graph.is_dir() { graph.join("graph.db") } else { graph.to_owned() };
-        let path = Self::path_for(&database);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match std::fs::read_to_string(Self::path_for(graph)) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
         };
-        toml::from_str(&text).map(Some).map_err(|error| Error::Invalid(format!("{}: {error}", path.display())))
+        toml::from_str(&text).map(Some).map_err(|error| Error::new(ErrorKind::InvalidData, error))
     }
 
-    /// Writes the endpoint file beside `database`, readable and writable only by this user.
+    /// Writes the endpoint file for the graph database at `database`, readable and writable only by
+    /// this user.
     pub fn write(&self, database: &Path) -> Result<PathBuf> {
         let path = Self::path_for(database);
-        let text = toml::to_string(self).map_err(|error| Error::Invalid(error.to_string()))?;
+        let text = toml::to_string(self).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]

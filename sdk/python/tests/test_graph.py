@@ -195,3 +195,7 @@ def test_errors_are_typed(served: Path, graph: kastalia.Graph) -> None:
 def test_missing_server(tmp_path: Path) -> None:
     with pytest.raises(kastalia.NotServedError):
         kastalia.connect(tmp_path)
+
+
+def test_graph_paths_expand_the_home_folder() -> None:
+    assert kastalia.Endpoint.path_for("~/notes/graph.db") == Path.home() / "notes" / "graph.db.endpoint"

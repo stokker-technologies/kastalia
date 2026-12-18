@@ -18,7 +18,6 @@
 /* === Modules === */
 
 pub mod convert;
-pub mod endpoint;
 pub mod error;
 pub mod graph;
 pub mod host;
@@ -29,8 +28,8 @@ pub mod sync;
 
 /* === Re-Exports === */
 
-pub use endpoint::Endpoint;
 pub use error::{Error, Result};
 pub use graph::{DEFAULT_PRINCIPAL, Graph, OpenOptions, Outline};
 pub use host::{Access, Host, Job, Jobs, Outcome};
+pub use kastalia_protocol::Endpoint;
 pub use server::{Server, ServerOptions};

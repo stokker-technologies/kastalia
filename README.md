@@ -109,9 +109,11 @@ attestation; see [SECURITY.md](SECURITY.md#verifying-releases) to check a downlo
 ## SDKs
 
 The app serves the graph it has open to scripts and agents over gRPC, and `kastalia-serve <graph>`
-does the same without the app. Clients for [Rust](sdk/rust) and [Python](sdk/python) read pages,
-search, follow backlinks, watch changes and make edits that show in the app at once and undo
-separately from yours:
+does the same without the app (`--create` makes a new graph). Clients for [Rust](sdk/rust) and
+[Python](sdk/python), installed from this repository as their READMEs show, read pages, search,
+follow backlinks, watch changes and make edits that show in the app at once and undo separately
+from yours. They take the graph's folder, which View > Panels > Agent Edits shows under Pair an
+Agent:
 
 ```python
 import kastalia
@@ -127,17 +129,26 @@ streamable HTTP; see [docs/mcp.md](docs/mcp.md).
 
 ## Quick Start
 
-Install [mise](https://mise.jdx.dev), then from the repository root:
+Install [mise](https://mise.jdx.dev). On Linux, building the GPUI window also needs its system
+libraries, for example on Debian or Ubuntu:
+
+```sh
+sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+  libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
+```
+
+On Windows it needs the Visual Studio C++ build tools, and on macOS Xcode. Then, from the
+repository root:
 
 ```sh
 mise install
 mise run run
 ```
 
+`mise run dev` does the same and rebuilds and restarts the app whenever a source file changes.
 Graphs live in the graph library, `%APPDATA%\Kastalia\graphs` on Windows and
 `$XDG_DATA_HOME/kastalia/graphs` elsewhere, one folder per graph with its `graph.db` and
-attachments. The first launch after the rename copies an existing Syllogos folder into the
-Kastalia one and leaves the old folder as a backup. Pass a database path to open another file without registering it:
+attachments. Pass a database path to open another file without registering it:
 
 ```sh
 mise run run ./scratch.db

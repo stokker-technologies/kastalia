@@ -106,8 +106,8 @@ class Endpoint:
 
     @staticmethod
     def path_for(graph: str | os.PathLike[str]) -> Path:
-        """The endpoint file for a graph folder or database file."""
-        path = Path(graph)
+        """The endpoint file for a graph folder or database file; ``~`` is the home folder."""
+        path = Path(graph).expanduser()
         database = path / "graph.db" if path.is_dir() else path
         return database.with_name(database.name + ".endpoint")
 
