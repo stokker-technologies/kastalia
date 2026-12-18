@@ -54,6 +54,7 @@ mod peers;
 mod registry;
 mod rename;
 mod search;
+mod selection;
 mod server_settings;
 mod service;
 mod settings;

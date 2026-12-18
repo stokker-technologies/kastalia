@@ -139,6 +139,9 @@ pub struct Outliner {
     pub(crate) palette: Palette,
     pub(crate) route: Route,
     pub(crate) editing: Option<NodeId>,
+    /// The selected blocks, and every one of them as of the last frame, for drawing.
+    pub(crate) selection: Option<crate::selection::Selection>,
+    pub(crate) selected_now: std::collections::HashSet<NodeId>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
     /// overwritten by text nobody typed.
@@ -341,6 +344,8 @@ impl Outliner {
             palette: Palette::light(),
             route: Route::Journals,
             editing: None,
+            selection: None,
+            selected_now: std::collections::HashSet::new(),
             editing_from: String::new(),
             editing_start: String::new(),
             autosave: None,
@@ -752,24 +757,32 @@ impl Outliner {
         }
         if let Some(block) = self.editing {
             self.indent(block, window, cx);
+        } else {
+            self.indent_selection(false, cx);
         }
     }
 
     fn on_outdent(&mut self, _: &OutdentBlock, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(block) = self.editing {
             self.outdent(block, window, cx);
+        } else {
+            self.indent_selection(true, cx);
         }
     }
 
     fn on_move_up(&mut self, _: &MoveBlockUp, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(block) = self.editing {
             self.reorder(block, -1, window, cx);
+        } else {
+            self.reorder_selection(-1, cx);
         }
     }
 
     fn on_move_down(&mut self, _: &MoveBlockDown, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(block) = self.editing {
             self.reorder(block, 1, window, cx);
+        } else {
+            self.reorder_selection(1, cx);
         }
     }
 
@@ -785,7 +798,10 @@ impl Outliner {
         };
         match self.editing {
             Some(block) if first_line => self.step(block, -1, Caret::End, window, cx),
-            _ => window.dispatch_action(Box::new(input::MoveUp), cx),
+            Some(_) => window.dispatch_action(Box::new(input::MoveUp), cx),
+            None => {
+                self.step_selection(-1, cx);
+            }
         }
     }
 
@@ -801,7 +817,10 @@ impl Outliner {
         };
         match self.editing {
             Some(block) if last_line => self.step(block, 1, Caret::Start, window, cx),
-            _ => window.dispatch_action(Box::new(input::MoveDown), cx),
+            Some(_) => window.dispatch_action(Box::new(input::MoveDown), cx),
+            None => {
+                self.step_selection(1, cx);
+            }
         }
     }
 
@@ -824,11 +843,20 @@ impl Outliner {
         if self.dismiss_completion(cx) || self.dismiss_slash(cx) || self.stop_sketch(cx) {
             return;
         }
+        if self.clear_selection(cx) {
+            return;
+        }
         if !self.commit_text(window, cx) {
             return cx.notify();
         }
-        self.stop_editing();
-        window.focus(&self.focus, cx);
+        // Escape Leaves the Block Selected, Ready for Block Commands, as in Logseq.
+        match self.editing {
+            Some(block) => self.select(block, window, cx),
+            None => {
+                self.stop_editing();
+                window.focus(&self.focus, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -1064,6 +1092,7 @@ impl Outliner {
             return cx.notify();
         }
         self.sketch = None;
+        self.selection = None;
         if self.editing != Some(block) {
             self.commit_text(window, cx);
         }
@@ -1153,6 +1182,7 @@ impl Outliner {
         self.notice = None;
         self.stop_editing();
         self.sketch = None;
+        self.selection = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
             if let Some(title) = title {
@@ -1554,15 +1584,17 @@ impl Render for Outliner {
         self.math.release(window);
         self.sync_fullscreen(window);
         self.inks.release(window);
-        div()
-            .relative()
+        self.selected_now = self.selected().into_iter().collect();
+        let root = div();
+        let root = self.selection_actions(root, cx);
+        root.relative()
             .flex()
             .flex_col()
             .size_full()
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
             .capture_key_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
-            .key_context(OUTLINER)
+            .key_context(if self.selection.is_some() { concat!("Outliner", " ", "selecting") } else { OUTLINER })
             .on_key_down(cx.listener(Self::sketch_key))
             .on_action(cx.listener(Self::on_indent))
             .on_action(cx.listener(Self::on_outdent))
@@ -2224,6 +2256,76 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().title.clone()), "Project");
             assert_eq!(this.status.as_deref(), Some("A page named “taken” already exists."));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn selected_blocks_indent_copy_delete_and_paste_as_one_edit_each(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outliner.update(cx, |this, _| {
+            let page = this.workspace.page("Outline").unwrap();
+            let first = this.workspace.read(|graph| graph.node(page).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block: first, content: "x".into() }).unwrap();
+            let mut blocks = vec![first];
+            for text in ["a", "b", "c"] {
+                let block = this.workspace.allocate();
+                let order = this.workspace.read(|graph| graph.order_at(page, blocks.len(), None));
+                this.workspace
+                    .apply(InsertBlock {
+                        block,
+                        parent: page,
+                        order,
+                        content: text.into(),
+                    })
+                    .unwrap();
+                blocks.push(block);
+            }
+            (page, blocks)
+        });
+        let [_, a, b, c] = blocks[..] else { unreachable!() };
+        let shape = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| {
+                this.workspace.read(|graph| {
+                    graph.visible(page).into_iter().map(|(id, depth)| (graph.node(id).unwrap().content.clone(), depth)).collect::<Vec<_>>()
+                })
+            })
+        };
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| window.click(("block", key(a)), cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None);
+            assert_eq!(this.selected(), [a], "escape selects the edited block");
+        });
+        act(window, cx, |window, cx| window.press("shift-down", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.selected(), [a, b]));
+
+        // Tab Indents Both Under X; Copy Writes Them as an Outline
+        act(window, cx, |window, cx| window.press("tab", cx));
+        assert_eq!(shape(&outliner, cx), [("x".into(), 0), ("a".into(), 1), ("b".into(), 1), ("c".into(), 0)]);
+        act(window, cx, |window, cx| window.press(&secondary("c"), cx));
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("- a\n- b\n"));
+
+        // Backspace Deletes Both, and One Undo Brings Them Back
+        act(window, cx, |window, cx| window.press("backspace", cx));
+        assert_eq!(shape(&outliner, cx), [("x".into(), 0), ("c".into(), 0)]);
+        outliner.read_with(cx, |this, _| assert_eq!(this.selected(), [c], "the block after them is selected"));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(shape(&outliner, cx), [("x".into(), 0), ("a".into(), 1), ("b".into(), 1), ("c".into(), 0)]);
+
+        // Pasting an Outline Into a Block Makes Blocks of It
+        act(window, cx, |window, cx| window.click(("block", key(c)), cx));
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("- p\n  - q\n- r".into())));
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        assert_eq!(
+            shape(&outliner, cx),
+            [("x".into(), 0), ("a".into(), 1), ("b".into(), 1), ("cp".into(), 0), ("q".into(), 1), ("r".into(), 0)]
+        );
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(c));
+            assert_eq!(this.editor.read(cx).value().as_ref(), "cp");
         });
     }
 

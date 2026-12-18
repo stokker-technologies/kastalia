@@ -469,11 +469,13 @@ impl Outliner {
             true => (None, None),
             false => (self.agents.flash(id, now), self.agents.cursor_at(id, now)),
         };
+        let selected = self.selected_now.contains(&id);
         // Files Dropped on a Block Are Attached to It.
         div()
             .id(("drop", key(id)))
             .relative()
             .rounded_md()
+            .when(selected, |row| row.bg(palette.accent.opacity(0.14)))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.plate))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(id, paths.paths(), window, cx)))
             .when_some(flash, |row, (color, seq)| row.child(agent_flash(id, color, seq)))
@@ -608,6 +610,7 @@ impl Outliner {
                 };
                 match hit {
                     Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
+                    Hit::Caret(_) if event.modifiers.shift => this.select_to(id, window, cx),
                     Hit::Caret(offset) => this.edit(id, Caret::At(offset), window, cx),
                 }
             }),
