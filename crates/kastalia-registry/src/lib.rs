@@ -280,15 +280,15 @@ impl Registry {
         paths
     }
 
-    /// Forgets a graph and moves all of its data to the system's trash, from where it can still be
-    /// restored. The graph must not be open.
-    pub fn delete(&mut self, name: &str) -> Result<Graph> {
-        let graph = self.get(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.clone();
-        let paths = Self::data_of(&graph);
-        if !paths.is_empty() {
-            trash::delete_all(&paths).map_err(|error| Error::Trash(error.to_string()))?;
+    /// Moves all of a graph's data to the system's trash, from where it can still be restored. The
+    /// graph must not be open, and stays listed until [`Registry::remove`]. This blocks, and on
+    /// Windows dispatches window messages meanwhile, so a window calls it only off the main thread.
+    pub fn trash(graph: &Graph) -> Result<()> {
+        let paths = Self::data_of(graph);
+        if paths.is_empty() {
+            return Ok(());
         }
-        self.remove(name)
+        trash::delete_all(&paths).map_err(|error| Error::Trash(error.to_string()))
     }
 
     /// Sets or clears a graph's remote.

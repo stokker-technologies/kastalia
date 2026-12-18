@@ -49,7 +49,7 @@ use kastalia_domain::{
     SetProperty, SplitBlock,
 };
 use kastalia_export::Standard;
-use kastalia_registry::{Keychain, Registry, Secrets, Session};
+use kastalia_registry::{Graph, Keychain, Registry, Secrets, Session};
 use kastalia_runtime::{Result, Workspace};
 
 /* === Constants === */
@@ -104,6 +104,8 @@ pub struct Outliner {
     // The registered graphs; saved to the config directory when there is one.
     pub(crate) registry: Registry,
     pub(crate) secrets: Box<dyn Secrets>,
+    // The graphs whose data is on its way to the trash, which cannot be opened or removed meanwhile.
+    deleting: Vec<String>,
     // The graph the Graphs view is editing the remote of.
     // The Add Graph dialog's state.
     pub(crate) add_mode: crate::add_graph::AddMode,
@@ -309,6 +311,7 @@ impl Outliner {
             data_dir,
             registry,
             secrets,
+            deleting: Vec::new(),
             add_mode: crate::add_graph::AddMode::Create,
             add_name,
             graph_filter,
@@ -508,25 +511,61 @@ impl Outliner {
         .detach();
     }
 
-    /// Forgets a graph and moves all its data to the system's trash.
-    pub(crate) fn delete_graph(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// Moves all of a graph's data to the system's trash and then forgets the graph, saying `notice`.
+    pub(crate) fn delete_graph(&mut self, name: &str, notice: String, cx: &mut Context<Self>) {
+        self.delete_graph_with(name, notice, Registry::trash, cx);
+    }
+
+    /// Runs `trash` away from the main thread, for the reason [`Self::open_path`] gives. The graph
+    /// stays listed until its data is gone, so one that cannot be deleted is not lost.
+    fn delete_graph_with(
+        &mut self, name: &str, notice: String, trash: impl FnOnce(&Graph) -> kastalia_registry::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if name.eq_ignore_ascii_case(&self.graph_name) {
             self.status = Some("Open another graph before deleting this one.".into());
-        } else {
-            match self.registry.delete(name) {
-                Ok(graph) => {
-                    if let Some(remote) = &graph.remote
-                        && let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name))
-                    {
-                        tracing::warn!(%error, "cannot delete a deleted graph's secret");
-                    }
-                    self.inform(format!("Deleted {}; its data is in the trash.", graph.name));
-                    self.save_registry();
-                }
-                Err(error) => self.status = Some(format!("Cannot delete {name}: {error}").into()),
-            }
+            return cx.notify();
         }
+        if self.refuse_deleting(name, cx) {
+            return;
+        }
+        let Some(graph) = self.registry.get(name).cloned() else { return };
+        let name = graph.name.clone();
+        self.deleting.push(name.clone());
+        self.inform(format!("Deleting {name}…"));
         cx.notify();
+        let trashing = cx.background_spawn(async move { trash(&graph) });
+        cx.spawn(async move |this, cx| {
+            let result = trashing.await;
+            this.update(cx, |this, cx| {
+                this.deleting.retain(|deleting| *deleting != name);
+                match result.and_then(|()| this.registry.remove(&name)) {
+                    Ok(graph) => {
+                        if let Some(remote) = &graph.remote
+                            && let Err(error) = this.secrets.delete(&remote.secret_key(&graph.name))
+                        {
+                            tracing::warn!(%error, "cannot delete a deleted graph's secret");
+                        }
+                        this.inform(notice);
+                        this.save_registry();
+                    }
+                    Err(error) => this.status = Some(format!("Cannot delete {name}: {error}").into()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether `name` is being deleted, which the status line then says.
+    pub(crate) fn refuse_deleting(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let deleting = self.deleting.iter().any(|deleting| deleting.eq_ignore_ascii_case(name));
+        if deleting {
+            self.status = Some(format!("{name} is being deleted.").into());
+            cx.notify();
+        }
+        deleting
     }
 
     /// Shows a message that reports, not warns: in the status bar's quiet style.
@@ -546,6 +585,9 @@ impl Outliner {
 
     /// Forgets a graph; its database and files stay where they are.
     pub(crate) fn forget_graph(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.refuse_deleting(name, cx) {
+            return;
+        }
         if name.eq_ignore_ascii_case(&self.graph_name) {
             self.status = Some("Open another graph before removing this one.".into());
         } else if let Ok(graph) = self.registry.remove(name) {
@@ -1230,6 +1272,9 @@ impl Outliner {
 
     /// Opens the registered graph named `name`, or registers a new one in its own folder.
     pub(crate) fn switch_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_deleting(name, cx) {
+            return;
+        }
         if !self.ready_to_leave(window, cx) {
             return;
         }
@@ -2420,6 +2465,40 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().files.clone()), vec![file], "undo brings the file back");
         });
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_graph_waits_until_the_app_is_free(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| {
+            this.registry.add("Old", std::path::Path::new("/graphs/old/graph.db")).unwrap();
+        });
+        for fails in [true, false] {
+            let asked = Arc::new(AtomicBool::new(false));
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    let seen = asked.clone();
+                    let trash = move |graph: &kastalia_registry::Graph| {
+                        assert_eq!(graph.name, "Old");
+                        seen.store(true, Ordering::SeqCst);
+                        if fails { Err(kastalia_registry::Error::Trash("busy".into())) } else { Ok(()) }
+                    };
+                    this.delete_graph_with("old", "Gone.".into(), trash, cx);
+                    assert!(!asked.load(Ordering::SeqCst), "the system is not called while the app is borrowed");
+                    this.switch_graph("Old", window, cx);
+                    assert_eq!(this.status.as_deref(), Some("Old is being deleted."), "a graph on its way out is not opened");
+                });
+            });
+            cx.run_until_parked();
+            assert!(asked.load(Ordering::SeqCst));
+            outliner.read_with(cx, |this, _| {
+                assert_eq!(this.registry.get("Old").is_some(), fails, "a graph that cannot be deleted stays listed");
+                assert!(this.deleting.is_empty());
+                assert_eq!(this.notice.as_deref() == Some("Gone."), !fails);
+            });
+        }
     }
 
     #[gpui_kit::test]

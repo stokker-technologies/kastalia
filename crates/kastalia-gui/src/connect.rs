@@ -546,10 +546,7 @@ impl Outliner {
         if !remote.graph.is_empty() {
             self.registry.set_stopped(&remote.url, &remote.account, &remote.graph, true);
         }
-        self.delete_graph(name, cx);
-        if self.registry.get(name).is_none() {
-            self.inform(format!("Removed {name} from this device; it stays on {}.", remote.host()));
-        }
+        self.delete_graph(name, format!("Removed {name} from this device; it stays on {}.", remote.host()), cx);
     }
 
     /// Deletes a server graph on the server, for every device, and then its copy here.
@@ -576,10 +573,7 @@ impl Outliner {
         };
         let name = name.to_owned();
         self.server_call(true, deleting, window, cx, move |this, (), _, cx| {
-            this.delete_graph(&name, cx);
-            if this.registry.get(&name).is_none() {
-                this.inform(format!("Deleted {name} everywhere."));
-            }
+            this.delete_graph(&name, format!("Deleted {name} everywhere."), cx);
         });
     }
 

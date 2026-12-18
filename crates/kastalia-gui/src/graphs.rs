@@ -219,7 +219,7 @@ impl Outliner {
         crate::dialog::Form::new("Remove Graph", move |window, cx| {
             run.update(cx, |this, cx| match (this.removal, synced) {
                 (Removal::Keep, false) => this.forget_graph(&run_name, cx),
-                (Removal::Destroy, false) => this.delete_graph(&run_name, cx),
+                (Removal::Destroy, false) => this.delete_graph(&run_name, format!("Deleted {run_name}; its data is in the trash."), cx),
                 (Removal::Keep, true) => this.leave_server_graph(&run_name, cx),
                 (Removal::Destroy, true) => this.delete_server_graph(&run_name, window, cx),
             })
