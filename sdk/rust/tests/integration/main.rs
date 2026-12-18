@@ -315,7 +315,7 @@ async fn owners_can_decline_writes() {
 #[tokio::test]
 async fn stopping_removes_the_endpoint() {
     let mut served = Served::start(false);
-    assert!(kastalia::Endpoint::find(served.path()).is_ok());
+    assert!(kastalia::Endpoint::find(served.path()).unwrap().is_some());
     served.server.take().unwrap().stop();
     assert!(matches!(Client::connect(served.path()).await, Err(Error::NotServed { .. })));
 }

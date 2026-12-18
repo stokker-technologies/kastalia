@@ -145,7 +145,8 @@ mod tests {
         let format = format();
         format.validate().unwrap();
         assert_eq!(format.classify(Some(4)).unwrap(), None);
-        assert_eq!(format.classify(Some(1)).unwrap(), NonZeroU32::new(1));
+        assert_eq!(format.classify(Some(3)).unwrap(), NonZeroU32::new(3));
+        assert_eq!(format.classify(Some(2)).unwrap_err().reason, IncompatibleReason::TooOld);
         assert_eq!(format.classify(Some(5)).unwrap_err().reason, IncompatibleReason::Newer);
     }
 }

@@ -528,7 +528,6 @@ impl Outliner {
         let content = sketch.inked.drawing.fence();
         let result = self.workspace.apply(EditBlock { block, content });
         self.report(result);
-        self.layout = None;
         cx.notify();
     }
 

@@ -7,10 +7,12 @@
  * ***
  */
 
-// The Settings dialog: a searchable list of categories on the left and, on the right, one row per
-// setting with its title and description beside its control. Rows stack when the dialog is narrow,
-// so nothing overflows. Only personal, app-level settings live here; graph settings stay in Manage
-// Graphs. Every change is saved to `settings.toml` at once.
+// The Settings dialog: a searchable list of pages on the left, grouped under small section
+// headings, and on the right the open page under a large title. Each page holds cards of rows; a
+// row has its title and description on the left and its control on the right, and a setting that
+// differs from its default shows a dot beside its title and a reset arrow beside its control. Rows
+// stack when the dialog is narrow, so nothing overflows. Only personal, app-level settings live
+// here; graph settings stay in Manage Graphs. Every change is saved to `settings.toml` at once.
 
 /* === Modules === */
 
@@ -24,19 +26,22 @@ use std::rc::Rc;
 
 // Third Party Imports
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings};
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, SettingSection, Settings};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 // Local Imports
 
 use crate::app::{Outliner, Route};
-use crate::components::h_stack;
+use crate::components::{h_stack, v_stack};
 use crate::settings::Choice;
 use crate::sidebar::NAVIGATION;
-use crate::theme::{MONO, ui};
+use crate::theme::{MONO, Palette, ui};
 
 /* === Constants === */
 
@@ -47,7 +52,7 @@ const HEIGHT: f32 = 560.;
 /// The room left around the dialog when the window is small.
 const MARGIN: f32 = 48.;
 
-/// The width of the category list.
+/// The width of the page list.
 const SIDEBAR_WIDTH: f32 = 200.;
 
 /* === Macros === */
@@ -57,13 +62,107 @@ const SIDEBAR_WIDTH: f32 = 200.;
 /// What a choice in a dropdown does.
 type Pick = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Draws a row's control.
+type Control = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// Whether a setting differs from its default, and how to put the default back.
+type Reset = (Rc<dyn Fn(&App) -> bool>, Rc<dyn Fn(&mut Window, &mut App)>);
+
 /* === Structs === */
+
+/// One setting: its title and description on the left, its control on the right.
+pub(crate) struct Row {
+    title: SharedString,
+    description: Option<SharedString>,
+    keywords: Vec<SharedString>,
+    reset: Option<Reset>,
+    control: Control,
+}
 
 /* === Enums === */
 
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Row {
+    /// A row whose control is `control`, drawn again on every frame.
+    pub(crate) fn new<E: IntoElement + 'static>(
+        title: impl Into<SharedString>, control: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            description: None,
+            keywords: Vec::new(),
+            reset: None,
+            control: Rc::new(move |window, cx| control(window, cx).into_any_element()),
+        }
+    }
+
+    /// A row with no control, only its title and description.
+    pub(crate) fn text(title: impl Into<SharedString>) -> Self {
+        Self::new(title, |_, _| div())
+    }
+
+    /// The muted line under the title.
+    pub(crate) fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// More words search finds the row by, besides its title and description.
+    pub(crate) fn keywords(mut self, keywords: impl IntoIterator<Item = &'static str>) -> Self {
+        self.keywords.extend(keywords.into_iter().map(SharedString::from));
+        self
+    }
+
+    /// Marks the row as changed while `modified` holds, with a reset arrow that runs `reset`.
+    pub(crate) fn resets(mut self, modified: impl Fn(&App) -> bool + 'static, reset: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.reset = Some((Rc::new(modified), Rc::new(reset)));
+        self
+    }
+
+    /// The row as an item of a settings group.
+    pub(crate) fn item(self) -> SettingItem {
+        let keywords: Vec<SharedString> =
+            std::iter::once(self.title.clone()).chain(self.description.clone()).chain(self.keywords).collect();
+        let (title, description, reset, control) = (self.title, self.description, self.reset, self.control);
+        SettingItem::render(move |options, window, cx| {
+            let palette = Palette::get(cx);
+            let changed = reset.as_ref().filter(|(modified, _)| modified(cx)).map(|(_, reset)| reset.clone());
+            let dot = div().size(ui(6.)).flex_shrink_0().rounded_full().bg(palette.accent);
+            let text = v_stack()
+                .gap(ui(2.))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_stack()
+                        .gap(ui(6.))
+                        .child(div().text_size(ui(14.)).text_color(palette.ink).child(title.clone()))
+                        .when(changed.is_some(), |this| this.child(dot)),
+                )
+                .when_some(description.clone(), |this, description| {
+                    this.child(div().text_size(ui(13.)).text_color(palette.muted).child(description))
+                });
+            let undo = changed.map(|reset| {
+                Button::new(SharedString::from(format!("reset-{title}")))
+                    .icon(Icon::empty().path("icons/undo-2.svg"))
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Reset to Default")
+                    .on_click(move |_, window, cx| reset(window, cx))
+            });
+            let control = h_stack().gap_1().flex_shrink_0().children(undo).child(control(window, cx));
+            let row =
+                if options.layout() == Axis::Vertical { v_stack().items_start().gap_2() } else { h_stack().justify_between().gap_4() };
+            row.w_full()
+                .when(options.item_ix() > 0, |this| this.border_t_1().border_color(cx.theme().border).pt_4())
+                .child(text)
+                .child(control)
+        })
+        .keywords(keywords)
+    }
+}
 
 /* === Public Functions === */
 
@@ -77,7 +176,15 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                Settings::new("settings").state(&state).sidebar_width(sidebar).pages(pages(&entity, cx)).into_any_element()
+                let [appearance, sidebar_page, pdf_export, graphs, server, updates] = pages(&entity, cx);
+                Settings::new("settings")
+                    .state(&state)
+                    .sidebar_width(sidebar)
+                    .with_group_variant(GroupBoxVariant::Outline)
+                    .section(SettingSection::new("General").page(appearance).page(sidebar_page))
+                    .section(SettingSection::new("Content").page(pdf_export))
+                    .section(SettingSection::new("System").page(graphs).page(server).page(updates))
+                    .into_any_element()
             }
             None => div().into_any_element(),
         };
@@ -93,41 +200,38 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
 
 /* === Private Functions === */
 
-/// Every page, in the order the category list shows them.
-fn pages(entity: &Entity<Outliner>, cx: &App) -> Vec<SettingPage> {
-    vec![appearance(entity, cx), sidebar(entity), pdf_export(entity, cx), graphs(entity), crate::updates::settings_page(entity, cx)]
+/// Every page, in the order the page list shows them.
+fn pages(entity: &Entity<Outliner>, cx: &App) -> [SettingPage; 6] {
+    [
+        appearance(entity),
+        sidebar(entity),
+        pdf_export(entity, cx),
+        graphs(entity),
+        crate::server_settings::settings_page(entity, cx),
+        crate::updates::settings_page(entity, cx),
+    ]
 }
 
-/// A page with a Lucide icon from the bundled assets.
-pub(crate) fn page(title: &'static str, icon: &'static str) -> SettingPage {
-    SettingPage::new(title).icon(Icon::empty().path(format!("icons/{icon}.svg"))).resettable(false)
+/// A page under a large title, with a divider inset from both sides of the content column.
+pub(crate) fn page(title: &'static str) -> SettingPage {
+    let mut header = StyleRefinement::default().mx_4().px_0().pt_5().pb_3().text_size(ui(20.)).font_weight(FontWeight::MEDIUM);
+    header = header.font_family(crate::theme::SLAB);
+    SettingPage::new(title).resettable(false).header_style(&header)
 }
 
-/// A row whose control is `control`, drawn again on every frame.
-pub(crate) fn row<E: IntoElement + 'static>(
-    title: &'static str, description: impl Into<SharedString>, control: impl Fn(&mut Window, &mut App) -> E + 'static,
-) -> SettingItem {
-    let description: SharedString = description.into();
-    SettingItem::new(title, SettingField::render(move |_, window, cx| control(window, cx))).description(description)
-}
-
-/// A row with a switch that reads and flips one setting of the outliner.
+/// A switch that reads and flips one setting of the outliner.
 fn switch(
-    entity: &Entity<Outliner>, title: &'static str, description: impl Into<SharedString>, read: impl Fn(&Outliner) -> bool + 'static,
+    entity: &Entity<Outliner>, id: impl Into<SharedString>, read: impl Fn(&Outliner) -> bool + 'static,
     flip: impl Fn(&mut Outliner, &mut Context<Outliner>) + 'static,
-) -> SettingItem {
-    let description: SharedString = description.into();
-    let (reader, writer) = (entity.downgrade(), entity.downgrade());
-    SettingItem::new(
-        title,
-        SettingField::switch(
-            move |cx| reader.upgrade().is_some_and(|entity| read(entity.read(cx))),
-            move |_, cx| {
-                writer.update(cx, |this, cx| flip(this, cx)).ok();
-            },
-        ),
-    )
-    .description(description)
+) -> impl Fn(&mut Window, &mut App) -> Switch + 'static {
+    let (outliner, id, read, flip) = (entity.downgrade(), id.into(), Rc::new(read), Rc::new(flip));
+    move |_, cx| {
+        let checked = outliner.upgrade().is_some_and(|entity| read(entity.read(cx)));
+        let (writer, flip) = (outliner.clone(), flip.clone());
+        Switch::new(id.clone()).checked(checked).on_click(move |_, _, cx| {
+            writer.update(cx, |this, cx| flip(this, cx)).ok();
+        })
+    }
 }
 
 /// A button showing the current choice that opens a menu of every choice, the current one checked.
@@ -141,87 +245,114 @@ fn dropdown(id: &'static str, choices: Vec<(String, bool, Pick)>) -> impl IntoEl
     })
 }
 
-/// A small outlined button that runs `run` on the outliner.
-fn action(
-    entity: &Entity<Outliner>, id: &'static str, label: &'static str,
-    run: impl Fn(&mut Outliner, &mut Window, &mut Context<Outliner>) + 'static,
-) -> impl IntoElement {
+/// Reads one value of the outliner, or `fallback` once it is gone.
+fn reader<T>(entity: &Entity<Outliner>, fallback: T, read: impl Fn(&Outliner, &App) -> T + 'static) -> impl Fn(&App) -> T + 'static
+where
+    T: Copy + 'static,
+{
     let outliner = entity.downgrade();
-    let run = Rc::new(run);
-    Button::new(id).label(label).small().outline().on_click(move |_, window, cx| {
-        let run = run.clone();
+    move |cx| outliner.upgrade().map_or(fallback, |entity| read(entity.read(cx), cx))
+}
+
+/// Runs `run` on the outliner, if it is still open.
+fn writer(
+    entity: &Entity<Outliner>, run: impl Fn(&mut Outliner, &mut Window, &mut Context<Outliner>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let outliner = entity.downgrade();
+    move |window, cx| {
         outliner.update(cx, |this, cx| run(this, window, cx)).ok();
-    })
+    }
 }
 
 /// Appearance: the theme and the text size.
-fn appearance(entity: &Entity<Outliner>, _: &App) -> SettingPage {
+fn appearance(entity: &Entity<Outliner>) -> SettingPage {
     let theme = {
         let outliner = entity.downgrade();
-        row(
-            "Theme",
-            "System follows your computer's light or dark mode. Theme files in the themes folder are listed by name.",
-            move |_, cx| {
-                let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
-                let this = entity.read(cx);
-                let current = this.settings.theme.clone();
-                let names = this.themes.iter().map(|theme| theme.name.clone());
-                let choices = std::iter::once(("System".to_owned(), Choice::System))
-                    .chain(names.map(|name| (name.clone(), Choice::Named(name))))
-                    .map(|(name, choice)| {
-                        let (outliner, checked) = (entity.downgrade(), choice == current);
-                        let pick: Pick = Rc::new(move |window, cx| {
-                            let choice = choice.clone();
-                            outliner.update(cx, |this, cx| this.set_theme(choice, window, cx)).ok();
-                        });
-                        (name, checked, pick)
-                    })
-                    .collect();
-                dropdown("theme", choices).into_any_element()
-            },
+        Row::new("Theme", move |_, cx| {
+            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+            let this = entity.read(cx);
+            let current = this.settings.theme.clone();
+            let names = this.themes.iter().map(|theme| theme.name.clone());
+            let choices = std::iter::once(("System".to_owned(), Choice::System))
+                .chain(names.map(|name| (name.clone(), Choice::Named(name))))
+                .map(|(name, choice)| {
+                    let (outliner, checked) = (entity.downgrade(), choice == current);
+                    let pick: Pick = Rc::new(move |window, cx| {
+                        let choice = choice.clone();
+                        outliner.update(cx, |this, cx| this.set_theme(choice, window, cx)).ok();
+                    });
+                    (name, checked, pick)
+                })
+                .collect();
+            dropdown("theme", choices).into_any_element()
+        })
+        .description("System follows your computer's light or dark mode. Theme files in the themes folder are listed by name.")
+        .resets(
+            reader(entity, false, |this, _| this.settings.theme != Choice::System),
+            writer(entity, |this, window, cx| this.set_theme(Choice::System, window, cx)),
         )
     };
     let text_size = {
         let outliner = entity.downgrade();
-        row("Text Size", "Scales all text in the app.", move |_, cx| {
+        Row::new("Text Size", move |_, cx| {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
             let zoom = crate::theme::zoom(cx);
-            let step = |id: &'static str, label: &'static str, by: f32| {
-                action(&entity, id, label, move |this, window, cx| this.set_zoom(crate::theme::zoom(cx) + by, window, cx))
+            let (low, high) = crate::theme::ZOOM_RANGE;
+            let step = |id: &'static str, icon: &'static str, by: f32, disabled: bool| {
+                let outliner = entity.downgrade();
+                Button::new(id).icon(Icon::empty().path(format!("icons/{icon}.svg"))).ghost().small().disabled(disabled).on_click(
+                    move |_, window, cx| {
+                        outliner.update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) + by, window, cx)).ok();
+                    },
+                )
             };
             h_stack()
-                .gap_2()
-                .child(step("zoom-out", "A−", -crate::theme::ZOOM_STEP))
+                .gap_1()
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .child(step("zoom-out", "minus", -crate::theme::ZOOM_STEP, zoom <= low + 0.001))
                 .child(div().w(ui(48.)).flex().justify_center().font_family(MONO).text_size(ui(13.)).child(format!("{:.0}%", zoom * 100.)))
-                .child(step("zoom-in", "A+", crate::theme::ZOOM_STEP))
-                .child(action(&entity, "zoom-reset", "Reset", |this, window, cx| this.set_zoom(1., window, cx)))
+                .child(step("zoom-in", "plus", crate::theme::ZOOM_STEP, zoom >= high - 0.001))
                 .into_any_element()
         })
+        .description("Scales all text in the app.")
+        .keywords(["zoom", "font"])
+        .resets(
+            reader(entity, false, |_, cx| (crate::theme::zoom(cx) - 1.).abs() > 0.001),
+            writer(entity, |this, window, cx| this.set_zoom(1., window, cx)),
+        )
     };
-    page("Appearance", "palette").group(SettingGroup::new().item(theme).item(text_size))
+    page("Appearance").group(SettingGroup::new().item(theme.item()).item(text_size.item()))
 }
 
 /// Sidebar: which entries the left sidebar lists, and whether the right sidebar is open.
 fn sidebar(entity: &Entity<Outliner>) -> SettingPage {
     let navigation = NAVIGATION.iter().map(|&(key, title, ..)| {
-        switch(
-            entity,
+        Row::new(
             title,
-            format!("List {title} under Navigation in the left sidebar."),
-            move |this| !this.settings.hidden.contains(key),
-            move |this, cx| this.toggle_hidden(key, cx),
+            switch(
+                entity,
+                format!("show-{key}"),
+                move |this| !this.settings.hidden.contains(key),
+                move |this, cx| this.toggle_hidden(key, cx),
+            ),
         )
+        .keywords(["navigation", "left sidebar"])
+        .resets(
+            reader(entity, false, move |this, _| this.settings.hidden.contains(key)),
+            writer(entity, move |this, _, cx| this.toggle_hidden(key, cx)),
+        )
+        .item()
     });
-    let right = switch(
-        entity,
-        "Right Sidebar",
-        "Show the right sidebar and its panels, such as Pages and Agent Edits.",
-        |this| this.settings.right_sidebar,
-        |this, cx| this.toggle_right(cx),
-    );
-    page("Sidebar", "panel-left")
-        .group(SettingGroup::new().title("Navigation").items(navigation))
-        .group(SettingGroup::new().title("Right Sidebar").item(right))
+    let right = Row::new(
+        "Show Right Sidebar",
+        switch(entity, "show-right-sidebar", |this| this.settings.right_sidebar, |this, cx| this.toggle_right(cx)),
+    )
+    .description("Panels such as Pages and Agent Edits, beside the page.");
+    page("Sidebar")
+        .group(SettingGroup::new().title("Navigation").description("Entries listed in the left sidebar.").items(navigation))
+        .group(SettingGroup::new().title("Right Sidebar").item(right.item()))
 }
 
 /// PDF Export: the template exports use, and the folder templates are kept in.
@@ -234,7 +365,7 @@ fn pdf_export(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
     };
     let template = {
         let outliner = entity.downgrade();
-        row("Export Template", description, move |_, cx| {
+        Row::new("Export Template", move |_, cx| {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
             let this = entity.read(cx);
             let current = this.settings.export_template.clone();
@@ -251,30 +382,38 @@ fn pdf_export(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
                 .collect();
             dropdown("export-template", choices).into_any_element()
         })
+        .description(description)
+        .keywords(["pdf"])
+        .resets(
+            reader(entity, false, |this, _| this.settings.export_template.is_some()),
+            writer(entity, |this, _, cx| this.set_export_template(None, cx)),
+        )
     };
     let folder = {
         let outliner = entity.downgrade();
-        row("Templates Folder", "Templates are Typst files, or folders with a template.typ, in this folder.", move |_, _| {
+        Row::new("Templates Folder", move |_, _| {
             let outliner = outliner.clone();
             Button::new("open-templates").label("Open Folder").small().outline().on_click(move |_, _, cx| {
                 outliner.update(cx, |this, cx| this.open_templates_folder(cx)).ok();
             })
         })
+        .description("Typst files, or folders with a template.typ, in this folder are listed as templates.")
     };
-    page("PDF Export", "file-output").group(SettingGroup::new().item(template).item(folder))
+    page("PDF Export").group(SettingGroup::new().item(template.item()).item(folder.item()))
 }
 
 /// Graphs: a way to Manage Graphs, where each graph's settings live.
 fn graphs(entity: &Entity<Outliner>) -> SettingPage {
     let manage = {
         let outliner = entity.downgrade();
-        row("Manage Graphs", "Each graph's settings, the default graph and the graph library folder.", move |_, _| {
+        Row::new("Manage Graphs", move |_, _| {
             let outliner = outliner.clone();
             Button::new("manage-graphs").label("Open").small().outline().on_click(move |_, window, cx| {
                 window.close_dialog(cx);
                 outliner.update(cx, |this, cx| this.navigate(Route::Graphs, window, cx)).ok();
             })
         })
+        .description("Each graph's settings, the default graph and the graph library folder.")
     };
-    page("Graphs", "library").group(SettingGroup::new().item(manage))
+    page("Graphs").group(SettingGroup::new().item(manage.item()))
 }
