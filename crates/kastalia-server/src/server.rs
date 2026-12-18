@@ -439,13 +439,18 @@ impl Server {
     fn tidy(&self) -> Result<()> {
         for entry in std::fs::read_dir(&self.shared.config.library)? {
             let entry = entry?;
-            if entry.file_name().to_string_lossy().starts_with(STAGING) {
-                std::fs::remove_dir_all(entry.path())?;
+            if entry.file_name().to_string_lossy().starts_with(STAGING)
+                && let Err(error) = std::fs::remove_dir_all(entry.path())
+            {
+                tracing::warn!(folder = %entry.path().display(), %error, "cannot drop a half-made graph; trying again at the next start");
             }
         }
+        // A Folder Something Still Holds Open Waits for the Next Start Rather Than Keep the Server Down.
         let deleted = self.control().deleted_graphs()?;
         for record in deleted {
-            self.retire(&record)?;
+            if let Err(error) = self.retire(&record) {
+                tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside; trying again at the next start");
+            }
         }
         Ok(())
     }
