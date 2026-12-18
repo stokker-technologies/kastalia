@@ -35,7 +35,7 @@ def served(tmp_path: Path) -> Iterator[Path]:
     """A new graph folder served by kastalia-serve until the test ends."""
     binary = Path(os.environ.get("KASTALIA_SERVE", ROOT / "target" / "debug" / BINARY))
     if not binary.is_file():
-        pytest.fail(f"{binary} is missing; run `cargo build -p kastalia-engine --bin kastalia-serve` first")
+        pytest.fail(f"{binary} is missing; run `cargo build -p kastalia-server --bin kastalia-serve` first")
     folder = tmp_path / "graph"
     process = subprocess.Popen(
         [str(binary), str(folder), "--create"],

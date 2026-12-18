@@ -23,6 +23,7 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
+use axum::serve::ListenerExt as _;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use kastalia_protocol::server::v1::account_service_server::AccountServiceServer;
 use tokio::net::TcpListener;
@@ -30,6 +31,7 @@ use tonic_web::GrpcWebLayer;
 
 // Local Imports
 use crate::accounts::Accounts;
+use crate::graphs::PREFIX;
 use crate::server::{Result, Server};
 
 /* === Implementations === */
@@ -54,6 +56,8 @@ impl Server {
             .route("/.well-known/kastalia", get(move || async move { axum::Json(info) }))
             .merge(services)
             .layer(middleware::from_fn_with_state(self.clone(), authenticate))
+            // The Graph Service Picks Its Graph by Its Own Token, So Device Sign-Ins Never Run for It.
+            .route_service(&format!("{PREFIX}{{*method}}"), self.graph_routes().clone())
     }
 
     /// Serves on the configured address until `shutdown` resolves, then lets open calls finish.
@@ -71,6 +75,8 @@ impl Server {
             shutdown.await;
             server.stop_serving();
         };
+        // Without No-Delay, Replies Larger Than One Segment Wait on Delayed Acks.
+        let listener = listener.tap_io(|stream| drop(stream.set_nodelay(true)));
         axum::serve(listener, self.router()).with_graceful_shutdown(signal).await?;
         let server = self.clone();
         tokio::task::spawn_blocking(move || server.close(Duration::from_secs(10))).await.map_err(std::io::Error::other)?;

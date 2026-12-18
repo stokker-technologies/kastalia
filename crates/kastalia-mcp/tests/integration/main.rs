@@ -25,15 +25,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // Local Imports
 use kastalia::Client;
-use kastalia_engine::{Graph, Host, Server, ServerOptions};
+use kastalia_engine::{Graph, Host};
 use kastalia_mcp::{GraphTools, HttpServer, Scope};
+use kastalia_server::{GraphOptions, Serving, serve_graph};
 
 /* === Structs === */
 
 /// A graph served in a temporary folder.
 struct Served {
     folder: TempDir,
-    _server: Server,
+    _server: Serving,
 }
 
 /// An MCP client connected to tools for a served graph.
@@ -51,7 +52,7 @@ impl Served {
             let graph = Graph::create(folder.path()).unwrap();
             let database = graph.path().unwrap().to_owned();
             let (host, _thread) = Host::spawn(graph).unwrap();
-            let server = Server::start(host, Some(&database), ServerOptions::default()).unwrap();
+            let server = serve_graph(host, Some(&database), GraphOptions::default()).unwrap();
             Self { folder, _server: server }
         })
         .join()

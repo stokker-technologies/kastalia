@@ -25,6 +25,7 @@ use tonic::Status;
 
 // Local Imports
 use crate::config::Config;
+use crate::graphs::GraphRoutes;
 use crate::secret;
 use kastalia_domain::NodeId;
 use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
@@ -73,6 +74,7 @@ struct Shared {
     config: Config,
     control: Arc<Mutex<Control>>,
     sync: HostService,
+    graphs: GraphRoutes,
 
     /// The job queue to each hosted graph's owner thread, and the thread, which ends and lets go of
     /// the graph once every queue to it is dropped.
@@ -107,20 +109,34 @@ pub enum Error {
 /* === Implementations === */
 
 impl Server {
-    /// Opens the data folder, creating it on first start, and starts hosting every graph in it.
-    /// Blocks on the graphs' own executors, so call it off the async threads.
+    /// Opens the data folder, creating it on first start, and starts hosting every graph in it
+    /// unless the graphs are attached instead. Blocks on the graphs' own executors, so call it off
+    /// the async threads.
     pub fn open(config: Config) -> Result<Self> {
-        std::fs::create_dir_all(&config.library)?;
-        let control = Arc::new(Mutex::new(Control::open(config.data.join(CONTROL))?));
+        let control = match config.in_memory() {
+            true => Control::open_in_memory()?,
+            false => {
+                std::fs::create_dir_all(&config.library)?;
+                Control::open(config.data.join(CONTROL))?
+            }
+        };
+        let control = Arc::new(Mutex::new(control));
         let server = Self {
             shared: Arc::new(Shared {
                 sync: HostService::new(&config.name, Members { control: Arc::clone(&control) }),
                 control,
+                graphs: GraphRoutes::default(),
                 hosts: Mutex::new(HashMap::new()),
                 config,
             }),
         };
+        if server.shared.config.in_memory() {
+            return Ok(server);
+        }
         server.tidy()?;
+        if !server.shared.config.open_graphs {
+            return Ok(server);
+        }
         let records = server.control().graphs(None, None, usize::MAX)?;
         for (record, _) in records {
             if let Err(error) = server.host(&record) {
@@ -134,8 +150,13 @@ impl Server {
         &self.shared.config
     }
 
-    pub(crate) fn sync(&self) -> &HostService {
+    /// The sync service, which serves shared graphs to the devices that follow them.
+    pub fn sync(&self) -> &HostService {
         &self.shared.sync
+    }
+
+    pub(crate) fn graph_routes(&self) -> &GraphRoutes {
+        &self.shared.graphs
     }
 
     pub(crate) fn control(&self) -> MutexGuard<'_, Control> {

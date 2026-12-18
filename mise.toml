@@ -120,7 +120,7 @@ usage = """
 arg "<graph>" help="Graph Folder or Database"
 flag "--create" help="Create the Graph When Missing"
 """
-run = "cargo run --locked -q -p kastalia-engine --bin kastalia-serve -- {{usage.graph}}{% if usage.create %} --create{% endif %}"
+run = "cargo run --locked -q -p kastalia-server --bin kastalia-serve -- {{usage.graph}}{% if usage.create %} --create{% endif %}"
 
 [tasks.mcp]
 description = "Serve a Graph to AI Agents Over MCP on Stdio"

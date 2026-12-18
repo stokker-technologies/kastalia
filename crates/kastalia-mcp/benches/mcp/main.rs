@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 
 // Local Imports
 use kastalia::Client;
-use kastalia_engine::{Graph, Host, Server, ServerOptions};
+use kastalia_engine::{Graph, Host};
 use kastalia_mcp::{GraphTools, Scope};
+use kastalia_server::{GraphOptions, serve_graph};
 
 /* === Macros === */
 
@@ -43,7 +44,7 @@ fn calls(criterion: &mut Criterion) {
         let graph = Graph::create(&path).expect("create graph");
         let database = graph.path().expect("database path").to_owned();
         let (host, _thread) = Host::spawn(graph).expect("host");
-        Server::start(host, Some(&database), ServerOptions::default()).expect("serve")
+        serve_graph(host, Some(&database), GraphOptions::default()).expect("serve")
     })
     .join()
     .expect("server thread");

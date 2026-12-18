@@ -7,10 +7,11 @@
  * ***
  */
 
-// Serves the open graph to SDKs and agents. The engine's gRPC server runs on its own thread and
-// queues each call; the calls run here, on the app's thread, against the open workspace, so an SDK
-// edit is an ordinary edit: checked, logged under the caller's principal, undoable by that caller
-// alone, and on screen in the next frame.
+// Serves the open graph to SDKs and agents. The app embeds the same kastalia-server a deployment
+// runs, on a Tokio runtime of its own and a loopback port, and attaches the open graph to it. Each
+// call is queued here and runs on the app's thread against the open workspace, so an SDK edit is an
+// ordinary edit: checked, logged under the caller's principal, undoable by that caller alone, and
+// on screen in the next frame.
 
 /* === Modules === */
 
@@ -19,7 +20,10 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::time::Instant;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -31,19 +35,34 @@ use crate::agents::{Admit, Agents, FLASH, Identity, PRESENCE};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::theme::{SLAB, ui};
-use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job, Server, ServerOptions};
+use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job};
+use kastalia_server::{Attached, Config, Server};
 
 /* === Constants === */
 
 /// Set to any value to keep the app from serving its graph.
 const DISABLE: &str = "KASTALIA_NO_SERVICE";
 
+/// How long a device signed in to this PC's server may go unused before its token stops working.
+const DEVICE_IDLE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+
+/// The app's one server, started on first use and kept for the life of the process.
+static EMBEDDED: OnceLock<Result<Embedded, String>> = OnceLock::new();
+
 /* === Structs === */
 
-/// The running service for the open graph; dropping it stops the server and its queue.
+/// The open graph's place on the embedded server; dropping it detaches the graph and stops its
+/// queue.
 pub(crate) struct Hosted {
-    _server: Server,
+    _attached: Attached,
     _jobs: Task<()>,
+}
+
+/// The server the app embeds: its runtime, its state and the loopback address it listens on.
+pub(crate) struct Embedded {
+    _runtime: tokio::runtime::Runtime,
+    pub(crate) server: Server,
+    pub(crate) url: String,
 }
 
 /* === Implementations === */
@@ -59,10 +78,17 @@ impl Outliner {
         if cfg!(test) || std::env::var_os(DISABLE).is_some() {
             return;
         }
-        let Some(database) = self.workspace.path().map(std::path::Path::to_path_buf) else { return };
+        let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return };
+        let embedded = match embedded(&self.data_dir, &self.library()) {
+            Ok(embedded) => embedded,
+            Err(error) => {
+                tracing::warn!(%error, "cannot start the app's server; agents cannot reach the graph");
+                return;
+            }
+        };
         let (host, mut jobs) = Host::channel();
-        let server = match Server::start(host, Some(&database), ServerOptions::default()) {
-            Ok(server) => server,
+        let attached = match embedded.server.attach(host, Some(&database), &embedded.url, None, true) {
+            Ok(attached) => attached,
             Err(error) => {
                 tracing::warn!(%error, "cannot serve the graph to agents");
                 return;
@@ -76,7 +102,7 @@ impl Outliner {
                 }
             }
         });
-        self.service = Some(Hosted { _server: server, _jobs: task });
+        self.service = Some(Hosted { _attached: attached, _jobs: task });
     }
 
     /// Runs a call, or holds a write from an agent the person has not allowed and asks them.
@@ -267,4 +293,42 @@ impl Outliner {
             self.editing = None;
         }
     }
+}
+
+/* === Public Functions === */
+
+/// The app's server, started the first time it is needed: control data in `data_dir`, graphs in
+/// `library`, listening on a free loopback port.
+pub(crate) fn embedded(data_dir: &Path, library: &Path) -> Result<&'static Embedded, String> {
+    EMBEDDED.get_or_init(|| start_embedded(data_dir, library)).as_ref().map_err(Clone::clone)
+}
+
+/* === Private Functions === */
+
+fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("kastalia-server")
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let config = Config {
+        data: data_dir.to_owned(),
+        library: library.to_owned(),
+        address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        name: crate::product!().to_owned(),
+        owner_code: None,
+        device_idle: DEVICE_IDLE,
+        open_graphs: false,
+    };
+    let server = Server::open(config).map_err(|error| error.to_string())?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind(server.config().address)).map_err(|error| error.to_string())?;
+    let url = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
+    let serving = server.clone();
+    runtime.spawn(async move {
+        if let Err(error) = serving.serve_on(listener, std::future::pending()).await {
+            tracing::error!(%error, "the app's server stopped");
+        }
+    });
+    Ok(Embedded { _runtime: runtime, server, url })
 }

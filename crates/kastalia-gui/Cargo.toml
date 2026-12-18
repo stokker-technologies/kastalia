@@ -39,6 +39,7 @@ kastalia-export = { workspace = true }
 kastalia-import = { workspace = true }
 kastalia-math = { workspace = true }
 kastalia-registry = { workspace = true }
+kastalia-server = { workspace = true }
 kastalia-runtime = { workspace = true }
 kastalia-transport = { workspace = true }
 kastalia-update = { workspace = true }
@@ -69,7 +70,7 @@ toml = { workspace = true }
 # Concurrency
 
 # Async
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["net", "time"] }
 tonic = { workspace = true }
 
 # Networking

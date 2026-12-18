@@ -39,6 +39,7 @@ kastalia-math = { path = "crates/kastalia-math" }
 kastalia-protocol = { path = "crates/kastalia-protocol" }
 kastalia-registry = { path = "crates/kastalia-registry" }
 kastalia-runtime = { path = "crates/kastalia-runtime" }
+kastalia-server = { path = "crates/kastalia-server" }
 kastalia-storage = { path = "crates/kastalia-storage" }
 kastalia-transport = { path = "crates/kastalia-transport" }
 kastalia-update = { path = "crates/kastalia-update" }

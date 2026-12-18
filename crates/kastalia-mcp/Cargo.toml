@@ -77,6 +77,7 @@ rmcp = { workspace = true, features = ["transport-io", "transport-streamable-htt
 [dev-dependencies]
 # Local
 kastalia-engine = { workspace = true }
+kastalia-server = { workspace = true }
 
 # Serialization
 serde_json = { workspace = true }
