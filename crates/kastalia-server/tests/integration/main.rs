@@ -472,6 +472,41 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
     };
     assert!(join_server(&sam_server, id, &tempfile::tempdir().unwrap().path().join("Notes")).await.is_err());
     assert!(sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
+
+    // The Owner Lists Everyone and Every Live Code Across Their Graphs, Withdraws the Code and Removes Ana.
+    let people = client.list_people(pb::ListPeopleRequest::default()).await.unwrap().into_inner();
+    assert_eq!(
+        people.people.iter().map(|person| (person.name.as_str(), person.role.as_str(), person.graphs)).collect::<Vec<_>>(),
+        [("Ana", "viewer", 1)]
+    );
+    assert!(people.next_page_token.is_empty());
+    let nobody = pb::ListPeopleRequest {
+        query: "sam".into(),
+        ..Default::default()
+    };
+    assert!(client.list_people(nobody).await.unwrap().into_inner().people.is_empty(), "Sam was removed");
+    assert!(sam_client.list_people(pb::ListPeopleRequest::default()).await.unwrap().into_inner().people.is_empty(), "Sam shares nothing");
+    let codes = client.list_share_codes(pb::ListShareCodesRequest::default()).await.unwrap().into_inner().share_codes;
+    assert_eq!(
+        codes.iter().map(|code| (code.graph_name.as_str(), code.role.as_str(), code.uses_left)).collect::<Vec<_>>(),
+        [("Notes", "viewer", None)],
+        "the spent editor code is gone"
+    );
+    let other = pb::ListShareCodesRequest {
+        query: "diary".into(),
+        ..Default::default()
+    };
+    assert!(client.list_share_codes(other).await.unwrap().into_inner().share_codes.is_empty());
+    let revoke = pb::RevokeShareCodeRequest { id: codes[0].id.clone() };
+    assert_eq!(sam_client.revoke_share_code(revoke.clone()).await.unwrap_err().code(), tonic::Code::NotFound, "only the owner withdraws");
+    client.revoke_share_code(revoke.clone()).await.unwrap();
+    assert!(client.list_share_codes(pb::ListShareCodesRequest::default()).await.unwrap().into_inner().share_codes.is_empty());
+    assert_eq!(client.revoke_share_code(revoke).await.unwrap_err().code(), tonic::Code::NotFound);
+    let ana_id = ana.account.unwrap().id;
+    client.remove_person(pb::RemovePersonRequest { account: ana_id.clone() }).await.unwrap();
+    assert!(ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
+    let again = client.remove_person(pb::RemovePersonRequest { account: ana_id }).await.unwrap_err();
+    assert_eq!(again.code(), tonic::Code::NotFound);
     running.stop().await;
 }
 

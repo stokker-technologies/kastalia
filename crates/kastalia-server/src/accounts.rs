@@ -329,6 +329,74 @@ impl AccountService for Accounts {
         self.server.remove_member(&session.account.id, &request.graph, &request.account).map_err(owned)?;
         Ok(Response::new(pb::RemoveMemberResponse {}))
     }
+
+    async fn list_people(&self, request: Request<pb::ListPeopleRequest>) -> Result<Response<pb::ListPeopleResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        let after = cursor(&request.page_token)?;
+        let after = after.as_ref().map(|(name, account)| (name.as_str(), account.as_str()));
+        let limit = page_size(request.page_size);
+        let mut people = self.server.control().people(&session.account.id, &request.query, after, limit + 1).map_err(internal)?;
+        let next_page_token = next_page(&mut people, limit, |person| (person.name.clone(), person.account.clone()));
+        let people = people
+            .into_iter()
+            .map(|person| pb::Person {
+                account: person.account,
+                name: person.name,
+                email: person.email,
+                role: person.role.as_str().to_owned(),
+                graphs: person.graphs,
+                since: person.since,
+            })
+            .collect();
+        Ok(Response::new(pb::ListPeopleResponse { people, next_page_token }))
+    }
+
+    async fn remove_person(&self, request: Request<pb::RemovePersonRequest>) -> Result<Response<pb::RemovePersonResponse>, Status> {
+        let session = session(&request)?;
+        self.server.remove_person(&session.account.id, &request.into_inner().account).map_err(|error| match error {
+            Error::NotFound => Status::not_found("none of your graphs is shared with them"),
+            error => internal(error),
+        })?;
+        Ok(Response::new(pb::RemovePersonResponse {}))
+    }
+
+    async fn list_share_codes(&self, request: Request<pb::ListShareCodesRequest>) -> Result<Response<pb::ListShareCodesResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        let after = cursor(&request.page_token)?;
+        let after = match &after {
+            Some((created_at, hash)) => Some((created_at.parse().map_err(|_| bad_token())?, hash.as_str())),
+            None => None,
+        };
+        let limit = page_size(request.page_size);
+        let mut shares = self.server.control().shares(&session.account.id, &request.query, after, limit + 1).map_err(internal)?;
+        let next_page_token = next_page(&mut shares, limit, |share| (share.created_at.to_string(), share.hash.clone()));
+        let share_codes = shares
+            .into_iter()
+            .map(|share| pb::ShareCode {
+                id: share.hash,
+                graph: share.graph,
+                graph_name: share.graph_name,
+                role: share.role.as_str().to_owned(),
+                created_at: share.created_at,
+                expires_at: share.expires_at,
+                uses_left: share.uses_left.map(|left| u32::try_from(left).unwrap_or(u32::MAX)),
+            })
+            .collect();
+        Ok(Response::new(pb::ListShareCodesResponse { share_codes, next_page_token }))
+    }
+
+    async fn revoke_share_code(
+        &self, request: Request<pb::RevokeShareCodeRequest>,
+    ) -> Result<Response<pb::RevokeShareCodeResponse>, Status> {
+        let session = session(&request)?;
+        self.server.revoke_share(&session.account.id, &request.into_inner().id).map_err(|error| match error {
+            Error::NotFound => Status::not_found("you have no such share code"),
+            error => internal(error),
+        })?;
+        Ok(Response::new(pb::RevokeShareCodeResponse {}))
+    }
 }
 
 /* === Private Functions === */

@@ -181,6 +181,7 @@ pub struct GraphRecord {
 pub struct Person {
     pub account: String,
     pub name: String,
+    pub email: String,
 
     /// How many of the owner's graphs they can open, and their best role on any.
     pub graphs: u32,
@@ -688,21 +689,26 @@ impl Control {
         Ok(self.connection.execute("DELETE FROM members WHERE graph = ?1 AND account = ?2", params![graph, account])? > 0)
     }
 
-    /// Everyone `owner` shares a live graph with, by name.
-    pub fn people(&self, owner: &str) -> Result<Vec<Person>> {
+    /// Everyone `owner` shares a live graph with, by name, after the person `after` names by name
+    /// and account id. `query` keeps only names or emails that contain it, case ignored.
+    pub fn people(&self, owner: &str, query: &str, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<Person>> {
         let mut statement = self.connection.prepare(
-            "SELECT m.account, a.name, COUNT(*), MAX(CASE m.role WHEN 'editor' THEN 1 ELSE 0 END), MIN(m.added_at)
+            "SELECT m.account, a.name, a.email, COUNT(*), MAX(CASE m.role WHEN 'editor' THEN 1 ELSE 0 END), MIN(m.added_at)
              FROM members m JOIN graphs g ON g.id = m.graph JOIN accounts a ON a.id = m.account
              WHERE g.owner = ?1 AND g.deleted_at IS NULL
-             GROUP BY m.account, a.name ORDER BY a.name, m.account",
+               AND (?2 = '' OR a.name LIKE ?2 ESCAPE '\\' OR a.email LIKE ?2 ESCAPE '\\')
+               AND (?3 IS NULL OR (a.name, m.account) > (?3, ?4))
+             GROUP BY m.account, a.name, a.email ORDER BY a.name, m.account LIMIT ?5",
         )?;
-        let rows = statement.query_map([owner], |row| {
+        let (name, account) = after.unzip();
+        let rows = statement.query_map(params![owner, like(query), name, account, limit_of(limit)], |row| {
             Ok(Person {
                 account: row.get(0)?,
                 name: row.get(1)?,
-                graphs: row.get(2)?,
-                role: if row.get::<_, i64>(3)? == 1 { Role::Editor } else { Role::Viewer },
-                since: row.get(4)?,
+                email: row.get(2)?,
+                graphs: row.get(3)?,
+                role: if row.get::<_, i64>(4)? == 1 { Role::Editor } else { Role::Viewer },
+                since: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -716,15 +722,20 @@ impl Control {
         )?)
     }
 
-    /// The share codes for `owner`'s live graphs that can still be redeemed, newest first.
-    pub fn shares(&self, owner: &str) -> Result<Vec<Share>> {
+    /// The share codes for `owner`'s live graphs that can still be redeemed, newest first, after the
+    /// code `after` names by creation time and hash. `query` keeps only codes whose graph name
+    /// contains it, case ignored.
+    pub fn shares(&self, owner: &str, query: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<Share>> {
         let mut statement = self.connection.prepare(
             "SELECT s.hash, s.graph, g.name, s.role, s.created_at, s.expires_at, s.uses_left
              FROM shares s JOIN graphs g ON g.id = s.graph
              WHERE g.owner = ?1 AND g.deleted_at IS NULL AND s.expires_at > ?2 AND (s.uses_left IS NULL OR s.uses_left > 0)
-             ORDER BY s.created_at DESC, s.hash",
+               AND (?3 = '' OR g.name LIKE ?3 ESCAPE '\\')
+               AND (?4 IS NULL OR s.created_at < ?4 OR (s.created_at = ?4 AND s.hash > ?5))
+             ORDER BY s.created_at DESC, s.hash LIMIT ?6",
         )?;
-        let rows = statement.query_map(params![owner, now()], |row| {
+        let (created_at, hash) = after.unzip();
+        let rows = statement.query_map(params![owner, now(), like(query), created_at, hash, limit_of(limit)], |row| {
             Ok(Share {
                 hash: row.get(0)?,
                 graph: row.get(1)?,
@@ -807,6 +818,24 @@ fn role(row: &Row<'_>, index: usize) -> rusqlite::Result<Role> {
 /// `limit` for SQL, where a negative limit means no limit.
 fn limit_of(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(-1)
+}
+
+/// A `LIKE` pattern that finds `query` anywhere, its wildcards taken literally; empty for an empty
+/// query, which keeps every row.
+fn like(query: &str) -> String {
+    let query = query.trim();
+    if query.is_empty() {
+        return String::new();
+    }
+    let mut pattern = String::from("%");
+    for character in query.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
 }
 
 #[cfg(test)]
@@ -941,22 +970,56 @@ mod tests {
         control.add_member("g1", "a2", Role::Viewer).unwrap();
         control.add_member("g2", "a2", Role::Editor).unwrap();
         control.add_member("g3", "a2", Role::Editor).unwrap();
-        let people = control.people("a1").unwrap();
+        let people = control.people("a1", "", None, usize::MAX).unwrap();
         assert_eq!(people.len(), 1, "only people sharing the owner's graphs: {people:?}");
         assert_eq!((people[0].name.as_str(), people[0].graphs, people[0].role), ("Sam", 2, Role::Editor));
         assert_eq!(control.remove_person("a1", "a2").unwrap(), 2);
-        assert!(control.people("a1").unwrap().is_empty());
+        assert!(control.people("a1", "", None, usize::MAX).unwrap().is_empty());
         assert_eq!(control.role("g3", "a2").unwrap(), Some(Role::Editor), "another owner's sharing stays");
 
         control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1)).unwrap();
         control.add_share("s2", "g2", Role::Editor, "a1", now() - 1, None).unwrap();
         control.add_share("s3", "g3", Role::Editor, "a3", now() + DAY, None).unwrap();
-        let shares = control.shares("a1").unwrap();
+        let shares = control.shares("a1", "", None, usize::MAX).unwrap();
         assert_eq!(shares.iter().map(|share| (share.hash.as_str(), share.graph_name.as_str())).collect::<Vec<_>>(), [("s1", "Notes")]);
         assert!(!control.remove_share("a1", "s3").unwrap(), "another owner's code is out of reach");
         assert!(control.remove_share("a1", "s1").unwrap());
         assert_eq!(control.take_share("s1").unwrap(), None, "a withdrawn code shares nothing");
-        assert!(control.shares("a1").unwrap().is_empty());
+        assert!(control.shares("a1", "", None, usize::MAX).unwrap().is_empty());
+    }
+
+    #[test]
+    fn people_and_share_codes_come_in_searchable_pages() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("o", "Owner", "", false).unwrap();
+        control.add_graph("g1", "o", "Notes", "Notes").unwrap();
+        control.add_graph("g2", "o", "100% Work", "Work").unwrap();
+        for (id, name, email) in [("a1", "Dana", "dana@example.org"), ("a2", "Sam", ""), ("a3", "Ana", ""), ("a4", "Dan_", "")] {
+            control.create_account(id, name, email, false).unwrap();
+            control.add_member("g1", id, Role::Viewer).unwrap();
+        }
+        let names = |people: Vec<Person>| people.into_iter().map(|person| person.name).collect::<Vec<_>>();
+        let first = control.people("o", "", None, 2).unwrap();
+        assert_eq!(names(first.clone()), ["Ana", "Dan_"]);
+        let last = first.last().map(|person| (person.name.as_str(), person.account.as_str()));
+        assert_eq!(names(control.people("o", "", last, 2).unwrap()), ["Dana", "Sam"]);
+        assert_eq!(names(control.people("o", "DAN", None, 10).unwrap()), ["Dan_", "Dana"], "case is ignored");
+        assert_eq!(names(control.people("o", "dan_", None, 10).unwrap()), ["Dan_"], "an underscore is literal");
+        assert_eq!(names(control.people("o", "example.org", None, 10).unwrap()), ["Dana"], "emails match too");
+
+        for (hash, graph) in [("s1", "g1"), ("s2", "g2"), ("s3", "g1")] {
+            control.add_share(hash, graph, Role::Viewer, "o", now() + DAY, None).unwrap();
+        }
+        let hashes = |shares: Vec<Share>| shares.into_iter().map(|share| share.hash).collect::<Vec<_>>();
+        let first = control.shares("o", "", None, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        let last = first.last().map(|share| (share.created_at, share.hash.as_str()));
+        let rest = control.shares("o", "", last, 2).unwrap();
+        let mut all = hashes(first);
+        all.extend(hashes(rest));
+        all.sort();
+        assert_eq!(all, ["s1", "s2", "s3"], "the pages cover every code once");
+        assert_eq!(hashes(control.shares("o", "100%", None, 10).unwrap()), ["s2"], "a percent sign is literal");
     }
 
     #[test]
