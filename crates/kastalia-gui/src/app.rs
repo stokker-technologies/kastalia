@@ -36,8 +36,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, CheckForUpdates, ConnectToServer, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags,
-    GoTasks, ImportLogseq, JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, RestoreBackup,
-    ShowAgentEdits, ShowBackups, ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    GoTasks, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, RestoreBackup, ShowAgentEdits,
+    ShowBackups, ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -120,11 +120,10 @@ pub struct Outliner {
 
     // The Server page of Settings: the server shown and its lists.
     pub(crate) server_settings: crate::server_settings::ServerSettings,
-    // The Share dialog's fields, and the server's sharing behind it.
+    // The Share dialog's fields.
     pub(crate) share: crate::share::ShareForm,
     // The Export PDF dialog's fields.
     pub(crate) export: crate::export::ExportForm,
-    pub(crate) sharing: Box<dyn crate::share::Sharing>,
     // The graph name typed to confirm deleting it.
     pub(crate) delete_confirm: Entity<InputState>,
     // How the Remove Graph dialog removes its graph.
@@ -187,6 +186,8 @@ pub struct Outliner {
     pub(crate) agents: crate::agents::Agents,
     /// Sharing from this PC and following a shared graph's host.
     pub(crate) peers: crate::peers::Peers,
+    /// The one redraw scheduled for when outside edits' flashes and cursors fade.
+    pub(crate) outside_redraw: Option<Task<()>>,
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
     pub(crate) diagrams: Diagrams,
@@ -263,7 +264,7 @@ impl Outliner {
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let settings_state = cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
-        let share = crate::share::ShareForm::new(window, cx);
+        let share = crate::share::ShareForm::default();
         let export = crate::export::ExportForm::new(window, cx);
         let server = crate::connect::ServerForm::new(window, cx);
         let server_settings = crate::server_settings::ServerSettings::new(window, cx);
@@ -321,7 +322,6 @@ impl Outliner {
             removal: crate::graphs::Removal::default(),
             share,
             export,
-            sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
             settings_state,
@@ -376,6 +376,7 @@ impl Outliner {
             service: None,
             agents: crate::agents::Agents::default(),
             peers: crate::peers::Peers::default(),
+            outside_redraw: None,
             updates: crate::updates::Updates::new(),
             pressed: None,
             _subscriptions: subscriptions,
@@ -1480,7 +1481,6 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
             .on_action(cx.listener(|this, _: &RestoreBackup, window, cx| this.restore_backup(window, cx)))
             .on_action(cx.listener(|this, _: &ShowBackups, _, cx| this.show_backups(cx)))
-            .on_action(cx.listener(|this, _: &JoinSharedGraph, window, cx| this.open_join(window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Standard::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Standard::PdfA, window, cx)))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
@@ -1691,12 +1691,11 @@ mod tests {
                     )
                     .unwrap();
                 this.open_share(window, cx);
-                this.share.invite.update(cx, |input, cx| input.set_value("dana", window, cx));
-                this.invite(window, cx);
             })
         });
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.share.error.as_deref(), Some(crate::share::NOT_YET), "no server yet, so the invite is refused")
+            let error = this.share.error.as_deref().unwrap_or_default();
+            assert!(error.starts_with("Sign in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
         });
     }
 

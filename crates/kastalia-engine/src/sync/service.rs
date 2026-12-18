@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
-use kastalia_transport::{MAX_MESSAGE, caller};
+use kastalia_transport::MAX_MESSAGE;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::Stream;
 use tonic::service::Routes;
@@ -32,7 +32,6 @@ use tonic::{Request, Response, Status};
 // Local Imports
 use crate::host::{Access, Host, Outcome};
 use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_to_pb, snapshot_ops};
-use crate::sync::invite::hash_secret;
 use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::NodeId;
@@ -58,8 +57,8 @@ pub struct HostService {
 /// Decides who may call the service for a graph, and with which role.
 pub trait Gate: Send + Sync + 'static {
     /// The caller of a request for `graph`, from the request's extensions, or `None` when they may
-    /// not open it. `log` reads the graph's own database. An error is a fault, not a refusal.
-    fn admit(&self, request: &tonic::Extensions, graph: NodeId, log: &Log) -> Result<Option<Caller>, Status>;
+    /// not open it. An error is a fault, not a refusal.
+    fn admit(&self, request: &tonic::Extensions, graph: NodeId) -> Result<Option<Caller>, Status>;
 }
 
 /// Someone calling the service for a graph.
@@ -192,14 +191,18 @@ impl HostService {
     }
 
     /// The graph a request names and the caller's role on it; refuses a caller with none.
+    /// The graph a request names and its caller; refuses a caller without the role `needs`. A graph
+    /// the caller may open but its host does not serve right now is unavailable, so replicas wait
+    /// for it rather than give up.
     fn admit<T>(&self, request: &Request<T>, graph: &str, needs: Role) -> Result<(Arc<Graph>, Caller), Status> {
-        let found = self.graph(graph).ok_or_else(|| Status::not_found("no such shared graph"))?;
-        let caller = self.shared.gate.admit(request.extensions(), found.hosted.id, &found.log.lock().expect("log lock"))?;
-        match caller {
-            Some(caller) if caller.role >= needs => Ok((found, caller)),
-            Some(_) => Err(Status::permission_denied("your role on this graph does not allow this")),
-            None => Err(Status::permission_denied("this graph is not shared with you")),
-        }
+        let id = NodeId::parse(graph).ok_or_else(|| Status::invalid_argument("not a graph id"))?;
+        let caller = match self.shared.gate.admit(request.extensions(), id)? {
+            Some(caller) if caller.role >= needs => caller,
+            Some(_) => return Err(Status::permission_denied("your role on this graph does not allow this")),
+            None => return Err(Status::permission_denied("this graph is not shared with you")),
+        };
+        let found = self.graph(graph).ok_or_else(|| Status::unavailable("the graph's host is not sharing it right now"))?;
+        Ok((found, caller))
     }
 
     fn host_name(&self) -> String {
@@ -258,21 +261,8 @@ impl SyncService for HostService {
         }))
     }
 
-    async fn join(&self, request: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
-        let caller = caller(&request).ok_or_else(|| Status::unauthenticated("no device key"))?;
-        let join = request.into_inner();
-        let found = self.graph(&join.graph).ok_or_else(|| Status::not_found("no such shared graph"))?;
-        let name = join.name.trim().chars().take(64).collect::<String>();
-        let name = if name.is_empty() { "Guest".to_owned() } else { name };
-        let (key, hash, invite) = (caller.0.to_string(), hash_secret(&join.secret), join.invite);
-        let role =
-            found.run(Access::Write, move |graph| Ok(graph.workspace_mut()?.store_mut().redeem(&invite, &hash, &key, &name)?)).await?;
-        let role = role.ok_or_else(|| Status::permission_denied("the invite is not valid any more"))?;
-        Ok(Response::new(pb::JoinResponse {
-            role: role_to_pb(Some(role)) as i32,
-            graph_name: found.hosted.name.clone(),
-            host_name: self.host_name(),
-        }))
+    async fn join(&self, _: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
+        Err(Status::unimplemented("invites from a PC are gone: sign in to its server with a share code instead"))
     }
 
     async fn get_snapshot(&self, request: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {

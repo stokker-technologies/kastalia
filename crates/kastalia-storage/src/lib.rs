@@ -22,7 +22,7 @@ pub mod sync;
 
 /* === Re-Exports === */
 
-pub use access::{Invite, Peer, Role};
+pub use access::Role;
 pub use error::{Error, Result};
 pub use layout::GraphLayout;
 pub use store::{Cause, ChangeRecord, Context, Store};

@@ -256,7 +256,7 @@ impl Outliner {
         };
         self.server_settings.listing = Listing::Loading;
         self.server_settings.arming = None;
-        let running = match self.peers.runtime() {
+        let running = match crate::service::runtime() {
             Ok(runtime) => runtime.spawn(source.list(kind)),
             Err(error) => {
                 self.server_settings.listing = Listing::Failed(error.to_string());
@@ -294,7 +294,7 @@ impl Outliner {
         }
         self.server_settings.arming = None;
         let Some(source) = self.server_source() else { return };
-        let running = match self.peers.runtime() {
+        let running = match crate::service::runtime() {
             Ok(runtime) => runtime.spawn(source.revoke(self.server_settings.kind, id)),
             Err(error) => return self.inform(error.to_string()),
         };
