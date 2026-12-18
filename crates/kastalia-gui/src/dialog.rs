@@ -7,7 +7,9 @@
  * ***
  */
 
-// Modal dialogs: a dimmed overlay, a titled card, and a Close button; Esc and a click outside close it too.
+// Modal dialogs: a dimmed overlay, a titled card and a footer. Information dialogs end in a Close
+// button; dialogs that do something end in Cancel and a Confirm button that names the action, with
+// Esc as Cancel and Enter as Confirm.
 
 /* === Modules === */
 
@@ -16,10 +18,12 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::rc::Rc;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Sizable as _, WindowExt as _};
+use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -36,13 +40,150 @@ const DIALOG_WIDTH: f32 = 440.;
 
 /* === Type Aliases === */
 
+/// Builds a dialog's body from the state it shows.
+type Body = dyn Fn(&mut Window, &mut App) -> AnyElement;
+
+/// Reads what a form's Confirm button is now.
+type ConfirmState = dyn Fn(&App) -> Option<Confirm>;
+
+/// What a form does when confirmed.
+type Action = dyn Fn(&mut Window, &mut App);
+
 /* === Structs === */
+
+/// A dialog's Confirm button as it stands: what it says, whether it reads as dangerous, and whether
+/// it can be pressed yet, such as before a required field is filled in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirm {
+    pub label: SharedString,
+    pub danger: bool,
+    pub enabled: bool,
+}
+
+/// A dialog that does something: a body, then a footer with Cancel and a Confirm button. Esc, Cancel
+/// and a click outside close it unchanged; Enter and Confirm run the action once Confirm is enabled.
+pub struct Form {
+    title: SharedString,
+    width: f32,
+    body: Rc<Body>,
+    confirm: Rc<ConfirmState>,
+    on_confirm: Rc<Action>,
+    keep_open: bool,
+}
 
 /* === Enums === */
 
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Confirm {
+    /// The ordinary action of a dialog, such as Create Graph.
+    pub fn primary(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            danger: false,
+            enabled: true,
+        }
+    }
+
+    /// An action that removes something, such as Delete Page.
+    pub fn danger(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            danger: true,
+            enabled: true,
+        }
+    }
+
+    /// Enables the button only when `enabled` holds.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+impl Form {
+    /// A form titled `title` that runs `on_confirm` when confirmed.
+    pub fn new(title: impl Into<SharedString>, on_confirm: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self {
+            title: title.into(),
+            width: DIALOG_WIDTH,
+            body: Rc::new(|_, _| div().into_any_element()),
+            confirm: Rc::new(|_| Some(Confirm::primary("OK"))),
+            on_confirm: Rc::new(on_confirm),
+            keep_open: false,
+        }
+    }
+
+    /// The body, built again whenever the dialog redraws, so it should only read state.
+    pub fn body(mut self, body: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.body = Rc::new(body);
+        self
+    }
+
+    /// The Confirm button, read again on every redraw so it can follow the body's state. `None`
+    /// leaves only Cancel, for a step where the body's own buttons do the work.
+    pub fn confirm(mut self, confirm: impl Fn(&App) -> Option<Confirm> + 'static) -> Self {
+        self.confirm = Rc::new(confirm);
+        self
+    }
+
+    /// A fixed Confirm button.
+    pub fn action(self, confirm: Confirm) -> Self {
+        self.confirm(move |_| Some(confirm.clone()))
+    }
+
+    /// Leaves closing to the action, for one that can fail and should show why, such as Create
+    /// Graph with a name already taken.
+    pub fn keep_open(mut self) -> Self {
+        self.keep_open = true;
+        self
+    }
+
+    /// Opens the form as a modal dialog.
+    pub fn open(self, window: &mut Window, cx: &mut App) {
+        let Self {
+            title,
+            width,
+            body,
+            confirm,
+            on_confirm,
+            keep_open,
+        } = self;
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let current = confirm(cx);
+            let enter = (current.clone(), on_confirm.clone());
+            let click = on_confirm.clone();
+            frame(dialog, &title, width)
+                .child(body(window, cx))
+                .on_ok(move |_, window, cx| {
+                    // Enter Confirms Only What the Button Would: Nothing While It Is Disabled or Absent.
+                    let (current, on_confirm) = (&enter.0, enter.1.clone());
+                    if !current.as_ref().is_some_and(|confirm| confirm.enabled) {
+                        return false;
+                    }
+                    if keep_open {
+                        on_confirm(window, cx);
+                        return false;
+                    }
+                    // The Action Runs Once the Dialog Has Closed, So It May Open Another.
+                    window.defer(cx, move |window, cx| on_confirm(window, cx));
+                    true
+                })
+                .footer(footer(current.map(|confirm| {
+                    let button = Button::new("dialog-confirm").label(confirm.label).small().disabled(!confirm.enabled).child(hint("Enter"));
+                    let button = if confirm.danger { button.danger() } else { button.primary() };
+                    button.on_click(move |_, window, cx| {
+                        if !keep_open {
+                            window.close_dialog(cx);
+                        }
+                        click(window, cx);
+                    })
+                })))
+        });
+    }
+}
 
 /* === Public Functions === */
 
@@ -62,19 +203,12 @@ pub fn open_sized(
 ) {
     let title: SharedString = title.into();
     window.open_dialog(cx, move |dialog, window, cx| {
-        dialog
-            .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
-            .w(px(width))
-            .overlay(true)
-            .overlay_closable(true)
-            .keyboard(true)
-            .child(body(window, cx))
-            .footer(
-                h_stack()
-                    .w_full()
-                    .justify_end()
-                    .child(Button::new("dialog-close").label("Close").small().outline().on_click(|_, window, cx| window.close_dialog(cx))),
-            )
+        frame(dialog, &title, width).child(body(window, cx)).footer(
+            h_stack()
+                .w_full()
+                .justify_end()
+                .child(Button::new("dialog-close").label("Close").small().outline().on_click(|_, window, cx| window.close_dialog(cx))),
+        )
     });
 }
 
@@ -85,34 +219,19 @@ pub fn confirm(
     window: &mut Window, cx: &mut App, title: impl Into<SharedString>, paragraphs: Vec<SharedString>, action: impl Into<SharedString>,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) {
-    let (title, action): (SharedString, SharedString) = (title.into(), action.into());
-    let on_confirm = std::rc::Rc::new(on_confirm);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let palette = Palette::get(cx);
-        let on_confirm = on_confirm.clone();
-        dialog
-            .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
-            .w(px(DIALOG_WIDTH))
-            .overlay(true)
-            .overlay_closable(true)
-            .keyboard(true)
-            .child(v_stack().gap_2().text_size(ui(14.)).children(paragraphs.iter().enumerate().map(|(index, paragraph)| {
-                div().when(index > 0, |text| text.text_size(ui(13.)).text_color(palette.muted)).child(paragraph.clone())
-            })))
-            .footer(
-                h_stack()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("confirm-cancel").label("Cancel").small().outline().on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(Button::new("confirm-action").label(action.clone()).small().danger().on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        on_confirm(window, cx);
-                    })),
-            )
-    });
+    Form::new(title, on_confirm)
+        .body(move |_, cx| {
+            let palette = Palette::get(cx);
+            v_stack()
+                .gap_2()
+                .text_size(ui(14.))
+                .children(paragraphs.iter().enumerate().map(|(index, paragraph)| {
+                    div().when(index > 0, |text| text.text_size(ui(13.)).text_color(palette.muted)).child(paragraph.clone())
+                }))
+                .into_any_element()
+        })
+        .action(Confirm::danger(action))
+        .open(window, cx);
 }
 
 /// The About dialog: the theme pack's logo and name, version, licence and links.
@@ -148,5 +267,37 @@ pub fn about(window: &mut Window, cx: &mut App) {
 }
 
 /* === Private Functions === */
+
+/// The dialog every Kastalia dialog shares: its title, width, overlay and keyboard handling.
+fn frame(dialog: Dialog, title: &SharedString, width: f32) -> Dialog {
+    dialog
+        .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+        .w(px(width))
+        .overlay(true)
+        .overlay_closable(true)
+        .keyboard(true)
+}
+
+/// A form's footer: Cancel, then the action when there is one, at the bottom right.
+fn footer(confirm: Option<Button>) -> Div {
+    h_stack()
+        .w_full()
+        .justify_end()
+        .gap_2()
+        .child(
+            Button::new("dialog-cancel")
+                .label("Cancel")
+                .small()
+                .outline()
+                .child(hint("Esc"))
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        )
+        .children(confirm)
+}
+
+/// The key that presses a footer button, shown faintly inside it as Zed's dialogs do.
+fn hint(key: &'static str) -> Div {
+    div().ml_1p5().text_size(ui(11.)).opacity(0.6).child(key)
+}
 
 /* === Tests === */

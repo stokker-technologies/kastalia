@@ -68,7 +68,7 @@ pub(crate) struct ServerSession {
 impl ServerForm {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
-            url: cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com or localhost:8080")),
+            url: cx.new(|cx| InputState::new(window, cx).placeholder("sync.example.com")),
             code: cx.new(|cx| InputState::new(window, cx).placeholder("Setup, invite or pairing code")),
             approve: cx.new(|cx| InputState::new(window, cx).placeholder("Code shown on the other device")),
             session: None,
@@ -82,7 +82,7 @@ impl ServerForm {
 }
 
 impl Outliner {
-    pub(crate) fn render_connect(&self, outliner: WeakEntity<Self>, _: &App) -> Div {
+    pub(crate) fn render_connect(&self, outliner: WeakEntity<Self>, cx: &App) -> Div {
         let palette = self.palette;
         let form = &self.server;
         let field = |text: &'static str| div().pt_1().child(label(text, &palette));
@@ -101,35 +101,44 @@ impl Outliner {
         let body = match &form.session {
             None => v_stack()
                 .gap_1()
-                .child(field("Server"))
+                .child(field("Server Address"))
                 .child(Input::new(&form.url).small())
+                .child(note(address_hint(&form.url.read(cx).value())))
                 .child(field("Code"))
                 .child(Input::new(&form.code).small())
                 .child(note(
-                    "The server's owner gets a setup code in its logs; others use an invite from an operator, or a pairing code from one of their devices."
+                    "A setup code from the server's logs, an invite from its operator, or a pairing code from another of your devices."
                         .into(),
                 ))
-                .child(
-                    h_stack()
-                        .pt_2()
-                        .gap_2()
-                        .justify_end()
-                        .child(button("server-approve-elsewhere", "Sign In From Another Device", false, Self::server_sign_in_elsewhere))
-                        .child(button("server-sign-in", "Sign In", true, Self::server_sign_in)),
-                ),
+                .child({
+                    // Sign In Itself Is the Dialog's Confirm Button; This Is the Way Without a Code.
+                    let outliner = outliner.clone();
+                    div()
+                        .id("server-approve-elsewhere")
+                        .pt_1()
+                        .text_size(ui(13.))
+                        .text_color(palette.link)
+                        .cursor_pointer()
+                        .child("No code? Approve this device from one that is signed in.")
+                        .on_click(move |_, window, cx| {
+                            outliner.update(cx, |this, cx| this.server_sign_in_elsewhere(window, cx)).ok();
+                        })
+                }),
             Some(session) => {
                 let graphs = form.graphs.iter().map(|graph| {
                     let (id, name) = (graph.id.clone(), graph.name.clone());
                     let outliner = outliner.clone();
-                    h_stack()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(graph.name.clone()))
-                        .child(Button::new(SharedString::from(format!("server-open-{id}"))).label("Open").small().outline().disabled(form.busy).on_click(
-                            move |_, window, cx| {
+                    h_stack().gap_2().child(div().flex_1().min_w_0().truncate().child(graph.name.clone())).child(
+                        Button::new(SharedString::from(format!("server-open-{id}")))
+                            .label("Open")
+                            .small()
+                            .outline()
+                            .disabled(form.busy)
+                            .on_click(move |_, window, cx| {
                                 let (id, name) = (id.clone(), name.clone());
                                 outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
-                            },
-                        ))
+                            }),
+                    )
                 });
                 v_stack()
                     .gap_1()
@@ -138,12 +147,12 @@ impl Outliner {
                     .when(form.graphs.is_empty(), |list| list.child(note("No graphs yet.".into())))
                     .children(graphs)
                     .child(field("New Graph"))
-                    .child(
-                        h_stack()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.add_name).small()))
-                            .child(button("server-create", "Create on Server", true, Self::server_create_graph)),
-                    )
+                    .child(h_stack().gap_2().child(div().flex_1().child(Input::new(&self.add_name).small())).child(button(
+                        "server-create",
+                        "Create on Server",
+                        true,
+                        Self::server_create_graph,
+                    )))
                     .child(field("Another Device"))
                     .child(
                         h_stack()
@@ -152,7 +161,12 @@ impl Outliner {
                             .child(button("server-approve", "Approve", false, Self::server_approve_device))
                             .child(button("server-pair", "Pairing Code", false, Self::server_pairing_code)),
                     )
-                    .child(h_stack().pt_2().justify_end().child(button("server-sign-out", "Use Another Server", false, Self::server_forget)))
+                    .child(h_stack().pt_2().justify_end().child(button(
+                        "server-sign-out",
+                        "Use Another Server",
+                        false,
+                        Self::server_forget,
+                    )))
             }
         };
         v_stack()
@@ -163,7 +177,7 @@ impl Outliner {
     }
 
     /// Signs in with the typed code.
-    fn server_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn server_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = normalize_url(&self.server.url.read(cx).value());
         let code = self.server.code.read(cx).value().trim().to_owned();
         if url.is_empty() || code.is_empty() {
@@ -186,6 +200,9 @@ impl Outliner {
 
     /// Asks the server for a code to show, which a signed-in device approves, and waits for it.
     fn server_sign_in_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.server.busy {
+            return;
+        }
         let url = normalize_url(&self.server.url.read(cx).value());
         if url.is_empty() {
             return self.server_fail("Enter the server's address.".into(), cx);
@@ -452,6 +469,17 @@ pub(crate) fn normalize_url(typed: &str) -> String {
 
 /* === Private Functions === */
 
+/// Says what a typed server address connects to, so nobody has to guess whether to type the
+/// protocol: it is optional, and HTTPS is the default.
+fn address_hint(typed: &str) -> String {
+    let url = normalize_url(typed);
+    if url.is_empty() {
+        "A host name, with a port if it needs one. HTTPS unless you type http://; this machine uses HTTP.".to_owned()
+    } else {
+        format!("Connects to {url}")
+    }
+}
+
 fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
     let (transport, origin) = server_transport(&ServerAddress {
         url: url.to_owned(),
@@ -493,5 +521,11 @@ mod tests {
         assert_eq!(normalize_url("sync.example.com"), "https://sync.example.com");
         assert_eq!(normalize_url("http://10.0.0.5:8080"), "http://10.0.0.5:8080");
         assert_eq!(normalize_url("  "), "");
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_hint_names_the_resolved_address() {
+        assert_eq!(address_hint("sync.example.com"), "Connects to https://sync.example.com");
+        assert!(address_hint("").contains("HTTPS"));
     }
 }

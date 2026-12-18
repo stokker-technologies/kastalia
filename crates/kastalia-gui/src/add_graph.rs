@@ -21,7 +21,8 @@ use std::path::PathBuf;
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kastalia_registry::Registry;
@@ -29,6 +30,7 @@ use kastalia_registry::Registry;
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
+use crate::dialog::Confirm;
 use crate::theme::{MONO, ui};
 
 /* === Constants === */
@@ -44,9 +46,9 @@ use crate::theme::{MONO, ui};
 /// What the Add Graph dialog is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddMode {
-    Create,
-    Open,
-    Connect,
+    Create = 0,
+    Open = 1,
+    Connect = 2,
 }
 
 /* === Traits === */
@@ -63,27 +65,37 @@ impl Outliner {
         self.server.error = None;
         self.server.shown = None;
         let outliner = cx.entity().downgrade();
-        crate::dialog::open(window, cx, "Add Graph", move |_, cx| {
-            outliner.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_add_graph(this.downgrade(), cx))
-        });
+        let (body, confirm) = (outliner.clone(), outliner.clone());
+        crate::dialog::Form::new("Add Graph", move |window, cx| {
+            outliner
+                .update(cx, |this, cx| match (this.add_mode, this.server.session.is_some()) {
+                    (AddMode::Create, _) => this.create_from_dialog(window, cx),
+                    (AddMode::Connect, false) => this.server_sign_in(window, cx),
+                    _ => {}
+                })
+                .ok();
+        })
+        .body(move |_, cx| {
+            body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_add_graph(this.downgrade(), cx))
+        })
+        .confirm(move |cx| {
+            let this = confirm.upgrade()?;
+            let this = this.read(cx);
+            match (this.add_mode, this.server.session.is_some()) {
+                (AddMode::Create, _) => Some(Confirm::primary("Create Graph")),
+                (AddMode::Connect, false) => Some(Confirm::primary("Sign In").enabled(!this.server.busy)),
+                // Opening Picks a Folder or File, and a Signed-In Server Lists Graphs to Open: Their Own Buttons Act.
+                _ => None,
+            }
+        })
+        .keep_open()
+        .open(window, cx);
         self.add_name.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn render_add_graph(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
         let palette = self.palette;
         let mode = self.add_mode;
-        let tab = |id: &'static str, text: &'static str, target: AddMode| {
-            let outliner = outliner.clone();
-            Button::new(id).label(text).small().outline().selected(mode == target).on_click(move |_, _, cx| {
-                outliner
-                    .update(cx, |this, cx| {
-                        this.add_mode = target;
-                        this.add_error = None;
-                        cx.notify();
-                    })
-                    .ok();
-            })
-        };
         let action = |id: &'static str, text: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let outliner = outliner.clone();
             Button::new(id).label(text).small().primary().on_click(move |_, window, cx| {
@@ -122,8 +134,7 @@ impl Outliner {
                         .text_size(ui(12.))
                         .text_color(palette.faint)
                         .child("The graph gets a folder of its own here, holding its graph.db and attached files."),
-                )
-                .child(h_stack().pt_2().justify_end().child(action("add-create", "Create Graph", Self::create_from_dialog))),
+                ),
             AddMode::Open => v_stack()
                 .gap_2()
                 .child(div().text_size(ui(14.)).child("Choose a graph's folder, or its graph.db file. It stays where it is."))
@@ -139,13 +150,33 @@ impl Outliner {
         v_stack()
             .gap_3()
             .text_size(ui(14.))
-            .child(
-                h_stack()
-                    .gap_2()
-                    .child(tab("mode-create", "Create New", AddMode::Create))
-                    .child(tab("mode-open", "Open Existing", AddMode::Open))
-                    .child(tab("mode-connect", "Connect to Server", AddMode::Connect)),
-            )
+            .child({
+                let outliner = outliner.clone();
+                TabBar::new("add-mode")
+                    .segmented()
+                    .selected_index(mode as usize)
+                    .on_click(move |index: &usize, window, cx| {
+                        let mode = [AddMode::Create, AddMode::Open, AddMode::Connect][(*index).min(2)];
+                        outliner
+                            .update(cx, |this, cx| {
+                                this.add_mode = mode;
+                                this.add_error = None;
+                                let field = match mode {
+                                    AddMode::Create => Some(this.add_name.clone()),
+                                    AddMode::Connect if this.server.session.is_none() => Some(this.server.url.clone()),
+                                    _ => None,
+                                };
+                                if let Some(field) = field {
+                                    field.update(cx, |input, cx| input.focus(window, cx));
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .child(Tab::new().flex_1().label("Create New"))
+                    .child(Tab::new().flex_1().label("Open Existing"))
+                    .child(Tab::new().flex_1().label("Connect to Server"))
+            })
             .child(body)
             .when_some(self.add_error.clone(), |dialog, error| {
                 dialog.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -113,10 +113,22 @@ impl Outliner {
         self.export.error = None;
         self.export.search.update(cx, |input, cx| input.set_value("", window, cx));
         let outliner = cx.entity().downgrade();
-        crate::dialog::open(window, cx, "Export PDF", move |_, cx| {
-            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let (body, confirm) = (outliner.clone(), outliner.clone());
+        crate::dialog::Form::new("Export PDF", move |window, cx| {
+            outliner.update(cx, |this, cx| this.choose_export_path(window, cx)).ok();
+        })
+        .body(move |_, cx| {
+            let Some(entity) = body.upgrade() else { return div().into_any_element() };
             entity.update(cx, |this, cx| this.render_export(cx)).into_any_element()
-        });
+        })
+        .confirm(move |cx| {
+            let this = confirm.upgrade()?;
+            let export = &this.read(cx).export;
+            let label = if export.busy { "Exporting…" } else { "Export…" };
+            Some(crate::dialog::Confirm::primary(label).enabled(!export.pages.is_empty() && !export.busy))
+        })
+        .keep_open()
+        .open(window, cx);
         self.export.search.update(cx, |input, cx| input.focus(window, cx));
         // The Open Page May Sit Far Down a Long Tree, So the List Starts at It.
         let pages = self.derived.pages(&self.workspace);
@@ -141,7 +153,7 @@ impl Outliner {
         let rows = listed(&pages, &hierarchy, &query);
         let more = rows.len() > LISTED;
         let ticked: Vec<&PageRow> = pages.iter().filter(|row| self.export.pages.contains(&row.id)).collect();
-        let (standard, busy) = (self.export.standard, self.export.busy);
+        let standard = self.export.standard;
         let section = |title: &'static str| div().pt_1().child(label(title, &palette));
         let list = v_stack()
             .id("export-pages")
@@ -246,7 +258,6 @@ impl Outliner {
                 blocks(rows.iter().map(|row| row.blocks).sum())
             ),
         };
-        let none = ticked.is_empty();
         v_stack()
             .gap_2()
             .text_size(ui(14.))
@@ -272,18 +283,6 @@ impl Outliner {
             .when_some(self.export.error.clone(), |form, error| {
                 form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
-            .child(
-                h_stack().pt_2().justify_end().child(
-                    Button::new("export-save")
-                        .label(if busy { "Exporting…" } else { "Export…" })
-                        .small()
-                        .primary()
-                        .disabled(none || busy)
-                        .on_click(move |_, window, cx| {
-                            outliner.update(cx, |this, cx| this.choose_export_path(window, cx)).ok();
-                        }),
-                ),
-            )
             .into_any_element()
     }
 

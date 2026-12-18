@@ -20,8 +20,9 @@
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kastalia_registry::{Auth, Remote};
@@ -169,44 +170,94 @@ impl Outliner {
             )
     }
 
-    /// Asks how to remove a graph: forget it, or delete it with all its data after typing its name.
+    /// Asks how to remove a graph: take it off the list and keep its files, or delete it and all
+    /// its data, which takes typing its name. Cancel and Confirm sit at the bottom.
     pub(crate) fn confirm_remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.delete_confirm.update(cx, |input, cx| input.set_value("", window, cx));
-        let (outliner, name) = (cx.entity().downgrade(), name.to_owned());
-        crate::dialog::open(window, cx, "Remove Graph", move |_, cx| {
-            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
-            let this = entity.read(cx);
-            let palette = this.palette;
-            let typed = this.delete_confirm.read(cx).value().trim().to_owned();
-            let confirmed = typed == name;
-            let (forget, delete) = (entity.downgrade(), entity.downgrade());
-            let (forget_name, delete_name) = (name.clone(), name.clone());
-            v_stack()
-                .gap_2()
-                .text_size(ui(14.))
-                .child(div().child(format!("Remove {name} from the list, keeping its files, or delete it and all its data.")))
-                .child(h_stack().justify_end().child(Button::new("remove-forget").label("Remove From List").small().outline().on_click(
-                    move |_, window, cx| {
-                        window.close_dialog(cx);
-                        forget.update(cx, |this, cx| this.forget_graph(&forget_name, cx)).ok();
-                    },
-                )))
-                .child(div().pt_2().child(label("Delete Graph and All Data", &palette)))
-                .child(div().text_size(ui(13.)).text_color(palette.muted).child(format!(
-                    "Moves the database, attached files and backups to the trash, and forgets its remote secret. Type {name} to confirm."
-                )))
-                .child(Input::new(&this.delete_confirm).small())
-                .child(h_stack().justify_end().child(
-                    Button::new("remove-delete").label("Delete Graph and All Data").small().danger().disabled(!confirmed).on_click(
-                        move |_, window, cx| {
-                            window.close_dialog(cx);
-                            delete.update(cx, |this, cx| this.delete_graph(&delete_name, cx)).ok();
-                        },
-                    ),
-                ))
-                .into_any_element()
-        });
+        self.removal = Removal::default();
+        let outliner = cx.entity().downgrade();
+        let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
+        let (name, confirm_name, run_name) = (name.to_owned(), name.to_owned(), name.to_owned());
+        crate::dialog::Form::new("Remove Graph", move |_, cx| {
+            run.update(cx, |this, cx| match this.removal {
+                Removal::Forget => this.forget_graph(&run_name, cx),
+                Removal::Delete => this.delete_graph(&run_name, cx),
+            })
+            .ok();
+        })
+        .body(move |_, cx| {
+            body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_remove(&name, this.downgrade(), cx))
+        })
+        .confirm(move |cx| {
+            let this = confirm.upgrade()?;
+            let this = this.read(cx);
+            Some(match this.removal {
+                Removal::Forget => crate::dialog::Confirm::primary("Remove From List"),
+                Removal::Delete => crate::dialog::Confirm::danger("Delete Permanently")
+                    .enabled(this.delete_confirm.read(cx).value().trim() == confirm_name),
+            })
+        })
+        .open(window, cx);
     }
+
+    fn render_remove(&self, name: &str, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
+        let palette = self.palette;
+        let removal = self.removal;
+        let option = |id: &'static str, title: &'static str, text: String| {
+            Radio::new(id).label(title).child(div().text_size(ui(13.)).text_color(palette.muted).child(text))
+        };
+        let choose = outliner.clone();
+        v_stack()
+            .gap_3()
+            .pt_1()
+            .text_size(ui(14.))
+            .child(div().child(format!("How should Kastalia remove {name}?")))
+            .child(
+                RadioGroup::vertical("removal")
+                    .selected_index(Some(removal as usize))
+                    .child(option(
+                        "removal-forget",
+                        "Remove From List",
+                        "Kastalia forgets it. Its folder and files stay where they are, so Add Graph can open it again.".into(),
+                    ))
+                    .child(option(
+                        "removal-delete",
+                        "Delete Permanently",
+                        "Moves the database, attached files and backups to the trash, and forgets its sign-in.".into(),
+                    ))
+                    .on_click(move |index, window, cx| {
+                        let removal = if *index == Removal::Delete as usize { Removal::Delete } else { Removal::Forget };
+                        choose
+                            .update(cx, |this, cx| {
+                                this.removal = removal;
+                                if removal == Removal::Delete {
+                                    this.delete_confirm.update(cx, |input, cx| input.focus(window, cx));
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    }),
+            )
+            .when(removal == Removal::Delete, |body| {
+                body.child(
+                    v_stack()
+                        .gap_1()
+                        .child(div().text_size(ui(13.)).child(format!("Type {name} to confirm.")))
+                        .child(Input::new(&self.delete_confirm).small()),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+/// How the Remove Graph dialog removes its graph, in the order it offers them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Removal {
+    /// Takes the graph off the list and keeps its files.
+    #[default]
+    Forget = 0,
+    /// Moves the graph's folder to the trash.
+    Delete = 1,
 }
 
 /* === Public Functions === */
