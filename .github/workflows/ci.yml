@@ -44,17 +44,12 @@ jobs:
   test:
     name: Test / ${{ matrix.platform }}
     if: github.event.action != 'closed'
+    # Reviews Test Linux Only, Because the Organization Shares Few Windows and macOS Runners; Every dev Push and the Nightly Test All Three.
     strategy:
       fail-fast: false
       matrix:
-        include:
-        - platform: Linux
-          runner: ubuntu-24.04
-        - platform: Windows
-          runner: windows-2025
-        - platform: macOS
-          runner: macos-15
-    runs-on: ${{ matrix.runner }}
+        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["Linux"]' || '["Linux", "Windows", "macOS"]') }}
+    runs-on: ${{ fromJSON('{"Linux":"ubuntu-24.04","Windows":"windows-2025","macOS":"macos-15"}')[matrix.platform] }}
     # Windows Builds the Workspace Twice, for Tests and the App, in About an Hour From a Cold Cache.
     timeout-minutes: 90
     steps:
