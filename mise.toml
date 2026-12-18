@@ -131,7 +131,8 @@ run = "cargo run --locked -q -p kastalia-mcp -- --graph {{usage.graph}}"
 description = "Test the Python SDK Against kastalia-serve"
 dir = "sdk/python"
 run = [
-  "cargo build --locked -q -p kastalia-engine --bin kastalia-serve",
+  # The Workspace Test Build Links kastalia-serve With the Same Features as `mise run test`, So After It This Builds Nothing.
+  "cargo nextest run --locked --workspace --no-run --cargo-quiet",
   "uv run --locked --group test pytest -q",
 ]
 
