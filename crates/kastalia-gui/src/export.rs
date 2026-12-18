@@ -329,8 +329,9 @@ impl Outliner {
                     [(page, _)] => this.workspace.read(|graph| graph.node(*page).map(|node| node.title.clone()).unwrap_or_default()),
                     pages => format!("{} pages", pages.len()),
                 };
-                let blobs = this.workspace.blobs();
-                (this.workspace.read(|graph| Prepared::new(graph, &pages, blobs, &diagrams)), title)
+                // Only the Document Is Written Here; Its Images Are Read in the Background.
+                let prepared = this.workspace.read(|graph| Prepared::without_images(graph, &pages, &diagrams));
+                (prepared.map(|prepared| (prepared, this.workspace.blob_store())), title)
             }) else {
                 return;
             };
@@ -341,7 +342,8 @@ impl Outliner {
                         Some(path) => Template::load(&path).map_err(|error| error.to_string())?,
                         None => Template::default(),
                     };
-                    let pdf = Exporter::new().export(&prepared.map_err(|error| error.to_string())?, &template, standard);
+                    let (prepared, blobs) = prepared.map_err(|error| error.to_string())?;
+                    let pdf = Exporter::new().export(&prepared.read_images(blobs.as_ref()), &template, standard);
                     std::fs::write(&target, pdf.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
                 })
                 .await;
