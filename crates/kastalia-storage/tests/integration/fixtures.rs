@@ -148,6 +148,7 @@ fn assert_writable(path: &Path, block: NodeId) {
         edit: edit.name(),
         ops: &ops,
         remote: None,
+        whole: false,
     };
     store.sync(&graph, context).unwrap();
     drop(store);

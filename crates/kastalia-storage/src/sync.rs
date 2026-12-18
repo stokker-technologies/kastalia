@@ -212,7 +212,8 @@ impl Store {
         if self.graph_id == id {
             return Ok(());
         }
-        if !self.graph().nodes.is_empty() || !self.graph().tombstones.is_empty() || self.last_change()? > 0 {
+        let content: bool = self.connection.query_row("SELECT EXISTS (SELECT 1 FROM nodes)", [], |row| row.get(0))?;
+        if content || self.last_change()? > 0 {
             return Err(crate::Error::NotEmpty);
         }
         self.connection.execute("UPDATE meta SET value = ?1 WHERE key = 'graph_id'", [id.to_string()])?;
@@ -416,8 +417,8 @@ mod tests {
 
     fn commit(store: &mut Store, graph: &mut Graph, edit: impl Into<Edit>) {
         let edit = edit.into();
-        let touched = edit.touched(graph);
         edit.commit_to(graph).unwrap();
+        let touched = edit.touched(graph);
         let ops = edit.ops();
         store
             .sync_nodes(
@@ -429,6 +430,7 @@ mod tests {
                     edit: "test",
                     ops: &ops,
                     remote: None,
+                    whole: false,
                 },
             )
             .unwrap();

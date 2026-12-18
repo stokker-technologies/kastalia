@@ -44,6 +44,47 @@ use kastalia_runtime::{Error, Workspace};
 /* === Tests === */
 
 #[test]
+fn a_write_that_fails_is_stored_with_the_next_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Rust").unwrap();
+    let first = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+
+    // The Disk Refuses the Next Write, as When It Is Full; the Edit Stands in the Graph All the Same.
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    disk.execute_batch("CREATE TRIGGER full BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+    let refused = workspace.apply(EditBlock {
+        block: first,
+        content: "ownership".into(),
+    });
+    assert!(refused.is_err());
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+
+    let second = workspace.allocate();
+    let order = workspace.read(|graph| graph.order_at(page, 1, None));
+    workspace
+        .apply(InsertBlock {
+            block: second,
+            parent: page,
+            order,
+            content: "borrowing".into(),
+        })
+        .unwrap();
+    let served = workspace.read(kastalia_domain::Graph::clone);
+    let ops: Vec<_> =
+        workspace.store().changes_since(0).unwrap().iter().filter_map(|change| kastalia_storage::decode_op(&change.op)).collect();
+    assert!(ops.iter().any(|op| matches!(op, kastalia_domain::Op::Text(text) if text.node == first)), "the refused edit is logged");
+    assert!(ops.iter().any(|op| matches!(op, kastalia_domain::Op::Create(create) if create.id == second)), "so is the next one");
+    workspace.close().unwrap();
+
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.read(kastalia_domain::Graph::clone), served, "the refused edit's rows were written with the next one");
+    assert_eq!(reopened.read(|graph| graph.node(first).unwrap().content.clone()), "ownership");
+    reopened.close().unwrap();
+}
+
+#[test]
 fn edits_undo_redo_and_persist_across_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");

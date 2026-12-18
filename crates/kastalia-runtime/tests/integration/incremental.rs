@@ -41,6 +41,12 @@ use kastalia_runtime::Workspace;
 
 /* === Private Functions === */
 
+/// Whether the graph the workspace serves is the one SQLite holds, read back from its rows.
+fn stored(workspace: &Workspace) -> bool {
+    let store = kastalia_storage::Store::open_read_only(workspace.path().unwrap()).unwrap();
+    workspace.read(|graph| graph == store.graph())
+}
+
 /// A deterministic xorshift sequence, so a failing history replays exactly.
 fn next(state: &mut u64) -> usize {
     *state ^= *state << 13;
@@ -97,16 +103,16 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         })
         .unwrap();
     workspace.apply(SetCollapsed { block: first, collapsed: true }).unwrap();
-    assert!(workspace.is_consistent().unwrap());
+    assert!(stored(&workspace));
 
     workspace.apply(DeleteBlock { block: second }).unwrap();
     assert!(workspace.read(|graph| graph.node(third).is_none()), "delete removes the subtree");
     for _ in 0..3 {
         assert!(workspace.undo().unwrap());
-        assert!(workspace.is_consistent().unwrap(), "undo keeps the served graph in step");
+        assert!(stored(&workspace), "undo keeps the served graph in step");
     }
     assert!(workspace.redo().unwrap());
-    assert!(workspace.is_consistent().unwrap(), "redo keeps the served graph in step");
+    assert!(stored(&workspace), "redo keeps the served graph in step");
     workspace
         .apply(EditBlock {
             block: third,
@@ -114,7 +120,7 @@ fn incremental_edits_undo_and_redo_match_history_and_storage() {
         })
         .unwrap();
     assert!(!workspace.redo().unwrap(), "a new edit clears redo");
-    assert!(workspace.is_consistent().unwrap());
+    assert!(stored(&workspace));
 
     let served = workspace.read(kastalia_domain::Graph::clone);
     workspace.close().unwrap();
@@ -224,10 +230,10 @@ fn a_long_random_history_of_edits_undos_and_redos_stays_consistent() {
         };
         result.unwrap();
         if step.is_multiple_of(25) {
-            assert!(workspace.is_consistent().unwrap(), "step {step}: the served graph matches the history");
+            assert!(stored(&workspace), "step {step}: the served graph matches the history");
         }
     }
-    assert!(workspace.is_consistent().unwrap());
+    assert!(stored(&workspace));
     let served = workspace.read(kastalia_domain::Graph::clone);
     workspace.close().unwrap();
     let reopened = Workspace::open(&path).unwrap();
@@ -251,7 +257,7 @@ fn attached_files_survive_reopening_and_undo_keeps_their_blobs() {
     assert!(workspace.read(|graph| graph.node(block).unwrap().files.is_empty()));
     assert!(blob.is_file(), "an undo keeps the blob, so a redo finds it");
     assert!(workspace.redo().unwrap());
-    assert!(workspace.is_consistent().unwrap());
+    assert!(stored(&workspace));
     workspace.close().unwrap();
 
     let reopened = Workspace::open(&path).unwrap();
