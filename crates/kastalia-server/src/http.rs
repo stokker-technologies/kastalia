@@ -23,7 +23,7 @@ use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
-use http::header::AUTHORIZATION;
+use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use kastalia_protocol::server::v1::account_service_server::AccountServiceServer;
 use kastalia_transport::Caller;
 use tokio::net::TcpListener;
@@ -98,12 +98,29 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
             move || server.authenticate(&token)
         })
         .await
-        .ok()
-        .flatten();
-        if let Some(session) = found {
-            request.extensions_mut().insert(Caller(server.account_key(&session.account.id)));
-            request.extensions_mut().insert(session);
+        .map_err(|error| error.to_string())
+        .and_then(|found| found.map_err(|error| error.to_string()));
+        match found {
+            Ok(Some(session)) => {
+                request.extensions_mut().insert(Caller(server.account_key(&session.account.id)));
+                request.extensions_mut().insert(session);
+            }
+            Ok(None) => {}
+            // Not "Signed Out": Devices Would Stop Syncing for Good Over a Passing Fault.
+            Err(error) => {
+                tracing::error!(%error, "cannot check a device token");
+                return unavailable(&request);
+            }
         }
     }
     next.run(request).await
+}
+
+/// A gRPC "unavailable" answer, in the encoding the caller spoke, so clients retry later.
+fn unavailable(request: &Request) -> Response {
+    let mut response: Response = tonic::Status::unavailable("the server cannot check sign-ins right now; try again shortly").into_http();
+    if let Some(kind) = request.headers().get(CONTENT_TYPE) {
+        response.headers_mut().insert(CONTENT_TYPE, kind.clone());
+    }
+    response
 }

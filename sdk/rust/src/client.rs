@@ -29,9 +29,9 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 
 // Local Imports
-use crate::endpoint::Endpoint;
 use crate::error::{Error, Result};
 use crate::values::{Outline, Position, Value};
+use kastalia_protocol::Endpoint;
 use kastalia_protocol::graph::v1::TaskStatus;
 
 /* === Constants === */
@@ -105,7 +105,17 @@ impl Connect {
 
     /// Connects to the server for a graph folder or database file, from its endpoint file.
     pub async fn connect_to_graph(self, graph: impl AsRef<Path>) -> Result<Client> {
-        let endpoint = Endpoint::find(graph.as_ref())?;
+        let graph = graph.as_ref();
+        let endpoint = match Endpoint::find(graph) {
+            Ok(Some(endpoint)) => endpoint,
+            Ok(None) => return Err(Error::NotServed { path: graph.to_owned() }),
+            Err(error) => {
+                return Err(Error::Endpoint {
+                    path: Endpoint::path_for(graph),
+                    message: error.to_string(),
+                });
+            }
+        };
         self.token(endpoint.token).connect_to_url(endpoint.url).await
     }
 

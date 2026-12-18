@@ -15,7 +15,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -42,23 +41,23 @@ def served(tmp_path: Path) -> Iterator[Path]:
         [str(binary), str(folder), "--create"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
+        text=True,
         env={**os.environ, "KASTALIA_SERVE_STDIN": "1"},
     )
+    assert process.stdin is not None and process.stdout is not None
     try:
-        deadline = time.monotonic() + 30
-        while not kastalia.Endpoint.path_for(folder).is_file():
-            if process.poll() is not None or time.monotonic() > deadline:
-                pytest.fail("kastalia-serve did not start")
-            time.sleep(0.05)
+        # The Server Prints Its Address Once It Serves and Has Written the Endpoint File.
+        if not process.stdout.readline():
+            pytest.fail(f"kastalia-serve exited with {process.wait()} before serving")
         yield folder
     finally:
         # Closing Standard Input Stops the Server Cleanly on Every Platform.
-        assert process.stdin is not None
         process.stdin.close()
         try:
             process.wait(timeout=30)
         except subprocess.TimeoutExpired:
             process.kill()
+            process.wait()
 
 
 @pytest.fixture

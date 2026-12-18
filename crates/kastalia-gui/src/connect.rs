@@ -690,7 +690,7 @@ fn address_hint(typed: &str) -> String {
     }
 }
 
-fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
+pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
     let (transport, origin) = server_transport(&ServerAddress {
         url: url.to_owned(),
         token: token.to_owned(),
@@ -710,7 +710,7 @@ fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<Serve
     })
 }
 
-fn status(status: tonic::Status) -> String {
+pub(crate) fn status(status: tonic::Status) -> String {
     match status.code() {
         tonic::Code::Unavailable | tonic::Code::Unknown | tonic::Code::Internal if status.message().is_empty() => {
             "Cannot reach the server.".to_owned()
