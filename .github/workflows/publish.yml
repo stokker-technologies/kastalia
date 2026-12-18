@@ -241,12 +241,7 @@ jobs:
       env:
         CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.UPDATE_SIGNING_KEY_PASSWORD }}
-      run: |-
-        # The Files That Update an Install in Place: the Windows Setup, the macOS App Archive and the AppImages.
-        for file in target/package/"$BINARY"-*-setup.exe target/package/"$BINARY"-*-macos-*.tar.gz target/package/"$BINARY"-*.AppImage; do
-          cargo packager signer sign "$file"
-        done
-        python3 tools/scripts/update_feed.py --tag "$TAG" --repository "$GITHUB_REPOSITORY" --binary "$BINARY" --notes target/NOTES.md
+      run: python3 tools/scripts/update_feed.py --tag "$TAG" --repository "$GITHUB_REPOSITORY" --binary "$BINARY" --notes target/NOTES.md
     - name: Write the Software Bill of Materials
       run: |-
         cargo cyclonedx --manifest-path crates/kastalia-gui/Cargo.toml --format json --spec-version 1.5 --override-filename sbom

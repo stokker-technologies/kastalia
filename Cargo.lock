@@ -6302,6 +6302,7 @@ dependencies = [
  "kastalia-domain",
  "kastalia-storage",
  "notify 8.2.2",
+ "rusqlite",
  "tempfile",
  "thiserror 2.0.21",
  "time",
