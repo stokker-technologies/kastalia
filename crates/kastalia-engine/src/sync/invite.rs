@@ -22,11 +22,13 @@ use std::str::FromStr;
 // Third Party Imports
 use kastalia_transport::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use sha2::{Digest, Sha256};
+use tonic::Status;
 
 // Local Imports
 use crate::sync::device::hex;
+use crate::sync::service::{Caller, Gate};
 use kastalia_domain::NodeId;
-use kastalia_storage::Role;
+use kastalia_storage::{Log, Role};
 
 /* === Constants === */
 
@@ -42,6 +44,13 @@ pub struct Invite {
     pub id: String,
     pub role: Role,
     pub secret: String,
+}
+
+/// Admits peers by the device key their connection proved: the host's own key as the owner, and
+/// others by the graph's access list, which invites fill.
+pub struct PeerKeys {
+    pub owner: EndpointId,
+    pub owner_name: String,
 }
 
 /* === Enums === */
@@ -117,6 +126,25 @@ impl FromStr for Invite {
             role: role.ok_or(InviteError::Incomplete("role"))?,
             secret: secret.to_owned(),
         })
+    }
+}
+
+impl Gate for PeerKeys {
+    fn admit(&self, request: &tonic::Extensions, _: NodeId, log: &Log) -> Result<Option<Caller>, Status> {
+        let key = request.get::<kastalia_transport::Caller>().ok_or_else(|| Status::unauthenticated("no device key"))?.0;
+        if key == self.owner {
+            return Ok(Some(Caller {
+                id: key.to_string(),
+                name: self.owner_name.clone(),
+                role: Role::Owner,
+            }));
+        }
+        let peer = log.peer(&key.to_string()).map_err(|error| Status::internal(error.to_string()))?;
+        Ok(peer.map(|peer| Caller {
+            id: peer.key,
+            name: peer.name,
+            role: peer.role,
+        }))
     }
 }
 

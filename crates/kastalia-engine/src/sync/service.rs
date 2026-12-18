@@ -10,8 +10,8 @@
 // The sync service a hosting installation serves to its peers. The graph's own log is the
 // sequenced log: a push runs as a job on the graph's owner, which applies and sequences it in one
 // transaction, and pulls and the live stream read the log beside the writer through WAL, on the
-// service's threads. The live stream wakes on the host's change signal. Roles come from the
-// graph's access list; the host's own device is its owner.
+// service's threads. The live stream wakes on the host's change signal. Who may call, and with
+// which role, is up to the [`Gate`] the service is made with.
 
 /* === Imports === */
 
@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
-use kastalia_transport::{EndpointId, MAX_MESSAGE, caller};
+use kastalia_transport::{MAX_MESSAGE, caller};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::Stream;
 use tonic::service::Routes;
@@ -55,6 +55,22 @@ pub struct HostService {
     shared: Arc<Shared>,
 }
 
+/// Decides who may call the service for a graph, and with which role.
+pub trait Gate: Send + Sync + 'static {
+    /// The caller of a request for `graph`, from the request's extensions, or `None` when they may
+    /// not open it. `log` reads the graph's own database. An error is a fault, not a refusal.
+    fn admit(&self, request: &tonic::Extensions, graph: NodeId, log: &Log) -> Result<Option<Caller>, Status>;
+}
+
+/// Someone calling the service for a graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    /// Tells this caller's presence apart from others', such as a device id.
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+}
+
 /// One hosted graph: where it lives and the queue to its owner.
 pub struct Hosted {
     pub id: NodeId,
@@ -81,7 +97,7 @@ pub struct Presence {
 }
 
 struct Shared {
-    owner: EndpointId,
+    gate: Box<dyn Gate>,
     host_name: RwLock<String>,
     graphs: RwLock<HashMap<String, Arc<Graph>>>,
 }
@@ -100,11 +116,12 @@ struct Graph {
 /* === Implementations === */
 
 impl HostService {
-    /// A service with no graphs yet, for the device `owner` named `host_name`, such as "Dana's PC".
-    pub fn new(owner: EndpointId, host_name: &str) -> Self {
+    /// A service with no graphs yet, named `host_name`, such as "Dana's PC", whose `gate` admits
+    /// callers.
+    pub fn new(host_name: &str, gate: impl Gate) -> Self {
         Self {
             shared: Arc::new(Shared {
-                owner,
+                gate: Box::new(gate),
                 host_name: RwLock::new(host_name.to_owned()),
                 graphs: RwLock::new(HashMap::new()),
             }),
@@ -152,7 +169,7 @@ impl HostService {
     pub fn present_local(&self, graph: NodeId, name: &str, page: Option<NodeId>, block: Option<NodeId>) {
         if let Some(graph) = self.graph(&graph.to_string()) {
             graph.announce(Presence {
-                device: self.shared.owner.to_string(),
+                device: HOST.to_owned(),
                 name: name.to_owned(),
                 page: page.map(|page| page.to_string()).unwrap_or_default(),
                 block: block.map(|block| block.to_string()).unwrap_or_default(),
@@ -173,18 +190,13 @@ impl HostService {
     }
 
     /// The graph a request names and the caller's role on it; refuses a caller with none.
-    fn admit<T>(&self, request: &Request<T>, graph: &str, needs: Role) -> Result<(Arc<Graph>, String, Role), Status> {
-        let caller = caller(request).ok_or_else(|| Status::unauthenticated("no device key"))?;
+    fn admit<T>(&self, request: &Request<T>, graph: &str, needs: Role) -> Result<(Arc<Graph>, Caller), Status> {
         let found = self.graph(graph).ok_or_else(|| Status::not_found("no such shared graph"))?;
-        let key = caller.0.to_string();
-        let role = match caller.0 == self.shared.owner {
-            true => Some((Role::Owner, self.host_name())),
-            false => found.log.lock().expect("log lock").peer(&key).map_err(internal)?.map(|peer| (peer.role, peer.name)),
-        };
-        match role {
-            Some((role, name)) if role >= needs => Ok((found, name, role)),
+        let caller = self.shared.gate.admit(request.extensions(), found.hosted.id, &found.log.lock().expect("log lock"))?;
+        match caller {
+            Some(caller) if caller.role >= needs => Ok((found, caller)),
             Some(_) => Err(Status::permission_denied("your role on this graph does not allow this")),
-            None => Err(Status::permission_denied("this device has not joined the graph")),
+            None => Err(Status::permission_denied("this graph is not shared with you")),
         }
     }
 
@@ -234,10 +246,10 @@ impl SyncService for HostService {
 
     async fn hello(&self, request: Request<pb::HelloRequest>) -> Result<Response<pb::HelloResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, _, role) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, caller) = self.admit(&request, &graph, Role::Viewer)?;
         let head = found.read_log(Log::head).await?;
         Ok(Response::new(pb::HelloResponse {
-            role: role_to_pb(Some(role)) as i32,
+            role: role_to_pb(Some(caller.role)) as i32,
             head,
             host_name: self.host_name(),
             graph_name: found.hosted.name.clone(),
@@ -263,7 +275,7 @@ impl SyncService for HostService {
 
     async fn get_snapshot(&self, request: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, _, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
         let (head, ops) = found
             .run(Access::Read, |graph| {
                 let workspace = graph.workspace_mut()?;
@@ -275,7 +287,7 @@ impl SyncService for HostService {
 
     async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, name, _) = self.admit(&request, &graph, Role::Editor)?;
+        let (found, Caller { name, .. }) = self.admit(&request, &graph, Role::Editor)?;
         let mut envelopes: Vec<Envelope> = Vec::new();
         for envelope in request.into_inner().ops {
             let mut envelope = envelope_from_pb(envelope).ok_or_else(|| Status::invalid_argument("malformed operation"))?;
@@ -312,7 +324,7 @@ impl SyncService for HostService {
 
     async fn pull(&self, request: Request<pb::PullRequest>) -> Result<Response<pb::PullResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, _, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
         let pull = request.into_inner();
         let limit = usize::try_from(pull.limit).unwrap_or(PAGE).clamp(1, PAGE);
         let (ops, head) = found.read_log(move |log| Ok((log.sequenced_after(pull.after, limit)?, log.head()?))).await?;
@@ -324,8 +336,7 @@ impl SyncService for HostService {
 
     async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, name, _) = self.admit(&request, &graph, Role::Viewer)?;
-        let me = caller(&request).map(|caller| caller.0.to_string()).unwrap_or_default();
+        let (found, Caller { id: me, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let mut cursor = request.into_inner().after;
         let (sender, receiver) = mpsc::channel::<Result<pb::SubscribeResponse, Status>>(16);
         let mut changed = found.hosted.host.subscribe();
@@ -396,8 +407,7 @@ impl SyncService for HostService {
 
     async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, name, _) = self.admit(&request, &graph, Role::Viewer)?;
-        let device = caller(&request).map(|caller| caller.0.to_string()).unwrap_or_default();
+        let (found, Caller { id: device, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let present = request.into_inner();
         found.announce(Presence {
             device,
@@ -411,7 +421,7 @@ impl SyncService for HostService {
 
     async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, _, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
         let hash = request.into_inner().hash;
         if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(Status::invalid_argument("not a content hash"));
@@ -431,7 +441,7 @@ impl SyncService for HostService {
 
     async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, _, _) = self.admit(&request, &graph, Role::Editor)?;
+        let (found, _) = self.admit(&request, &graph, Role::Editor)?;
         let data = request.into_inner().data;
         let hash = tokio::task::spawn_blocking(move || found.blobs.put(&data))
             .await
@@ -442,6 +452,9 @@ impl SyncService for HostService {
 }
 
 /* === Public Functions === */
+
+/// The presence id of the host's own person.
+pub const HOST: &str = "host";
 
 pub(crate) fn presence_from_pb(presence: pb::Presence) -> Presence {
     Presence {

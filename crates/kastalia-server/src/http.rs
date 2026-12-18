@@ -25,7 +25,6 @@ use axum::response::Response;
 use axum::routing::get;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use kastalia_protocol::server::v1::account_service_server::AccountServiceServer;
-use kastalia_transport::Caller;
 use tokio::net::TcpListener;
 use tonic_web::GrpcWebLayer;
 
@@ -81,7 +80,7 @@ impl Server {
 
 /* === Private Functions === */
 
-/// Puts the session and the account's key on a request with a live bearer token. Calls without
+/// Puts the session on a request with a live bearer token. Calls without
 /// one go through unchanged, so the services refuse what needs a session.
 async fn authenticate(State(server): State<Server>, mut request: Request, next: Next) -> Response {
     let token = request
@@ -101,10 +100,7 @@ async fn authenticate(State(server): State<Server>, mut request: Request, next: 
         .map_err(|error| error.to_string())
         .and_then(|found| found.map_err(|error| error.to_string()));
         match found {
-            Ok(Some(session)) => {
-                request.extensions_mut().insert(Caller(server.account_key(&session.account.id)));
-                request.extensions_mut().insert(session);
-            }
+            Ok(Some(session)) => drop(request.extensions_mut().insert(session)),
             Ok(None) => {}
             // Not "Signed Out": Devices Would Stop Syncing for Good Over a Passing Fault.
             Err(error) => {

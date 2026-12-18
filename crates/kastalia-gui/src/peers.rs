@@ -23,8 +23,8 @@ use std::time::Instant;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Task, Window};
 use kastalia_engine::sync::{
-    Device, EndpointAddr, HostService, Hosted, Invite, Peer, PeerOptions, Presence, Relays, Replica, ReplicaOptions, Role, ServerAddress,
-    Status, Upstream, replica,
+    Device, EndpointAddr, HostService, Hosted, Invite, Peer, PeerKeys, PeerOptions, Presence, Relays, Replica, ReplicaOptions, Role,
+    ServerAddress, Status, Upstream, replica,
 };
 use kastalia_engine::{Graph, Host, Job};
 use kastalia_registry::{Auth, Remote};
@@ -271,7 +271,17 @@ impl Outliner {
         let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return };
         let graph = self.workspace.store().graph_id();
         let host_name = self.host_name();
-        let service = self.peers.service.get_or_insert_with(|| HostService::new(peer.id(), &host_name)).clone();
+        let service = self
+            .peers
+            .service
+            .get_or_insert_with(|| {
+                let gate = PeerKeys {
+                    owner: peer.id(),
+                    owner_name: host_name.clone(),
+                };
+                HostService::new(&host_name, gate)
+            })
+            .clone();
         service.set_host_name(&host_name);
         let host = self.pump_sync_jobs(window, cx);
         let hosted = Hosted {

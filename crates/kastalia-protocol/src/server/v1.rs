@@ -30,6 +30,9 @@ pub struct RedeemCodeRequest {
     /// The device's name, such as "Dana's Laptop".
     #[prost(string, tag = "2")]
     pub device_name: ::prost::alloc::string::String,
+    /// The person's name, for an account a share code creates; empty keeps the code's own name.
+    #[prost(string, tag = "3")]
+    pub name: ::prost::alloc::string::String,
 }
 /// The device the code signed in.
 #[allow(clippy::all)]
@@ -235,6 +238,62 @@ pub struct DeleteGraphRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteGraphResponse {}
+/// Asks for a code that shares a graph.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateShareCodeRequest {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The role the code grants: "editor" or "viewer".
+    #[prost(string, tag = "2")]
+    pub role: ::prost::alloc::string::String,
+    /// How many people can use it; 0 for any number until it expires.
+    #[prost(uint32, tag = "3")]
+    pub uses: u32,
+    /// Days until it expires; 0 for the server's default of 7.
+    #[prost(uint32, tag = "4")]
+    pub days: u32,
+}
+/// The new share code.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateShareCodeResponse {
+    /// The one-time code.
+    #[prost(message, optional, tag = "1")]
+    pub code: ::core::option::Option<Code>,
+}
+/// Asks who a graph is shared with.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListMembersRequest {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+}
+/// The people a graph is shared with, by name, the owner not included.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListMembersResponse {
+    /// The members.
+    #[prost(message, repeated, tag = "1")]
+    pub members: ::prost::alloc::vec::Vec<Member>,
+}
+/// Asks to stop sharing a graph with someone.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoveMemberRequest {
+    /// The graph's id.
+    #[prost(string, tag = "1")]
+    pub graph: ::prost::alloc::string::String,
+    /// The member's account id.
+    #[prost(string, tag = "2")]
+    pub account: ::prost::alloc::string::String,
+}
+/// The graph is no longer shared with them.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoveMemberResponse {}
 /// A signed-in device and its token.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -310,6 +369,23 @@ pub struct Graph {
     /// When it was created, in Unix milliseconds.
     #[prost(int64, tag = "3")]
     pub created_at: i64,
+    /// The caller's role on it: "owner", "editor" or "viewer".
+    #[prost(string, tag = "4")]
+    pub role: ::prost::alloc::string::String,
+}
+/// Someone a graph is shared with.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Member {
+    /// Their account id.
+    #[prost(string, tag = "1")]
+    pub account: ::prost::alloc::string::String,
+    /// Their account's name.
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// Their role: "editor" or "viewer".
+    #[prost(string, tag = "3")]
+    pub role: ::prost::alloc::string::String,
 }
 /// Where a sign-in started with `BeginSignIn` stands.
 #[allow(clippy::all)]
@@ -461,7 +537,8 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Trades a setup, invite or pairing code for a device token.
+        /// Trades a setup, invite, pairing or share code for a device token. A share code redeemed with a
+        /// token adds the graph to the caller's account instead of making a new one.
         pub async fn redeem_code(
             &mut self,
             request: impl tonic::IntoRequest<super::RedeemCodeRequest>,
@@ -705,7 +782,7 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Lists the graphs the caller owns.
+        /// Lists the graphs the caller owns or that are shared with it, with its role on each.
         pub async fn list_graphs(
             &mut self,
             request: impl tonic::IntoRequest<super::ListGraphsRequest>,
@@ -786,6 +863,91 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Makes a code that shares one of the caller's graphs with a role. Whoever redeems it signs in,
+        /// with a new account when they have none here, and can open the graph. Owners only.
+        pub async fn create_share_code(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CreateShareCodeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CreateShareCodeResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v1.AccountService/CreateShareCode",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "kastalia.server.v1.AccountService",
+                        "CreateShareCode",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Lists the people a graph is shared with. Owners only.
+        pub async fn list_members(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListMembersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListMembersResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v1.AccountService/ListMembers",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v1.AccountService", "ListMembers"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Stops sharing a graph with someone. Owners only.
+        pub async fn remove_member(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RemoveMemberRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RemoveMemberResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v1.AccountService/RemoveMember",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v1.AccountService", "RemoveMember"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -809,7 +971,8 @@ pub mod account_service_server {
             tonic::Response<super::GetServerInfoResponse>,
             tonic::Status,
         >;
-        /// Trades a setup, invite or pairing code for a device token.
+        /// Trades a setup, invite, pairing or share code for a device token. A share code redeemed with a
+        /// token adds the graph to the caller's account instead of making a new one.
         async fn redeem_code(
             &self,
             request: tonic::Request<super::RedeemCodeRequest>,
@@ -878,7 +1041,7 @@ pub mod account_service_server {
             tonic::Response<super::RevokeDeviceResponse>,
             tonic::Status,
         >;
-        /// Lists the graphs the caller owns.
+        /// Lists the graphs the caller owns or that are shared with it, with its role on each.
         async fn list_graphs(
             &self,
             request: tonic::Request<super::ListGraphsRequest>,
@@ -900,6 +1063,31 @@ pub mod account_service_server {
             request: tonic::Request<super::DeleteGraphRequest>,
         ) -> std::result::Result<
             tonic::Response<super::DeleteGraphResponse>,
+            tonic::Status,
+        >;
+        /// Makes a code that shares one of the caller's graphs with a role. Whoever redeems it signs in,
+        /// with a new account when they have none here, and can open the graph. Owners only.
+        async fn create_share_code(
+            &self,
+            request: tonic::Request<super::CreateShareCodeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CreateShareCodeResponse>,
+            tonic::Status,
+        >;
+        /// Lists the people a graph is shared with. Owners only.
+        async fn list_members(
+            &self,
+            request: tonic::Request<super::ListMembersRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListMembersResponse>,
+            tonic::Status,
+        >;
+        /// Stops sharing a graph with someone. Owners only.
+        async fn remove_member(
+            &self,
+            request: tonic::Request<super::RemoveMemberRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RemoveMemberResponse>,
             tonic::Status,
         >;
     }
@@ -1554,6 +1742,142 @@ pub mod account_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeleteGraphSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v1.AccountService/CreateShareCode" => {
+                    #[allow(non_camel_case_types)]
+                    struct CreateShareCodeSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::CreateShareCodeRequest>
+                    for CreateShareCodeSvc<T> {
+                        type Response = super::CreateShareCodeResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CreateShareCodeRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::create_share_code(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CreateShareCodeSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v1.AccountService/ListMembers" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListMembersSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::ListMembersRequest>
+                    for ListMembersSvc<T> {
+                        type Response = super::ListMembersResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListMembersRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::list_members(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListMembersSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v1.AccountService/RemoveMember" => {
+                    #[allow(non_camel_case_types)]
+                    struct RemoveMemberSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::RemoveMemberRequest>
+                    for RemoveMemberSvc<T> {
+                        type Response = super::RemoveMemberResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RemoveMemberRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::remove_member(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RemoveMemberSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

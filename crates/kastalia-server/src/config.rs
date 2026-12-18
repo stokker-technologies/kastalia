@@ -25,8 +25,12 @@ const DEFAULT_PORT: u16 = 8080;
 /// What a server needs to start.
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// The folder that holds the account database, the server key and every graph.
+    /// The folder that holds the account database and deleted graphs.
     pub data: PathBuf,
+
+    /// The graph library: a folder per graph, with its `graph.db` and `files`. `data/graphs` for a
+    /// server of its own; the app's library when the app runs it.
+    pub library: PathBuf,
 
     /// Where to listen for gRPC, gRPC-Web and health checks.
     pub address: SocketAddr,
@@ -58,8 +62,10 @@ impl Config {
                 SocketAddr::from(([0, 0, 0, 0], port))
             }
         };
+        let data = get("KASTALIA_DATA").map_or_else(|| PathBuf::from("data"), PathBuf::from);
         Ok(Self {
-            data: get("KASTALIA_DATA").map_or_else(|| PathBuf::from("data"), PathBuf::from),
+            library: data.join("graphs"),
+            data,
             address,
             name: get("KASTALIA_SERVER_NAME").unwrap_or_else(|| "Kastalia Server".to_owned()),
             owner_code: get("KASTALIA_OWNER_CODE"),
@@ -69,8 +75,10 @@ impl Config {
 
     /// Settings for a server in `data` on a free loopback port, for tests.
     pub fn local(data: impl Into<PathBuf>) -> Self {
+        let data = data.into();
         Self {
-            data: data.into(),
+            library: data.join("graphs"),
+            data,
             address: SocketAddr::from(([127, 0, 0, 1], 0)),
             name: "Test Server".to_owned(),
             owner_code: None,
