@@ -135,6 +135,15 @@ impl Default for Options {
 }
 
 impl Options {
+    /// The default options, or [`Options::local`] when `KASTALIA_PEERS_LOCAL` is set, for testing
+    /// on one machine.
+    pub fn from_env() -> Self {
+        match std::env::var_os("KASTALIA_PEERS_LOCAL") {
+            Some(_) => Self::local(),
+            None => Self::default(),
+        }
+    }
+
     /// Loopback only, with no relays and no lookup: for tests and for peers on one machine.
     pub fn local() -> Self {
         Self {
@@ -213,14 +222,14 @@ impl Peer {
         let endpoint = self.endpoint.clone();
         let connector = tower::service_fn(move |_: Uri| {
             let (endpoint, addr) = (endpoint.clone(), addr.clone());
-            async move {
-                let connection = endpoint.connect(addr, ALPN).await.map_err(|error| io::Error::other(error.to_string()))?;
-                let caller = Caller(connection.remote_id());
-                let (send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
-                Ok::<_, io::Error>(TokioIo::new(PeerStream { send, recv, caller }))
-            }
+            async move { open(&endpoint, addr).await }
         });
         Ok(tonic::transport::Endpoint::from_static("http://kastalia.peer").connect_with_connector(connector).await?)
+    }
+
+    /// Opens a stream to the peer at `addr`, as the byte stream of one HTTP/2 connection.
+    pub async fn open(&self, addr: EndpointAddr) -> io::Result<TokioIo<PeerStream>> {
+        open(&self.endpoint, addr).await
     }
 
     /// Closes every connection and the endpoint.
@@ -279,6 +288,13 @@ pub fn caller<T>(request: &tonic::Request<T>) -> Option<Caller> {
 
 /* === Private Functions === */
 
+async fn open(endpoint: &Endpoint, addr: EndpointAddr) -> io::Result<TokioIo<PeerStream>> {
+    let connection = endpoint.connect(addr, ALPN).await.map_err(|error| io::Error::other(error.to_string()))?;
+    let caller = Caller(connection.remote_id());
+    let (send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
+    Ok(TokioIo::new(PeerStream { send, recv, caller }))
+}
+
 /// Hands every stream the peer opens on `connection` to the server, until it closes.
 async fn accept_streams(connection: Connection, streams: mpsc::Sender<io::Result<PeerStream>>) {
     let caller = Caller(connection.remote_id());
@@ -310,9 +326,10 @@ mod tests {
 
         async fn hello(&self, request: tonic::Request<sync::HelloRequest>) -> Result<tonic::Response<sync::HelloResponse>, tonic::Status> {
             let caller = caller(&request).ok_or_else(|| tonic::Status::unauthenticated("no caller"))?;
+            let token = request.metadata().get("authorization").and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
             Ok(tonic::Response::new(sync::HelloResponse {
                 host_name: caller.0.to_string(),
-                graph_name: request.into_inner().graph,
+                graph_name: format!("{}|{token}", request.into_inner().graph),
                 ..Default::default()
             }))
         }
@@ -366,7 +383,23 @@ mod tests {
         for _ in 0..2 {
             let answer = client.hello(sync::HelloRequest { graph: "g".into() }).await.unwrap().into_inner();
             assert_eq!(answer.host_name, guest_id.to_string());
-            assert_eq!(answer.graph_name, "g");
+            assert_eq!(answer.graph_name, "g|");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tunnel_carries_the_bearer_token_to_a_server_behind_its_address() {
+        let host = Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap();
+        let _serving = host.serve(Routes::new(sync::sync_service_server::SyncServiceServer::new(Echo)));
+        let url = web::tunnel_url(&host.addr());
+        assert!(url.starts_with("iroh:"));
+        let addr = web::parse_tunnel(&url).unwrap();
+        assert_eq!(addr.id, host.id());
+        let guest = std::sync::Arc::new(Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap());
+        let transport = web::tunnel(move || std::future::ready(Ok(std::sync::Arc::clone(&guest))), addr, "secret").unwrap();
+        let mut client = sync::sync_service_client::SyncServiceClient::new(transport);
+        let answer = client.hello(sync::HelloRequest { graph: "g".into() }).await.unwrap().into_inner();
+        assert_eq!(answer.graph_name, "g|Bearer secret");
+        assert!(web::parse_tunnel("https://example.com").is_none());
     }
 }
