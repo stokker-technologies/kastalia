@@ -8,10 +8,10 @@
  */
 
 // The Server page of Settings: which server it shows, how the server is reached, who and what is
-// on it, and how long it keeps history. The page reads through a [`Source`], so the same page can
-// show a server this device signed in to today and the server built into the app later. Lists can
-// run to hundreds of entries, so they are searched, filtered by kind and drawn as a virtual list:
-// only the rows in view are built.
+// on it, and how long it keeps history. The page reads through a [`Source`]: the server built into
+// this app, read in process as the person who owns this PC, or a server this device signed in to,
+// read over its API. Lists can run to hundreds of entries, so they are searched, filtered by kind
+// and drawn as a virtual list: only the rows in view are built.
 
 /* === Modules === */
 
@@ -76,17 +76,23 @@ pub(crate) struct Account {
     token: String,
 }
 
+/// The server built into this app, read in process as the account of the person who owns this PC.
+pub(crate) struct ThisPc {
+    server: kastalia_server::Server,
+    owner: String,
+}
+
 /// The Server page's own state, kept by the outliner between frames.
 pub(crate) struct ServerSettings {
     pub(crate) search: Entity<InputState>,
     pub(crate) kind: Kind,
 
-    /// The server account shown, by url and account id; none is the first one signed in.
-    pub(crate) chosen: Option<(String, String)>,
+    /// The server shown; none is this PC's when it runs, else the first account signed in.
+    pub(crate) chosen: Option<Shown>,
 
-    /// The list shown, and the server url and kind it was loaded for.
+    /// The list shown, and the server and kind it was loaded for.
     listing: Listing,
-    loaded: Option<(String, Kind)>,
+    loaded: Option<(Shown, Kind)>,
 
     /// The entry whose Revoke was pressed once and waits for a second press.
     arming: Option<String>,
@@ -103,6 +109,14 @@ pub(crate) enum Kind {
     People,
     Devices,
     Invites,
+}
+
+/// Which server the page shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    ThisPc,
+    /// A signed-in account, by server url and account id.
+    Account(String, String),
 }
 
 /// Where a list stands.
@@ -122,7 +136,7 @@ pub(crate) trait Source {
     /// Every entry of one kind, newest first.
     fn list(&self, kind: Kind) -> Call<Vec<Entry>>;
 
-    /// Signs a device out, or withdraws an invite.
+    /// Signs a device out, stops sharing with someone, or withdraws an invite.
     fn revoke(&self, kind: Kind, id: String) -> Call<()>;
 }
 
@@ -140,11 +154,20 @@ impl Kind {
         }
     }
 
+    /// What an entry's revoke button says.
+    fn revoke_label(self) -> &'static str {
+        match self {
+            Self::People => "Remove",
+            Self::Invites => "Withdraw",
+            Self::Graphs | Self::Devices => "Revoke",
+        }
+    }
+
     /// What an empty list says.
     fn empty(self) -> &'static str {
         match self {
             Self::Graphs => "No graphs on this server yet.",
-            Self::People => "No people to show.",
+            Self::People => "No graph is shared with anyone yet.",
             Self::Devices => "No signed-in devices.",
             Self::Invites => "No open invites.",
         }
@@ -213,6 +236,29 @@ impl Source for Account {
     }
 }
 
+impl Source for ThisPc {
+    fn list(&self, kind: Kind) -> Call<Vec<Entry>> {
+        let (server, owner) = (self.server.clone(), self.owner.clone());
+        Box::pin(async move {
+            let listing = tokio::task::spawn_blocking(move || this_pc_entries(&server, &owner, kind));
+            listing.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+        })
+    }
+
+    fn revoke(&self, kind: Kind, id: String) -> Call<()> {
+        let (server, owner) = (self.server.clone(), self.owner.clone());
+        Box::pin(async move {
+            let revoking = tokio::task::spawn_blocking(move || match kind {
+                Kind::People => server.remove_person(&owner, &id),
+                Kind::Invites => server.revoke_share(&owner, &id),
+                Kind::Devices => server.revoke_device(&owner, &id),
+                Kind::Graphs => Err(kastalia_server::Error::NotFound),
+            });
+            revoking.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+        })
+    }
+}
+
 impl ServerSettings {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
@@ -228,24 +274,46 @@ impl ServerSettings {
 }
 
 impl Outliner {
-    /// The server account the Server page shows, with its url, account id and label.
-    fn shown_server(&self) -> Option<&kastalia_registry::Server> {
-        let chosen = self.server_settings.chosen.as_ref();
-        chosen.and_then(|(url, account)| self.registry.server(url, account)).or_else(|| self.registry.servers.first())
+    /// This PC's server, when the app runs one.
+    fn this_pc(&self) -> Option<&'static crate::service::Embedded> {
+        crate::service::embedded_shown(&self.data_dir, &self.library())
     }
 
-    /// Where the Server page reads from, when a server is signed in here.
+    /// The server the Server page shows: the one chosen while it is still there, else this PC's,
+    /// else the first account signed in.
+    fn shown(&self) -> Option<Shown> {
+        let account = |(url, account): (&str, &str)| self.registry.server(url, account).map(|_| Shown::Account(url.into(), account.into()));
+        let chosen = match &self.server_settings.chosen {
+            Some(Shown::ThisPc) => self.this_pc().map(|_| Shown::ThisPc),
+            Some(Shown::Account(url, id)) => account((url, id)),
+            None => None,
+        };
+        chosen
+            .or_else(|| self.this_pc().map(|_| Shown::ThisPc))
+            .or_else(|| self.registry.servers.first().map(|server| Shown::Account(server.url.clone(), server.account.clone())))
+    }
+
+    /// Where the Server page reads from, when it shows a server.
     fn server_source(&self) -> Option<Box<dyn Source>> {
-        let server = self.shown_server()?;
-        let token = self.secrets.get(&server.secret_key())?;
-        Some(Box::new(Account { url: server.url.clone(), token }))
+        match self.shown()? {
+            Shown::ThisPc => {
+                let server = self.this_pc()?.server.clone();
+                let owner = server.local_owner(&self.display_name()).ok()?.id;
+                Some(Box::new(ThisPc { server, owner }))
+            }
+            Shown::Account(url, account) => {
+                let server = self.registry.server(&url, &account)?;
+                let token = self.secrets.get(&server.secret_key())?;
+                Some(Box::new(Account { url, token }))
+            }
+        }
     }
 
     /// Loads the shown list, unless it is already loaded or loading.
     fn load_server_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(url) = self.shown_server().map(|server| server.url.clone()) else { return };
+        let Some(shown) = self.shown() else { return };
         let kind = self.server_settings.kind;
-        let wanted = Some((url, kind));
+        let wanted = Some((shown, kind));
         if self.server_settings.loaded == wanted {
             return;
         }
@@ -298,6 +366,8 @@ impl Outliner {
             Ok(runtime) => runtime.spawn(source.revoke(self.server_settings.kind, id)),
             Err(error) => return self.inform(error.to_string()),
         };
+        // Stopping Sharing Changes Who the Open Graph's Share Dialog Lists, Too.
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome);
             this.update_in(cx, |this, window, cx| match outcome {
@@ -316,7 +386,7 @@ impl Outliner {
 pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
     let this = entity.read(cx);
     let page = page("Server");
-    let Some(shown) = this.shown_server() else {
+    let Some(shown) = this.shown() else {
         let connect = {
             let outliner = entity.downgrade();
             Row::new("No Server", move |_, _| {
@@ -329,25 +399,41 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
             .description("Sign in to a server to see its graphs, people and devices here.")
             .keywords(["server", "connect"])
         };
-        return page.group(SettingGroup::new().item(connect.item())).groups(shell());
+        return page.group(SettingGroup::new().item(connect.item())).group(data());
+    };
+    let label = |shown: &Shown, this: &Outliner| match shown {
+        Shown::ThisPc => "This PC".to_owned(),
+        Shown::Account(url, account) => {
+            this.registry.server(url, account).map(|server| format!("{} · {}", server.label(), server.name)).unwrap_or_default()
+        }
+    };
+    let description = match &shown {
+        Shown::ThisPc => "The server built into this app. It serves the graphs you share from this PC.".to_owned(),
+        Shown::Account(url, _) => url.clone(),
     };
     let server = {
         let outliner = entity.downgrade();
-        let current = format!("{} · {}", shown.label(), shown.name);
+        let current = label(&shown, this);
         Row::new("Server", move |_, cx| {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
-            let servers = entity.read(cx).registry.servers.clone();
-            let label = current.clone();
+            let this = entity.read(cx);
+            let choices: Vec<(String, Shown)> = this
+                .this_pc()
+                .map(|_| Shown::ThisPc)
+                .into_iter()
+                .chain(this.registry.servers.iter().map(|server| Shown::Account(server.url.clone(), server.account.clone())))
+                .map(|shown| (label(&shown, this), shown))
+                .collect();
+            let current = current.clone();
             Button::new("server-choice")
-                .label(label.clone())
+                .label(current.clone())
                 .small()
                 .outline()
                 .dropdown_caret(true)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    servers.iter().fold(menu, |menu, server| {
-                        let name = format!("{} · {}", server.label(), server.name);
-                        let (outliner, choice) = (entity.downgrade(), (server.url.clone(), server.account.clone()));
-                        menu.item(PopupMenuItem::new(name.clone()).checked(name == label).on_click(move |_, window, cx| {
+                    choices.iter().fold(menu, |menu, (name, choice)| {
+                        let (outliner, choice) = (entity.downgrade(), choice.clone());
+                        menu.item(PopupMenuItem::new(name.clone()).checked(*name == current).on_click(move |_, window, cx| {
                             let choice = choice.clone();
                             outliner
                                 .update(cx, |this, cx| {
@@ -360,42 +446,83 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
                 })
                 .into_any_element()
         })
-        .description(shown.url.clone())
-        .keywords(["account", "signed in"])
+        .description(description)
+        .keywords(["account", "signed in", "this pc"])
     };
-    page.group(SettingGroup::new().item(server.item()))
-        .group(
-            SettingGroup::new()
-                .title("Directory")
-                .description("Graphs, people, devices and invites on this server.")
-                .item(directory(entity)),
-        )
-        .groups(shell())
+    let page = page.group(SettingGroup::new().item(server.item()));
+    let page = match shown {
+        Shown::ThisPc => page.group(access(this)),
+        Shown::Account(..) => page,
+    };
+    page.group(
+        SettingGroup::new().title("Directory").description("Graphs, people, devices and invites on this server.").item(directory(entity)),
+    )
+    .group(data())
 }
 
 /* === Private Functions === */
 
-/// The groups that arrive with the server built into the app: shown, but not yet editable.
-fn shell() -> [SettingGroup; 2] {
+/// How others reach this PC's server: the local address the app and its agents use, and the
+/// tunnel that carries share codes to it from anywhere while a graph is shared.
+fn access(this: &Outliner) -> SettingGroup {
+    let local = this.this_pc().map(|embedded| embedded.url.clone()).unwrap_or_default();
+    let tunnel = this.peers.tunnel_url().map(str::to_owned);
+    let (reach, reach_description) = match &tunnel {
+        Some(_) => ("Anyone With a Share Code", "People who redeem a share code reach this PC from anywhere, through the tunnel."),
+        None => ("This PC Only", "Only apps and agents on this PC. Sharing a graph opens the tunnel for others."),
+    };
+    let value =
+        |text: &'static str| move |_: &mut Window, cx: &mut App| div().text_size(ui(13.)).text_color(Palette::get(cx).muted).child(text);
+    let reachable = Row::new("Reachable By", value(reach)).description(reach_description).keywords(["access", "network"]);
+    let local = Row::new("Local Address", copy_button("copy-local-address", local.clone()))
+        .description(local)
+        .keywords(["port", "loopback", "sdk", "agents"]);
+    let (state, description) = match (&tunnel, this.peers.tunnel_opening()) {
+        (Some(url), _) => ("On", url.clone()),
+        (None, true) => ("Opening…", "Finding a relay so others can reach this PC.".to_owned()),
+        (None, false) => ("Off", "Opens while you share a graph from this PC, with no port to open on your router.".to_owned()),
+    };
+    let address = tunnel.clone();
+    let tunnel_row = Row::new("Tunnel", move |window, cx| {
+        let status = div().text_size(ui(13.)).text_color(Palette::get(cx).muted).child(state);
+        let copy = address.clone().map(|address| copy_button("copy-tunnel-address", address)(window, cx));
+        h_stack().gap_2().child(status).children(copy)
+    })
+    .description(description)
+    .keywords(["iroh", "relay", "remote"]);
+    SettingGroup::new()
+        .title("Access")
+        .description("How people and apps reach this PC's server.")
+        .item(reachable.item())
+        .item(local.item())
+        .item(tunnel_row.item())
+}
+
+/// What the server keeps: arrives with history settings, so it is shown but not yet editable.
+fn data() -> SettingGroup {
     let later = |title: &'static str, value: &'static str, description: &'static str| {
         Row::new(title, move |_, cx| div().text_size(ui(13.)).text_color(Palette::get(cx).muted).child(value))
             .description(description)
             .item()
             .disabled(true)
     };
-    [
-        SettingGroup::new()
-            .title("Access")
-            .description("How others reach the server built into this app. Coming with the built-in server.")
-            .item(later("Reachable By", "This PC Only", "Only this PC, or other people on your network and beyond."))
-            .item(later("Port", "Automatic", "The port the server listens on."))
-            .item(later("Tunnel", "Off", "Reach this PC from outside your network without opening a port.")),
-        SettingGroup::new()
-            .title("Data")
-            .description("What the server keeps. Coming with the built-in server.")
-            .item(later("History Retention", "30 Days", "Page and block history older than this is compacted; named versions stay."))
-            .item(later("Compliance Audit", "Off", "Keep a tamper-evident log of every change and every admin read.")),
-    ]
+    SettingGroup::new()
+        .title("Data")
+        .description("What the server keeps. Coming with page history.")
+        .item(later("History Retention", "30 Days", "Page and block history older than this is compacted; named versions stay."))
+        .item(later("Compliance Audit", "Off", "Keep a tamper-evident log of every change and every admin read."))
+}
+
+/// A button that copies `text`.
+fn copy_button(id: &'static str, text: String) -> impl Fn(&mut Window, &mut App) -> Button + 'static {
+    move |_, _| {
+        let text = text.clone();
+        Button::new(id)
+            .label("Copy")
+            .small()
+            .outline()
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+    }
 }
 
 /// The searchable, filterable list of the server's graphs, people, devices and invites.
@@ -406,7 +533,7 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
         let palette = Palette::get(cx);
         let stale = {
             let this = entity.read(cx);
-            let shown = this.shown_server().map(|server| (server.url.clone(), this.server_settings.kind));
+            let shown = this.shown().map(|shown| (shown, this.server_settings.kind));
             shown.is_some() && shown != this.server_settings.loaded
         };
         if stale {
@@ -456,7 +583,7 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
                 let (outliner, arming) = (entity.downgrade(), state.arming.clone());
                 let rows = shown.clone();
                 LongList::new("server-entries", shown.len(), LIST_ROW, move |range, _, _| {
-                    range.map(|ix| entry_row(&rows[ix], ix, arming.as_deref(), &outliner)).collect()
+                    range.map(|ix| entry_row(&rows[ix], ix, kind, arming.as_deref(), &outliner)).collect()
                 })
                 .visible(VISIBLE_ENTRIES)
                 .empty(empty)
@@ -489,12 +616,12 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
 }
 
 /// One entry of the list: its title, badge and detail, and Revoke when it can be revoked.
-fn entry_row(entry: &Entry, ix: usize, arming: Option<&str>, outliner: &WeakEntity<Outliner>) -> AnyElement {
+fn entry_row(entry: &Entry, ix: usize, kind: Kind, arming: Option<&str>, outliner: &WeakEntity<Outliner>) -> AnyElement {
     let revoke = entry.revocable.then(|| {
         let (outliner, id) = (outliner.clone(), entry.id.clone());
         let armed = arming == Some(entry.id.as_str());
         Button::new(("server-revoke", ix))
-            .label(if armed { "Confirm Revoke" } else { "Revoke" })
+            .label(if armed { format!("Confirm {}", kind.revoke_label()) } else { kind.revoke_label().to_owned() })
             .small()
             .when(armed, |button| button.danger())
             .when(!armed, |button| button.ghost())
@@ -513,6 +640,95 @@ fn entry_row(entry: &Entry, ix: usize, arming: Option<&str>, outliner: &WeakEnti
         None => row,
     }
     .into_any_element()
+}
+
+/// Every entry of one kind on this PC's server, as `owner` sees it.
+fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) -> kastalia_server::Result<Vec<Entry>> {
+    let now = now();
+    Ok(match kind {
+        Kind::Graphs => server
+            .graphs(owner)?
+            .into_iter()
+            .map(|(graph, role)| Entry {
+                detail: format!("{} · created {}", role_name(role), crate::updates::ago(now, ms(graph.created_at))),
+                id: graph.id,
+                title: graph.name,
+                badge: None,
+                revocable: false,
+            })
+            .collect(),
+        Kind::People => server
+            .people(owner)?
+            .into_iter()
+            .map(|person| Entry {
+                detail: format!(
+                    "{} on {} · since {}",
+                    role_name(person.role),
+                    plural(person.graphs.into(), "graph"),
+                    crate::updates::ago(now, ms(person.since))
+                ),
+                id: person.account,
+                title: person.name,
+                badge: None,
+                revocable: true,
+            })
+            .collect(),
+        Kind::Devices => server
+            .devices(owner)?
+            .into_iter()
+            .map(|device| Entry {
+                detail: format!(
+                    "Signed in {} · last seen {}",
+                    crate::updates::ago(now, ms(device.created_at)),
+                    crate::updates::ago(now, ms(device.last_used_at))
+                ),
+                id: device.id,
+                title: device.name,
+                badge: None,
+                revocable: true,
+            })
+            .collect(),
+        Kind::Invites => server
+            .shares(owner)?
+            .into_iter()
+            .map(|share| {
+                let uses = share
+                    .uses_left
+                    .map_or_else(|| "any number of uses".to_owned(), |left| format!("{} left", plural(left.unsigned_abs(), "use")));
+                Entry {
+                    detail: format!("{} · {uses} · expires {}", role_name(share.role), until(now, ms(share.expires_at))),
+                    id: share.hash,
+                    title: share.graph_name,
+                    badge: None,
+                    revocable: true,
+                }
+            })
+            .collect(),
+    })
+}
+
+/// A role as people read it.
+fn role_name(role: kastalia_engine::sync::Role) -> &'static str {
+    match role {
+        kastalia_engine::sync::Role::Owner => "Owner",
+        kastalia_engine::sync::Role::Editor => "Editor",
+        kastalia_engine::sync::Role::Viewer => "Viewer",
+    }
+}
+
+/// `count` of `unit`, with an s when there is more than one.
+fn plural(count: u64, unit: &str) -> String {
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
+/// How long after `now` the moment `then` comes, both in seconds since the Unix epoch.
+fn until(now: u64, then: u64) -> String {
+    match then.saturating_sub(now) {
+        0 => "now".to_owned(),
+        seconds if seconds < 60 * 60 => format!("in {}", plural(seconds.div_ceil(60), "minute")),
+        seconds if seconds < 24 * 60 * 60 => format!("in {}", plural(seconds / (60 * 60), "hour")),
+        seconds => format!("in {}", plural(seconds / (24 * 60 * 60), "day")),
+    }
 }
 
 /// Now, in seconds since the Unix epoch.
@@ -548,5 +764,13 @@ mod tests {
         assert!(laptop.matches("laptop"));
         assert!(laptop.matches("DANA days"));
         assert!(!laptop.matches("dana phone"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn expiry_reads_as_time_ahead() {
+        assert_eq!(until(100, 90), "now");
+        assert_eq!(until(0, 30), "in 1 minute");
+        assert_eq!(until(0, 3 * 3_600), "in 3 hours");
+        assert_eq!(until(0, 7 * 86_400), "in 7 days");
     }
 }

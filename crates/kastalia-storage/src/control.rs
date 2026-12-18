@@ -176,6 +176,33 @@ pub struct GraphRecord {
     pub folder: String,
 }
 
+/// Someone an owner shares graphs with, across all of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub account: String,
+    pub name: String,
+
+    /// How many of the owner's graphs they can open, and their best role on any.
+    pub graphs: u32,
+    pub role: Role,
+
+    /// When the first of those graphs was shared with them.
+    pub since: i64,
+}
+
+/// A share code that still lets people join: what it shares, how and until when. The code itself
+/// is never stored, only its hash, which names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Share {
+    pub hash: String,
+    pub graph: String,
+    pub graph_name: String,
+    pub role: Role,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub uses_left: Option<i64>,
+}
+
 /// Someone a graph is shared with, other than its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
@@ -661,6 +688,64 @@ impl Control {
         Ok(self.connection.execute("DELETE FROM members WHERE graph = ?1 AND account = ?2", params![graph, account])? > 0)
     }
 
+    /// Everyone `owner` shares a live graph with, by name.
+    pub fn people(&self, owner: &str) -> Result<Vec<Person>> {
+        let mut statement = self.connection.prepare(
+            "SELECT m.account, a.name, COUNT(*), MAX(CASE m.role WHEN 'editor' THEN 1 ELSE 0 END), MIN(m.added_at)
+             FROM members m JOIN graphs g ON g.id = m.graph JOIN accounts a ON a.id = m.account
+             WHERE g.owner = ?1 AND g.deleted_at IS NULL
+             GROUP BY m.account, a.name ORDER BY a.name, m.account",
+        )?;
+        let rows = statement.query_map([owner], |row| {
+            Ok(Person {
+                account: row.get(0)?,
+                name: row.get(1)?,
+                graphs: row.get(2)?,
+                role: if row.get::<_, i64>(3)? == 1 { Role::Editor } else { Role::Viewer },
+                since: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stops sharing every graph of `owner` with `account`; returns how many it was shared.
+    pub fn remove_person(&mut self, owner: &str, account: &str) -> Result<usize> {
+        Ok(self.connection.execute(
+            "DELETE FROM members WHERE account = ?2 AND graph IN (SELECT id FROM graphs WHERE owner = ?1)",
+            params![owner, account],
+        )?)
+    }
+
+    /// The share codes for `owner`'s live graphs that can still be redeemed, newest first.
+    pub fn shares(&self, owner: &str) -> Result<Vec<Share>> {
+        let mut statement = self.connection.prepare(
+            "SELECT s.hash, s.graph, g.name, s.role, s.created_at, s.expires_at, s.uses_left
+             FROM shares s JOIN graphs g ON g.id = s.graph
+             WHERE g.owner = ?1 AND g.deleted_at IS NULL AND s.expires_at > ?2 AND (s.uses_left IS NULL OR s.uses_left > 0)
+             ORDER BY s.created_at DESC, s.hash",
+        )?;
+        let rows = statement.query_map(params![owner, now()], |row| {
+            Ok(Share {
+                hash: row.get(0)?,
+                graph: row.get(1)?,
+                graph_name: row.get(2)?,
+                role: role(row, 3)?,
+                created_at: row.get(4)?,
+                expires_at: row.get(5)?,
+                uses_left: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Withdraws a share code of one of `owner`'s graphs, by its hash; returns whether it existed.
+    pub fn remove_share(&mut self, owner: &str, hash: &str) -> Result<bool> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM shares WHERE hash = ?2 AND graph IN (SELECT id FROM graphs WHERE owner = ?1)", params![owner, hash])?
+            > 0)
+    }
+
     // --- Audit ---
 
     pub fn audit(&mut self, account: Option<&str>, device: Option<&str>, action: &str, detail: &str) -> Result<()> {
@@ -842,6 +927,36 @@ mod tests {
         assert!(control.delete_graph("a1", "g1").unwrap());
         assert_eq!(control.take_share("s2").unwrap(), None, "a deleted graph shares nothing");
         assert_eq!(control.deleted_graphs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_owner_sees_and_withdraws_their_people_and_share_codes() {
+        let mut control = Control::open_in_memory().unwrap();
+        for (id, name) in [("a1", "Dana"), ("a2", "Sam"), ("a3", "Kim")] {
+            control.create_account(id, name, "", false).unwrap();
+        }
+        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
+        control.add_graph("g2", "a1", "Work", "Work").unwrap();
+        control.add_graph("g3", "a3", "Kim's", "Kims").unwrap();
+        control.add_member("g1", "a2", Role::Viewer).unwrap();
+        control.add_member("g2", "a2", Role::Editor).unwrap();
+        control.add_member("g3", "a2", Role::Editor).unwrap();
+        let people = control.people("a1").unwrap();
+        assert_eq!(people.len(), 1, "only people sharing the owner's graphs: {people:?}");
+        assert_eq!((people[0].name.as_str(), people[0].graphs, people[0].role), ("Sam", 2, Role::Editor));
+        assert_eq!(control.remove_person("a1", "a2").unwrap(), 2);
+        assert!(control.people("a1").unwrap().is_empty());
+        assert_eq!(control.role("g3", "a2").unwrap(), Some(Role::Editor), "another owner's sharing stays");
+
+        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1)).unwrap();
+        control.add_share("s2", "g2", Role::Editor, "a1", now() - 1, None).unwrap();
+        control.add_share("s3", "g3", Role::Editor, "a3", now() + DAY, None).unwrap();
+        let shares = control.shares("a1").unwrap();
+        assert_eq!(shares.iter().map(|share| (share.hash.as_str(), share.graph_name.as_str())).collect::<Vec<_>>(), [("s1", "Notes")]);
+        assert!(!control.remove_share("a1", "s3").unwrap(), "another owner's code is out of reach");
+        assert!(control.remove_share("a1", "s1").unwrap());
+        assert_eq!(control.take_share("s1").unwrap(), None, "a withdrawn code shares nothing");
+        assert!(control.shares("a1").unwrap().is_empty());
     }
 
     #[test]
