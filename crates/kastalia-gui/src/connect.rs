@@ -32,7 +32,7 @@ use kastalia_transport::web::{Transport, server_transport};
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{h_stack, label, v_stack};
+use crate::components::{LIST_ROW, ListRow, LongList, h_stack, label, matches_words, v_stack};
 use crate::theme::{MONO, ui};
 
 /* === Constants === */
@@ -147,16 +147,15 @@ impl Outliner {
                 // Only the Rows on Screen Are Built: an Account Can Hold Hundreds of Graphs.
                 let rows = {
                     let outliner = outliner.clone();
-                    uniform_list("server-graphs", shown, move |range, _, cx| {
+                    let empty = if form.graphs.is_empty() { "No graphs yet." } else { "No graph matches the filter." };
+                    LongList::new("server-graphs", shown, LIST_ROW, move |range, _, cx| {
                         let Some(this) = outliner.upgrade() else { return Vec::new() };
                         let this = this.read(cx);
-                        this.shown_server_graphs(cx)[range]
-                            .iter()
-                            .map(|graph| this.render_server_graph(graph, outliner.clone()))
-                            .collect::<Vec<_>>()
+                        let graphs = this.shown_server_graphs(cx);
+                        range.map(|row| this.render_server_graph(row, &graphs[row], outliner.clone())).collect()
                     })
-                    .with_sizing_behavior(ListSizingBehavior::Infer)
-                    .max_h(px(280.))
+                    .visible(5)
+                    .empty(empty)
                 };
                 v_stack()
                     .gap_1()
@@ -166,8 +165,6 @@ impl Outliner {
                     )))
                     .child(field("Graphs on the Server"))
                     .when(form.graphs.len() > crate::graphs::FILTER_FROM, |list| list.child(Input::new(&form.filter).small()))
-                    .when(form.graphs.is_empty(), |list| list.child(note("No graphs yet.".into())))
-                    .when(!form.graphs.is_empty() && shown == 0, |list| list.child(note("No graph matches the filter.".into())))
                     .child(rows)
                     .child(field("New Graph"))
                     .child(h_stack().gap_2().child(div().flex_1().child(Input::new(&self.add_name).small())).child(button(
@@ -196,22 +193,18 @@ impl Outliner {
 
     /// The account's graphs whose names hold the filter's text.
     fn shown_server_graphs(&self, cx: &App) -> Vec<pb::Graph> {
-        let filter = self.server.filter.read(cx).value().trim().to_lowercase();
-        self.server.graphs.iter().filter(|graph| filter.is_empty() || graph.name.to_lowercase().contains(&filter)).cloned().collect()
+        let filter = self.server.filter.read(cx).value();
+        self.server.graphs.iter().filter(|graph| matches_words(&filter, &[&graph.name])).cloned().collect()
     }
 
     /// A row of the account's graph list: its name, whether it is here, and Open or Sync Here.
-    fn render_server_graph(&self, graph: &pb::Graph, outliner: WeakEntity<Self>) -> Div {
-        let palette = self.palette;
-        let Some(session) = &self.server.session else { return h_stack() };
+    fn render_server_graph(&self, row: usize, graph: &pb::Graph, outliner: WeakEntity<Self>) -> AnyElement {
+        let Some(session) = &self.server.session else { return div().into_any_element() };
         let (id, name) = (graph.id.clone(), graph.name.clone());
         let here = self.registry.synced(&session.url, &session.account, &id, &name).is_some();
-        h_stack()
-            .gap_2()
-            .py_0p5()
-            .child(div().flex_1().min_w_0().truncate().child(graph.name.clone()))
-            .child(div().text_size(ui(12.)).text_color(palette.faint).child(if here { "On This Device" } else { "Not Synced Here" }))
-            .child(
+        ListRow::new(row, graph.name.clone())
+            .detail(if here { "On This Device" } else { "Not Synced Here" })
+            .trailing(
                 Button::new(SharedString::from(format!("server-open-{id}")))
                     .label(if here { "Open" } else { "Sync Here" })
                     .small()
@@ -222,6 +215,7 @@ impl Outliner {
                         outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
                     }),
             )
+            .into_any_element()
     }
 
     /// Signs in with the typed code.

@@ -1691,9 +1691,23 @@ mod tests {
         });
         outliner.read_with(cx, |this, cx| {
             let shown: Vec<String> = this.shown_graphs(cx).into_iter().map(|(_, graph)| graph.name).collect();
-            assert_eq!(shown.len(), 11, "Graph 49 and Graph 490 to 499: {shown:?}");
-            assert!(shown.iter().all(|name| name.starts_with("Graph 49")));
+            // Every Word Must Appear: Graph 49, 149, 249, 349, 449 and 490 to 499.
+            assert_eq!(shown.len(), 15, "{shown:?}");
+            assert!(shown.iter().all(|name| name.contains("49")));
         });
+    }
+
+    #[gpui_kit::test]
+    fn all_pages_lists_a_thousand_pages_and_filters_them(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| (0..1000).for_each(|index| _ = this.workspace.page(&format!("Page {index:04}")).unwrap()));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Pages, window, cx)));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.page_rows(cx).1.len(), 1001, "every page and today's journal"));
+        // A Filter Narrows the Rows the List Is Built From.
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.page_list.filter.update(cx, |input, cx| input.set_value("Page 0999", window, cx)));
+        });
+        outliner.read_with(cx, |this, cx| assert_eq!(this.page_rows(cx).1.len(), 1));
     }
 
     #[gpui_kit::test]

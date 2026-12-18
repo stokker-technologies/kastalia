@@ -41,17 +41,14 @@ use kastalia_protocol::server::v1 as pb;
 
 use crate::add_graph::AddMode;
 use crate::app::Outliner;
-use crate::components::{h_stack, v_stack};
+use crate::components::{LIST_ROW, ListRow, LongList, h_stack, v_stack};
 use crate::settings_dialog::{Row, page};
 use crate::theme::{Palette, ui};
 
 /* === Constants === */
 
-/// The height of one entry in a list.
-const ENTRY_HEIGHT: f32 = 48.;
-
 /// How many entries the list shows before it scrolls.
-const VISIBLE_ENTRIES: f32 = 6.;
+const VISIBLE_ENTRIES: usize = 6;
 
 /* === Macros === */
 
@@ -157,8 +154,7 @@ impl Kind {
 impl Entry {
     /// Whether the entry matches every word of a search.
     fn matches(&self, query: &str) -> bool {
-        let haystack = format!("{} {}", self.title, self.detail).to_lowercase();
-        query.split_whitespace().all(|word| haystack.contains(&word.to_lowercase()))
+        crate::components::matches_words(query, &[&self.title, &self.detail])
     }
 }
 
@@ -447,7 +443,7 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
             )
         };
         let query = state.search.read(cx).value().to_string();
-        let height = ui(ENTRY_HEIGHT * VISIBLE_ENTRIES);
+        let height = ui(LIST_ROW * VISIBLE_ENTRIES as f32);
         let message = |text: String| {
             div().h(height).flex().items_center().justify_center().px_4().text_size(ui(13.)).text_color(palette.muted).child(text)
         };
@@ -456,20 +452,17 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
             Listing::Failed(error) => message(error.clone()).into_any_element(),
             Listing::Ready(entries) => {
                 let shown: Rc<Vec<Entry>> = Rc::new(entries.iter().filter(|entry| entry.matches(&query)).cloned().collect());
-                if shown.is_empty() {
-                    let text = if entries.is_empty() { kind.empty().to_owned() } else { format!("Nothing matches “{query}”.") };
-                    message(text).into_any_element()
-                } else {
-                    let (outliner, arming) = (entity.downgrade(), state.arming.clone());
-                    let count = shown.len();
-                    uniform_list("server-entries", count, move |range, _, cx| {
-                        let palette = Palette::get(cx);
-                        range.map(|ix| entry_row(&shown[ix], ix, arming.as_deref(), &outliner, &palette, cx)).collect()
-                    })
-                    .track_scroll(&state.scroll)
-                    .h(height)
-                    .into_any_element()
-                }
+                let empty = if entries.is_empty() { kind.empty().to_owned() } else { format!("Nothing matches “{query}”.") };
+                let (outliner, arming) = (entity.downgrade(), state.arming.clone());
+                let rows = shown.clone();
+                LongList::new("server-entries", shown.len(), LIST_ROW, move |range, _, _| {
+                    range.map(|ix| entry_row(&rows[ix], ix, arming.as_deref(), &outliner)).collect()
+                })
+                .visible(VISIBLE_ENTRIES)
+                .empty(empty)
+                .unframed()
+                .track_scroll(&state.scroll)
+                .into_any_element()
             }
         };
         let count = match &state.listing {
@@ -496,7 +489,7 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
 }
 
 /// One entry of the list: its title, badge and detail, and Revoke when it can be revoked.
-fn entry_row(entry: &Entry, ix: usize, arming: Option<&str>, outliner: &WeakEntity<Outliner>, palette: &Palette, cx: &App) -> AnyElement {
+fn entry_row(entry: &Entry, ix: usize, arming: Option<&str>, outliner: &WeakEntity<Outliner>) -> AnyElement {
     let revoke = entry.revocable.then(|| {
         let (outliner, id) = (outliner.clone(), entry.id.clone());
         let armed = arming == Some(entry.id.as_str());
@@ -510,31 +503,16 @@ fn entry_row(entry: &Entry, ix: usize, arming: Option<&str>, outliner: &WeakEnti
                 outliner.update(cx, |this, cx| this.revoke_server_entry(id, window, cx)).ok();
             })
     });
-    let badge = entry.badge.map(|badge| {
-        div().flex_shrink_0().px_1p5().rounded_sm().bg(palette.plate).text_size(ui(11.)).text_color(palette.muted).child(badge)
-    });
-    h_stack()
-        .id(("server-entry", ix))
-        .h(ui(ENTRY_HEIGHT))
-        .w_full()
-        .px_3()
-        .gap_3()
-        .when(ix > 0, |this| this.border_t_1().border_color(cx.theme().border))
-        .child(
-            v_stack()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    h_stack()
-                        .gap_2()
-                        .min_w_0()
-                        .child(div().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(entry.title.clone()))
-                        .children(badge),
-                )
-                .child(div().min_w_0().truncate().text_size(ui(12.)).text_color(palette.muted).child(entry.detail.clone())),
-        )
-        .children(revoke)
-        .into_any_element()
+    let row = ListRow::new(ix, entry.title.clone()).detail(entry.detail.clone());
+    let row = match entry.badge {
+        Some(badge) => row.badge(badge),
+        None => row,
+    };
+    match revoke {
+        Some(revoke) => row.trailing(revoke),
+        None => row,
+    }
+    .into_any_element()
 }
 
 /// Now, in seconds since the Unix epoch.
