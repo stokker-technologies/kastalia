@@ -282,3 +282,68 @@ async fn a_sign_in_database_fault_is_unavailable_not_signed_out() {
     assert_eq!(bad.code(), tonic::Code::Unauthenticated);
     running.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_followed_graph_answers_at_once_and_moves_it_aside_once_released() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let owner = redeem(&url, &setup, "Laptop").await;
+    let mut client = accounts(&url, &owner.token);
+    let graph =
+        client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap().into_inner().graph.unwrap();
+    let id = NodeId::parse(&graph.id).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (_laptop, laptop_sync) = follow(&url, &owner.token, id, &folder.path().join("Notes")).await;
+
+    // The Laptop's Live Stream Still Holds the Graph, Yet the Call Answers Straight Away.
+    let started = Instant::now();
+    client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2), "deleting took {:?}", started.elapsed());
+    assert!(client.list_graphs(pb::ListGraphsRequest {}).await.unwrap().into_inner().graphs.is_empty());
+    let missing = client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::NotFound);
+
+    // Once Nothing Follows It, Its Folder Moves to the Deleted Folder.
+    drop(laptop_sync);
+    let hosted = data.path().join("graphs").join(&graph.id);
+    eventually("the deleted graph's folder to move aside", || {
+        let gone = !hosted.exists();
+        async move { gone }
+    })
+    .await;
+    let moved: Vec<_> = std::fs::read_dir(data.path().join("deleted")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0].to_string_lossy().starts_with(&graph.id));
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_drops_half_made_graphs_and_moves_dead_ones_aside() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let owner = redeem(&running.url, &setup, "Laptop").await;
+    let graph = accounts(&running.url, &owner.token)
+        .create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() })
+        .await
+        .unwrap()
+        .into_inner()
+        .graph
+        .unwrap();
+    running.stop().await;
+
+    // A Crash Left a Graph Half Made and the Folder of One Whose Record Is Gone.
+    let graphs = data.path().join("graphs");
+    std::fs::create_dir_all(graphs.join(".new-interrupted")).unwrap();
+    std::fs::create_dir_all(graphs.join("orphan")).unwrap();
+    let config = Config::local(data.path());
+    let reopened = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
+    let mut left: Vec<_> = std::fs::read_dir(&graphs).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, std::slice::from_ref(&graph.id));
+    let moved: Vec<_> =
+        std::fs::read_dir(data.path().join("deleted")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0].starts_with("orphan-"));
+    tokio::task::spawn_blocking(move || reopened.close(Duration::from_secs(5))).await.unwrap();
+}
