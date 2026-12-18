@@ -220,11 +220,9 @@ fn database() -> (PathBuf, String) {
     }
     let config = settings::config_dir();
     let data = settings::data_dir();
-    let mut registry = registry::prepare(&config, &data);
+    let mut registry = registry::load(&config);
     let saved = Settings::load(&config.join("settings.toml"));
     let library = saved.library.clone().unwrap_or_else(|| data.join("graphs"));
-    // No Graph Is Open Yet, So Loose Graphs Can Move Into Folders of Their Own.
-    registry::migrate(&mut registry, &config, &data, &library, saved.graph.as_deref());
     let last = saved.graph;
     let chosen = registry
         .default

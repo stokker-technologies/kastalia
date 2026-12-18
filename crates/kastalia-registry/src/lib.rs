@@ -253,72 +253,6 @@ impl Registry {
         self.default.as_deref().is_some_and(|default| default.eq_ignore_ascii_case(name))
     }
 
-    /// Moves a loose graph (`<name>.db` with `<name>.files` beside it) into a folder of its own,
-    /// `<library>/<new name>/`, and registers it there under `new_name`. The database and its journal
-    /// files are copied to `<backups>/<name>-<time>/` first. Every move is a rename, so nothing is
-    /// rewritten, and a failed move puts back what was moved. The graph must not be open.
-    pub fn move_into_folder(&mut self, name: &str, new_name: &str, library: &Path, backups: &Path) -> Result<PathBuf> {
-        let graph = self.get(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.clone();
-        if !new_name.eq_ignore_ascii_case(name) && self.get(new_name).is_some() {
-            return Err(Error::NameTaken(new_name.to_owned()));
-        }
-        let target = library.join(folder_name(new_name));
-        if target.exists() && std::fs::read_dir(&target)?.next().is_some() {
-            return Err(Error::FolderTaken(target.display().to_string()));
-        }
-        let database = &graph.path;
-        let journals = [suffixed(database, "-wal"), suffixed(database, "-shm")];
-        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
-        let backup = backups.join(format!("{}-{stamp}", folder_name(name)));
-        std::fs::create_dir_all(&backup)?;
-        for source in std::iter::once(database).chain(&journals).filter(|path| path.exists()) {
-            std::fs::copy(source, backup.join(source.file_name().expect("a file")))?;
-        }
-        std::fs::create_dir_all(&target)?;
-        let stem = database.file_stem().and_then(|stem| stem.to_str()).unwrap_or("graph").to_owned();
-        let mut moves = vec![(database.clone(), target.join(DATABASE))];
-        for (journal, suffix) in journals.iter().zip(["-wal", "-shm"]) {
-            if journal.exists() {
-                moves.push((journal.clone(), target.join(format!("{DATABASE}{suffix}"))));
-            }
-        }
-        let files = database.with_file_name(format!("{stem}.files"));
-        if files.exists() {
-            moves.push((files, target.join("files")));
-        }
-        if let Some(parent) = database.parent() {
-            for entry in std::fs::read_dir(parent)?.filter_map(std::result::Result::ok) {
-                let file = entry.file_name().to_string_lossy().into_owned();
-                if is_backup_of(&file, &stem) {
-                    moves.push((entry.path(), target.join(file.replacen(&stem, "graph", 1))));
-                }
-            }
-        }
-        let size = std::fs::metadata(database)?.len();
-        let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for (from, to) in moves {
-            if let Err(error) = std::fs::rename(&from, &to) {
-                for (from, to) in done.iter().rev() {
-                    std::fs::rename(to, from).ok();
-                }
-                return Err(error.into());
-            }
-            done.push((from, to));
-        }
-        let moved = target.join(DATABASE);
-        if std::fs::metadata(&moved)?.len() != size {
-            return Err(Error::Moved(format!("{} changed size while moving", moved.display())));
-        }
-        let was_default = self.is_default(name);
-        let entry = self.get_mut(name).expect("checked above");
-        entry.name = new_name.to_owned();
-        entry.path = moved.clone();
-        if was_default {
-            self.default = Some(new_name.to_owned());
-        }
-        Ok(moved)
-    }
-
     /// Everything that belongs to `graph` on disk: its folder when it has one of its own, or else its
     /// database, journal files, files folder and backups.
     pub fn data_of(graph: &Graph) -> Vec<PathBuf> {
@@ -405,30 +339,6 @@ impl Registry {
         remotes()
             .find(|known| known.remote.as_ref().is_some_and(|remote| remote.graph == graph))
             .or_else(|| remotes().find(|known| known.remote.as_ref().is_some_and(|remote| remote.graph.is_empty()) && known.name == name))
-    }
-
-    /// Registers, in place, every `*.db` directly in `folder` that is not registered yet: the graphs
-    /// that predate the registry. Returns the names added.
-    pub fn adopt(&mut self, folder: &Path) -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-        let mut found: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file() && path.extension().is_some_and(|extension| extension == "db"))
-            .collect();
-        found.sort();
-        let mut added = Vec::new();
-        for path in found {
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
-            if self.find_path(&path).is_some() {
-                continue;
-            }
-            let name = self.free_name(stem);
-            if self.add(&name, &path).is_ok() {
-                added.push(name);
-            }
-        }
-        added
     }
 
     /// `name`, or `name 2`, `name 3` and so on when it is taken.

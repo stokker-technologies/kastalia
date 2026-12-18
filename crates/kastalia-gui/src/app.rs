@@ -270,7 +270,7 @@ impl Outliner {
         let server_settings = crate::server_settings::ServerSettings::new(window, cx);
         let data_dir = settings::data_dir();
         let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
-            Some(dir) => (crate::registry::prepare(dir, &data_dir), Box::new(Keychain::default())),
+            Some(dir) => (crate::registry::load(dir), Box::new(Keychain::default())),
             None => (Registry::default(), Box::new(Session::default())),
         };
         let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property as key: value, or tags: a, b"));

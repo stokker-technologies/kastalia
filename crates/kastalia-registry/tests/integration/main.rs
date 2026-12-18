@@ -44,14 +44,12 @@ use kastalia_registry::{Auth, Registry, Remote, Secrets, Server, Session, name_f
 /* === Tests === */
 
 #[test]
-fn existing_graphs_are_adopted_in_place_and_removing_forgets_only() {
+fn graphs_get_folders_of_their_own_and_removing_forgets_only() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path();
     std::fs::write(data.join("graph.db"), b"sqlite").unwrap();
-    std::fs::write(data.join("graph.v3-backup.db.bak"), b"backup").unwrap();
     let mut registry = Registry::default();
-    assert_eq!(registry.adopt(data), ["graph"], "backups are not graphs");
-    assert_eq!(registry.adopt(data), Vec::<String>::new(), "adopting twice adds nothing");
+    registry.add("graph", &data.join("graph.db")).unwrap();
     assert_eq!(registry.get("Graph").unwrap().path, std::path::absolute(data.join("graph.db")).unwrap());
 
     let created = registry.create("Work: Notes", data).unwrap().path.clone();
@@ -137,35 +135,4 @@ fn session_secrets_last_until_deleted() {
     assert_eq!(session.get("key").as_deref(), Some("hunter2"));
     session.delete("key").unwrap();
     assert_eq!(session.get("key"), None);
-}
-
-#[test]
-fn a_loose_graph_moves_into_its_own_folder_with_a_backup() {
-    let directory = tempfile::tempdir().unwrap();
-    let data = directory.path();
-    std::fs::write(data.join("graph.db"), b"sqlite").unwrap();
-    std::fs::write(data.join("graph.db-wal"), b"wal").unwrap();
-    std::fs::create_dir(data.join("graph.files")).unwrap();
-    std::fs::write(data.join("graph.files").join("blob"), b"bytes").unwrap();
-    std::fs::write(data.join("graph.v3-backup.db.bak"), b"old").unwrap();
-    std::fs::write(data.join("settings.toml"), b"theme").unwrap();
-    let mut registry = Registry::default();
-    registry.adopt(data);
-    registry.set_default("graph").unwrap();
-    let loose = registry.get("graph").unwrap().clone();
-    assert_eq!(Registry::data_of(&loose).len(), 4, "a loose graph's own files, and not the settings beside it");
-
-    let moved = registry.move_into_folder("graph", "default", &data.join("graphs"), &data.join("backups")).unwrap();
-    let folder = data.join("graphs").join("default");
-    assert_eq!(moved, folder.join("graph.db"));
-    assert_eq!(std::fs::read(folder.join("graph.db-wal")).unwrap(), b"wal");
-    assert_eq!(std::fs::read(folder.join("files").join("blob")).unwrap(), b"bytes");
-    assert!(folder.join("graph.v3-backup.db.bak").exists());
-    assert!(data.join("settings.toml").exists() && !data.join("graph.db").exists());
-    assert!(registry.is_default("default"), "the default follows the move");
-    let backup = std::fs::read_dir(data.join("backups")).unwrap().next().unwrap().unwrap().path();
-    assert_eq!(std::fs::read(backup.join("graph.db")).unwrap(), b"sqlite");
-
-    let foldered = registry.get("default").unwrap().clone();
-    assert_eq!(Registry::data_of(&foldered), [folder], "a graph folder is deleted whole");
 }
