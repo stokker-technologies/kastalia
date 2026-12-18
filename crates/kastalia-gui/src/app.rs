@@ -110,6 +110,9 @@ pub struct Outliner {
     pub(crate) add_error: Option<String>,
     // The Connect to Server form and its signed-in session.
     pub(crate) server: crate::connect::ServerForm,
+
+    // The Server page of Settings: the server shown and its lists.
+    pub(crate) server_settings: crate::server_settings::ServerSettings,
     // The Share dialog's fields, and the server's sharing behind it.
     pub(crate) share: crate::share::ShareForm,
     // The Export PDF dialog's fields.
@@ -246,6 +249,7 @@ impl Outliner {
         let share = crate::share::ShareForm::new(window, cx);
         let export = crate::export::ExportForm::new(window, cx);
         let server = crate::connect::ServerForm::new(window, cx);
+        let server_settings = crate::server_settings::ServerSettings::new(window, cx);
         let data_dir = settings::data_dir();
         let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
             Some(dir) => (crate::registry::prepare(dir, &data_dir), Box::new(Keychain::default())),
@@ -297,6 +301,7 @@ impl Outliner {
             add_location: PathBuf::new(),
             add_error: None,
             server,
+            server_settings,
             delete_confirm,
             removal: crate::graphs::Removal::default(),
             share,
@@ -1699,7 +1704,7 @@ mod tests {
             assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 0, "Settings opens on Appearance");
         });
         let state = outliner.read_with(cx, |this, _| this.settings_state.clone());
-        for page_ix in 0..5 {
+        for page_ix in 0..6 {
             state.update(cx, |state, cx| state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx));
             act(window, cx, |window, cx| {
                 use gpui_kit::component::WindowExt as _;
@@ -1710,7 +1715,7 @@ mod tests {
         act(window, cx, |window, cx| window.press("escape", cx));
         act(window, cx, |window, cx| window.press(&secondary(","), cx));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 4, "Settings reopens on the page it was left on");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 5, "Settings reopens on the page it was left on");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("template", window, cx)));
         outliner.read_with(cx, |this, cx| {

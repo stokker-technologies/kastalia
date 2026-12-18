@@ -50,6 +50,7 @@ mod page_menu;
 mod panels;
 mod peers;
 mod registry;
+mod server_settings;
 mod service;
 mod settings;
 mod settings_dialog;
