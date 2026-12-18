@@ -330,7 +330,9 @@ impl Workspace {
         let mut acks = Vec::new();
         let mut fresh = Vec::new();
         for envelope in envelopes {
-            if envelope.device == device {
+            // This Replica's Own Operations Come Back Sequenced, Including Ones Made Under an Earlier
+            // Device Id of This File, Which Wait Unsent.
+            if envelope.device == device || self.store.is_unsent(envelope.device, envelope.counter)? {
                 acks.extend(envelope.server_seq.map(|seq| (envelope.device, envelope.counter, seq)));
             } else if self.store.contains(envelope.device, envelope.counter)? {
                 outcome.duplicates += 1;
@@ -368,7 +370,7 @@ impl Workspace {
                 self.store
                     .pending_after(self.store.cursor()?.max(cursor).min(first - 1))?
                     .into_iter()
-                    .filter(|envelope| envelope.device == device)
+                    .filter(|envelope| envelope.server_seq.is_none() || envelope.device == device)
                     .filter_map(|envelope| decode_op(&envelope.op).map(|op| (envelope.server_seq, op)))
                     .collect()
             }

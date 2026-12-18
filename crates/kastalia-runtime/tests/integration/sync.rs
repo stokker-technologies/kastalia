@@ -263,6 +263,37 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
 }
 
 #[test]
+fn an_outbox_made_under_an_earlier_device_id_is_still_acknowledged() {
+    let mut host = Workspace::open_in_memory().unwrap();
+    let (page, block) = (NodeId::generate(), NodeId::generate());
+    host.apply(CreatePage {
+        page,
+        title: "Notes".into(),
+        journal: None,
+        block,
+    })
+    .unwrap();
+    host.start_hosting().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut replica = join_into(&host, Workspace::open(&path).unwrap());
+    replica.apply(EditBlock { block, content: "offline".into() }).unwrap();
+    let before = replica.store().device_id();
+    replica.close().unwrap();
+
+    // The Folder Moves to Another Disk, So the File Opens With a Device Id of Its Own.
+    let moved = directory.path().join("moved.db");
+    std::fs::copy(&path, &moved).unwrap();
+    let mut replica = Workspace::open(&moved).unwrap();
+    assert_ne!(replica.store().device_id(), before);
+    push(&mut replica, &mut host);
+    pull(&mut replica, &host);
+    assert!(replica.store().unsent(10).unwrap().is_empty(), "the edit made before the new id is acknowledged");
+    assert_eq!(shape(&replica), shape(&host));
+    replica.close().unwrap();
+}
+
+#[test]
 fn a_pending_local_write_wins_over_an_earlier_remote_one() {
     let mut host = Workspace::open_in_memory().unwrap();
     let (page, block) = (NodeId::generate(), NodeId::generate());

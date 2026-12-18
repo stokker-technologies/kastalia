@@ -28,7 +28,7 @@ use kastalia_domain::NodeId;
 /* === Constants === */
 
 /// The schema version this build writes. Readers check `meta.schema_version` against it.
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 /// The oldest schema version this build upgrades. Raising it drops a migration path, so it moves
 /// only with a release note telling users of older graphs which build to open them with first.
@@ -148,26 +148,12 @@ const V4: &str = r"
     CREATE INDEX files_hash ON files (hash);
 ";
 
-/// The sharing tables, created in place on any version: the devices a hosted graph is shared with,
-/// and the invites that let them join. They hold no graph content and never sync.
-const SHARING: &str = r"
-    CREATE TABLE IF NOT EXISTS peers (
-        key TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('viewer', 'editor', 'owner')),
-        invite TEXT,
-        joined_at INTEGER NOT NULL
-    ) WITHOUT ROWID;
-
-    CREATE TABLE IF NOT EXISTS invites (
-        id TEXT PRIMARY KEY,
-        secret_hash TEXT NOT NULL,
-        role TEXT NOT NULL CHECK (role IN ('viewer', 'editor')),
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER,
-        uses_left INTEGER,
-        revoked_at INTEGER
-    ) WITHOUT ROWID;
+/// Version 5: the peer-to-peer sharing tables and the peer replica's host keys go, as a graph's
+/// access list now lives with the server that shares it.
+const V5: &str = r"
+    DROP TABLE IF EXISTS peers;
+    DROP TABLE IF EXISTS invites;
+    DELETE FROM sync_state WHERE key IN ('remote', 'remote_addresses');
 ";
 
 /* === Macros === */
@@ -200,20 +186,20 @@ pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
         back_up(connection, found)?;
     }
     // A Fresh Graph Starts at Version 3; Each Later Step Takes a Graph One Version Up.
-    let steps = [(3, V3), (4, V4)];
+    let steps = [(3, V3), (4, V4), (5, V5)];
     let transaction = connection.transaction()?;
     for (version, sql) in steps.into_iter().filter(|(version, _)| *version > found) {
         transaction.execute_batch(sql)?;
         transaction.pragma_update(None, "user_version", version)?;
     }
-    transaction.execute_batch(SHARING)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('schema_version', ?1), ('application', 'kastalia')
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         [VERSION.to_string()],
     )?;
-    // The Graph and This Device Get Ids Once; Every Operation Carries Them.
+    // The Graph and This Device Get Ids Once; Every Operation Carries Them. A Copy of the File Gets
+    // a Device Id of Its Own When It First Opens; See `Store::claim_device`.
     transaction.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('graph_id', ?1), ('device_id', ?2), ('counter', '0'), ('hlc', '0')",
         params![NodeId::generate().to_string(), NodeId::generate().to_string()],

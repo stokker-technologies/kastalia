@@ -107,13 +107,17 @@ fn opening_reports_current_and_upgraded_roots() {
 }
 
 #[test]
-fn the_released_version_four_fixture_matches_a_fresh_root() {
+fn the_released_version_four_fixture_upgrades_to_a_fresh_root() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
     std::fs::copy(crate_root().join("tests/fixtures/v4.db"), &path).unwrap();
-    let recorded = Store::open(&path).unwrap().layout().unwrap();
-    assert_eq!(recorded.open_outcome(), OpenOutcome::Current);
-    assert_eq!(recorded.fingerprint(), Store::open_in_memory().unwrap().layout().unwrap().fingerprint());
+    let upgraded = Store::open(&path).unwrap().layout().unwrap();
+    assert!(matches!(upgraded.open_outcome(), OpenOutcome::Upgraded { from, .. } if from.get() == 4));
+    assert_eq!(upgraded.fingerprint(), Store::open_in_memory().unwrap().layout().unwrap().fingerprint());
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let tables: i64 =
+        connection.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('peers', 'invites')", [], |row| row.get(0)).unwrap();
+    assert_eq!(tables, 0, "version 5 drops the peer sharing tables");
 }
 
 #[test]

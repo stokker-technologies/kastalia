@@ -162,6 +162,7 @@ impl Store {
 
     fn with(mut connection: Connection) -> Result<Self> {
         let outcome = schema::migrate(&mut connection)?;
+        claim_device(&connection)?;
         Self::load(connection, outcome)
     }
 
@@ -610,6 +611,48 @@ pub fn encode_op(op: &Op) -> proto::Op {
 }
 
 /* === Private Functions === */
+
+/// Gives the database a device id of its own once it is another file than the one its device id
+/// was made for: a copied graph folder, a backup put back, or a folder another machine synced.
+/// Operation ids are `(device, counter)`, and both live in the file, so without this two copies
+/// would write the same ids and the host would drop the second copy's operations as duplicates.
+/// The file is told apart by [`file_identity`], recorded in `meta` as `device_file`; a database
+/// that never recorded one keeps its device id and records it now.
+fn claim_device(connection: &Connection) -> Result<()> {
+    let Some(identity) = connection.path().filter(|path| !path.is_empty()).and_then(|path| file_identity(Path::new(path))) else {
+        return Ok(());
+    };
+    let recorded: Option<String> =
+        connection.query_row("SELECT value FROM meta WHERE key = 'device_file'", [], |row| row.get(0)).optional()?;
+    if recorded.as_deref() == Some(identity.as_str()) {
+        return Ok(());
+    }
+    if recorded.is_some() {
+        connection.execute("UPDATE meta SET value = ?1 WHERE key = 'device_id'", [NodeId::generate().to_string()])?;
+    }
+    connection.execute(
+        "INSERT INTO meta (key, value) VALUES ('device_file', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [identity],
+    )?;
+    Ok(())
+}
+
+/// What tells one database file from a copy of it: the file's device and inode on Unix, and its
+/// path and creation time elsewhere. A copy, a restore or a sync by another machine is a new file,
+/// while edits, WAL checkpoints and reopening keep the same one.
+fn file_identity(path: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("unix:{}:{}", metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let created = metadata.created().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+        Some(format!("{}:{created}", std::fs::canonicalize(path).ok()?.display()))
+    }
+}
 
 /// Rewrites a node's file rows. Rows no longer attached stay as tombstones, like removed properties.
 fn write_files(transaction: &Transaction<'_>, key: &str, node: &Node, at: i64) -> Result<()> {
