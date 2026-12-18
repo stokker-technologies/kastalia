@@ -49,24 +49,33 @@ pub enum Opening {
 
 /* === Public Functions === */
 
-/// Opens `path` with the default app for its type, and says whether one took it.
+/// Opens `path` with the default app for its type, and says whether one took it. This blocks, and on
+/// Windows dispatches window messages meanwhile, so call it only off the main thread.
 #[cfg(windows)]
 pub fn open(path: &Path) -> Opening {
     use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
     use windows_sys::Win32::UI::Shell::{SE_ERR_NOASSOC, ShellExecuteW};
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     // Asked to Open a Type With No App, Windows Shows Its App Picker and Reports Success, So the
-    // Association Is Checked First.
-    if !has_app(path) {
+    // Association Is Checked First. Folders Have None and Open in Explorer.
+    if !path.is_dir() && !has_app(path) {
         return Opening::NoApp;
     }
     let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, file) = (wide("open".as_ref()), wide(path.as_os_str()));
     // SAFETY: Both Strings Are NUL-Terminated UTF-16 That Outlive the Call, and Null Means No Window,
-    // Parameters or Working Folder, as ShellExecuteW Documents.
+    // Parameters or Working Folder, as ShellExecuteW Documents. Some Shell Handlers Need COM on the
+    // Calling Thread, and Only an Initialization That Succeeded Is Undone.
     #[allow(unsafe_code)]
-    let result =
-        unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    let result = unsafe {
+        let com = CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        let result = ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        if com >= 0 {
+            CoUninitialize();
+        }
+        result
+    };
     // ShellExecuteW Returns a Value Above 32 on Success and an Error Code Otherwise.
     match result as usize {
         code if code > 32 => Opening::Done,
@@ -75,7 +84,8 @@ pub fn open(path: &Path) -> Opening {
     }
 }
 
-/// Opens `path` with the default app for its type, and says whether one took it.
+/// Opens `path` with the default app for its type, and says whether one took it. This blocks, and on
+/// Windows dispatches window messages meanwhile, so call it only off the main thread.
 #[cfg(not(windows))]
 pub fn open(path: &Path) -> Opening {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
