@@ -55,9 +55,18 @@ def main() -> int:
     arguments = parse()
     if arguments.against and not measure_revision(arguments.against, arguments):
         return 1
+    # Measurements From an Earlier Run, Another Selection or a Removed Benchmark Must Not Be Reported or Fail This One.
+    for stale in CRITERION.glob(f"**/{CURRENT}"):
+        shutil.rmtree(stale)
     if subprocess.run(bench_command(CURRENT, arguments)).returncode != 0:
         return 1
     rows = compare()
+    if not rows:
+        print("no benchmark was measured", file=sys.stderr)
+        return 1
+    if arguments.against and all(change is None for _, _, change in rows):
+        print(f"no benchmark could be compared with {arguments.against}", file=sys.stderr)
+        return 1
     regressions = [name for name, _, change in rows if change is not None and change > arguments.threshold]
     write(rows, arguments.threshold)
     for name in regressions:
@@ -110,7 +119,10 @@ def compare() -> list[tuple[str, float, float | None]]:
         name = current.parent.parent.relative_to(CRITERION).as_posix()
         median = median_of(current)
         baseline = current.parent.parent / BASELINE / "estimates.json"
-        change = (median - median_of(baseline)) / median_of(baseline) * 100 if baseline.exists() else None
+        change = None
+        if baseline.exists():
+            before = median_of(baseline)
+            change = (median - before) / before * 100
         rows.append((name, median, change))
     return rows
 

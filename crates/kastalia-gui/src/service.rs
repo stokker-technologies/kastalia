@@ -261,7 +261,6 @@ impl Outliner {
 
     /// Drops view state an edit from outside may have made stale.
     fn after_outside_edit(&mut self) {
-        self.layout = None;
         if let Some(block) = self.editing
             && self.workspace.read(|graph| graph.node(block).is_none())
         {

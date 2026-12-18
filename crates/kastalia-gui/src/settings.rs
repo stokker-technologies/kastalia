@@ -151,9 +151,20 @@ impl Panel {
 }
 
 impl Settings {
-    /// Reads the settings, falling back to defaults when the file is missing or unreadable.
+    /// Reads the settings, falling back to defaults when the file is missing or unreadable. A file
+    /// that exists but does not parse, such as one with a typo from a hand edit, is first copied aside
+    /// as `settings.toml.broken`, so the next save cannot overwrite the only copy of it.
     pub fn load(path: &Path) -> Self {
-        let mut settings: Self = std::fs::read_to_string(path).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default();
+        let text = std::fs::read_to_string(path).ok();
+        let parsed = text.as_deref().map(toml::from_str::<Self>);
+        if let Some(Err(error)) = &parsed {
+            let aside = path.with_extension("toml.broken");
+            tracing::warn!(%error, path = %path.display(), aside = %aside.display(), "cannot read settings; kept a copy and using defaults");
+            if let Err(error) = std::fs::copy(path, &aside) {
+                tracing::warn!(%error, "cannot keep a copy of the unreadable settings");
+            }
+        }
+        let mut settings: Self = parsed.and_then(Result::ok).unwrap_or_default();
         // The Built-In Themes Were Once Named Stokker Light and Stokker Dark.
         if let Choice::Named(name) = &mut settings.theme
             && let Some(plain) = name.strip_prefix("Stokker ").filter(|plain| matches!(*plain, "Light" | "Dark"))
@@ -163,10 +174,13 @@ impl Settings {
         settings
     }
 
+    /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
+    /// disk mid-write leaves the previous settings whole.
     pub fn save(&self, path: &Path) {
-        let result = toml::to_string_pretty(self)
-            .map_err(|error| error.to_string())
-            .and_then(|text| std::fs::write(path, text).map_err(|error| error.to_string()));
+        let result = toml::to_string_pretty(self).map_err(|error| error.to_string()).and_then(|text| {
+            let temporary = path.with_extension("toml.tmp");
+            write_synced(&temporary, &text).and_then(|()| std::fs::rename(&temporary, path)).map_err(|error| error.to_string())
+        });
         if let Err(error) = result {
             tracing::warn!(%error, path = %path.display(), "cannot save settings");
         }
@@ -252,97 +266,15 @@ pub fn cache_dir() -> PathBuf {
         .join("kastalia")
 }
 
-/// Copies a Syllogos install, from before the rename, into the Kastalia folders on the first launch
-/// that finds the old folders but not the new ones. The old folders stay as they were, as a backup,
-/// and paths into them in `graphs.toml` and `settings.toml` are pointed at the copies. Skipped when
-/// `KASTALIA_CONFIG` or `KASTALIA_DATA` moves the folders. Returns what happened, for the log, since
-/// it runs before logging starts.
-pub fn migrate_legacy() -> Vec<String> {
-    if std::env::var_os("KASTALIA_CONFIG").is_some() || std::env::var_os("KASTALIA_DATA").is_some() {
-        return Vec::new();
-    }
-    let mut pairs = vec![(legacy(&config_dir()), config_dir())];
-    if !pairs.iter().any(|(_, new)| *new == data_dir()) {
-        pairs.push((legacy(&data_dir()), data_dir()));
-    }
-    let mut report = Vec::new();
-    let mut copied = Vec::new();
-    for (old, new) in &pairs {
-        if !old.is_dir() || new.exists() {
-            continue;
-        }
-        match copy_folder(old, new) {
-            Ok(()) => {
-                let note = format!(
-                    "Copied from {} when Syllogos became Kastalia. The old folder is untouched; delete it once \
-                     everything is here.\n",
-                    old.display()
-                );
-                let _ = std::fs::write(new.join("MIGRATED-FROM-SYLLOGOS.txt"), note);
-                report.push(format!("copied {} to {}", old.display(), new.display()));
-                copied.push((old.clone(), new.clone()));
-            }
-            Err(error) => report.push(format!("cannot copy {} to {}: {error}", old.display(), new.display())),
-        }
-    }
-    if !copied.is_empty() {
-        for file in ["graphs.toml", "settings.toml"] {
-            let path = config_dir().join(file);
-            if let Err(error) = repoint(&path, &copied) {
-                report.push(format!("cannot update paths in {}: {error}", path.display()));
-            }
-        }
-    }
-    report
-}
-
 /* === Private Functions === */
 
-/// The Syllogos folder a Kastalia folder replaces: the same place with the old name.
-fn legacy(path: &Path) -> PathBuf {
-    let name = match path.file_name().and_then(|name| name.to_str()) {
-        Some("Kastalia") => "Syllogos",
-        _ => "syllogos",
-    };
-    path.with_file_name(name)
-}
-
-/// Copies `from` into a new folder `to`, through a temporary sibling so a failed copy leaves no
-/// half-filled `to` behind to stop the next attempt.
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
-    let staging =
-        to.with_file_name(format!("{}.migrating", to.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging)?;
-    }
-    copy_tree(from, &staging)?;
-    std::fs::rename(&staging, to)
-}
-
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
-/// Rewrites paths under the old folders in a TOML file to the same paths under the new ones, in
-/// both plain and escaped (doubled backslash) spellings.
-fn repoint(path: &Path, moves: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
-    let Ok(mut text) = std::fs::read_to_string(path) else { return Ok(()) };
-    let original = text.clone();
-    for (old, new) in moves {
-        let (old, new) = (old.to_string_lossy(), new.to_string_lossy());
-        text = text.replace(&old.replace('\\', "\\\\"), &new.replace('\\', "\\\\")).replace(&*old, &new);
-    }
-    if text != original { std::fs::write(path, text) } else { Ok(()) }
+/// Writes `text` to `path` and flushes it to disk before returning, so a rename over the old file
+/// never exposes a file whose bytes are still in the cache.
+fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 /* === Tests === */
@@ -369,28 +301,19 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn legacy_folders_keep_their_platform_spelling() {
-        assert_eq!(legacy(Path::new("/home/a/.config/kastalia")), Path::new("/home/a/.config/syllogos"));
-        assert_eq!(legacy(Path::new("/roaming/Kastalia")), Path::new("/roaming/Syllogos"));
-    }
-
-    #[::core::prelude::v1::test]
-    fn copied_folder_keeps_the_original_and_repoints_paths() {
+    fn saving_replaces_the_file_whole_and_a_broken_file_is_kept_aside() {
         let root = tempfile::tempdir().unwrap();
-        let old = root.path().join("Syllogos");
-        let new = root.path().join("Kastalia");
-        std::fs::create_dir_all(old.join("graphs/default")).unwrap();
-        std::fs::write(old.join("graphs/default/graph.db"), b"db").unwrap();
-        let listed = format!("[[graphs]]\nname = \"default\"\npath = '{}'\n", old.join("graphs/default/graph.db").display());
-        std::fs::write(old.join("graphs.toml"), &listed).unwrap();
+        let path = root.path().join("settings.toml");
+        let settings = Settings {
+            theme: Choice::Named("Dark".into()),
+            ..Settings::default()
+        };
+        settings.save(&path);
+        assert_eq!(Settings::load(&path), settings);
+        assert!(!root.path().join("settings.toml.tmp").exists());
 
-        copy_folder(&old, &new).unwrap();
-        repoint(&new.join("graphs.toml"), &[(old.clone(), new.clone())]).unwrap();
-
-        assert_eq!(std::fs::read(new.join("graphs/default/graph.db")).unwrap(), b"db");
-        let rewritten = std::fs::read_to_string(new.join("graphs.toml")).unwrap();
-        assert!(rewritten.contains(&new.join("graphs/default/graph.db").display().to_string()));
-        assert_eq!(std::fs::read_to_string(old.join("graphs.toml")).unwrap(), listed);
-        assert!(!root.path().join("Kastalia.migrating").exists());
+        std::fs::write(&path, "theme = [unclosed").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        assert_eq!(std::fs::read_to_string(root.path().join("settings.toml.broken")).unwrap(), "theme = [unclosed");
     }
 }

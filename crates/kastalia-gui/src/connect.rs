@@ -15,6 +15,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
@@ -34,6 +35,11 @@ use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::{MONO, ui};
 
+/* === Constants === */
+
+/// How many server graphs are copied here at once.
+const JOINS: usize = 4;
+
 /* === Structs === */
 
 /// The Connect to Server form and the session it signed in.
@@ -51,8 +57,15 @@ pub(crate) struct ServerForm {
     pub(crate) shown: Option<(String, String)>,
     pub(crate) error: Option<String>,
 
-    /// Bumped by each sign-in attempt, so an abandoned wait for approval stops polling.
+    /// Bumped by each sign-in attempt and sign-out, so the answer to an abandoned sign-in is dropped.
     waiting: u64,
+
+    /// The ids of the server graphs being copied here, so a graph is joined once at a time.
+    joining: BTreeSet<String>,
+
+    /// Server graphs waiting to be copied here, at most `JOINS` at a time: an account can hold
+    /// hundreds.
+    queued: VecDeque<(ServerSession, pb::Graph)>,
 }
 
 /// A signed-in device on a server.
@@ -80,6 +93,8 @@ impl ServerForm {
             shown: None,
             error: None,
             waiting: 0,
+            joining: BTreeSet::new(),
+            queued: VecDeque::new(),
         }
     }
 }
@@ -225,7 +240,12 @@ impl Outliner {
                 client.redeem_code(request).await.map_err(status)?.into_inner().signed_in.ok_or("The server signed nobody in.")?;
             session(url, info.name, signed_in)
         };
-        self.server_run(signing_in, window, cx, |this, session, window, cx| {
+        let waiting = self.server.waiting;
+        self.server_call(false, signing_in, window, cx, move |this, session, window, cx| {
+            // Signed Out or Started Another Sign-In Meanwhile.
+            if this.server.waiting != waiting {
+                return;
+            }
             this.server.code.update(cx, |input, cx| input.set_value("", window, cx));
             this.server_signed_in(session, window, cx);
         });
@@ -252,7 +272,10 @@ impl Outliner {
                 Ok((info.name, begun))
             }
         };
-        self.server_run(begin, window, cx, move |this, (server, begun), window, cx| {
+        self.server_call(false, begin, window, cx, move |this, (server, begun), window, cx| {
+            if this.server.waiting != waiting {
+                return;
+            }
             this.server.shown = Some((
                 format!("On a device already signed in to {server}, open Connect to Server and approve this code:"),
                 begun.user_code.clone(),
@@ -353,9 +376,13 @@ impl Outliner {
         let listed = session.clone();
         let listing = async move {
             let mut client = accounts(&listed.url, &listed.token)?;
-            Ok(client.list_graphs(pb::ListGraphsRequest {}).await.map_err(status)?.into_inner().graphs)
+            all_graphs(&mut client).await
         };
-        self.server_background(listing, window, cx, move |this, graphs, window, cx| {
+        self.server_call(true, listing, window, cx, move |this, graphs, window, cx| {
+            // Signed Out Meanwhile: the Account's Graphs No Longer Come Here.
+            if this.registry.server(&session.url, &session.account).is_none() {
+                return;
+            }
             if this.server.session.as_ref().is_some_and(|shown| shown.url == session.url && shown.account == session.account) {
                 this.server.graphs.clone_from(&graphs);
             }
@@ -366,34 +393,22 @@ impl Outliner {
                 .filter(|graph| this.registry.synced(&session.url, &session.account, &graph.id, &graph.name).is_none())
                 .collect();
             for graph in missing {
-                this.server_join(session.clone(), graph.id, graph.name, false, window, cx);
+                if !this.server.joining.contains(&graph.id) && !this.server.queued.iter().any(|(_, queued)| queued.id == graph.id) {
+                    this.server.queued.push_back((session.clone(), graph));
+                }
             }
+            this.join_queued(window, cx);
             cx.notify();
         });
     }
 
-    /// Runs a server call that no dialog waits for: a failure is logged and shown quietly.
-    fn server_background<T: Send + 'static>(
-        &mut self, call: impl Future<Output = Result<T, String>> + Send + 'static, window: &mut Window, cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        let running = match self.peers.runtime() {
-            Ok(runtime) => runtime.spawn(call),
-            Err(error) => return tracing::warn!(%error, "no sync runtime for a server call"),
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome);
-            this.update_in(cx, |this, window, cx| match outcome {
-                Ok(value) => done(this, value, window, cx),
-                Err(error) => {
-                    tracing::warn!(%error, "a server sync failed");
-                    this.status = Some(format!("Server sync: {error}").into());
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+    /// Starts copying queued graphs here while fewer than `JOINS` copies run.
+    fn join_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.server.joining.len() < JOINS
+            && let Some((session, graph)) = self.server.queued.pop_front()
+        {
+            self.server_join(session, graph.id, graph.name, false, window, cx);
+        }
     }
 
     fn server_create_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -407,7 +422,7 @@ impl Outliner {
             let request = pb::CreateGraphRequest { name, id: String::new() };
             client.create_graph(request).await.map_err(status)?.into_inner().graph.ok_or_else(|| "The server made no graph.".to_owned())
         };
-        self.server_run(creating, window, cx, |this, graph, window, cx| {
+        self.server_call(false, creating, window, cx, |this, graph, window, cx| {
             this.add_name.update(cx, |input, cx| input.set_value("", window, cx));
             this.server.graphs.push(graph.clone());
             this.server_open_graph(graph.id, graph.name, window, cx);
@@ -433,49 +448,77 @@ impl Outliner {
         let Some(graph) = kastalia_domain::NodeId::parse(&id) else {
             return self.server_fail("The server sent a bad graph id.".into(), cx);
         };
+        if !self.server.joining.insert(id.clone()) {
+            if open {
+                self.server_fail(format!("{name} is still being copied here; open it once it arrives."), cx);
+            }
+            return;
+        }
         let local = self.registry.free_name(&name);
         let folder = self.library().join(&local);
         let server = ServerAddress {
             url: session.url.clone(),
             token: session.token.clone(),
         };
-        let joining = async move { join_server(&server, graph, &folder).await.map_err(|error| error.to_string()) };
-        let finish = move |this: &mut Self, joined: kastalia_engine::sync::Joined, window: &mut Window, cx: &mut Context<Self>| {
-            // Another Join May Have Taken the Name Meanwhile, So It Is Chosen Again.
-            let local = if this.registry.get(&local).is_some() { this.registry.free_name(&name) } else { local };
-            if let Err(error) = this.registry.add(&local, &joined.database) {
-                return this.server_fail(error.to_string(), cx);
-            }
-            let remote = Remote {
-                url: session.url.clone(),
-                account: session.account.clone(),
-                auth: Auth::Token,
-                name: session.name.clone(),
-                graph: joined.graph.to_string(),
-            };
-            let saved = this.secrets.set(&remote.secret_key(&local), &session.token);
-            let _ = this.registry.set_remote(&local, Some(remote));
-            this.save_registry();
-            if !open {
-                if let Err(error) = saved {
-                    tracing::warn!(%error, "a synced graph's sign-in was not saved");
+        // The Join's Own Failure Comes Back as a Value, So the Graph Leaves `joining` Either Way.
+        let joining = async move { Ok(join_server(&server, graph, &folder).await.map_err(|error| error.to_string())) };
+        let finish =
+            move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
+                this.server.joining.remove(&id);
+                this.join_queued(window, cx);
+                let joined = match joined {
+                    Ok(joined) => joined,
+                    Err(error) => return this.join_failed(open, &name, error, cx),
+                };
+                // Another Join May Have Taken the Name Meanwhile, So It Is Chosen Again.
+                let local = if this.registry.get(&local).is_some() { this.registry.free_name(&name) } else { local };
+                let remote = Remote {
+                    url: session.url.clone(),
+                    account: session.account.clone(),
+                    auth: Auth::Token,
+                    name: session.name.clone(),
+                    graph: joined.graph.to_string(),
+                };
+                let registered = match this.registry.add(&local, &joined.database) {
+                    Ok(_) => this.registry.set_remote(&local, Some(remote.clone())),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = registered {
+                    return this.join_failed(open, &name, error.to_string(), cx);
                 }
-                this.inform(format!("Synced {} from {}.", joined.graph_name, session.server));
-                return cx.notify();
-            }
-            window.close_dialog(cx);
-            this.switch_graph(&local, window, cx);
-            match saved {
-                Ok(Saved::Keychain) => this.inform(format!("Opened {} from {}.", joined.graph_name, session.server)),
-                Ok(Saved::Session) => this.inform(format!(
-                    "Opened {}. No keychain is available, so you sign in again after {} quits.",
-                    joined.graph_name,
-                    crate::product!()
-                )),
-                Err(error) => this.status = Some(format!("Opened {}, but its sign-in was not saved: {error}", joined.graph_name).into()),
-            }
-        };
-        if open { self.server_run(joining, window, cx, finish) } else { self.server_background(joining, window, cx, finish) }
+                let saved = this.secrets.set(&remote.secret_key(&local), &session.token);
+                this.save_registry();
+                let verb = if open { "Opened" } else { "Synced" };
+                if open {
+                    window.close_dialog(cx);
+                    this.switch_graph(&local, window, cx);
+                }
+                match saved {
+                    Ok(Saved::Keychain) => this.inform(format!("{verb} {} from {}.", joined.graph_name, session.server)),
+                    Ok(Saved::Session) => this.inform(format!(
+                        "{verb} {}. No keychain is available, so you sign in again after {} quits.",
+                        joined.graph_name,
+                        crate::product!()
+                    )),
+                    Err(error) => {
+                        tracing::warn!(%error, "a synced graph's sign-in was not saved");
+                        this.status = Some(format!("{verb} {}, but its sign-in was not saved: {error}", joined.graph_name).into());
+                    }
+                }
+                cx.notify();
+            };
+        self.server_call(!open, joining, window, cx, finish);
+    }
+
+    /// Shows why a server graph was not copied here: in the dialog that opens it, or in the status
+    /// line for a copy in the background.
+    fn join_failed(&mut self, open: bool, name: &str, error: String, cx: &mut Context<Self>) {
+        if open {
+            return self.server_fail(error, cx);
+        }
+        tracing::warn!(%error, "cannot copy a server graph here");
+        self.status = Some(format!("Cannot sync {name}: {error}").into());
+        cx.notify();
     }
 
     /// Removes a server graph from this device only: stops syncing it here and moves its local
@@ -518,7 +561,7 @@ impl Outliner {
             Ok(())
         };
         let name = name.to_owned();
-        self.server_background(deleting, window, cx, move |this, (), _, cx| {
+        self.server_call(true, deleting, window, cx, move |this, (), _, cx| {
             this.delete_graph(&name, cx);
             if this.registry.get(&name).is_none() {
                 this.inform(format!("Deleted {name} everywhere."));
@@ -537,7 +580,7 @@ impl Outliner {
             let request = pb::ApproveSignInRequest { user_code, approve: true };
             Ok(client.approve_sign_in(request).await.map_err(status)?.into_inner().device_name)
         };
-        self.server_run(approving, window, cx, |this, device, window, cx| {
+        self.server_call(false, approving, window, cx, |this, device, window, cx| {
             this.server.approve.update(cx, |input, cx| input.set_value("", window, cx));
             this.inform(format!("Signed in {device}."));
             cx.notify();
@@ -556,7 +599,7 @@ impl Outliner {
                 .code
                 .ok_or_else(|| "No code.".to_owned())
         };
-        self.server_run(minting, window, cx, |this, code, _, cx| {
+        self.server_call(false, minting, window, cx, |this, code, _, cx| {
             this.server.shown = Some(("Type this code on the other device within 10 minutes:".into(), code.code));
             cx.notify();
         });
@@ -568,6 +611,8 @@ impl Outliner {
         if let Some(session) = self.server.session.take()
             && let Some(server) = self.registry.sign_out(&session.url, &session.account)
         {
+            // Graphs Not Yet Copied Here No Longer Come.
+            self.server.queued.retain(|(queued, _)| queued.url != session.url || queued.account != session.account);
             if let Err(error) = self.secrets.delete(&server.secret_key()) {
                 tracing::warn!(%error, "cannot delete a server account's token");
             }
@@ -580,24 +625,34 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Runs a server call on the sync runtime and hands its result to `done` on this window.
-    fn server_run<T: Send + 'static>(
-        &mut self, call: impl Future<Output = Result<T, String>> + Send + 'static, window: &mut Window, cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    /// Runs a server call on the sync runtime and hands its result to `done` on this window. A
+    /// dialog call shows its failure in the form; a `quiet` one, which no dialog waits for, logs its failure and shows it in the status line.
+    fn server_call<T: Send + 'static>(
+        &mut self, quiet: bool, call: impl Future<Output = Result<T, String>> + Send + 'static, window: &mut Window,
+        cx: &mut Context<Self>, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let running = match self.peers.runtime() {
             Ok(runtime) => runtime.spawn(call),
+            Err(error) if quiet => return tracing::warn!(%error, "no sync runtime for a server call"),
             Err(error) => return self.server_fail(error.to_string(), cx),
         };
-        self.server.busy = true;
-        self.server.error = None;
-        cx.notify();
+        if !quiet {
+            self.server.busy = true;
+            self.server.error = None;
+            cx.notify();
+        }
         cx.spawn_in(window, async move |this, cx| {
             let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome);
             this.update_in(cx, |this, window, cx| {
-                this.server.busy = false;
+                if !quiet {
+                    this.server.busy = false;
+                }
                 match outcome {
                     Ok(value) => done(this, value, window, cx),
+                    Err(error) if quiet => {
+                        tracing::warn!(%error, "a server sync failed");
+                        this.status = Some(format!("Server sync: {error}").into());
+                    }
                     Err(error) => this.server_fail(error, cx),
                 }
                 cx.notify();
@@ -661,7 +716,7 @@ fn address_hint(typed: &str) -> String {
     }
 }
 
-fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
+pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
     let (transport, origin) = server_transport(&ServerAddress {
         url: url.to_owned(),
         token: token.to_owned(),
@@ -681,7 +736,33 @@ fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<Serve
     })
 }
 
-fn status(status: tonic::Status) -> String {
+/// Every graph of the signed-in account, following the server's pages.
+pub(crate) async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Graph>, String> {
+    let (mut graphs, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+        graphs.extend(page.graphs);
+        if page.next_page_token.is_empty() {
+            return Ok(graphs);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
+/// Every signed-in device of the account, following the server's pages.
+pub(crate) async fn all_devices(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Device>, String> {
+    let (mut devices, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client.list_devices(pb::ListDevicesRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+        devices.extend(page.devices);
+        if page.next_page_token.is_empty() {
+            return Ok(devices);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
+pub(crate) fn status(status: tonic::Status) -> String {
     match status.code() {
         tonic::Code::Unavailable | tonic::Code::Unknown | tonic::Code::Internal if status.message().is_empty() => {
             "Cannot reach the server.".to_owned()

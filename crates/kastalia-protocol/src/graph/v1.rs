@@ -55,12 +55,12 @@ pub struct ListPagesResponse {
     #[prost(message, repeated, tag = "1")]
     pub pages: ::prost::alloc::vec::Vec<PageInfo>,
 }
-/// Names a page by title or id.
+/// Names a page by title, id, identifier or journal day.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetPageRequest {
     /// How the page is named.
-    #[prost(oneof = "get_page_request::Page", tags = "1, 2, 3")]
+    #[prost(oneof = "get_page_request::Page", tags = "1, 2, 3, 4")]
     pub page: ::core::option::Option<get_page_request::Page>,
 }
 /// Nested message and enum types in `GetPageRequest`.
@@ -78,6 +78,9 @@ pub mod get_page_request {
         /// The page's readable identifier, such as `projects/kastalia`.
         #[prost(string, tag = "3")]
         Identifier(::prost::alloc::string::String),
+        /// The journal page of a day, without creating it.
+        #[prost(message, tag = "4")]
+        Journal(crate::model::v1::Date),
     }
 }
 /// The page, when found.
@@ -425,6 +428,9 @@ pub struct SetContentRequest {
     /// The new text.
     #[prost(string, tag = "2")]
     pub content: ::prost::alloc::string::String,
+    /// When set, also folds or unfolds the block, in the same edit and undo step as the text.
+    #[prost(bool, optional, tag = "3")]
+    pub collapsed: ::core::option::Option<bool>,
 }
 /// The text was replaced.
 #[allow(clippy::all)]

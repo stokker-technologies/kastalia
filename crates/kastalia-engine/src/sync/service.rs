@@ -10,7 +10,8 @@
 // The sync service a hosting installation serves to its peers. The graph's own log is the
 // sequenced log: a push runs as a job on the graph's owner, which applies and sequences it in one
 // transaction, and pulls and the live stream read the log beside the writer through WAL, on the
-// service's threads. Roles come from the graph's access list; the host's own device is its owner.
+// service's threads. The live stream wakes on the host's change signal. Roles come from the
+// graph's access list; the host's own device is its owner.
 
 /* === Imports === */
 
@@ -19,7 +20,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
@@ -39,9 +39,6 @@ use kastalia_domain::NodeId;
 use kastalia_storage::{Envelope, Log};
 
 /* === Constants === */
-
-/// How often the live stream looks for operations the host committed itself.
-const POLL: Duration = Duration::from_millis(25);
 
 /// The most operations one pull or stream message carries.
 const PAGE: usize = 1_000;
@@ -94,8 +91,8 @@ struct Graph {
     log: Mutex<Log>,
     blobs: Folder,
 
-    /// Bumped after every push, so streams wake without waiting for the next poll.
-    changed: watch::Sender<u64>,
+    /// Set once the graph is unshared, which ends its live streams.
+    unshared: watch::Sender<bool>,
     presence: broadcast::Sender<Presence>,
     present: Mutex<HashMap<String, Presence>>,
 }
@@ -127,10 +124,11 @@ impl HostService {
     /// its log; see `Workspace::start_hosting`.
     pub fn share(&self, hosted: Hosted) -> crate::Result<()> {
         let log = Log::open(&hosted.database)?;
+        hosted.host.follow(&hosted.database)?;
         let graph = Arc::new(Graph {
             blobs: Folder::open(&hosted.files)?,
             log: Mutex::new(log),
-            changed: watch::channel(0).0,
+            unshared: watch::channel(false).0,
             presence: broadcast::channel(256).0,
             present: Mutex::new(HashMap::new()),
             hosted,
@@ -141,19 +139,13 @@ impl HostService {
 
     /// Stops serving a graph; its open streams end.
     pub fn unshare(&self, graph: NodeId) {
-        self.shared.graphs.write().expect("graphs lock").remove(&graph.to_string());
+        if let Some(graph) = self.shared.graphs.write().expect("graphs lock").remove(&graph.to_string()) {
+            graph.unshared.send_replace(true);
+        }
     }
 
     pub fn is_shared(&self, graph: NodeId) -> bool {
         self.shared.graphs.read().expect("graphs lock").contains_key(&graph.to_string())
-    }
-
-    /// Wakes the streams of `graph`, such as after the host's own edit, so peers see it before the
-    /// next poll.
-    pub fn changed(&self, graph: NodeId) {
-        if let Some(graph) = self.graph(&graph.to_string()) {
-            graph.changed.send_modify(|count| *count += 1);
-        }
     }
 
     /// Shares where the host's own person is, as the owner's presence.
@@ -215,6 +207,9 @@ impl Graph {
     async fn run<R: Send + 'static>(
         &self, access: Access, call: impl for<'w> FnOnce(&mut crate::Graph<'w>) -> crate::Result<R> + Send + 'static,
     ) -> Result<R, Status> {
+        if self.hosted.host.is_full() {
+            return Err(Status::resource_exhausted("the host is busy; try again shortly"));
+        }
         match self.hosted.host.run(PRINCIPAL.to_owned(), access, call).await {
             Some(Outcome::Ran(result)) => result.map_err(internal),
             Some(Outcome::Declined) => Err(Status::unavailable("the host declined the call")),
@@ -300,7 +295,9 @@ impl SyncService for HostService {
                 workspace.apply_remote(&envelopes)?;
                 let mut acks = Vec::with_capacity(envelopes.len());
                 for envelope in &envelopes {
-                    let seq = workspace.store().sequence_of(envelope.device, envelope.counter)?.unwrap_or(0);
+                    let seq = workspace.store().sequence_of(envelope.device, envelope.counter)?.ok_or_else(|| {
+                        crate::Error::Sync(format!("operation {}:{} was not sequenced", envelope.device, envelope.counter))
+                    })?;
                     acks.push(pb::Ack {
                         device: envelope.device.to_string(),
                         counter: envelope.counter,
@@ -310,7 +307,6 @@ impl SyncService for HostService {
                 Ok(acks)
             })
             .await?;
-        found.changed.send_modify(|count| *count += 1);
         Ok(Response::new(pb::PushResponse { acks }))
     }
 
@@ -332,7 +328,8 @@ impl SyncService for HostService {
         let me = caller(&request).map(|caller| caller.0.to_string()).unwrap_or_default();
         let mut cursor = request.into_inner().after;
         let (sender, receiver) = mpsc::channel::<Result<pb::SubscribeResponse, Status>>(16);
-        let mut changed = found.changed.subscribe();
+        let mut changed = found.hosted.host.subscribe();
+        let mut unshared = found.unshared.subscribe();
         let mut presence = found.presence.subscribe();
         let present: Vec<Presence> = found.present.lock().expect("presence lock").values().cloned().collect();
         tokio::spawn(async move {
@@ -341,50 +338,49 @@ impl SyncService for HostService {
                     return;
                 }
             }
-            let mut version = None;
             'stream: loop {
-                let now = match found.read_log(Log::data_version).await {
-                    Ok(now) => Some(now),
-                    Err(error) => {
-                        let _ = sender.send(Err(error)).await;
-                        break;
-                    }
-                };
-                if now != version {
-                    version = now;
-                    loop {
-                        let page = found.read_log(move |log| Ok((log.sequenced_after(cursor, PAGE)?, log.head()?))).await;
-                        let (ops, head) = match page {
-                            Ok(page) => page,
-                            Err(error) => {
-                                let _ = sender.send(Err(error)).await;
-                                break 'stream;
-                            }
-                        };
-                        let Some(last) = ops.last().and_then(|envelope| envelope.server_seq) else { break };
-                        cursor = last;
-                        let event = pb::subscribe_response::Event::Operations(pb::Operations {
-                            ops: ops.iter().map(envelope_to_pb).collect(),
-                            head,
-                        });
-                        if sender.send(Ok(pb::SubscribeResponse { event: Some(event) })).await.is_err() {
+                loop {
+                    let page = found.read_log(move |log| Ok((log.sequenced_after(cursor, PAGE)?, log.head()?))).await;
+                    let (ops, head) = match page {
+                        Ok(page) => page,
+                        Err(error) => {
+                            let _ = sender.send(Err(error)).await;
                             break 'stream;
                         }
+                    };
+                    let Some(last) = ops.last().and_then(|envelope| envelope.server_seq) else { break };
+                    cursor = last;
+                    let event = pb::subscribe_response::Event::Operations(pb::Operations {
+                        ops: ops.iter().map(envelope_to_pb).collect(),
+                        head,
+                    });
+                    if sender.send(Ok(pb::SubscribeResponse { event: Some(event) })).await.is_err() {
+                        break 'stream;
                     }
                 }
-                tokio::select! {
-                    _ = changed.changed() => version = None,
-                    event = presence.recv() => match event {
-                        Ok(event) if event.device != me => {
-                            if sender.send(Ok(presence_event(event))).await.is_err() {
-                                break;
+                // Presence Wakes the Stream Too, So It Rereads the Log Only on a Change.
+                let mut woke = false;
+                while !woke {
+                    tokio::select! {
+                        changes = changed.changed() => match changes {
+                            Ok(()) => woke = true,
+                            Err(_) => break 'stream,
+                        },
+                        event = presence.recv() => match event {
+                            Ok(event) if event.device != me => {
+                                if sender.send(Ok(presence_event(event))).await.is_err() {
+                                    break 'stream;
+                                }
                             }
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break 'stream,
+                        },
+                        _ = async { unshared.wait_for(|unshared| *unshared).await.map(drop) } => {
+                            let _ = sender.send(Err(Status::not_found("the graph is no longer shared"))).await;
+                            break 'stream;
                         }
-                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    },
-                    () = tokio::time::sleep(POLL) => {}
-                    () = sender.closed() => break,
+                        () = sender.closed() => break 'stream,
+                    }
                 }
             }
             found.announce(Presence {
@@ -423,7 +419,13 @@ impl SyncService for HostService {
         let data = tokio::task::spawn_blocking(move || found.blobs.get(&hash))
             .await
             .map_err(|error| Status::internal(error.to_string()))?
-            .map_err(|_| Status::not_found("the host does not have that file"))?;
+            .map_err(|error| match error {
+                kastalia_blobs::Error::Missing(_) => Status::not_found("the host does not have that file"),
+                kastalia_blobs::Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Status::not_found("the host does not have that file")
+                }
+                error => internal(error),
+            })?;
         Ok(Response::new(pb::GetBlobResponse { data }))
     }
 

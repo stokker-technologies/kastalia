@@ -154,7 +154,6 @@ impl Outliner {
             cx.notify();
             return;
         }
-        self.layout = None;
         self.right.retain(|open| *open != page);
         if self.editing.is_some_and(|block| self.workspace.read(|graph| graph.node(block).is_none())) {
             self.stop_editing();

@@ -211,7 +211,7 @@ impl Control {
 
     fn migrate(mut connection: Connection) -> Result<Self> {
         connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -388,13 +388,16 @@ impl Control {
         Ok(())
     }
 
-    /// The account's signed-in devices, newest first.
-    pub fn devices(&self, account: &str) -> Result<Vec<Device>> {
+    /// Up to `limit` of the account's signed-in devices, newest first, after the device `after`
+    /// names by its creation time and id.
+    pub fn devices(&self, account: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<Device>> {
         let mut statement = self.connection.prepare(
             "SELECT id, account, name, created_at, last_used_at FROM devices WHERE account = ?1 AND revoked_at IS NULL
-             ORDER BY created_at DESC, id",
+               AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id > ?3))
+             ORDER BY created_at DESC, id LIMIT ?4",
         )?;
-        let rows = statement.query_map([account], |row| {
+        let (created_at, id) = after.unzip();
+        let rows = statement.query_map(params![account, created_at, id, limit_of(limit)], |row| {
             Ok(Device {
                 id: row.get(0)?,
                 account: row.get(1)?,
@@ -496,12 +499,16 @@ impl Control {
         Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM graphs WHERE id = ?1)", [id], |row| row.get(0))?)
     }
 
-    /// The live graphs `owner` owns, by name; every live graph when `owner` is `None`.
-    pub fn graphs(&self, owner: Option<&str>) -> Result<Vec<GraphRecord>> {
+    /// Up to `limit` of the live graphs `owner` owns, or of every live graph when `owner` is
+    /// `None`, by name, after the graph `after` names by its name and id.
+    pub fn graphs(&self, owner: Option<&str>, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<GraphRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, owner, name, created_at FROM graphs WHERE deleted_at IS NULL AND (?1 IS NULL OR owner = ?1) ORDER BY name, id",
+            "SELECT id, owner, name, created_at FROM graphs WHERE deleted_at IS NULL AND (?1 IS NULL OR owner = ?1)
+               AND (?2 IS NULL OR (name, id) > (?2, ?3))
+             ORDER BY name, id LIMIT ?4",
         )?;
-        let rows = statement.query_map([owner], graph)?;
+        let (name, id) = after.unzip();
+        let rows = statement.query_map(params![owner, name, id, limit_of(limit)], graph)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -562,6 +569,11 @@ fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
 
 /* === Tests === */
 
+/// `limit` for SQL, where a negative limit means no limit.
+fn limit_of(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,7 +608,7 @@ mod tests {
         assert_eq!(control.device_by_token("t1", DAY).unwrap().unwrap().1.name, "Dana");
         assert!(control.revoke_device("a1", "d1").unwrap());
         assert!(control.device_by_token("t1", DAY).unwrap().is_none());
-        assert_eq!(control.devices("a1").unwrap().len(), 1);
+        assert_eq!(control.devices("a1", None, usize::MAX).unwrap().len(), 1);
         control.set_disabled("a1", true).unwrap();
         assert!(control.device_by_token("t2", DAY).unwrap().is_none(), "disabling signs every device out");
     }
@@ -620,14 +632,37 @@ mod tests {
     }
 
     #[test]
+    fn lists_page_by_their_order() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        for (id, name) in [("g1", "B"), ("g2", "A"), ("g3", "B"), ("g4", "C")] {
+            control.add_graph(id, "a1", name).unwrap();
+        }
+        let first = control.graphs(Some("a1"), None, 2).unwrap();
+        assert_eq!(first.iter().map(|graph| graph.id.as_str()).collect::<Vec<_>>(), ["g2", "g1"]);
+        let last = first.last().unwrap();
+        let rest = control.graphs(Some("a1"), Some((&last.name, &last.id)), 10).unwrap();
+        assert_eq!(rest.iter().map(|graph| graph.id.as_str()).collect::<Vec<_>>(), ["g3", "g4"]);
+        for id in ["d1", "d2", "d3"] {
+            control.add_device(id, "a1", id, id).unwrap();
+        }
+        let all = control.devices("a1", None, usize::MAX).unwrap();
+        let first = control.devices("a1", None, 2).unwrap();
+        let next = first.last().map(|device| (device.created_at, device.id.as_str()));
+        let rest = control.devices("a1", next, 2).unwrap();
+        let paged: Vec<_> = first.iter().chain(&rest).map(|device| device.id.clone()).collect();
+        assert_eq!(paged, all.iter().map(|device| device.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn graphs_belong_to_their_owner() {
         let mut control = Control::open_in_memory().unwrap();
         control.create_account("a1", "Dana", "", false).unwrap();
         control.create_account("a2", "Sam", "", false).unwrap();
         control.add_graph("g1", "a1", "Notes").unwrap();
         control.add_graph("g2", "a2", "Recipes").unwrap();
-        assert_eq!(control.graphs(Some("a1")).unwrap().len(), 1);
-        assert_eq!(control.graphs(None).unwrap().len(), 2);
+        assert_eq!(control.graphs(Some("a1"), None, usize::MAX).unwrap().len(), 1);
+        assert_eq!(control.graphs(None, None, usize::MAX).unwrap().len(), 2);
         assert!(!control.delete_graph("a2", "g1").unwrap(), "only the owner deletes a graph");
         assert!(control.delete_graph("a1", "g1").unwrap());
         assert!(control.graph("g1").unwrap().is_none());

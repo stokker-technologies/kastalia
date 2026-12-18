@@ -40,6 +40,10 @@ const INVITE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SIGN_IN_LIFE: Duration = Duration::from_secs(10 * 60);
 const SIGN_IN_INTERVAL: Duration = Duration::from_secs(3);
 
+/// How many rows a list call returns when it names no page size, and at most.
+const DEFAULT_PAGE: usize = 100;
+const MAX_PAGE: usize = 500;
+
 /* === Structs === */
 
 pub(crate) struct Accounts {
@@ -177,7 +181,15 @@ impl AccountService for Accounts {
 
     async fn list_devices(&self, request: Request<pb::ListDevicesRequest>) -> Result<Response<pb::ListDevicesResponse>, Status> {
         let session = session(&request)?;
-        let devices = self.server.control().devices(&session.account.id).map_err(internal)?;
+        let request = request.into_inner();
+        let after = cursor(&request.page_token)?;
+        let after = match &after {
+            Some((created_at, id)) => Some((created_at.parse().map_err(|_| bad_token())?, id.as_str())),
+            None => None,
+        };
+        let limit = page_size(request.page_size);
+        let mut devices = self.server.control().devices(&session.account.id, after, limit + 1).map_err(internal)?;
+        let next_page_token = next_page(&mut devices, limit, |device| (device.created_at.to_string(), device.id.clone()));
         let devices = devices
             .into_iter()
             .map(|device| pb::Device {
@@ -188,7 +200,7 @@ impl AccountService for Accounts {
                 last_used_at: device.last_used_at,
             })
             .collect();
-        Ok(Response::new(pb::ListDevicesResponse { devices }))
+        Ok(Response::new(pb::ListDevicesResponse { devices, next_page_token }))
     }
 
     async fn revoke_device(&self, request: Request<pb::RevokeDeviceRequest>) -> Result<Response<pb::RevokeDeviceResponse>, Status> {
@@ -204,9 +216,15 @@ impl AccountService for Accounts {
 
     async fn list_graphs(&self, request: Request<pb::ListGraphsRequest>) -> Result<Response<pb::ListGraphsResponse>, Status> {
         let session = session(&request)?;
-        let graphs = self.server.control().graphs(Some(&session.account.id)).map_err(internal)?;
+        let request = request.into_inner();
+        let after = cursor(&request.page_token)?;
+        let after = after.as_ref().map(|(name, id)| (name.as_str(), id.as_str()));
+        let limit = page_size(request.page_size);
+        let mut graphs = self.server.control().graphs(Some(&session.account.id), after, limit + 1).map_err(internal)?;
+        let next_page_token = next_page(&mut graphs, limit, |graph| (graph.name.clone(), graph.id.clone()));
         Ok(Response::new(pb::ListGraphsResponse {
             graphs: graphs.iter().map(graph_to_pb).collect(),
+            next_page_token,
         }))
     }
 
@@ -244,6 +262,45 @@ impl AccountService for Accounts {
 }
 
 /* === Private Functions === */
+
+/// The page size a list call asked for, with 0 meaning the default and capped at [`MAX_PAGE`].
+fn page_size(asked: u32) -> usize {
+    match asked {
+        0 => DEFAULT_PAGE,
+        asked => usize::try_from(asked).unwrap_or(MAX_PAGE).min(MAX_PAGE),
+    }
+}
+
+/// Cuts `rows`, read one past `limit`, to the page and returns the token of the next page, or
+/// nothing on the last page. The token is the last row's sort key, hex-encoded.
+fn next_page<T>(rows: &mut Vec<T>, limit: usize, key: impl Fn(&T) -> (String, String)) -> String {
+    if rows.len() <= limit {
+        return String::new();
+    }
+    rows.truncate(limit);
+    rows.last()
+        .map(key)
+        .map_or_else(String::new, |(first, second)| format!("{first}\0{second}").bytes().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The sort key a page token carries; `None` for the first page.
+fn cursor(token: &str) -> Result<Option<(String, String)>, Status> {
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let bytes = (0..token.len())
+        .step_by(2)
+        .map(|at| token.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(bad_token)?;
+    let text = String::from_utf8(bytes).map_err(|_| bad_token())?;
+    let (first, second) = text.split_once('\0').ok_or_else(bad_token)?;
+    Ok(Some((first.to_owned(), second.to_owned())))
+}
+
+fn bad_token() -> Status {
+    Status::invalid_argument("the page token is not valid")
+}
 
 fn session<T>(request: &Request<T>) -> Result<Session, Status> {
     request.extensions().get::<Session>().cloned().ok_or_else(|| Status::unauthenticated("sign in first"))

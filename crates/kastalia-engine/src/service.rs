@@ -18,7 +18,6 @@
 
 // Standard Library Imports
 use std::pin::Pin;
-use std::time::Duration;
 
 // Third Party Imports
 use kastalia_protocol::graph::v1 as pb;
@@ -40,8 +39,8 @@ use crate::model::File;
 /// The request header that names the caller's principal.
 pub const PRINCIPAL_HEADER: &str = "x-kastalia-principal";
 
-/// How often a change watch looks for new changes.
-const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// The most changes one watch message carries.
+const WATCH_PAGE: usize = 1_000;
 
 /// The longest principal a caller may name.
 const PRINCIPAL_LIMIT: usize = 128;
@@ -96,6 +95,9 @@ impl GraphServer {
         F: for<'w> FnOnce(&mut Graph<'w>) -> crate::Result<R> + Send + 'static,
     {
         let principal = principal(request)?;
+        if self.host.is_full() {
+            return Err(busy());
+        }
         match self.host.run(principal, access, call).await {
             Some(Outcome::Ran(result)) => result.map(Response::new).map_err(status),
             Some(Outcome::Declined) => Err(Status::permission_denied("the person declined this principal's edits in the app")),
@@ -139,7 +141,8 @@ impl GraphService for GraphServer {
                 Some(Page::Title(title)) => graph.page(&title),
                 Some(Page::Id(id)) => graph.page_by_id(convert::id(&id)?),
                 Some(Page::Identifier(identifier)) => graph.page_by_identifier(&identifier),
-                None => return Err(Error::Invalid("name the page by title, id or identifier".into())),
+                Some(Page::Journal(date)) => graph.journal_page(convert::date_from(&date)?),
+                None => return Err(Error::Invalid("name the page by title, id, identifier or journal day".into())),
             };
             Ok(pb::GetPageResponse {
                 page: found.as_ref().map(convert::page_info),
@@ -317,40 +320,44 @@ impl GraphService for GraphServer {
 
     async fn watch_changes(&self, request: Request<pb::WatchChangesRequest>) -> CallResult<Self::WatchChangesStream> {
         let principal = principal(&request)?;
+        if self.host.is_full() {
+            return Err(busy());
+        }
         let mut after = request.get_ref().after;
         let host = self.host.clone();
+        let mut changed = host.subscribe();
         let (sender, receiver) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(WATCH_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                interval.tick().await;
-                if sender.is_closed() {
-                    return;
-                }
                 let found = host
                     .run(principal.clone(), Access::Read, move |graph| {
                         graph.refresh()?;
-                        match graph.last_change()? > after {
-                            true => graph.changes_since(after),
-                            false => Ok(Vec::new()),
-                        }
+                        graph.changes_since(after)
                     })
                     .await;
-                let message = match found {
+                let changes = match found {
                     None | Some(Outcome::Declined) => Err(Status::unavailable("the graph is closed")),
-                    Some(Outcome::Ran(Err(error))) => Err(status(error)),
-                    Some(Outcome::Ran(Ok(changes))) if changes.is_empty() => continue,
-                    Some(Outcome::Ran(Ok(changes))) => {
-                        after = changes.last().map_or(after, |change| change.seq);
-                        Ok(pb::WatchChangesResponse {
-                            changes: changes.iter().map(convert::change).collect(),
-                        })
+                    Some(Outcome::Ran(result)) => result.map_err(status),
+                };
+                let changes = match changes {
+                    Ok(changes) => changes,
+                    Err(error) => {
+                        let _ = sender.send(Err(error)).await;
+                        return;
                     }
                 };
-                let failed = message.is_err();
-                if sender.send(message).await.is_err() || failed {
-                    return;
+                after = changes.last().map_or(after, |change| change.seq);
+                for page in changes.chunks(WATCH_PAGE) {
+                    let message = pb::WatchChangesResponse {
+                        changes: page.iter().map(convert::change).collect(),
+                    };
+                    if sender.send(Ok(message)).await.is_err() {
+                        return;
+                    }
+                }
+                tokio::select! {
+                    woke = changed.changed() => if woke.is_err() { return },
+                    () = sender.closed() => return,
                 }
             }
         });
@@ -414,9 +421,13 @@ impl GraphService for GraphServer {
     }
 
     async fn set_content(&self, request: Request<pb::SetContentRequest>) -> CallResult<pb::SetContentResponse> {
-        let pb::SetContentRequest { block, content } = request.get_ref().clone();
+        let pb::SetContentRequest { block, content, collapsed } = request.get_ref().clone();
         self.edit(&request, move |graph| {
-            graph.set_content(convert::id(&block)?, &content)?;
+            let block = convert::id(&block)?;
+            match collapsed {
+                Some(collapsed) => graph.set_content_and_collapsed(block, &content, collapsed)?,
+                None => graph.set_content(block, &content)?,
+            }
             Ok(pb::SetContentResponse {})
         })
         .await
@@ -552,6 +563,10 @@ pub fn status(error: Error) -> Status {
 }
 
 /* === Private Functions === */
+
+fn busy() -> Status {
+    Status::resource_exhausted("the graph is busy; try again shortly")
+}
 
 /// The principal a request names, or [`DEFAULT_PRINCIPAL`]. The desktop user's own principal,
 /// `local`, is refused, so a client can never undo the person's edits as them.

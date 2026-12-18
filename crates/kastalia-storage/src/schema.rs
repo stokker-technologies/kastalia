@@ -17,18 +17,13 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeMap;
-
 // Third Party Imports
-use prost::Message;
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 
 // Local Imports
 use crate::error::{Error, Result};
 use crate::layout::{self, OpenOutcome};
-use crate::store::{decode_property, encode_property};
-use kastalia_domain::markup::{ReferenceKind, normalize, references};
-use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind, order};
+use kastalia_domain::NodeId;
 
 /* === Constants === */
 
@@ -37,45 +32,18 @@ pub const VERSION: i64 = 4;
 
 /// The oldest schema version this build upgrades. Raising it drops a migration path, so it moves
 /// only with a release note telling users of older graphs which build to open them with first.
-pub const MINIMUM: i64 = 1;
+/// Versions 1 and 2 only existed in development builds before v0.1.0, so they are refused.
+pub const MINIMUM: i64 = 3;
 
 /// `PRAGMA application_id`: "SYLL" in ASCII, so file tools can recognize a Kastalia graph.
 pub const APPLICATION_ID: i32 = 0x5359_4C4C;
 
-/// Version 1: integer identifiers. Kept verbatim so old databases replay their history exactly.
-const V1: &str = r"
-    CREATE TABLE nodes (
-        id INTEGER PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind IN ('page', 'block')),
-        title TEXT NOT NULL DEFAULT '',
-        content TEXT NOT NULL DEFAULT '',
-        parent INTEGER,
-        position INTEGER NOT NULL DEFAULT 0,
-        collapsed INTEGER NOT NULL DEFAULT 0,
-        journal INTEGER
-    );
-    CREATE INDEX nodes_parent ON nodes (parent, position);
-    CREATE INDEX nodes_journal ON nodes (journal) WHERE journal IS NOT NULL;
-
-    CREATE TABLE properties (
-        node INTEGER NOT NULL,
-        key TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        value TEXT NOT NULL,
-        PRIMARY KEY (node, key)
-    ) WITHOUT ROWID;
-
-    CREATE TABLE refs (
-        source INTEGER NOT NULL,
-        target TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('link', 'tag'))
-    );
-    CREATE INDEX refs_source ON refs (source);
-    CREATE INDEX refs_target ON refs (target);
-";
-
-/// Version 2: UUIDv7 identifiers, page and block tables, typed protobuf property values and the change log.
-const V2: &str = r"
+/// Version 3, the sync-ready shape every graph from v0.1.0 on starts from: UUIDv7 ids, page and
+/// block tables with order keys, tombstones instead of row deletes, one property row per member with
+/// null tombstones, a field-level operation log and the empty sync state. Each statement is the text
+/// the version 1 and 2 migrations left in `sqlite_master`, renames and added columns included, so a
+/// fresh graph keeps the fingerprint `storage.lock` pins; `legacy_changes` is version 2's empty log.
+const V3: &str = r#"
     CREATE TABLE meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -86,7 +54,8 @@ const V2: &str = r"
         kind TEXT NOT NULL CHECK (kind IN ('page', 'block')),
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
-    ) WITHOUT ROWID;
+    , deleted_at INTEGER, deleted_with TEXT) WITHOUT ROWID;
+    CREATE INDEX nodes_deleted ON nodes (deleted_at) WHERE deleted_at IS NOT NULL;
 
     CREATE TABLE pages (
         id TEXT PRIMARY KEY REFERENCES nodes (id) ON DELETE CASCADE,
@@ -97,26 +66,27 @@ const V2: &str = r"
     CREATE INDEX pages_name ON pages (name);
     CREATE INDEX pages_journal ON pages (journal_day) WHERE journal_day IS NOT NULL;
 
-    CREATE TABLE blocks (
+    CREATE TABLE "blocks" (
         id TEXT PRIMARY KEY REFERENCES nodes (id) ON DELETE CASCADE,
         page TEXT,
         parent TEXT NOT NULL,
-        position INTEGER NOT NULL,
+        order_key TEXT NOT NULL,
         content TEXT NOT NULL,
         collapsed INTEGER NOT NULL DEFAULT 0
     ) WITHOUT ROWID;
-    CREATE INDEX blocks_parent ON blocks (parent, position);
+    CREATE INDEX blocks_parent ON blocks (parent, order_key, id);
     CREATE INDEX blocks_page ON blocks (page);
 
-    CREATE TABLE properties (
+    CREATE TABLE "properties" (
         node TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
         key TEXT NOT NULL,
-        type TEXT NOT NULL,
-        value_text TEXT NOT NULL,
-        value BLOB NOT NULL,
-        PRIMARY KEY (node, key)
+        member TEXT NOT NULL DEFAULT '',
+        type TEXT,
+        value_text TEXT,
+        value BLOB,
+        PRIMARY KEY (node, key, member)
     ) WITHOUT ROWID;
-    CREATE INDEX properties_key ON properties (key, value_text);
+    CREATE INDEX properties_key ON properties (key, value_text) WHERE value IS NOT NULL;
 
     CREATE TABLE refs (
         source TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
@@ -127,7 +97,7 @@ const V2: &str = r"
     ) WITHOUT ROWID;
     CREATE INDEX refs_target ON refs (target_name);
 
-    CREATE TABLE changes (
+    CREATE TABLE "legacy_changes" (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         at INTEGER NOT NULL,
         principal TEXT NOT NULL,
@@ -135,42 +105,7 @@ const V2: &str = r"
         edit TEXT NOT NULL,
         payload BLOB NOT NULL
     );
-";
 
-/// Version 3, the sync-ready shape: order keys instead of positions, tombstones instead of row
-/// deletes, one property row per member with null tombstones, a field-level operation log, and the
-/// empty sync state. Version 2's log is kept as `legacy_changes`.
-const V3: &str = r"
-    ALTER TABLE nodes ADD COLUMN deleted_at INTEGER;
-    ALTER TABLE nodes ADD COLUMN deleted_with TEXT;
-    CREATE INDEX nodes_deleted ON nodes (deleted_at) WHERE deleted_at IS NOT NULL;
-
-    CREATE TABLE blocks_v3 (
-        id TEXT PRIMARY KEY REFERENCES nodes (id) ON DELETE CASCADE,
-        page TEXT,
-        parent TEXT NOT NULL,
-        order_key TEXT NOT NULL,
-        content TEXT NOT NULL,
-        collapsed INTEGER NOT NULL DEFAULT 0
-    ) WITHOUT ROWID;
-
-    CREATE TABLE properties_v3 (
-        node TEXT NOT NULL REFERENCES nodes (id) ON DELETE CASCADE,
-        key TEXT NOT NULL,
-        member TEXT NOT NULL DEFAULT '',
-        type TEXT,
-        value_text TEXT,
-        value BLOB,
-        PRIMARY KEY (node, key, member)
-    ) WITHOUT ROWID;
-    INSERT INTO properties_v3 (node, key, member, type, value_text, value)
-        SELECT node, key, '', type, value_text, value FROM properties;
-    DROP INDEX properties_key;
-    DROP TABLE properties;
-    ALTER TABLE properties_v3 RENAME TO properties;
-    CREATE INDEX properties_key ON properties (key, value_text) WHERE value IS NOT NULL;
-
-    ALTER TABLE changes RENAME TO legacy_changes;
     CREATE TABLE changes (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         device TEXT NOT NULL,
@@ -194,7 +129,7 @@ const V3: &str = r"
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) WITHOUT ROWID;
-";
+"#;
 
 /// Version 4: file rows. A file's bytes live in the blob store under its hash; a detached file keeps
 /// its row with `deleted_at` set, so a later change from another device still has a row to resolve against.
@@ -239,9 +174,6 @@ const SHARING: &str = r"
 
 /* === Type Aliases === */
 
-/// One migration step, from the version before it to the version after.
-type Migration = fn(&Transaction<'_>) -> Result<()>;
-
 /* === Structs === */
 
 /* === Enums === */
@@ -260,18 +192,18 @@ type Migration = fn(&Transaction<'_>) -> Result<()>;
 pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
     let found = classify(connection)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    // FULL Syncs the Log on Every Commit, So a Power Cut Keeps the Last Edit; Commits Are Per Edit, Not Per Keystroke.
+    connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     if found > 0 && found < VERSION {
         back_up(connection, found)?;
     }
-    let migrations: [Migration; 4] =
-        [|transaction| Ok(transaction.execute_batch(V1)?), to_v2, to_v3, |transaction| Ok(transaction.execute_batch(V4)?)];
+    // A Fresh Graph Starts at Version 3; Each Later Step Takes a Graph One Version Up.
+    let steps = [(3, V3), (4, V4)];
     let transaction = connection.transaction()?;
-    for (index, migration) in migrations.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {
-        migration(&transaction)?;
-        let version = i64::try_from(index).unwrap_or(0) + 1;
+    for (version, sql) in steps.into_iter().filter(|(version, _)| *version > found) {
+        transaction.execute_batch(sql)?;
         transaction.pragma_update(None, "user_version", version)?;
     }
     transaction.execute_batch(SHARING)?;
@@ -335,167 +267,6 @@ fn back_up(connection: &Connection, found: i64) -> Result<()> {
     Ok(())
 }
 
-/// Re-keys a version 1 graph with fresh UUIDv7 identifiers, in the old id order, and rewrites it.
-fn to_v2(transaction: &Transaction<'_>) -> Result<()> {
-    let graph = read_v1(transaction)?;
-    transaction.execute_batch(
-        "DROP INDEX nodes_parent; DROP INDEX nodes_journal; DROP INDEX refs_source; DROP INDEX refs_target;
-         DROP TABLE nodes; DROP TABLE properties; DROP TABLE refs;",
-    )?;
-    transaction.execute_batch(V2)?;
-    for (id, node) in &graph.nodes {
-        let position = graph.position(*id).map_or(0, |(_, index)| index);
-        write_v2(transaction, &graph, *id, node, position)?;
-    }
-    Ok(())
-}
-
-/// Moves a version 2 graph to version 3: integer positions become spread order keys per parent,
-/// and the rest is reshaped in SQL.
-fn to_v3(transaction: &Transaction<'_>) -> Result<()> {
-    let mut siblings: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
-    let mut statement = transaction.prepare("SELECT id, parent, position FROM blocks")?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        siblings.entry(row.get(1)?).or_default().push((row.get(2)?, row.get(0)?));
-    }
-    drop(rows);
-    drop(statement);
-    transaction.execute_batch(V3)?;
-    for children in siblings.values_mut() {
-        children.sort();
-        for ((_, id), key) in children.iter().zip(order::spread(children.len())) {
-            transaction.execute(
-                "INSERT INTO blocks_v3 (id, page, parent, order_key, content, collapsed)
-                 SELECT id, page, parent, ?2, content, collapsed FROM blocks WHERE id = ?1",
-                params![id, key],
-            )?;
-        }
-    }
-    transaction.execute_batch(
-        "DROP INDEX blocks_parent; DROP INDEX blocks_page; DROP TABLE blocks;
-         ALTER TABLE blocks_v3 RENAME TO blocks;
-         CREATE INDEX blocks_parent ON blocks (parent, order_key, id);
-         CREATE INDEX blocks_page ON blocks (page);",
-    )?;
-    Ok(())
-}
-
-/// The version 2 node writer, frozen so version 1 databases still migrate through version 2.
-fn write_v2(transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, position: usize) -> Result<()> {
-    let key = id.to_string();
-    let created = match id.created_ms() {
-        0 => crate::store::now(),
-        ms => ms,
-    };
-    let kind = match node.kind {
-        Kind::Page => "page",
-        Kind::Block => "block",
-    };
-    transaction.execute("INSERT INTO nodes (id, kind, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)", params![key, kind, created])?;
-    match node.kind {
-        Kind::Page => {
-            transaction.execute(
-                "INSERT INTO pages (id, title, name, journal_day) VALUES (?1, ?2, ?3, ?4)",
-                params![key, node.title, normalize(&node.title), node.journal],
-            )?;
-        }
-        Kind::Block => {
-            transaction.execute(
-                "INSERT INTO blocks (id, page, parent, position, content, collapsed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    key,
-                    graph.page_of(id).map(|page| page.to_string()),
-                    node.parent.map(|parent| parent.to_string()).unwrap_or_default(),
-                    i64::try_from(position).unwrap_or(i64::MAX),
-                    node.content,
-                    node.collapsed
-                ],
-            )?;
-        }
-    }
-    for (name, property) in &node.properties {
-        let value = encode_property(property);
-        let stored = decode_property(&value).unwrap_or_else(|| property.clone());
-        transaction.execute(
-            "INSERT INTO properties (node, key, type, value_text, value) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![key, name, stored.kind.as_str(), stored.value, value.encode_to_vec()],
-        )?;
-    }
-    for (index, reference) in references(&node.content).into_iter().enumerate() {
-        let kind = match reference.kind {
-            ReferenceKind::Link => "link",
-            ReferenceKind::Tag => "tag",
-        };
-        transaction.execute(
-            "INSERT INTO refs (source, position, target_name, kind) VALUES (?1, ?2, ?3, ?4)",
-            params![key, i64::try_from(index).unwrap_or(i64::MAX), normalize(&reference.title), kind],
-        )?;
-    }
-    Ok(())
-}
-
-fn read_v1(transaction: &Transaction<'_>) -> Result<Graph> {
-    let mut keys: BTreeMap<i64, NodeId> = BTreeMap::new();
-    let mut rows: Vec<(i64, Node, Option<i64>, i64)> = Vec::new();
-    let mut statement =
-        transaction.prepare("SELECT id, kind, title, content, parent, position, collapsed, journal FROM nodes ORDER BY id")?;
-    let mut query = statement.query([])?;
-    while let Some(row) = query.next()? {
-        let id: i64 = row.get(0)?;
-        let kind: String = row.get(1)?;
-        let kind = match kind.as_str() {
-            "page" => Kind::Page,
-            "block" => Kind::Block,
-            _ => {
-                return Err(Error::Corrupt {
-                    id: id.to_string(),
-                    field: "kind",
-                    value: kind,
-                });
-            }
-        };
-        keys.insert(id, NodeId::generate());
-        let node = Node {
-            kind,
-            title: row.get(2)?,
-            content: row.get(3)?,
-            collapsed: row.get(6)?,
-            journal: row.get(7)?,
-            ..Node::default()
-        };
-        rows.push((id, node, row.get(4)?, row.get(5)?));
-    }
-    drop(query);
-    drop(statement);
-
-    let mut graph = Graph::default();
-    let mut ordered = Vec::new();
-    for (id, mut node, parent, position) in rows {
-        node.parent = parent.and_then(|parent| keys.get(&parent).copied());
-        ordered.push((position, keys[&id]));
-        graph.nodes.insert(keys[&id], node);
-    }
-    ordered.sort();
-    for (_, id) in ordered {
-        if let Some(parent) = graph.nodes.get(&id).and_then(|node| node.parent) {
-            graph.nodes.get_mut(&parent).expect("parent read above").children.push(id);
-        }
-    }
-
-    let mut statement = transaction.prepare("SELECT node, key, kind, value FROM properties")?;
-    let mut query = statement.query([])?;
-    while let Some(row) = query.next()? {
-        let id: i64 = row.get(0)?;
-        let kind: String = row.get(2)?;
-        let kind = PropertyKind::parse(&kind).unwrap_or_default();
-        if let Some(node) = keys.get(&id).and_then(|key| graph.nodes.get_mut(key)) {
-            node.properties.insert(row.get(1)?, Property { kind, value: row.get(3)? });
-        }
-    }
-    Ok(graph)
-}
-
 /* === Tests === */
 
 #[cfg(test)]
@@ -503,39 +274,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_one_graphs_are_rekeyed_with_structure_intact() {
-        let mut connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch(V1).unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO nodes VALUES (1, 'page', 'Rust', '', NULL, 0, 0, NULL);
-                 INSERT INTO nodes VALUES (3, 'block', '', 'second', 1, 1, 0, NULL);
-                 INSERT INTO nodes VALUES (2, 'block', '', 'first [[Rust]]', 1, 0, 1, NULL);
-                 INSERT INTO properties VALUES (1, 'rating', 'number', '3');
-                 PRAGMA user_version = 1;",
-            )
-            .unwrap();
-        migrate(&mut connection).unwrap();
+    fn graphs_older_than_the_minimum_are_refused_untouched() {
+        for found in 1..MINIMUM {
+            let mut connection = Connection::open_in_memory().unwrap();
+            connection.execute_batch("CREATE TABLE nodes (id INTEGER PRIMARY KEY)").unwrap();
+            connection.pragma_update(None, "user_version", found).unwrap();
+            connection.pragma_update(None, "application_id", APPLICATION_ID).unwrap();
+            let Err(Error::Incompatible(refusal)) = migrate(&mut connection) else { panic!("version {found} must be refused") };
+            assert_eq!(refusal.reason, layout::IncompatibleReason::TooOld);
+            let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+            assert_eq!(version, found);
+        }
+    }
 
-        let version: String = connection.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0)).unwrap();
-        assert_eq!(version, "4");
-        let contents: Vec<String> = connection
-            .prepare("SELECT content FROM blocks ORDER BY order_key, id")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<std::result::Result<_, _>>()
-            .unwrap();
-        assert_eq!(contents, vec!["first [[Rust]]", "second"]);
-        let target: String = connection.query_row("SELECT target_name FROM refs", [], |row| row.get(0)).unwrap();
-        assert_eq!(target, "rust");
-        let rating: String = connection.query_row("SELECT value_text FROM properties WHERE key = 'rating'", [], |row| row.get(0)).unwrap();
-        assert_eq!(rating, "3");
-        let id: String = connection.query_row("SELECT id FROM pages", [], |row| row.get(0)).unwrap();
-        assert!(NodeId::parse(&id).is_some());
-        let legacy: i64 = connection.query_row("SELECT count(*) FROM legacy_changes", [], |row| row.get(0)).unwrap();
-        assert_eq!(legacy, 0);
+    #[test]
+    fn a_version_three_graph_gains_file_rows() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(V3).unwrap();
+        connection.pragma_update(None, "user_version", 3).unwrap();
+        connection.pragma_update(None, "application_id", APPLICATION_ID).unwrap();
+        connection.execute_batch("INSERT INTO meta (key, value) VALUES ('graph_id', '0193b3c4-0000-7000-8000-000000000001')").unwrap();
+        let outcome = migrate(&mut connection).unwrap();
+        assert!(matches!(outcome, OpenOutcome::Upgraded { from, .. } if from.get() == 3));
+        let files: i64 = connection.query_row("SELECT count(*) FROM files", [], |row| row.get(0)).unwrap();
+        assert_eq!(files, 0);
         let graph: String = connection.query_row("SELECT value FROM meta WHERE key = 'graph_id'", [], |row| row.get(0)).unwrap();
-        assert!(NodeId::parse(&graph).is_some());
+        assert_eq!(graph, "0193b3c4-0000-7000-8000-000000000001", "an upgraded graph keeps its id");
     }
 }

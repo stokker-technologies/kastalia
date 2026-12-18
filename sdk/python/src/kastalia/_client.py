@@ -106,8 +106,8 @@ class Endpoint:
 
     @staticmethod
     def path_for(graph: str | os.PathLike[str]) -> Path:
-        """The endpoint file for a graph folder or database file."""
-        path = Path(graph)
+        """The endpoint file for a graph folder or database file; ``~`` is the home folder."""
+        path = Path(graph).expanduser()
         database = path / "graph.db" if path.is_dir() else path
         return database.with_name(database.name + ".endpoint")
 
@@ -180,6 +180,11 @@ class Graph:
     def page_by_identifier(self, identifier: str) -> pb.PageInfo | None:
         """The page whose readable identifier is ``identifier``, such as ``projects/kastalia``."""
         response = self._call("GetPage", pb.GetPageRequest(identifier=identifier))
+        return response.page if response.HasField("page") else None
+
+    def journal_page(self, date: datetime.date) -> pb.PageInfo | None:
+        """The journal page of ``date``, without creating it."""
+        response = self._call("GetPage", pb.GetPageRequest(journal=_date(date)))
         return response.page if response.HasField("page") else None
 
     def query_pages(
@@ -365,9 +370,9 @@ class Graph:
         request = pb.InsertBlockRequest(parent=parent, content=content, position=_position(index, before, after))
         return self._call("InsertBlock", request).block
 
-    def set_content(self, block: str, content: str) -> None:
-        """Replace a block's text."""
-        self._call("SetContent", pb.SetContentRequest(block=block, content=content))
+    def set_content(self, block: str, content: str, collapsed: bool | None = None) -> None:
+        """Replace a block's text and, when ``collapsed`` is given, fold or unfold it in the same edit."""
+        self._call("SetContent", pb.SetContentRequest(block=block, content=content, collapsed=collapsed))
 
     def move_block(
         self,

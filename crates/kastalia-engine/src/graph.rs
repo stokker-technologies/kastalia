@@ -21,7 +21,6 @@
 
 // Standard Library Imports
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 // Third Party Imports
 
@@ -35,7 +34,7 @@ use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{normalize, plain};
 use kastalia_domain::{
-    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Query,
+    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
     SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, task};
@@ -46,9 +45,6 @@ use kastalia_storage::{ChangeRecord, Store};
 
 /// The principal edits are attributed to unless the options or the caller name another.
 pub const DEFAULT_PRINCIPAL: &str = "agent:sdk";
-
-/// How often [`Graph::wait_for_changes`] looks for new changes.
-const POLL: Duration = Duration::from_millis(20);
 
 /* === Macros === */
 
@@ -316,13 +312,17 @@ impl<'w> Graph<'w> {
     /// Pages that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_pages(&self, query: &Query) -> Vec<PageInfo> {
         let query = Query { kind: Some(Kind::Page), ..query.clone() };
-        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| {
+            graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect()
+        })
     }
 
     /// Blocks that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_blocks(&self, query: &Query) -> Vec<BlockInfo> {
         let query = Query { kind: Some(Kind::Block), ..query.clone() };
-        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+        self.view(|graph| {
+            graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect()
+        })
     }
 
     /// The page with id `id`.
@@ -487,23 +487,6 @@ impl<'w> Graph<'w> {
         Ok(self.store().changes_since(after)?.into_iter().map(change).collect())
     }
 
-    /// Waits up to `timeout` for changes after `after`, by any writer, and returns them; empty when
-    /// none came. A read-only graph is refreshed first, so reads after it see the changes.
-    pub fn wait_for_changes(&mut self, after: i64, timeout: Duration) -> Result<Vec<Change>> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            self.refresh()?;
-            if self.last_change()? > after {
-                return self.changes_since(after);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(Vec::new());
-            }
-            std::thread::sleep(POLL.min(deadline - now));
-        }
-    }
-
     // --- Editing ---
 
     /// Creates a page titled `title` with `blocks` as its outline, in one edit; a page with no
@@ -583,6 +566,14 @@ impl<'w> Graph<'w> {
     pub fn set_content(&mut self, block: NodeId, content: &str) -> Result<()> {
         self.require_block(block)?;
         self.commit(EditBlock { block, content: content.to_owned() })
+    }
+
+    /// Replaces a block's text and folds or unfolds it in one edit, so one undo reverts both.
+    pub fn set_content_and_collapsed(&mut self, block: NodeId, content: &str, collapsed: bool) -> Result<()> {
+        self.require_block(block)?;
+        let mut ops = kastalia_domain::Edit::from(EditBlock { block, content: content.to_owned() }).ops();
+        ops.extend(kastalia_domain::Edit::from(SetCollapsed { block, collapsed }).ops());
+        self.commit(Patch { ops })
     }
 
     /// Moves a block with its children under the page or block `parent`, at `position`.

@@ -29,9 +29,9 @@ use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 
 // Local Imports
-use crate::endpoint::Endpoint;
 use crate::error::{Error, Result};
 use crate::values::{Outline, Position, Value};
+use kastalia_protocol::Endpoint;
 use kastalia_protocol::graph::v1::TaskStatus;
 
 /* === Constants === */
@@ -105,7 +105,17 @@ impl Connect {
 
     /// Connects to the server for a graph folder or database file, from its endpoint file.
     pub async fn connect_to_graph(self, graph: impl AsRef<Path>) -> Result<Client> {
-        let endpoint = Endpoint::find(graph.as_ref())?;
+        let graph = graph.as_ref();
+        let endpoint = match Endpoint::find(graph) {
+            Ok(Some(endpoint)) => endpoint,
+            Ok(None) => return Err(Error::NotServed { path: graph.to_owned() }),
+            Err(error) => {
+                return Err(Error::Endpoint {
+                    path: Endpoint::path_for(graph),
+                    message: error.to_string(),
+                });
+            }
+        };
         self.token(endpoint.token).connect_to_url(endpoint.url).await
     }
 
@@ -175,6 +185,12 @@ impl Client {
     /// The page whose readable identifier is `identifier`, such as `projects/kastalia`.
     pub async fn page_by_identifier(&mut self, identifier: &str) -> Result<Option<pb::PageInfo>> {
         let page = Some(pb::get_page_request::Page::Identifier(identifier.to_owned()));
+        Ok(self.service.get_page(pb::GetPageRequest { page }).await?.into_inner().page)
+    }
+
+    /// The journal page of `date`, without creating it.
+    pub async fn journal_page(&mut self, date: Date) -> Result<Option<pb::PageInfo>> {
+        let page = Some(pb::get_page_request::Page::Journal(date));
         Ok(self.service.get_page(pb::GetPageRequest { page }).await?.into_inner().page)
     }
 
@@ -338,9 +354,16 @@ impl Client {
 
     /// Replaces a block's text.
     pub async fn set_content(&mut self, block: &str, content: &str) -> Result<()> {
+        self.edit_block(block, content, None).await
+    }
+
+    /// Replaces a block's text and, when `collapsed` is given, folds or unfolds it, in one edit
+    /// that one undo reverts.
+    pub async fn edit_block(&mut self, block: &str, content: &str, collapsed: Option<bool>) -> Result<()> {
         let request = pb::SetContentRequest {
             block: block.to_owned(),
             content: content.to_owned(),
+            collapsed,
         };
         self.service.set_content(request).await?;
         Ok(())

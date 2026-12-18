@@ -258,6 +258,16 @@ async fn agents_undo_only_their_own_edits() {
 
     let changes = person.changes_since(0).await.unwrap();
     assert!(changes.iter().any(|change| change.actor == "agent:mcp"));
+
+    // Text and fold change as one edit, so one undo takes both back.
+    let ids = agent
+        .ok("append_blocks", json!({ "page": "Agent Page", "blocks": [{ "content": "Draft", "children": [{ "content": "Child" }] }] }))
+        .await;
+    let block = ids["blocks"][0].as_str().unwrap().to_owned();
+    agent.ok("update_block", json!({ "id": block, "content": "Final", "collapsed": true })).await;
+    assert_eq!(agent.ok("undo", json!({})).await["changed"], true);
+    let found = person.block(&block).await.unwrap().unwrap();
+    assert_eq!((found.content.as_str(), found.collapsed), ("Draft", false));
 }
 
 #[tokio::test]

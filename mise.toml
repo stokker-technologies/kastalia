@@ -116,8 +116,11 @@ run = "cargo nextest run --locked --workspace"
 
 [tasks.serve]
 description = "Serve a Graph to the SDKs Without the App"
-usage = 'arg "<graph>" help="Graph Folder or Database"'
-run = "cargo run --locked -q -p kastalia-engine --bin kastalia-serve -- {{usage.graph}}"
+usage = """
+arg "<graph>" help="Graph Folder or Database"
+flag "--create" help="Create the Graph When Missing"
+"""
+run = "cargo run --locked -q -p kastalia-engine --bin kastalia-serve -- {{usage.graph}}{% if usage.create %} --create{% endif %}"
 
 [tasks.mcp]
 description = "Serve a Graph to AI Agents Over MCP on Stdio"
@@ -128,7 +131,8 @@ run = "cargo run --locked -q -p kastalia-mcp -- --graph {{usage.graph}}"
 description = "Test the Python SDK Against kastalia-serve"
 dir = "sdk/python"
 run = [
-  "cargo build --locked -q -p kastalia-engine --bin kastalia-serve",
+  # The Workspace Test Build Links kastalia-serve With the Same Features as `mise run test`, So After It This Builds Nothing.
+  "cargo nextest run --locked --workspace --no-run --cargo-quiet",
   "uv run --locked --group test pytest -q",
 ]
 
@@ -166,11 +170,6 @@ description = "Print the Latest Release's Notes"
 usage = 'flag "--output <path>" help="Write the Notes to a File"'
 run = "git-cliff --config tools/config/cliff.toml --latest --strip header{% if usage.output %} --output {{usage.output}}{% endif %}"
 
-[tasks."ci:prune-caches"]
-hide = true
-description = "Delete Superseded GitHub Actions Caches"
-run = "python tools/scripts/cache_prune.py"
-
 [tasks."release:mode"]
 hide = true
 description = "Decide the Release Step for the Validated dev Revision"
@@ -188,12 +187,10 @@ usage = 'flag "--sha <revision>" help="The Merged Release Review to Tag"'
 run = "python tools/scripts/release.py tag{% if usage.sha %} --sha {{usage.sha}}{% endif %}"
 
 [tasks.run]
-hide = true
 description = "Run the Desktop Application"
 run = "cargo run --locked -p kastalia-gui --"
 
 [tasks.dev]
-hide = true
 description = "Run the Desktop Application and Rebuild and Restart It When Sources Change"
 run = "watchexec --restart --stop-timeout 10s --debounce 2s --watch crates --watch assets --watch proto --watch Cargo.toml --watch Cargo.lock --exts rs,toml,proto,json,svg,png,ttf -- cargo run --locked -p kastalia-gui"
 

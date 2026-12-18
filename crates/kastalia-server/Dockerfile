@@ -13,29 +13,42 @@
 #     docker build -f crates/kastalia-server/Dockerfile -t kastalia-server .
 #
 # The builder runs on the build machine's own architecture and cross-compiles for the target, so
-# a multi-arch build needs no emulation.
+# a multi-arch build needs no emulation. Dependencies build in their own cached layer (cargo-chef).
 
 # === Build === #
 
-FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
+# The toolchain, the target's linker and cargo-chef, which change rarely.
+FROM --platform=$BUILDPLATFORM rust:1-bookworm AS chef
 ARG TARGETARCH
-RUN if [ "$TARGETARCH" = "arm64" ]; then \
-        apt-get update && apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross && rm -rf /var/lib/apt/lists/*; \
-    fi
 WORKDIR /src
-COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/src/target,id=kastalia-server-target-${TARGETARCH} \
-    set -eu; \
+COPY rust-toolchain.toml .
+RUN set -eu; \
     case "$TARGETARCH" in \
-        amd64) target=x86_64-unknown-linux-gnu ;; \
-        arm64) target=aarch64-unknown-linux-gnu; \
-               export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
-                      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc ;; \
+        amd64) echo "target=x86_64-unknown-linux-gnu" > /target.env ;; \
+        arm64) apt-get update && apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+                   && rm -rf /var/lib/apt/lists/*; \
+               printf '%s\n' target=aarch64-unknown-linux-gnu \
+                   'export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc' \
+                   'export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' > /target.env ;; \
         *) echo "unsupported architecture $TARGETARCH" >&2; exit 1 ;; \
     esac; \
+    . /target.env; \
     rustup target add "$target"; \
+    cargo install --locked cargo-chef --version 0.1.78
+
+# The dependency list alone, so the next layer is reused until a manifest or the lock file changes.
+FROM chef AS plan
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+# Dependencies build into a layer of their own, which the CI layer cache keeps; only Kastalia's
+# own crates rebuild when sources change.
+FROM chef AS build
+COPY --from=plan /src/recipe.json recipe.json
+RUN . /target.env; cargo chef cook --locked --release -p kastalia-server --target "$target" --recipe-path recipe.json
+COPY . .
+RUN set -eu; \
+    . /target.env; \
     cargo build --locked --release -p kastalia-server --target "$target"; \
     cp "target/$target/release/kastalia-server" /kastalia-server; \
     mkdir /data

@@ -10,6 +10,10 @@
 // The queue between the graph service and whoever owns the graph. The service never touches the
 // graph itself: it sends each call as a job, and the owner runs jobs where the graph lives, on the
 // app's thread or on the headless server's graph thread, one at a time.
+//
+// The host is also the graph's one change signal. Every write job bumps it, and a follower thread
+// bumps it when another connection commits to the database, so waiters for changes sleep until a
+// change instead of polling the graph.
 
 /* === Modules === */
 
@@ -18,15 +22,30 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::thread::JoinHandle;
+use std::path::Path;
+use std::sync::{Arc, OnceLock, Weak};
+use std::thread::{JoinHandle, Thread};
+use std::time::Duration;
 
 // Third Party Imports
-use tokio::sync::{mpsc, oneshot};
+use kastalia_storage::Log;
+use tokio::sync::{mpsc, oneshot, watch};
 
 // Local Imports
 use crate::graph::Graph;
 
 /* === Constants === */
+
+/// The most calls that wait for the graph's owner. Past it, callers wait for room, and the services
+/// turn new requests away with `ResourceExhausted` rather than queue without bound.
+const QUEUE: usize = 1_024;
+
+/// How often the follower asks SQLite whether another connection committed, while someone waits
+/// for changes. The check reads a counter in shared memory, so it costs no disk access.
+const FOLLOW: Duration = Duration::from_millis(25);
+
+/// How often the follower looks for waiters while nobody waits; a new subscriber wakes it sooner.
+const IDLE: Duration = Duration::from_millis(250);
 
 /* === Macros === */
 
@@ -40,12 +59,21 @@ type Call = Box<dyn for<'w> FnOnce(Option<&mut Graph<'w>>) + Send>;
 /// Sends calls to whoever owns the graph.
 #[derive(Clone)]
 pub struct Host {
-    jobs: mpsc::UnboundedSender<Job>,
+    jobs: mpsc::Sender<Job>,
+    signal: Arc<Signal>,
 }
 
 /// The queue of calls the graph's owner runs, in order.
 pub struct Jobs {
-    jobs: mpsc::UnboundedReceiver<Job>,
+    jobs: mpsc::Receiver<Job>,
+}
+
+/// A counter bumped after every change to the graph, and the follower that watches the database.
+struct Signal {
+    changes: watch::Sender<u64>,
+
+    /// The follower thread, woken when someone subscribes so it starts checking at once.
+    follower: OnceLock<Thread>,
 }
 
 /// One call for the graph's owner: run it on the graph, or decline it, which answers the caller
@@ -54,6 +82,7 @@ pub struct Job {
     principal: String,
     access: Access,
     call: Call,
+    signal: Arc<Signal>,
 }
 
 /* === Enums === */
@@ -77,8 +106,12 @@ pub enum Outcome<R> {
 
 impl Host {
     pub fn channel() -> (Host, Jobs) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        (Host { jobs: sender }, Jobs { jobs: receiver })
+        let (sender, receiver) = mpsc::channel(QUEUE);
+        let signal = Arc::new(Signal {
+            changes: watch::channel(0).0,
+            follower: OnceLock::new(),
+        });
+        (Host { jobs: sender, signal }, Jobs { jobs: receiver })
     }
 
     /// Runs every call on `graph` on a thread of its own, declining none; the thread ends, handing
@@ -95,7 +128,8 @@ impl Host {
         Ok((host, thread))
     }
 
-    /// Runs `call` on the graph as `principal`. `None` when the owner has gone.
+    /// Runs `call` on the graph as `principal`, waiting for room in the queue. `None` when the
+    /// owner has gone.
     pub async fn run<R, F>(&self, principal: String, access: Access, call: F) -> Option<Outcome<R>>
     where
         R: Send + 'static,
@@ -105,6 +139,7 @@ impl Host {
         let job = Job {
             principal: principal.clone(),
             access,
+            signal: Arc::clone(&self.signal),
             call: Box::new(move |graph: Option<&mut Graph<'_>>| {
                 let outcome = match graph {
                     Some(graph) => {
@@ -116,8 +151,50 @@ impl Host {
                 let _ = reply.send(outcome);
             }),
         };
-        self.jobs.send(job).ok()?;
+        self.jobs.send(job).await.ok()?;
         answer.await.ok()
+    }
+
+    /// Whether the queue to the owner is full, so a new call would wait for room.
+    pub fn is_full(&self) -> bool {
+        self.jobs.capacity() == 0
+    }
+
+    /// A receiver that wakes after the graph may have changed. Read what changed after waking;
+    /// a wake can come with nothing new.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        let receiver = self.signal.changes.subscribe();
+        if let Some(follower) = self.signal.follower.get() {
+            follower.unpark();
+        }
+        receiver
+    }
+
+    /// Wakes every subscriber, for an owner that changed the graph outside a job, such as the
+    /// person editing in the app.
+    pub fn changed(&self) {
+        self.signal.bump();
+    }
+
+    /// Also wakes subscribers when another connection, such as another process, commits to the
+    /// graph's `database`. Starts one follower thread per host, however often it is called; the
+    /// thread ends once every `Host` and `Job` is dropped.
+    pub fn follow(&self, database: &Path) -> std::io::Result<()> {
+        if self.signal.follower.get().is_some() {
+            return Ok(());
+        }
+        let log = Log::open(database).map_err(std::io::Error::other)?;
+        let signal = Arc::downgrade(&self.signal);
+        let thread = std::thread::Builder::new().name("kastalia-follow".into()).spawn(move || follow(&log, &signal))?;
+        // A Second Follower From a Racing Call Ends on Its Own Once the Host Is Dropped.
+        let _ = self.signal.follower.set(thread.thread().clone());
+        Ok(())
+    }
+}
+
+impl Signal {
+    fn bump(&self) {
+        self.changes.send_modify(|count| *count = count.wrapping_add(1));
     }
 }
 
@@ -134,6 +211,9 @@ impl Job {
     /// Runs the call on `graph` and answers the caller.
     pub fn run(self, graph: &mut Graph<'_>) {
         (self.call)(Some(graph));
+        if self.access == Access::Write {
+            self.signal.bump();
+        }
     }
 
     /// Answers the caller that the call was declined, without running it.
@@ -160,4 +240,48 @@ impl Jobs {
 
 /* === Private Functions === */
 
+/// Bumps `signal` whenever SQLite reports a commit by another connection, until the host is gone.
+fn follow(log: &Log, signal: &Weak<Signal>) {
+    let mut seen = log.data_version().ok();
+    loop {
+        let Some(strong) = signal.upgrade() else { return };
+        let waiting = strong.changes.receiver_count() > 0;
+        if waiting {
+            let now = log.data_version().ok();
+            if now != seen {
+                seen = now;
+                strong.bump();
+            }
+        }
+        drop(strong);
+        std::thread::park_timeout(if waiting { FOLLOW } else { IDLE });
+    }
+}
+
 /* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_full_queue_is_reported_and_drains() {
+        let (host, mut jobs) = Host::channel();
+        let waiting: Vec<_> = (0..QUEUE)
+            .map(|_| {
+                let host = host.clone();
+                tokio::spawn(async move { host.run("agent:test".into(), Access::Read, |_| ()).await })
+            })
+            .collect();
+        while !host.is_full() {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..QUEUE {
+            jobs.next().await.expect("a queued job").decline();
+        }
+        assert!(!host.is_full());
+        for answer in waiting {
+            assert!(matches!(answer.await.unwrap(), Some(Outcome::Declined)));
+        }
+    }
+}

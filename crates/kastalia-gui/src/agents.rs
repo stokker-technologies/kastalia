@@ -41,6 +41,9 @@ const KEPT: usize = 200;
 /// Agent colours, as hues; each principal keeps the same one.
 const HUES: [f32; 8] = [212., 338., 152., 28., 268., 188., 4., 96.];
 
+/// The most write calls held for one agent while the person has not answered it.
+const HELD: usize = 64;
+
 /* === Structs === */
 
 /// How an agent appears: a name, a one- or two-letter badge and a colour.
@@ -166,8 +169,12 @@ impl Agents {
         }
     }
 
-    /// Holds a write call until the person answers.
+    /// Holds a write call until the person answers. An agent that keeps writing while it waits has
+    /// its calls past `HELD` declined, so an unanswered dialog cannot pile up calls without end.
     pub fn hold(&mut self, job: Job) {
+        if self.pending.iter().filter(|held| held.principal() == job.principal()).count() >= HELD {
+            return job.decline();
+        }
         self.pending.push(job);
     }
 
@@ -350,6 +357,25 @@ mod tests {
             op,
             node: Some(node),
         }
+    }
+
+    /// A write call from `principal`, as an agent's server call queues it.
+    fn job(principal: &str) -> Job {
+        let (host, mut jobs) = kastalia_engine::Host::channel();
+        let mut call = std::pin::pin!(host.run(principal.into(), kastalia_engine::Access::Write, |_| ()));
+        let _ = std::future::Future::poll(call.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop()));
+        jobs.try_next().unwrap()
+    }
+
+    #[test]
+    fn held_writes_are_bounded_per_agent() {
+        let mut agents = Agents::default();
+        for _ in 0..HELD + 10 {
+            agents.hold(job("agent:busy"));
+        }
+        agents.hold(job("agent:other"));
+        assert_eq!(agents.allow("agent:busy").len(), HELD, "calls past the bound were declined");
+        assert_eq!(agents.allow("agent:other").len(), 1, "another agent still waits its turn");
     }
 
     #[test]

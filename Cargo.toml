@@ -28,21 +28,21 @@ publish = false
 
 [workspace.dependencies]
 # Local
-kastalia-blobs = { path = "crates/kastalia-blobs", version = "=0.1.4" }
-kastalia-diagram = { path = "crates/kastalia-diagram", version = "=0.1.4" }
-kastalia-domain = { path = "crates/kastalia-domain", version = "=0.1.4" }
-kastalia-engine = { path = "crates/kastalia-engine", version = "=0.1.4" }
-kastalia-export = { path = "crates/kastalia-export", version = "=0.1.4" }
-kastalia-import = { path = "crates/kastalia-import", version = "=0.1.4" }
-kastalia-ink = { path = "crates/kastalia-ink", version = "=0.1.4" }
-kastalia-math = { path = "crates/kastalia-math", version = "=0.1.4" }
-kastalia-protocol = { path = "crates/kastalia-protocol", version = "=0.1.4" }
-kastalia-registry = { path = "crates/kastalia-registry", version = "=0.1.4" }
-kastalia-runtime = { path = "crates/kastalia-runtime", version = "=0.1.4" }
-kastalia-storage = { path = "crates/kastalia-storage", version = "=0.1.4" }
-kastalia-transport = { path = "crates/kastalia-transport", version = "=0.1.4" }
-kastalia-update = { path = "crates/kastalia-update", version = "=0.1.4" }
-kastalia = { path = "sdk/rust", version = "=0.1.4" }
+kastalia-blobs = { path = "crates/kastalia-blobs" }
+kastalia-diagram = { path = "crates/kastalia-diagram" }
+kastalia-domain = { path = "crates/kastalia-domain" }
+kastalia-engine = { path = "crates/kastalia-engine" }
+kastalia-export = { path = "crates/kastalia-export" }
+kastalia-import = { path = "crates/kastalia-import" }
+kastalia-ink = { path = "crates/kastalia-ink" }
+kastalia-math = { path = "crates/kastalia-math" }
+kastalia-protocol = { path = "crates/kastalia-protocol" }
+kastalia-registry = { path = "crates/kastalia-registry" }
+kastalia-runtime = { path = "crates/kastalia-runtime" }
+kastalia-storage = { path = "crates/kastalia-storage" }
+kastalia-transport = { path = "crates/kastalia-transport" }
+kastalia-update = { path = "crates/kastalia-update" }
+kastalia = { path = "sdk/rust" }
 
 # Git
 # Harmos 0.1.35 (Storage Layouts and Superseded Shapes), Pinned by Its dev Commit Until It Reaches crates.io.
@@ -179,10 +179,9 @@ unimplemented = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
-# Dependencies Build With Light Optimization So GPUI Stays Responsive in Development.
+# Dependencies Build Unoptimized: a Cold Build Takes a Third of the Time, at the Cost of a Slower Debug App.
 [profile.dev.package."*"]
 debug = false
-opt-level = 1
 
 # === Patches === #
 

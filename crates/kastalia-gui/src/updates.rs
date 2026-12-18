@@ -9,8 +9,8 @@
 
 // Updates in the app: a quiet check shortly after launch and once a day, Help > Check for Updates…,
 // a toolbar badge while a release waits, and the Update dialog that downloads it, checks its
-// signature and restarts into it. Network and disk work runs on a thread of its own; the UI polls
-// its phase only while it runs, so nothing here touches typing or scrolling.
+// signature and restarts into it. Network and disk work runs on a thread of its own that sends each
+// new phase to the UI, so nothing here touches typing or scrolling.
 
 /* === Modules === */
 
@@ -20,14 +20,14 @@
 
 // Standard Library Imports
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingGroup, SettingPage};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::*;
 use kastalia_update::{Install, Key, Release, Source, Version};
@@ -48,9 +48,6 @@ const RECHECK: Duration = Duration::from_secs(60 * 60);
 
 /// How long automatic checks wait between asks, in seconds.
 const INTERVAL: u64 = 24 * 60 * 60;
-
-/// How often the UI looks at a running check or download.
-const POLL: Duration = Duration::from_millis(150);
 
 /// The longest release notes shown.
 const NOTES: usize = 4000;
@@ -78,10 +75,9 @@ const FEED_VARIABLE: &str = "KASTALIA_UPDATE_FEED";
 pub(crate) struct Updates {
     pub(crate) install: Install,
     key: Option<Key>,
-    phase: Arc<Mutex<Phase>>,
+    phase: Phase,
     /// Whether the latest check was asked for, so its answer shows even when there is no release.
     manual: bool,
-    polling: bool,
 }
 
 /* === Enums === */
@@ -106,22 +102,21 @@ impl Updates {
         Self {
             install: Install::detect(),
             key: key(),
-            phase: Arc::new(Mutex::new(Phase::Idle)),
+            phase: Phase::Idle,
             manual: false,
-            polling: false,
         }
     }
 
     pub(crate) fn phase(&self) -> Phase {
-        self.phase.lock().map(|phase| phase.clone()).unwrap_or(Phase::Idle)
+        self.phase.clone()
     }
 
-    fn set(&self, phase: Phase) {
-        set(&self.phase, phase);
+    fn set(&mut self, phase: Phase) {
+        self.phase = phase;
     }
 
     fn busy(&self) -> bool {
-        matches!(self.phase(), Phase::Checking | Phase::Downloading { .. })
+        matches!(self.phase, Phase::Checking | Phase::Downloading { .. })
     }
 
     /// Whether this copy can install the release itself, or only point to it.
@@ -177,23 +172,21 @@ impl Outliner {
         };
         self.updates.manual = manual;
         self.updates.set(Phase::Checking);
-        let (install, phase) = (self.updates.install.clone(), self.updates.phase.clone());
-        spawn("update-check", move || {
-            let next = match source.check(&current(), &install) {
+        let install = self.updates.install.clone();
+        self.run_update_worker("update-check", None, cx, move |send| {
+            send(match source.check(&current(), &install) {
                 Ok(Some(release)) => Phase::Available(release),
                 Ok(None) => Phase::Current,
                 Err(error) => {
                     tracing::info!(%error, "update check failed");
                     Phase::Failed { error: error.to_string(), release: None }
                 }
-            };
-            set(&phase, next);
+            });
         });
         if self.config_dir.is_some() {
             self.settings.updates.checked = Some(now());
             self.save_settings();
         }
-        self.poll_updates(cx);
         cx.notify();
     }
 
@@ -237,41 +230,62 @@ impl Outliner {
         self.settings.updates.skip.as_deref() == Some(release.version.to_string().as_str())
     }
 
-    /// Redraws while the worker runs and settles quiet answers to automatic checks.
-    fn poll_updates(&mut self, cx: &mut Context<Self>) {
-        if self.updates.polling {
+    /// Runs `work` on a thread of its own and shows each phase it sends, the newest first when
+    /// several wait. A worker that cannot start, or stops without settling, fails about `release`.
+    fn run_update_worker(
+        &mut self, name: &str, release: Option<Release>, cx: &mut Context<Self>, work: impl FnOnce(&dyn Fn(Phase)) + Send + 'static,
+    ) {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            work(&|phase| {
+                sender.send(phase).ok();
+            })
+        });
+        if let Err(error) = started {
+            tracing::warn!(%error, "cannot start the update worker");
+            self.updates.set(Phase::Failed {
+                error: format!("Cannot start the update worker: {error}"),
+                release,
+            });
+            self.settle_update();
             return;
         }
-        self.updates.polling = true;
         cx.spawn(async move |this, cx| {
-            let mut last = None;
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let finished = this.update(cx, |this, cx| {
-                    let phase = this.updates.phase();
-                    if last.as_ref() != Some(&phase) {
-                        last = Some(phase.clone());
-                        this.settle_update(phase, cx);
-                        cx.notify();
-                    }
-                    let finished = !this.updates.busy();
-                    this.updates.polling = !finished;
-                    finished
+            while let Some(mut phase) = receiver.recv().await {
+                while let Ok(newer) = receiver.try_recv() {
+                    phase = newer;
+                }
+                let shown = this.update(cx, |this, cx| {
+                    this.updates.set(phase);
+                    this.settle_update();
+                    cx.notify();
                 });
-                if finished.unwrap_or(true) {
+                if shown.is_err() {
                     return;
                 }
             }
+            // The Worker Is Gone; One That Panicked Must Not Leave the Dialog Waiting Forever.
+            this.update(cx, |this, cx| {
+                if this.updates.busy() {
+                    this.updates.set(Phase::Failed {
+                        error: "The update worker stopped unexpectedly.".into(),
+                        release,
+                    });
+                    this.settle_update();
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
     /// An automatic check that found nothing, failed or found a skipped release goes back to idle.
-    fn settle_update(&mut self, phase: Phase, _: &mut Context<Self>) {
+    fn settle_update(&mut self) {
         if self.updates.manual {
             return;
         }
-        let quiet = match &phase {
+        let quiet = match &self.updates.phase {
             Phase::Current | Phase::Failed { release: None, .. } => true,
             Phase::Available(release) => self.skipped(release),
             _ => false,
@@ -291,11 +305,10 @@ impl Outliner {
             done: 0,
             total: release.asset.as_ref().and_then(|asset| asset.size),
         });
-        let phase = self.updates.phase.clone();
         let folder = settings::cache_dir().join("updates");
-        spawn("update-download", move || {
-            let progress = |done, total| set(&phase, Phase::Downloading { release: release.clone(), done, total });
-            let next = match source.download(&release, &folder, progress) {
+        self.run_update_worker("update-download", Some(release.clone()), cx, move |send| {
+            let progress = |done, total| send(Phase::Downloading { release: release.clone(), done, total });
+            send(match source.download(&release, &folder, progress) {
                 Ok(path) => Phase::Ready { release, path },
                 Err(error) => {
                     tracing::warn!(%error, "update download failed");
@@ -304,10 +317,8 @@ impl Outliner {
                         release: Some(release),
                     }
                 }
-            };
-            set(&phase, next);
+            });
         });
-        self.poll_updates(cx);
         cx.notify();
     }
 
@@ -360,40 +371,80 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
 
 /// The Settings dialog's Updates page: automatic checks, a manual check and where updates come from.
 pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
+    use crate::settings_dialog::Row;
     let this = entity.read(cx);
-    let source = format!("Version {} · {}", env!("CARGO_PKG_VERSION"), feed(&this.settings.updates));
-    let page = crate::settings_dialog::page("Updates", "download");
+    let page = crate::settings_dialog::page("Updates");
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     if turned_off() {
-        let off = crate::settings_dialog::row("Updates", format!("Turned off on this computer by {SWITCH}."), move |_, _| div());
-        return page.group(SettingGroup::new().item(off));
+        let off = Row::text(version).description(format!("Updates are turned off on this computer by {SWITCH}.")).keywords(["updates"]);
+        return page.group(SettingGroup::new().item(off.item()));
     }
-    let automatic = {
-        let (reader, writer) = (entity.downgrade(), entity.downgrade());
-        SettingItem::new(
-            "Check Automatically",
-            SettingField::switch(
-                move |cx| reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic),
-                move |_, cx| {
-                    writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
-                },
-            ),
-        )
-        .description(format!("Look for a new version of {} in the background.", crate::product!()))
+    let checked = match this.settings.updates.checked {
+        Some(checked) => {
+            format!("Last checked {}.", ago(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), checked))
+        }
+        None => "Not checked yet.".to_owned(),
     };
     let check = {
         let outliner = entity.downgrade();
-        crate::settings_dialog::row("Check Now", source, move |_, _| {
+        Row::new(version, move |_, _| {
             let outliner = outliner.clone();
             Button::new("check-updates").label("Check Now").small().outline().on_click(move |_, window, cx| {
                 window.close_dialog(cx);
                 outliner.update(cx, |this, cx| this.open_updates(window, cx)).ok();
             })
         })
+        .description(checked)
+        .keywords(["updates", "check now"])
     };
-    page.group(SettingGroup::new().item(automatic).item(check))
+    let automatic = {
+        let (reader, writer, resetter) = (entity.downgrade(), entity.downgrade(), entity.downgrade());
+        let modified = entity.downgrade();
+        Row::new("Check Automatically", move |_, cx| {
+            let checked = reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic);
+            let writer = writer.clone();
+            Switch::new("check-automatically").checked(checked).on_click(move |_, _, cx| {
+                writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+            })
+        })
+        .description(format!("Look for a new version of {} in the background.", crate::product!()))
+        .resets(
+            move |cx| modified.upgrade().is_some_and(|entity| !entity.read(cx).settings.updates.automatic),
+            move |_, cx| {
+                resetter.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+            },
+        )
+    };
+    let source = feed(&this.settings.updates);
+    let copy = source.clone();
+    let feed = Row::new("Update Feed", move |_, _| {
+        let copy = copy.clone();
+        Button::new("copy-feed").label("Copy").small().outline().on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+        })
+    })
+    .description(source)
+    .keywords(["feed", "url", FEED_VARIABLE]);
+    page.group(SettingGroup::new().item(check.item()).item(automatic.item())).group(
+        SettingGroup::new()
+            .title("Advanced")
+            .description(format!("Set feed under [updates] in settings.toml, or {FEED_VARIABLE}, to use another feed."))
+            .item(feed.item()),
+    )
 }
 
 /* === Private Functions === */
+
+/// How long before `now` the moment `then` was, both in seconds since the Unix epoch.
+pub(crate) fn ago(now: u64, then: u64) -> String {
+    let plural = |count: u64, unit: &str| format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
+    match now.saturating_sub(then) {
+        seconds if seconds < 60 => "just now".to_owned(),
+        seconds if seconds < 60 * 60 => plural(seconds / 60, "minute"),
+        seconds if seconds < 24 * 60 * 60 => plural(seconds / (60 * 60), "hour"),
+        seconds => plural(seconds / (24 * 60 * 60), "day"),
+    }
+}
 
 /// The Update dialog's body for the current phase.
 fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
@@ -577,24 +628,20 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
 }
 
-fn set(phase: &Mutex<Phase>, next: Phase) {
-    if let Ok(mut phase) = phase.lock() {
-        *phase = next;
-    }
-}
-
-/// Runs `work` on a thread of its own, so a slow network never holds a shared worker.
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
-    if let Err(error) = std::thread::Builder::new().name(name.to_owned()).spawn(work) {
-        tracing::warn!(%error, "cannot start the update worker");
-    }
-}
-
 /* === Tests === */
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn last_checked_reads_as_time_ago() {
+        assert_eq!(ago(100, 90), "just now");
+        assert_eq!(ago(3_600 + 60, 3_600), "1 minute ago");
+        assert_eq!(ago(20_000, 20_000 - 3 * 3_600), "3 hours ago");
+        assert_eq!(ago(10 * 86_400, 8 * 86_400), "2 days ago");
+        assert_eq!(ago(5, 10), "just now", "a clock that went back reads as now");
+    }
 
     #[::core::prelude::v1::test]
     fn the_project_feed_is_the_latest_release() {

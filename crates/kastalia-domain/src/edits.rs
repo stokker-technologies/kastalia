@@ -436,20 +436,15 @@ impl Edit {
         Ok(())
     }
 
-    /// The nodes this edit changes when applied to `graph`, live or tombstoned.
-    pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
-        let mut ids = Vec::new();
+    /// The nodes whose stored rows this edit changed, read from `after`, the graph it left: each
+    /// node an operation names, the whole subtree a delete or undelete moved, and every node a
+    /// rebase settled. A parent whose children changed is not among them, as children are no row.
+    pub fn touched(&self, after: &Graph) -> Vec<NodeId> {
         if let Self::Rebase(rebase) = self {
             return rebase.nodes.iter().map(|settled| settled.id).collect();
         }
-        for op in self.ops() {
-            for id in op.touched(graph) {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-        }
-        ids
+        let mut seen = std::collections::BTreeSet::new();
+        self.ops().iter().flat_map(|op| op.touched(after)).filter(|id| seen.insert(*id)).collect()
     }
 }
 
@@ -1068,22 +1063,14 @@ impl Op {
         }
     }
 
-    /// The nodes this operation changes in `graph`, live or tombstoned.
-    pub fn touched(&self, graph: &Graph) -> Vec<NodeId> {
-        let parent_of = |id: NodeId| graph.node(id).or_else(|| graph.tombstone(id)).and_then(|node| node.parent);
-        let mut ids = match self {
-            Self::Create(op) => vec![op.id],
-            Self::Place(op) => vec![op.node, op.parent],
-            Self::Delete(op) => graph.subtree(op.node),
-            Self::Undelete(op) => tombstoned_subtree(graph, op.node),
+    /// The nodes whose stored rows this operation changed, read from `after`, the graph it left: a
+    /// deleted or undeleted node takes its subtree along, and any other operation writes its node.
+    pub fn touched(&self, after: &Graph) -> Vec<NodeId> {
+        match self {
+            Self::Delete(op) => tombstoned_subtree(after, op.node),
+            Self::Undelete(op) if after.node(op.node).is_some() => after.subtree(op.node),
             _ => vec![self.node()],
-        };
-        let parent = match self {
-            Self::Create(op) => op.parent,
-            _ => parent_of(self.node()),
-        };
-        ids.extend(parent);
-        ids
+        }
     }
 }
 
@@ -1618,7 +1605,8 @@ mod tests {
     fn an_import_creates_a_page_with_its_outline_and_undoes_in_one_step() {
         let mut graph = page();
         let before = graph.clone();
-        let keys = order::spread(2);
+        let first = order::between(None, None);
+        let keys = [first.clone(), order::between(Some(&first), None)];
         let block = |id: u128, parent: u128, order: &str, content: &str| ImportedBlock {
             id: NodeId(id),
             parent: NodeId(parent),

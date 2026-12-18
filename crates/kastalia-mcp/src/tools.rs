@@ -336,29 +336,17 @@ impl GraphTools {
         self.client.clone()
     }
 
-    /// A page id from a title or an id.
+    /// A page id from an id, a title or an identifier, looked up at once and taken in that order.
     async fn resolve(&self, page: &str) -> Result<String, String> {
-        let mut client = self.client();
-        // Anything that is not an id is a title.
-        match client.page_by_id(page).await {
-            Ok(Some(found)) => return Ok(found.id),
-            Ok(None) => {}
-            Err(error) if error.code() == Some(kastalia::Code::InvalidArgument) => {}
-            Err(error) => return Err(fail(error)),
-        }
-        if let Some(found) = client.page(page).await.map_err(fail)? {
-            return Ok(found.id);
-        }
-        match client.page_by_identifier(page).await.map_err(fail)? {
-            Some(found) => Ok(found.id),
-            None => Err(format!("no page is titled, has the id or has the identifier {page:?}")),
-        }
+        let (mut by_id, mut by_title, mut by_identifier) = (self.client(), self.client(), self.client());
+        let (id, title, identifier) = tokio::join!(by_id.page_by_id(page), by_title.page(page), by_identifier.page_by_identifier(page));
+        let found = not_an_id(id)?.or(title.map_err(fail)?).or(identifier.map_err(fail)?);
+        found.map(|page| page.id).ok_or_else(|| format!("no page is titled, has the id or has the identifier {page:?}"))
     }
 
     /// The journal page of `date`, if that day has one.
     async fn journal_page(&self, date: &Date) -> Result<Option<String>, String> {
-        let journals = self.client().journals().await.map_err(fail)?;
-        Ok(journals.into_iter().find(|page| page.journal.as_ref() == Some(date)).map(|page| page.id))
+        Ok(self.client().journal_page(*date).await.map_err(fail)?.map(|page| page.id))
     }
 
     async fn page_view(&self, id: &str) -> Result<PageView, String> {
@@ -544,11 +532,10 @@ impl GraphTools {
             return Err("give content, collapsed or both".into());
         }
         let mut client = self.client();
-        if let Some(content) = &args.content {
-            client.set_content(&args.id, content).await.map_err(fail)?;
-        }
-        if let Some(collapsed) = args.collapsed {
-            client.set_collapsed(&args.id, collapsed).await.map_err(fail)?;
+        match &args.content {
+            // Text and fold change together, as one edit and one undo step.
+            Some(content) => client.edit_block(&args.id, content, args.collapsed).await.map_err(fail)?,
+            None => client.set_collapsed(&args.id, args.collapsed.unwrap_or_default()).await.map_err(fail)?,
         }
         Ok(Json(Changed { id: args.id }))
     }
@@ -592,9 +579,9 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_tags(&self, Parameters(args): Parameters<TagsArgs>) -> Answer<Changed> {
         let mut client = self.client();
-        let id = match client.block(&args.node).await {
-            Ok(Some(block)) => block.id,
-            _ => self.resolve(&args.node).await?,
+        let id = match not_an_id(client.block(&args.node).await)? {
+            Some(block) => block.id,
+            None => self.resolve(&args.node).await?,
         };
         let tags: Vec<&str> = args.tags.iter().map(String::as_str).collect();
         client.set_tags(&id, &tags).await.map_err(fail)?;
@@ -708,6 +695,14 @@ fn task_status(name: Option<&str>) -> Result<TaskStatus, String> {
 
 fn fail(error: kastalia::Error) -> String {
     error.to_string()
+}
+
+/// A lookup by id, where text that is not an id finds nothing; any other failure stays one.
+fn not_an_id<T>(found: kastalia::Result<Option<T>>) -> Result<Option<T>, String> {
+    match found {
+        Err(error) if error.code() == Some(kastalia::Code::InvalidArgument) => Ok(None),
+        found => found.map_err(fail),
+    }
 }
 
 fn internal(error: kastalia::Error) -> ErrorData {
