@@ -47,17 +47,12 @@ jobs:
   test:
     name: Test / ${{ matrix.platform }}
     if: github.event.action != 'closed'
+    # Reviews Test Linux Only, Because the Organization Shares Few Windows and macOS Runners; Every dev Push and the Nightly Test All Three.
     strategy:
       fail-fast: false
       matrix:
-        include:
-        - platform: Linux
-          runner: ubuntu-24.04
-        - platform: Windows
-          runner: windows-2025
-        - platform: macOS
-          runner: macos-15
-    runs-on: ${{ matrix.runner }}
+        platform: ${{ fromJSON(github.event_name == 'pull_request' && '["Linux"]' || '["Linux", "Windows", "macOS"]') }}
+    runs-on: ${{ fromJSON('{"Linux":"ubuntu-24.04","Windows":"windows-2025","macOS":"macos-15"}')[matrix.platform] }}
     # Windows Builds the Workspace Twice, for Tests and the App, in About an Hour From a Cold Cache.
     timeout-minutes: 90
     steps:
@@ -101,8 +96,23 @@ jobs:
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 2
+    # The Test Lanes Already Cover the Server's Code, So a Review Builds the Image Only When Its Recipe Changes; Every dev Push Builds It.
+    - id: changes
+      name: Decide Whether the Image Needs Building
+      run: |-
+        if [ "${{ github.event_name }}" != pull_request ] || git diff --name-only HEAD^1 HEAD \
+          | grep -Eq '^(crates/kastalia-server/(Dockerfile|compose\.yaml)|\.dockerignore|\.cargo/|rust-toolchain\.toml|Cargo\.(toml|lock)|\.github/|tools/scripts/server_smoke\.py)'; then
+          echo build=true >> "$GITHUB_OUTPUT"
+        else
+          echo "No image input changed; dev pushes build and smoke-test the image."
+          echo build=false >> "$GITHUB_OUTPUT"
+        fi
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      if: steps.changes.outputs.build == 'true'
     - name: Build the Server Image
+      if: steps.changes.outputs.build == 'true'
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
       with:
         context: .
@@ -113,6 +123,7 @@ jobs:
         cache-from: type=gha,scope=server-image
         cache-to: ${{ env.SAVE_CACHES == 'true' && 'type=gha,mode=max,scope=server-image' || '' }}
     - name: Start the Server and Check Its Health
+      if: steps.changes.outputs.build == 'true'
       run: python3 tools/scripts/server_smoke.py kastalia-server:ci
   required:
     name: Check / CI / Required
@@ -140,14 +151,10 @@ jobs:
       contents: read
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
-      with:
-        install: true
-        install_args: python
-        cache_save: false
+    # The Runner's Python Runs the Standard-Library Script; mise Would Install Every Locked Tool First (About Three Minutes).
     - name: Prune Superseded Caches
       continue-on-error: true
-      run: mise run ci:prune-caches
+      run: python3 tools/scripts/cache_prune.py
       env:
         GITHUB_TOKEN: ${{ github.token }}
 concurrency:
