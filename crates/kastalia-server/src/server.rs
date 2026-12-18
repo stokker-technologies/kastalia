@@ -41,11 +41,6 @@ const CONTROL: &str = "control.db";
 /// The name prefix of a graph folder still being made.
 const STAGING: &str = ".new-";
 
-/// How often, and how far apart, a released graph's folder move is tried before the next start
-/// takes it over.
-const RETIRE_ATTEMPTS: u32 = 50;
-const RETIRE_PAUSE: Duration = Duration::from_millis(200);
-
 /// Where deleted graphs go, so an operator can still recover one by hand.
 const DELETED: &str = "deleted";
 
@@ -270,16 +265,8 @@ impl Server {
             Some((host, thread)) => {
                 let server = self.clone();
                 after_release(host, thread, move || {
-                    // The Sync Service Closes Its Own Handles on the Graph Just After Its Queue, and
-                    // Windows Refuses to Move Open Files, So Give It a Few Seconds Off the Call.
-                    for attempt in 1..=RETIRE_ATTEMPTS {
-                        match server.retire(&record) {
-                            Ok(()) => return,
-                            Err(error) if attempt == RETIRE_ATTEMPTS => {
-                                tracing::error!(graph = %record.id, %error, "cannot move a deleted graph aside; the next start retries");
-                            }
-                            Err(_) => std::thread::sleep(RETIRE_PAUSE),
-                        }
+                    if let Err(error) = server.retire(&record) {
+                        tracing::error!(graph = %record.id, %error, "cannot move a deleted graph aside; the next start retries");
                     }
                 })?;
             }

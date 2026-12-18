@@ -102,8 +102,9 @@ struct Shared {
     graphs: RwLock<HashMap<String, Arc<Graph>>>,
 }
 
+// Fields Drop in Order: the Log's Connection Closes Before the Owner's Queue, Whose Drop Can End
+// the Owner Thread and Let Someone Move the Graph's Folder.
 struct Graph {
-    hosted: Hosted,
     log: Mutex<Log>,
     blobs: Folder,
 
@@ -111,6 +112,7 @@ struct Graph {
     unshared: watch::Sender<bool>,
     presence: broadcast::Sender<Presence>,
     present: Mutex<HashMap<String, Presence>>,
+    hosted: Hosted,
 }
 
 /* === Implementations === */
