@@ -53,6 +53,9 @@ type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Builds the rows of a `LongList` in a range.
 type Rows = Box<dyn Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
 
+/// Builds the rows of a `Table` in a range.
+type TableRows = Box<dyn Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<TableRow>>;
+
 /* === Structs === */
 
 /// A list that can grow to thousands of rows, such as graphs, pages, people or devices: only the
@@ -82,6 +85,37 @@ pub struct ListRow {
     detail: Option<SharedString>,
     leading: Option<AnyElement>,
     trailing: Vec<AnyElement>,
+}
+
+/// A long list laid out in columns, such as All Pages: a header of column titles over a `LongList`
+/// of rows. Header and row cells share one width per column, so titles and values line up; one
+/// column without a width takes the room the others leave.
+#[derive(IntoElement)]
+pub struct Table {
+    id: ElementId,
+    columns: Vec<Column>,
+    count: usize,
+    row_height: f32,
+    reserved: Option<f32>,
+    empty: SharedString,
+    rows: TableRows,
+}
+
+/// One column of a `Table`: its title, its width, and how a click on the title sorts.
+pub struct Column {
+    title: SharedString,
+    width: Option<f32>,
+    end: bool,
+    sorted: Option<bool>,
+    on_sort: Option<Handler>,
+}
+
+/// One row of a `Table`: a cell per column in column order, and what a click or a right-click does.
+pub struct TableRow {
+    id: ElementId,
+    cells: Vec<AnyElement>,
+    on_click: Option<Handler>,
+    menu: Option<Rc<MenuBuilder>>,
 }
 
 /// A clickable list row: an icon, a label and an optional trailing element, highlighted when active.
@@ -751,6 +785,7 @@ impl RenderOnce for LongList {
         } else {
             let render = self.rows;
             uniform_list(self.id, self.count, move |range, window, cx| render(range, window, cx))
+                .w_full()
                 .when_some(self.scroll, |list, scroll| list.track_scroll(&scroll))
                 .h(height)
                 .into_any_element()
@@ -825,6 +860,155 @@ impl RenderOnce for ListRow {
     }
 }
 
+impl Table {
+    /// `rows` builds the rows in a range of `0..count`, each with a cell per column.
+    pub fn new(
+        id: impl Into<ElementId>, columns: Vec<Column>, count: usize, row_height: f32,
+        rows: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<TableRow> + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            columns,
+            count,
+            row_height,
+            reserved: None,
+            empty: SharedString::default(),
+            rows: Box::new(rows),
+        }
+    }
+
+    /// Shows as many rows as fit the window's height less `reserved`, for a table that is a page's
+    /// main content. `reserved` counts the header row too.
+    pub fn fill_window(mut self, reserved: f32) -> Self {
+        self.reserved = Some(reserved);
+        self
+    }
+
+    /// What shows when there are no rows.
+    pub fn empty(mut self, empty: impl Into<SharedString>) -> Self {
+        self.empty = empty.into();
+        self
+    }
+}
+
+impl RenderOnce for Table {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let layout: Rc<[(Option<f32>, bool)]> = self.columns.iter().map(|column| (column.width, column.end)).collect();
+        let header = h_stack().w_full().px_1().pb_1().border_b_1().border_color(palette.rule).children(
+            self.columns.into_iter().enumerate().map(|(index, column)| {
+                let arrow =
+                    column.sorted.map(|descending| icon(if descending { "chevron-down" } else { "chevron-up" }, palette.muted, 12.));
+                table_cell(column.width, column.end)
+                    .id(("column", index))
+                    .gap_1()
+                    .child(label(&column.title, &palette).truncate())
+                    .children(arrow)
+                    .when_some(column.on_sort, |title, handler| {
+                        title.cursor_pointer().on_click(move |event, window, cx| handler(event, window, cx))
+                    })
+            }),
+        );
+        let (render, row_height) = (self.rows, self.row_height);
+        let mut list = LongList::new(self.id, self.count, row_height, move |range, window, cx| {
+            let palette = Palette::get(cx);
+            render(range, window, cx).into_iter().map(|row| row.layout(&layout, row_height, &palette)).collect()
+        })
+        .unframed()
+        .empty(self.empty);
+        if let Some(reserved) = self.reserved {
+            list = list.fill_window(reserved);
+        }
+        v_stack().w_full().child(header).child(list)
+    }
+}
+
+impl Column {
+    /// A column that takes the room the fixed-width columns leave.
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            width: None,
+            end: false,
+            sorted: None,
+            on_sort: None,
+        }
+    }
+
+    /// A fixed width, which grows with the text size.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Aligns the title and the cells to the column's end, for numbers.
+    pub fn end(mut self) -> Self {
+        self.end = true;
+        self
+    }
+
+    /// Marks the column as the one the table sorts by, with `descending` picking the arrow.
+    pub fn sorted(mut self, sorted: Option<bool>) -> Self {
+        self.sorted = sorted;
+        self
+    }
+
+    /// What a click on the title does, usually sorting by the column.
+    pub fn on_sort(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_sort = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl TableRow {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            cells: Vec::new(),
+            on_click: None,
+            menu: None,
+        }
+    }
+
+    /// The next cell, in column order.
+    pub fn cell(mut self, cell: impl IntoElement) -> Self {
+        self.cells.push(cell.into_any_element());
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// The menu a right-click on the row opens.
+    pub fn context_menu(mut self, menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static) -> Self {
+        self.menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// The row with each cell in its column's width.
+    fn layout(self, columns: &[(Option<f32>, bool)], height: f32, palette: &Palette) -> AnyElement {
+        let palette = *palette;
+        let clickable = self.on_click.is_some();
+        let mut cells = self.cells.into_iter();
+        let row = h_stack()
+            .id(self.id)
+            .w_full()
+            .h(ui(height))
+            .px_1()
+            .border_b_1()
+            .border_color(palette.rule)
+            .children(columns.iter().map(|&(width, end)| table_cell(width, end).children(cells.next())))
+            .when(clickable, |row| row.cursor_pointer().hover(move |row| row.bg(palette.plate)))
+            .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)));
+        match self.menu {
+            Some(menu) => row.context_menu(move |popup, window, cx| menu(popup, window, cx)).into_any_element(),
+            None => row.into_any_element(),
+        }
+    }
+}
+
 /* === Public Functions === */
 
 /// Whether every word of a search `query` appears in one of `fields`, ignoring case: how every
@@ -868,6 +1052,20 @@ fn row(id: ElementId, palette: &Palette, active: bool) -> Stateful<Div> {
         .text_size(ui(13.5))
         .when(active, |row| row.bg(palette.plate).font_weight(FontWeight::MEDIUM))
         .hover(move |row| row.bg(palette.plate))
+}
+
+/// The box of one table cell, in a header or a row: a fixed width or the room left, padded the same
+/// in both so titles line up with values.
+fn table_cell(width: Option<f32>, end: bool) -> Div {
+    h_stack()
+        .h_full()
+        .px_2()
+        .overflow_hidden()
+        .map(|cell| match width {
+            Some(width) => cell.w(ui(width)).flex_none(),
+            None => cell.flex_1().min_w_0(),
+        })
+        .when(end, |cell| cell.justify_end())
 }
 
 /* === Tests === */

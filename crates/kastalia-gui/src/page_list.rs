@@ -24,13 +24,12 @@ use std::collections::HashSet;
 // Third Party Imports
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, key};
-use crate::components::{LongList, h_stack, icon, label};
+use crate::components::{Column, Table, TableRow, h_stack, icon};
 use crate::derived::PageRow;
 use crate::page::column;
 use crate::theme::{MONO, Palette, ui};
@@ -47,9 +46,9 @@ const PAGE_ROW: f32 = 34.;
 
 /// The window height above and below the page list: the toolbar, heading, filter and column titles.
 const RESERVED: f32 = 260.;
-const DATE_WIDTH: f32 = 105.;
-const COUNT_WIDTH: f32 = 70.;
-const ATTRIBUTE_WIDTH: f32 = 110.;
+const DATE_WIDTH: f32 = 125.;
+const COUNT_WIDTH: f32 = 95.;
+const ATTRIBUTE_WIDTH: f32 = 120.;
 
 /* === Macros === */
 
@@ -164,7 +163,6 @@ impl Filter {
 
 impl Outliner {
     pub(crate) fn render_all_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
         let (filter, rows) = self.page_rows(cx);
         let total = self.derived.pages(&self.workspace).len();
         let matching = self.derived.listed(&self.workspace, &filter, &self.page_list.order).len();
@@ -174,27 +172,11 @@ impl Outliner {
             .pt_10()
             .child(heading("All Pages", &caption))
             .child(div().pb_3().child(Input::new(&self.page_list.filter).small().cleanable(true).text_size(ui(13.))))
-            .child(
-                h_stack()
-                    .px_2()
-                    .pb_1()
-                    .border_b_1()
-                    .border_color(palette.rule)
-                    .child(self.sort_header("Title", Sort::Label, None, cx).flex_1())
-                    .children(
-                        columns
-                            .iter()
-                            .map(|key| self.sort_header(&title_case(key), Sort::Attribute(key.clone()), Some(ATTRIBUTE_WIDTH), cx)),
-                    )
-                    .child(self.sort_header("Updated", Sort::UpdatedAt, Some(DATE_WIDTH), cx))
-                    .child(self.sort_header("Created", Sort::CreatedAt, Some(DATE_WIDTH), cx))
-                    .child(div().w(px(COUNT_WIDTH)).child(label("Blocks", &palette)))
-                    .child(div().w(px(COUNT_WIDTH)).child(label("References", &palette))),
-            )
             // Only the Rows on Screen Are Built: a Graph Can Hold Thousands of Pages.
             .child(
-                LongList::new(
+                Table::new(
                     "all-pages",
+                    self.page_columns(&columns, cx),
                     rows.len(),
                     PAGE_ROW,
                     cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
@@ -207,7 +189,6 @@ impl Outliner {
                     }),
                 )
                 .fill_window(RESERVED)
-                .unframed()
                 .empty("No page matches the filter."),
             )
     }
@@ -240,28 +221,31 @@ impl Outliner {
         (filter, rows)
     }
 
-    /// A column title that sorts by `sort` when clicked, with an arrow while it does.
-    fn sort_header(&self, title: &str, sort: Sort, width: Option<f32>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let palette = self.palette;
-        let active = self.page_list.order.sort == sort;
-        let arrow = if self.page_list.order.descending { "chevron-down" } else { "chevron-up" };
-        h_stack()
-            .id(SharedString::from(format!("sort-{title}")))
-            .when_some(width, |header, width| header.w(px(width)))
-            .gap_1()
-            .cursor_pointer()
-            .child(label(title, &palette))
-            .when(active, |header| header.child(icon(arrow, palette.muted, 12.)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+    /// The All Pages columns: the title, a column per property key in the filter, the times and the
+    /// counts. A click on a title, time or property column sorts by it.
+    fn page_columns(&self, keys: &[String], cx: &mut Context<Self>) -> Vec<Column> {
+        let sortable = |column: Column, sort: Sort, cx: &mut Context<Self>| {
+            let order = &self.page_list.order;
+            column.sorted((order.sort == sort).then_some(order.descending)).on_sort(cx.listener(move |this, _, _, cx| {
                 this.page_list.order.toggle(sort.clone());
                 cx.notify();
             }))
+        };
+        let mut columns = vec![sortable(Column::new("Title"), Sort::Label, cx)];
+        for key in keys {
+            columns.push(sortable(Column::new(title_case(key)).width(ATTRIBUTE_WIDTH), Sort::Attribute(key.clone()), cx));
+        }
+        columns.push(sortable(Column::new("Updated").width(DATE_WIDTH), Sort::UpdatedAt, cx));
+        columns.push(sortable(Column::new("Created").width(DATE_WIDTH), Sort::CreatedAt, cx));
+        columns.push(Column::new("Blocks").width(COUNT_WIDTH).end());
+        columns.push(Column::new("References").width(COUNT_WIDTH).end());
+        columns
     }
 
     /// One page row; in the tree, `branch` places it under its parent with a fold arrow.
     fn listed_page(
         &self, page: &PageRow, branch: Option<Branch>, columns: &[String], offset: time::UtcOffset, cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> TableRow {
         let palette = self.palette;
         let id = page.id;
         let twisty = branch.map(|branch| {
@@ -279,48 +263,33 @@ impl Outliner {
             })
         });
         let title = if branch.is_some() { page.short.clone() } else { page.title.clone() };
-        h_stack()
-            .id(("page-row", key(id)))
-            .px_2()
-            .h(ui(PAGE_ROW))
-            .border_b_1()
-            .border_color(palette.rule)
-            .cursor_pointer()
-            .hover(|row| row.bg(palette.plate))
+        let title = h_stack()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .gap_2()
+            .when_some(branch, |cell, branch| cell.pl(ui(18. * branch.depth as f32)))
+            .children(twisty)
+            .child(icon(if page.journal { "calendar-days" } else { "file-text" }, palette.faint, 14.))
+            // The Title Keeps Its Room; Tags That Do Not Fit Are Cut Off Instead.
+            .child(div().flex_none().max_w(ui(TITLE_WIDTH)).truncate().child(title))
+            .when_some(branch.filter(|branch| branch.children > 0), |cell, branch| {
+                cell.child(div().flex_none().text_size(ui(12.)).text_color(palette.faint).child(branch.children.to_string()))
+            })
             .child(
-                h_stack()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .pr_3()
-                    .gap_2()
-                    .when_some(branch, |cell, branch| cell.pl(ui(18. * branch.depth as f32)))
-                    .children(twisty)
-                    .child(icon(if page.journal { "calendar-days" } else { "file-text" }, palette.faint, 14.))
-                    // The Title Keeps Its Room; Tags That Do Not Fit Are Cut Off Instead.
-                    .child(div().flex_none().max_w(px(TITLE_WIDTH)).truncate().child(title))
-                    .when_some(branch.filter(|branch| branch.children > 0), |cell, branch| {
-                        cell.child(div().flex_none().text_size(ui(12.)).text_color(palette.faint).child(branch.children.to_string()))
-                    })
-                    .child(
-                        h_stack()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .gap_1p5()
-                            .children(page.tags.iter().map(|tag| tag_pill(tag, &palette).flex_none())),
-                    ),
-            )
-            .children(columns.iter().map(|key| {
-                let value = page.attributes.get(key).cloned().unwrap_or_default();
-                div().w(px(ATTRIBUTE_WIDTH)).pr_2().truncate().text_size(ui(13.)).text_color(palette.muted).child(value)
-            }))
-            .child(date_cell(page.updated_at, offset, &palette))
-            .child(date_cell(page.created_at, offset, &palette))
-            .child(count_cell(page.blocks, &palette))
-            .child(count_cell(page.references, &palette))
+                h_stack().min_w_0().overflow_hidden().gap_1p5().children(page.tags.iter().map(|tag| tag_pill(tag, &palette).flex_none())),
+            );
+        let mut row = TableRow::new(("page-row", key(id))).cell(title);
+        for key in columns {
+            let value = page.attributes.get(key).cloned().unwrap_or_default();
+            row = row.cell(div().min_w_0().truncate().text_size(ui(13.)).text_color(palette.muted).child(value));
+        }
+        row.cell(mono(local_date(page.updated_at, offset), &palette))
+            .cell(mono(local_date(page.created_at, offset), &palette))
+            .cell(mono(page.blocks.to_string(), &palette))
+            .cell(mono(page.references.to_string(), &palette))
             .on_click(self.opener(id, cx))
             .context_menu(self.page_menu(id, cx))
-            .into_any_element()
     }
 }
 
@@ -360,12 +329,9 @@ fn local_date(ms: i64, offset: time::UtcOffset) -> String {
 
 /* === Private Functions === */
 
-fn date_cell(ms: i64, offset: time::UtcOffset, palette: &Palette) -> Div {
-    div().w(px(DATE_WIDTH)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(local_date(ms, offset))
-}
-
-fn count_cell(value: usize, palette: &Palette) -> Div {
-    div().w(px(COUNT_WIDTH)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(value.to_string())
+/// A muted mono cell value, such as a date or a count.
+fn mono(text: String, palette: &Palette) -> Div {
+    div().min_w_0().truncate().font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(text)
 }
 
 /// A property key as a column title, such as `Due Date` for `due-date`.
