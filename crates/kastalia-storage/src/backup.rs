@@ -22,14 +22,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 // Third Party Imports
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags};
 use time::OffsetDateTime;
 use time::macros::format_description;
 
 // Local Imports
 use crate::error::{Error, Result};
 use crate::schema::APPLICATION_ID;
-use kastalia_domain::NodeId;
 
 /* === Constants === */
 
@@ -149,9 +148,9 @@ pub fn verify(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies `backup` to `target`, a new database file, as a graph of its own: it is checked first,
-/// gets a fresh device id so its edits never share operation ids with the graph it was taken from,
-/// and forgets that graph's sharing and sync state. The original graph and the backup stay as they are.
+/// Copies `backup` to `target`, a new database file, as a graph of its own: it is checked first and
+/// forgets that graph's sync state. Being a new file, it gets a device id of its own when it first
+/// opens, so its edits never share operation ids with the graph it was taken from. The original graph and the backup stay as they are.
 pub fn restore_copy(backup: &Path, target: &Path) -> Result<()> {
     verify(backup)?;
     if target.exists() {
@@ -168,17 +167,7 @@ pub fn restore_copy(backup: &Path, target: &Path) -> Result<()> {
     drop(source);
     let mut copy = Connection::open(target)?;
     let transaction = copy.transaction()?;
-    transaction.execute("UPDATE meta SET value = ?1 WHERE key = 'device_id'", params![NodeId::generate().to_string()])?;
-    transaction.execute("UPDATE meta SET value = '0' WHERE key = 'counter'", [])?;
     transaction.execute("DELETE FROM sync_state", [])?;
-    for table in ["peers", "invites"] {
-        let exists: bool =
-            transaction
-                .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [table], |row| row.get(0))?;
-        if exists {
-            transaction.execute(&format!("DELETE FROM {table}"), [])?;
-        }
-    }
     transaction.commit()?;
     Ok(())
 }

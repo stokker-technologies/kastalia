@@ -191,6 +191,20 @@ impl Store {
             .flatten())
     }
 
+    /// Whether the log holds the operation `(device, counter)` and the host has not sequenced it yet:
+    /// one of this replica's own, in its outbox.
+    pub fn is_unsent(&self, device: NodeId, counter: i64) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT 1 FROM changes WHERE device = ?1 AND counter = ?2 AND server_seq IS NULL",
+                params![device.to_string(), counter],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Whether the log already holds the operation `(device, counter)`.
     pub fn contains(&self, device: NodeId, counter: i64) -> Result<bool> {
         Ok(self

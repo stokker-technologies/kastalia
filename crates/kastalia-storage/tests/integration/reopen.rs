@@ -196,3 +196,21 @@ fn migrating_keeps_a_backup_of_the_older_version() {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
     assert_eq!(version, 3, "the backup is the graph as the older build left it");
 }
+
+#[test]
+fn a_copied_database_gets_a_device_id_of_its_own() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("graph.db");
+    let device = Store::open(&original).unwrap().device_id();
+    assert_eq!(Store::open(&original).unwrap().device_id(), device, "reopening the same file keeps its device id");
+
+    let copy = directory.path().join("copy.db");
+    std::fs::copy(&original, &copy).unwrap();
+    let copied = Store::open(&copy).unwrap();
+    assert_ne!(copied.device_id(), device, "a copy writes operation ids of its own");
+    assert_eq!(copied.graph_id(), Store::open(&original).unwrap().graph_id(), "it is still the same graph");
+    let again = copied.device_id();
+    drop(copied);
+    assert_eq!(Store::open(&copy).unwrap().device_id(), again, "and keeps its new id from then on");
+    assert_eq!(Store::open(&original).unwrap().device_id(), device, "the original keeps its own");
+}
