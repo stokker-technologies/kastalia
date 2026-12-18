@@ -134,6 +134,7 @@ fn sync(store: &mut Store, graph: &Graph) {
         edit: "outline",
         ops: &[],
         remote: None,
+        whole: false,
     };
     store.sync(graph, context).unwrap();
 }

@@ -6216,6 +6216,7 @@ version = "0.1.4"
 dependencies = [
  "kastalia-domain",
  "kastalia-runtime",
+ "kastalia-storage",
  "rusqlite",
  "serde_json",
  "tempfile",
