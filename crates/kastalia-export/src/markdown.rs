@@ -1,0 +1,519 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Exports pages as Markdown that Logseq and Obsidian both open. Each page is a bulleted outline,
+// one `- ` bullet per block with its children indented beneath it, as `kastalia_domain::outline`
+// writes it. Inline markup turns from Kastalia's Typst style into Markdown: `*strong*` becomes
+// `**strong**`, `_emphasis_` becomes `*emphasis*`; links, tags, raw and math spans keep their form.
+//
+// Block properties are written as Logseq's `key:: value` lines, which Obsidian's Dataview also
+// reads, tasks as Logseq's `TODO`, `[#A]`, `SCHEDULED:` and `:LOGBOOK:` syntax, and page properties
+// as YAML front matter. Attached files are copied into an `assets` folder and linked from their
+// block, images as `![name](…)` so both apps show them inline.
+//
+// A graph exports as a folder: `pages/` with one file per page, nested in folders by namespace,
+// `journals/` with one `YYYY_MM_DD.md` file per day as Logseq names them, and `assets/`.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+// Third Party Imports
+use kastalia_blobs::BlobStore;
+use kastalia_domain::markup::{self, InlineKind, Style};
+use kastalia_domain::metadata::TAGS;
+use kastalia_domain::outline::{self, TextBlock};
+use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, SCHEDULED, STATUS, Status};
+use kastalia_domain::{Graph, Node, NodeId, Property, PropertyKind};
+use time::OffsetDateTime;
+use time::macros::format_description;
+
+// Local Imports
+use crate::error::{Error, Result};
+
+/* === Constants === */
+
+/// The folder pages go in when a graph exports as a folder.
+const PAGES: &str = "pages";
+
+/// The folder journal days go in.
+const JOURNALS: &str = "journals";
+
+/// The folder attached files are copied to.
+pub const ASSETS: &str = "assets";
+
+/// Characters no file name may hold on some system, replaced by `_`.
+const UNSAFE: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+
+/* === Structs === */
+
+/// A set of Markdown files and the attached files they link to, ready to write under a folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bundle {
+    /// Each Markdown file's path under the folder, and its text.
+    pub files: Vec<(PathBuf, String)>,
+
+    /// Each attached file's path under the folder, and the blob it copies.
+    pub assets: Vec<(PathBuf, String)>,
+}
+
+/// The attached files a bundle links to, each under a unique name in the assets folder.
+#[derive(Default)]
+struct Assets {
+    by_hash: HashMap<String, String>,
+    taken: HashSet<String>,
+    out: Vec<(PathBuf, String)>,
+}
+
+/* === Implementations === */
+
+impl Bundle {
+    /// Writes the bundle under `root`, creating folders as needed, with attached files read from
+    /// `blobs`. Returns how many Markdown files it wrote.
+    pub fn write(&self, root: &Path, blobs: &dyn BlobStore) -> Result<usize> {
+        let fail = |path: &Path, error: &dyn std::fmt::Display| Error::Write(format!("{}: {error}", path.display()));
+        for (path, text) in &self.files {
+            let target = root.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| fail(parent, &error))?;
+            }
+            std::fs::write(&target, text).map_err(|error| fail(&target, &error))?;
+        }
+        for (path, hash) in &self.assets {
+            let target = root.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| fail(parent, &error))?;
+            }
+            let bytes = blobs.get(hash).map_err(|error| fail(&target, &error))?;
+            std::fs::write(&target, bytes).map_err(|error| fail(&target, &error))?;
+        }
+        Ok(self.files.len())
+    }
+}
+
+impl Assets {
+    /// The path, from the assets folder's parent, that a link to `hash` named `name` uses.
+    fn link(&mut self, hash: &str, name: &str) -> String {
+        if let Some(found) = self.by_hash.get(hash) {
+            return format!("{ASSETS}/{found}");
+        }
+        let name = file_name(name);
+        let (stem, extension) = match name.rsplit_once('.') {
+            Some((stem, extension)) if !stem.is_empty() => (stem.to_owned(), format!(".{extension}")),
+            _ => (name.clone(), String::new()),
+        };
+        let mut chosen = name;
+        let mut counter = 2;
+        while !self.taken.insert(chosen.to_lowercase()) {
+            chosen = format!("{stem}-{counter}{extension}");
+            counter += 1;
+        }
+        self.by_hash.insert(hash.to_owned(), chosen.clone());
+        self.out.push((PathBuf::from(ASSETS).join(&chosen), hash.to_owned()));
+        format!("{ASSETS}/{chosen}")
+    }
+}
+
+/* === Public Functions === */
+
+/// One page as a Markdown file named `name`, with its attached files in an `assets` folder beside it.
+pub fn page(graph: &Graph, page: NodeId, name: &str) -> Result<Bundle> {
+    let mut assets = Assets::default();
+    let text = page_text(graph, page, "", &mut assets)?;
+    Ok(Bundle {
+        files: vec![(PathBuf::from(name), text)],
+        assets: assets.out,
+    })
+}
+
+/// `pages` as a folder: pages under `pages/`, nested by namespace, journals under `journals/` and
+/// attached files under `assets/`.
+pub fn folder(graph: &Graph, pages: &[NodeId]) -> Result<Bundle> {
+    let mut assets = Assets::default();
+    let mut taken = HashSet::new();
+    let mut files = Vec::new();
+    for &page in pages {
+        let node = graph.node(page).ok_or(Error::NoPage)?;
+        let path = match node.journal {
+            Some(day) => PathBuf::from(JOURNALS).join(format!("{}_{:02}_{:02}.md", day / 10000, day / 100 % 100, day % 100)),
+            None => {
+                let mut path = PathBuf::from(PAGES);
+                for ancestor in graph.page_ancestors(page) {
+                    path.push(file_name(&graph.short_title(ancestor)));
+                }
+                path.push(file_name(&graph.short_title(page)));
+                unique(path, &mut taken)
+            }
+        };
+        let depth = path.components().count() - 1;
+        let up = "../".repeat(depth);
+        files.push((path, page_text(graph, page, &up, &mut assets)?));
+    }
+    Ok(Bundle { files, assets: assets.out })
+}
+
+/// Kastalia block text as Markdown.
+pub fn to_markdown(text: &str) -> String {
+    if markup::fence(text).is_some() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for inline in markup::parse(text) {
+        let body = match &inline.kind {
+            InlineKind::Reference { .. } => text[inline.source.clone()].to_owned(),
+            InlineKind::Plain if inline.style.raw => raw(&inline.text),
+            InlineKind::Plain if inline.style.math => format!("${}$", inline.text),
+            InlineKind::Plain => escape(&inline.text, out.chars().next_back()),
+        };
+        wrap(&body, inline.style, &mut out);
+    }
+    out
+}
+
+/* === Private Functions === */
+
+/// The Markdown file of `page`: front matter for its properties, then its blocks as an outline.
+/// `up` leads from the file's folder back to the bundle's root, where `assets` is.
+fn page_text(graph: &Graph, page: NodeId, up: &str, assets: &mut Assets) -> Result<String> {
+    let node = graph.node(page).ok_or(Error::NoPage)?;
+    let mut out = String::new();
+    let mut front = Vec::new();
+    if node.journal.is_none() {
+        front.push(("title".to_owned(), yaml(&node.title)));
+    }
+    for (key, value) in properties(graph, node) {
+        front.push((key, yaml(&value)));
+    }
+    if !front.is_empty() {
+        out.push_str("---\n");
+        for (key, value) in front {
+            out.push_str(&format!("{key}: {value}\n"));
+        }
+        out.push_str("---\n\n");
+    }
+    let blocks: Vec<TextBlock> = node.children.iter().filter_map(|child| block(graph, *child, up, assets)).collect();
+    out.push_str(&outline::write(&blocks));
+    Ok(out)
+}
+
+fn block(graph: &Graph, id: NodeId, up: &str, assets: &mut Assets) -> Option<TextBlock> {
+    let node = graph.node(id)?;
+    let mut lines: Vec<String> = Vec::new();
+    let mut first = String::new();
+    if let Some(status) = node.properties.get(STATUS).and_then(|property| Status::parse(&property.value)) {
+        first.push_str(match status {
+            Status::Todo => "TODO ",
+            Status::Doing => "DOING ",
+            Status::Done => "DONE ",
+            Status::Canceled => "CANCELED ",
+        });
+    }
+    if let Some(priority) = node.properties.get(PRIORITY).and_then(|property| Priority::parse(&property.value)) {
+        first.push_str(match priority {
+            Priority::Urgent | Priority::High => "[#A] ",
+            Priority::Medium => "[#B] ",
+            Priority::Low => "[#C] ",
+        });
+    }
+    first.push_str(&to_markdown(&node.content));
+    lines.push(first);
+    for (key, marker) in [(SCHEDULED, "SCHEDULED"), (DEADLINE, "DEADLINE")] {
+        if let Some(date) = node.properties.get(key).and_then(|property| stamp(&property.value)) {
+            lines.push(format!("{marker}: <{date}>"));
+        }
+    }
+    let clocks: Vec<String> = node
+        .properties
+        .iter()
+        .filter(|(key, _)| key.strip_prefix(LOGBOOK).is_some_and(|rest| rest.starts_with('/')))
+        .filter_map(|(_, property)| Clock::parse(&property.value))
+        .filter_map(|clock| clock_line(&clock))
+        .collect();
+    if !clocks.is_empty() {
+        lines.push(":LOGBOOK:".to_owned());
+        lines.extend(clocks);
+        lines.push(":END:".to_owned());
+    }
+    for file in &node.files {
+        let link = format!("{up}{}", assets.link(&file.hash, &file.name));
+        let link = link.replace(' ', "%20");
+        let bang = if file.mime.starts_with("image/") { "!" } else { "" };
+        lines.push(format!("{bang}[{}]({link})", file.name.replace(['[', ']'], "")));
+    }
+    Some(TextBlock {
+        content: lines.join("\n"),
+        properties: properties(graph, node).into_iter().filter(|(key, _)| key != STATUS && key != PRIORITY).collect(),
+        collapsed: node.collapsed,
+        children: node.children.iter().filter_map(|child| block(graph, *child, up, assets)).collect(),
+    })
+}
+
+/// A node's properties as written text, multi-valued ones joined with commas. Task fields are left
+/// to the task syntax, and page references are written as links.
+fn properties(graph: &Graph, node: &Node) -> Vec<(String, String)> {
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (key, property) in &node.properties {
+        let (base, member) = key.split_once('/').map_or((key.as_str(), None), |(base, member)| (base, Some(member)));
+        if matches!(base, SCHEDULED | DEADLINE | LOGBOOK) {
+            continue;
+        }
+        let value = match (base, member) {
+            (TAGS, Some(member)) => {
+                let tag = if property.value.trim().is_empty() { member } else { property.value.trim() };
+                format!("[[{tag}]]")
+            }
+            _ => value(graph, property),
+        };
+        grouped.entry(base.to_owned()).or_default().push(value);
+    }
+    grouped.into_iter().map(|(key, values)| (key, values.join(", "))).collect()
+}
+
+fn value(graph: &Graph, property: &Property) -> String {
+    match property.kind {
+        PropertyKind::Node => NodeId::parse(&property.value)
+            .and_then(|id| graph.node(id))
+            .map(|node| format!("[[{}]]", if node.title.is_empty() { &node.content } else { &node.title }))
+            .unwrap_or_else(|| property.value.clone()),
+        _ => property.value.replace('\n', " "),
+    }
+}
+
+/// A `YYYY-MM-DD` date as an Org stamp's inside, with its weekday: `2026-12-18 Fri`.
+fn stamp(date: &str) -> Option<String> {
+    let parsed = time::Date::parse(date.trim(), format_description!("[year]-[month]-[day]")).ok()?;
+    let weekday = parsed.weekday().to_string();
+    Some(format!("{} {}", date.trim(), &weekday[..3]))
+}
+
+/// A Logseq `CLOCK:` line for a time log entry, in UTC.
+fn clock_line(clock: &Clock) -> Option<String> {
+    let at = |ms: i64| -> Option<String> {
+        let moment = OffsetDateTime::from_unix_timestamp(ms.div_euclid(1000)).ok()?;
+        let weekday = moment.weekday().to_string();
+        let text = moment.format(format_description!("[year]-[month]-[day] _ [hour]:[minute]:[second]")).ok()?;
+        Some(format!("[{}]", text.replace('_', &weekday[..3])))
+    };
+    let start = at(clock.start)?;
+    Some(match clock.end {
+        Some(end) => {
+            let seconds = (end - clock.start).max(0) / 1000;
+            let spent = format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+            format!("CLOCK: {start}--{} =>  {spent}", at(end)?)
+        }
+        None => format!("CLOCK: {start}"),
+    })
+}
+
+/// Surrounds `body` with the Markdown markers for `style`, keeping edge spaces outside them, since
+/// Markdown does not open emphasis before a space.
+fn wrap(body: &str, style: Style, out: &mut String) {
+    let marker = match (style.strong, style.emph) {
+        (true, true) => "***",
+        (true, false) => "**",
+        (false, true) => "*",
+        (false, false) => "",
+    };
+    let inner = body.trim();
+    if marker.is_empty() || inner.is_empty() {
+        out.push_str(body);
+        return;
+    }
+    let start = body.len() - body.trim_start().len();
+    out.push_str(&body[..start]);
+    out.push_str(marker);
+    out.push_str(inner);
+    out.push_str(marker);
+    out.push_str(&body[start + inner.len()..]);
+}
+
+/// A raw span in as many backticks as it needs.
+fn raw(text: &str) -> String {
+    let mut fence = "`".to_owned();
+    while text.contains(&fence) {
+        fence.push('`');
+    }
+    let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// Plain text with the characters Markdown would read as markup escaped. `before` is the character
+/// written just before it.
+fn escape(text: &str, before: Option<char>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous = before;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        let starts_line = previous.is_none_or(|previous| previous == '\n');
+        let escaped = match c {
+            '\\' | '*' | '`' | '$' => true,
+            '_' => previous.is_none_or(|previous| !previous.is_alphanumeric()) || next.is_none_or(|next| !next.is_alphanumeric()),
+            '[' => next == Some('['),
+            '#' => starts_line || next.is_some_and(|next| !next.is_whitespace()),
+            '>' | '+' | '-' | '=' => starts_line,
+            _ => false,
+        };
+        if escaped {
+            out.push('\\');
+        }
+        out.push(c);
+        previous = Some(c);
+    }
+    out
+}
+
+/// A double-quoted YAML scalar, or the bare text when it reads back the same.
+fn yaml(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '.' | '_' | '/'))
+        && !text.starts_with([' ', '-'])
+        && !text.ends_with(' ')
+        && !matches!(text.to_ascii_lowercase().as_str(), "true" | "false" | "yes" | "no" | "null" | "on" | "off");
+    if plain {
+        return text.to_owned();
+    }
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+}
+
+/// A title as a file name: characters no system allows replaced, at most 120 bytes, never empty.
+fn file_name(title: &str) -> String {
+    let mut name: String = title.trim().chars().map(|c| if UNSAFE.contains(&c) || c.is_control() { '_' } else { c }).collect();
+    while name.len() > 120 {
+        name.pop();
+    }
+    let name = name.trim_end_matches(['.', ' ']).to_owned();
+    if name.is_empty() { "Untitled".to_owned() } else { name }
+}
+
+/// `path` with `.md` added, made unique ignoring case among the paths already `taken`.
+fn unique(path: PathBuf, taken: &mut HashSet<String>) -> PathBuf {
+    let stem = path.to_string_lossy().into_owned();
+    let mut chosen = format!("{stem}.md");
+    let mut counter = 2;
+    while !taken.insert(chosen.to_lowercase()) {
+        chosen = format!("{stem} ({counter}).md");
+        counter += 1;
+    }
+    PathBuf::from(chosen)
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kastalia_domain::{File, FileId, Graph, Kind, Node};
+
+    fn add(graph: &mut Graph, node: Node) -> NodeId {
+        let id = NodeId::generate();
+        if let Some(parent) = node.parent {
+            graph.nodes.get_mut(&parent).unwrap().children.push(id);
+        }
+        graph.nodes.insert(id, node);
+        id
+    }
+
+    #[test]
+    fn inline_markup_turns_into_markdown() {
+        assert_eq!(to_markdown("*bold* and _soft_ with `x*y` and $a^2$"), "**bold** and *soft* with `x*y` and $a^2$");
+        assert_eq!(to_markdown("see [[Some Page]] #tag #[[Two Words]]"), "see [[Some Page]] #tag #[[Two Words]]");
+        assert_eq!(to_markdown("2 \\* 3 = 6, snake_case"), "2 \\* 3 = 6, snake_case");
+        assert_eq!(to_markdown("*bold _both_*"), "**bold** ***both***");
+        assert_eq!(to_markdown("\\# not a heading"), "\\# not a heading");
+        assert_eq!(to_markdown("```rust\nlet a = *b;\n```"), "```rust\nlet a = *b;\n```");
+    }
+
+    #[test]
+    fn a_page_exports_as_an_outline_with_tasks_properties_and_files() {
+        let mut graph = Graph::default();
+        let mut page = Node::page("Plans", None);
+        page.properties.insert(
+            "description".into(),
+            Property {
+                kind: PropertyKind::Text,
+                value: "What next: soon".into(),
+            },
+        );
+        let page = add(&mut graph, page);
+        let mut task = Node::block(page, "Ship *it*");
+        task.properties.insert(
+            STATUS.into(),
+            Property {
+                kind: PropertyKind::Text,
+                value: "Todo".into(),
+            },
+        );
+        task.properties.insert(
+            PRIORITY.into(),
+            Property {
+                kind: PropertyKind::Text,
+                value: "High".into(),
+            },
+        );
+        task.properties.insert(
+            SCHEDULED.into(),
+            Property {
+                kind: PropertyKind::Date,
+                value: "2026-12-18".into(),
+            },
+        );
+        task.properties.insert(
+            "owner".into(),
+            Property {
+                kind: PropertyKind::Node,
+                value: page.to_string(),
+            },
+        );
+        task.files.push(File {
+            id: FileId(1),
+            hash: "ab".repeat(32),
+            name: "My Shot.png".into(),
+            mime: "image/png".into(),
+            size: 3,
+        });
+        let task = add(&mut graph, task);
+        add(&mut graph, Node::block(task, "child"));
+        let bundle = super::page(&graph, page, "Plans.md").unwrap();
+        assert_eq!(
+            bundle.files[0].1,
+            "---\ntitle: Plans\ndescription: \"What next: soon\"\n---\n\n\
+             - TODO [#A] Ship **it**\n  owner:: [[Plans]]\n  SCHEDULED: <2026-12-18 Fri>\n  ![My Shot.png](assets/My%20Shot.png)\n\
+             \x20 - child\n"
+        );
+        assert_eq!(bundle.assets, vec![(PathBuf::from("assets/My Shot.png"), "ab".repeat(32))]);
+    }
+
+    #[test]
+    fn a_graph_exports_pages_by_namespace_and_journals_by_day() {
+        let mut graph = Graph::default();
+        let parent = add(&mut graph, Node::page("Projects", None));
+        let mut child = Node::page("Acme: West", None);
+        child.properties.insert("parent".into(), kastalia_domain::namespace::parent_property(parent));
+        let child = add(&mut graph, child);
+        let day = add(
+            &mut graph,
+            Node {
+                kind: Kind::Page,
+                title: "Dec 18th, 2026".into(),
+                journal: Some(20261218),
+                ..Node::default()
+            },
+        );
+        let bundle = folder(&graph, &[parent, child, day]).unwrap();
+        let paths: Vec<_> = bundle.files.iter().map(|(path, _)| path.to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(paths, ["pages/Projects.md", "pages/Projects/Acme_ West.md", "journals/2026_12_18.md"]);
+    }
+}

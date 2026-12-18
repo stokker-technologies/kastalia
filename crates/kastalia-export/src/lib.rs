@@ -20,6 +20,7 @@
 
 pub mod document;
 pub mod error;
+pub mod markdown;
 pub mod template;
 
 /* === Re-Exports === */
