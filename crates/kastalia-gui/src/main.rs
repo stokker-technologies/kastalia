@@ -52,6 +52,7 @@ mod peers;
 mod registry;
 mod service;
 mod settings;
+mod settings_dialog;
 mod share;
 mod sidebar;
 mod slash;

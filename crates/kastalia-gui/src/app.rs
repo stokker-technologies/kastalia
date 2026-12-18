@@ -119,8 +119,8 @@ pub struct Outliner {
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
-    /// The Settings dialog's open tab, kept while the app runs so the dialog reopens where it was left.
-    pub(crate) settings_tab: crate::dialog::SettingsTab,
+    /// The Settings dialog's page and search, kept while the app runs so it reopens where it was left.
+    pub(crate) settings_state: Entity<gpui_kit::component::setting::SettingsState>,
     pub(crate) themes: Vec<Named>,
     pub(crate) palette: Palette,
     pub(crate) route: Route,
@@ -235,6 +235,7 @@ impl Outliner {
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let settings_state = cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
         let share = crate::share::ShareForm::new(window, cx);
         let export = crate::export::ExportForm::new(window, cx);
         let server = crate::connect::ServerForm::new(window, cx);
@@ -296,7 +297,7 @@ impl Outliner {
             sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
-            settings_tab: crate::dialog::SettingsTab::default(),
+            settings_state,
             themes,
             palette: Palette::light(),
             route: Route::Journals,
@@ -554,12 +555,6 @@ impl Outliner {
             self.settings.hidden.insert(entry.to_owned());
         }
         self.save_settings();
-        cx.notify();
-    }
-
-    /// Switches the Settings dialog to `tab`.
-    pub(crate) fn show_settings_tab(&mut self, tab: crate::dialog::SettingsTab, cx: &mut Context<Self>) {
-        self.settings_tab = tab;
         cx.notify();
     }
 
@@ -1389,7 +1384,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| this.open_updates(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 let outliner = cx.entity().downgrade();
-                crate::dialog::settings(window, cx, outliner);
+                crate::settings_dialog::open(window, cx, outliner);
             }))
             .bg(palette.ground)
             .text_color(palette.ink)
@@ -1451,6 +1446,7 @@ mod tests {
     use super::{Outliner, Route, Workspace, key};
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::component::setting::SelectIndex;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
     use kastalia_domain::{EditBlock, InsertBlock};
@@ -1628,23 +1624,29 @@ mod tests {
             use gpui_kit::component::WindowExt as _;
             assert!(window.has_active_dialog(cx), "Ctrl+, or Cmd+, opens Settings");
         });
-        outliner.read_with(cx, |this, _| {
+        outliner.read_with(cx, |this, cx| {
             assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden);
-            assert_eq!(this.settings_tab, crate::dialog::SettingsTab::Appearance, "Settings opens on Appearance");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 0, "Settings opens on Appearance");
         });
-        for tab in crate::dialog::SettingsTab::ALL {
-            outliner.update(cx, |this, cx| this.show_settings_tab(tab, cx));
+        let state = outliner.read_with(cx, |this, _| this.settings_state.clone());
+        for page_ix in 0..5 {
+            state.update(cx, |state, cx| state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx));
             act(window, cx, |window, cx| {
                 use gpui_kit::component::WindowExt as _;
                 window.refresh();
-                assert!(window.has_active_dialog(cx), "the {} tab draws inside the open dialog", tab.title());
+                assert!(window.has_active_dialog(cx), "settings page {page_ix} draws inside the open dialog");
             });
         }
         act(window, cx, |window, cx| window.press("escape", cx));
         act(window, cx, |window, cx| window.press(&secondary(","), cx));
-        outliner.read_with(cx, |this, _| {
-            assert_eq!(this.settings_tab, crate::dialog::SettingsTab::Updates, "Settings reopens on the tab it was left on");
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 4, "Settings reopens on the page it was left on");
         });
+        act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("template", window, cx)));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 2, "searching for template shows PDF Export");
+        });
+        act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("", window, cx)));
     }
 
     #[gpui_kit::test]
