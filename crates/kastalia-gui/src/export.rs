@@ -7,7 +7,8 @@
  * ***
  */
 
-// Exporting pages to PDF or PDF/A-2b through `kastalia-export`. A graph has no single document
+// Exporting pages to PDF, PDF/A-2b or Markdown through `kastalia-export`. Markdown writes one
+// page as a file, or several as a folder Logseq and Obsidian open (see `kastalia_export::markdown`). A graph has no single document
 // to print, so File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
 // dialog. It lists the pages as their tree, then the journals, with the open page and the pages
 // filed under it ticked; ticking a page ticks its branch. The ticked pages export as one PDF in
@@ -74,12 +75,20 @@ pub struct ExportForm {
     pub pages: HashSet<NodeId>,
     pub focus: Option<NodeId>,
     pub scroll: ScrollHandle,
-    pub standard: Standard,
+    pub format: Format,
     pub busy: bool,
     pub error: Option<String>,
 }
 
 /* === Enums === */
+
+/// What the Export dialog writes: a PDF, a PDF/A-2b or Markdown files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Pdf,
+    PdfA,
+    Markdown,
+}
 
 /* === Traits === */
 
@@ -92,7 +101,7 @@ impl ExportForm {
             pages: HashSet::new(),
             focus: None,
             scroll: ScrollHandle::new(),
-            standard: Standard::Pdf,
+            format: Format::Pdf,
             busy: false,
             error: None,
         }
@@ -100,21 +109,21 @@ impl ExportForm {
 }
 
 impl Outliner {
-    /// Opens the Export PDF dialog on `page`, or on the shown page when `None`, as `standard`, with
-    /// that page and the pages filed under it ticked.
-    pub(crate) fn open_export(&mut self, page: Option<NodeId>, standard: Standard, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the Export dialog on `page`, or on the shown page when `None`, as `format`, with that
+    /// page and the pages filed under it ticked.
+    pub(crate) fn open_export(&mut self, page: Option<NodeId>, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
         let focus = page.or_else(|| self.exported_page());
         let hierarchy = self.derived.hierarchy(&self.workspace);
         self.export.pages = focus.map(|page| branch(&hierarchy, page).into_iter().collect()).unwrap_or_default();
         self.export.focus = focus;
-        self.export.standard = standard;
+        self.export.format = format;
         self.export.busy = false;
         self.export.error = None;
         self.export.search.update(cx, |input, cx| input.set_value("", window, cx));
         let outliner = cx.entity().downgrade();
         let (body, confirm) = (outliner.clone(), outliner.clone());
-        crate::dialog::Form::new("Export PDF", move |window, cx| {
+        crate::dialog::Form::new("Export Pages", move |window, cx| {
             outliner.update(cx, |this, cx| this.choose_export_path(window, cx)).ok();
         })
         .body(move |_, cx| {
@@ -153,7 +162,7 @@ impl Outliner {
         let rows = listed(&pages, &hierarchy, &query);
         let more = rows.len() > LISTED;
         let ticked: Vec<&PageRow> = pages.iter().filter(|row| self.export.pages.contains(&row.id)).collect();
-        let standard = self.export.standard;
+        let chosen_format = self.export.format;
         let section = |title: &'static str| div().pt_1().child(label(title, &palette));
         let list = v_stack()
             .id("export-pages")
@@ -234,18 +243,28 @@ impl Outliner {
                     .ok();
             })
         };
-        let format = |id: &'static str, text: &'static str, target: Standard| {
+        let format = |id: &'static str, text: &'static str, target: Format| {
             let outliner = outliner.clone();
-            Button::new(id).label(text).small().outline().selected(standard == target).on_click(move |_, _, cx| {
+            Button::new(id).label(text).small().outline().selected(chosen_format == target).on_click(move |_, _, cx| {
                 outliner
                     .update(cx, |this, cx| {
-                        this.export.standard = target;
+                        this.export.format = target;
                         cx.notify();
                     })
                     .ok();
             })
         };
         let summary = match ticked.as_slice() {
+            [] if chosen_format == Format::Markdown => {
+                "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned()
+            }
+            [row] if chosen_format == Format::Markdown => {
+                format!("Exports {} as one Markdown file, its attached files in an assets folder beside it.", row.title)
+            }
+            rows if chosen_format == Format::Markdown => format!(
+                "Exports {} pages as a folder of Markdown files: pages, journals and assets, as Logseq lays out a graph.",
+                rows.len()
+            ),
             [] => "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned(),
             [row] => format!(
                 "Exports {} with its {} as paragraphs, nested blocks indented, with its formulas, drawings, diagrams and attachments.",
@@ -273,11 +292,13 @@ impl Outliner {
             .child(
                 h_stack()
                     .gap_2()
-                    .child(format("export-pdf", "PDF", Standard::Pdf))
-                    .child(format("export-pdf-a", "PDF/A-2b", Standard::PdfA))
-                    .child(div().text_size(ui(12.)).text_color(palette.faint).child(match standard {
-                        Standard::Pdf => "For reading and printing.",
-                        Standard::PdfA => "For archiving: fonts embedded, colours fixed.",
+                    .child(format("export-pdf", "PDF", Format::Pdf))
+                    .child(format("export-pdf-a", "PDF/A-2b", Format::PdfA))
+                    .child(format("export-markdown", "Markdown", Format::Markdown))
+                    .child(div().text_size(ui(12.)).text_color(palette.faint).child(match chosen_format {
+                        Format::Pdf => "For reading and printing.",
+                        Format::PdfA => "For archiving: fonts embedded, colours fixed.",
+                        Format::Markdown => "For Logseq, Obsidian and other Markdown apps, with attached files.",
                     })),
             )
             .when_some(self.export.error.clone(), |form, error| {
@@ -300,12 +321,59 @@ impl Outliner {
         let pages = self.exported_pages();
         let Some(&(first, _)) = pages.first() else { return };
         let named = self.export.focus.filter(|focus| self.export.pages.contains(focus)).unwrap_or(first);
-        let standard = self.export.standard;
+        let format = self.export.format;
         let title = self.workspace.read(|graph| graph.node(named).map(|node| node.title.clone()).unwrap_or_default());
-        let chosen = cx.prompt_for_new_path(&system::downloads(), Some(&file_name(&title, standard)));
+        let name = match (format, pages.len()) {
+            (Format::Markdown, 1) => file_name(&title, format),
+            (Format::Markdown, _) => format!("{} (Markdown)", file_stem(&self.graph_name)),
+            _ => file_name(&title, format),
+        };
+        let chosen = cx.prompt_for_new_path(&system::downloads(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else { return };
-            this.update_in(cx, |this, window, cx| this.export_to(pages, standard, path, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| match format {
+                Format::Pdf => this.export_to(pages, Standard::Pdf, path, window, cx),
+                Format::PdfA => this.export_to(pages, Standard::PdfA, path, window, cx),
+                Format::Markdown => this.export_markdown(pages, path, window, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes `pages` as Markdown to `path`: one page as that file with an `assets` folder beside it,
+    /// several as a folder at `path` holding `pages`, `journals` and `assets`. Reading the graph runs
+    /// here, writing the files in the background.
+    fn export_markdown(&mut self, pages: Vec<(NodeId, usize)>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
+        let (bundle, root) = match ids.as_slice() {
+            [page] => {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Page.md".to_owned());
+                let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                (self.workspace.read(|graph| kastalia_export::markdown::page(graph, *page, &name)), root)
+            }
+            _ => (self.workspace.read(|graph| kastalia_export::markdown::folder(graph, &ids)), path.clone()),
+        };
+        let blobs = self.workspace.blob_store();
+        self.export.busy = true;
+        self.export.error = None;
+        cx.notify();
+        let written = cx.background_spawn(async move { bundle.and_then(|bundle| bundle.write(&root, blobs.as_ref())) });
+        cx.spawn_in(window, async move |this, cx| {
+            let written = written.await;
+            this.update_in(cx, |this, window, cx| {
+                this.export.busy = false;
+                match written {
+                    Ok(count) => {
+                        window.close_dialog(cx);
+                        let what = if count == 1 { "1 page".to_owned() } else { format!("{count} pages") };
+                        this.inform(format!("Exported {what} as Markdown to {}.", path.display()));
+                    }
+                    Err(error) => this.export.error = Some(format!("Export failed: {error}")),
+                }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -548,21 +616,27 @@ fn draw_diagrams(service: &kastalia_diagram::Diagrams, sources: &[String], theme
     (diagrams, undrawn)
 }
 
-/// A file name for `title`: its characters that file systems refuse replaced, then `.pdf`.
-fn file_name(title: &str, standard: Standard) -> String {
+/// A file name for `title`: its characters that file systems refuse replaced, then the format's
+/// extension.
+fn file_name(title: &str, format: Format) -> String {
+    let stem = file_stem(title);
+    match format {
+        Format::Pdf => format!("{stem}.pdf"),
+        Format::PdfA => format!("{stem} (PDF-A).pdf"),
+        Format::Markdown => format!("{stem}.md"),
+    }
+}
+
+/// `title` with the characters that file systems refuse replaced, never empty.
+fn file_stem(title: &str) -> String {
     let safe: String = title
         .chars()
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
         .collect();
-    let stem = match safe.trim().trim_matches('.') {
-        "" => "Page",
-        stem => stem,
-    };
-    let suffix = match standard {
-        Standard::Pdf => "",
-        Standard::PdfA => " (PDF-A)",
-    };
-    format!("{stem}{suffix}.pdf")
+    match safe.trim().trim_matches('.') {
+        "" => "Page".to_owned(),
+        stem => stem.to_owned(),
+    }
 }
 
 /* === Tests === */
@@ -636,8 +710,9 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn file_names_are_safe_on_every_platform() {
-        assert_eq!(file_name("Dec 13th, 2026", Standard::Pdf), "Dec 13th, 2026.pdf");
-        assert_eq!(file_name("a/b: c?", Standard::PdfA), "a-b- c- (PDF-A).pdf");
-        assert_eq!(file_name(" .. ", Standard::Pdf), "Page.pdf");
+        assert_eq!(file_name("Dec 13th, 2026", Format::Pdf), "Dec 13th, 2026.pdf");
+        assert_eq!(file_name("a/b: c?", Format::PdfA), "a-b- c- (PDF-A).pdf");
+        assert_eq!(file_name(" .. ", Format::Pdf), "Page.pdf");
+        assert_eq!(file_name("Plans", Format::Markdown), "Plans.md");
     }
 }

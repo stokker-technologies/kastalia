@@ -41,6 +41,8 @@ gpui_kit::actions!(
         ShowBackups,
         ExportPdf,
         ExportPdfA,
+        ExportMarkdown,
+        ExportGraphMarkdown,
         OpenSettings,
         Quit,
         ToggleRightSidebar,
@@ -92,7 +94,11 @@ impl Menus {
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
-            MenuItem::submenu(Menu::new("Export").items([MenuItem::action("Page as PDF…", ExportPdf)])),
+            MenuItem::submenu(Menu::new("Export").items([
+                MenuItem::action("Pages as PDF…", ExportPdf),
+                MenuItem::action("Pages as Markdown…", ExportMarkdown),
+                MenuItem::action("Graph as Markdown…", ExportGraphMarkdown),
+            ])),
             MenuItem::submenu(
                 Menu::new("Backups")
                     .items([MenuItem::action("Restore From Backup…", RestoreBackup), MenuItem::action("Show Backups Folder", ShowBackups)]),

@@ -98,6 +98,7 @@ impl Outliner {
             });
             let (open, aside, star, export, delete, rename) =
                 (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+            let markdown = outliner.clone();
             let journal = outliner
                 .upgrade()
                 .is_none_or(|entity| entity.read(cx).workspace.read(|graph| graph.node(page).is_none_or(|node| node.journal.is_some())));
@@ -120,7 +121,10 @@ impl Outliner {
             }))
             .separator()
             .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {
-                export.update(cx, |this, cx| this.open_export(Some(page), kastalia_export::Standard::Pdf, window, cx)).ok();
+                export.update(cx, |this, cx| this.open_export(Some(page), crate::export::Format::Pdf, window, cx)).ok();
+            }))
+            .item(PopupMenuItem::new("Export as Markdown…").on_click(move |_, window, cx| {
+                markdown.update(cx, |this, cx| this.open_export(Some(page), crate::export::Format::Markdown, window, cx)).ok();
             }))
             .separator()
             .item(PopupMenuItem::new("Delete Page…").icon(Icon::empty().path("icons/trash.svg")).on_click(

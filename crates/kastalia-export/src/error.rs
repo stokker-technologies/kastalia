@@ -46,6 +46,9 @@ pub enum Error {
 
     #[error("the PDF cannot be written: {0}")]
     Pdf(String),
+
+    #[error("the export cannot be written: {0}")]
+    Write(String),
 }
 
 /* === Traits === */

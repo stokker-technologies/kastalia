@@ -33,11 +33,13 @@ use crate::add_graph::AddMode;
 use crate::code::new_line;
 use crate::derived::Derived;
 use crate::diagram::{Diagrams, Shown};
+use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, CheckForUpdates, ConnectToServer, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags,
-    GoTasks, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, RestoreBackup, ShowAgentEdits,
-    ShowBackups, ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    About, CheckForUpdates, ConnectToServer, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals,
+    GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit,
+    RestoreBackup, ShowAgentEdits, ShowBackups, ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -48,7 +50,6 @@ use kastalia_domain::{
     EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
     SetProperty, SplitBlock,
 };
-use kastalia_export::Standard;
 use kastalia_registry::{Graph, Keychain, Registry, Secrets, Session};
 use kastalia_runtime::{Result, Workspace};
 
@@ -1617,8 +1618,14 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
             .on_action(cx.listener(|this, _: &RestoreBackup, window, cx| this.restore_backup(window, cx)))
             .on_action(cx.listener(|this, _: &ShowBackups, _, cx| this.show_backups(cx)))
-            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Standard::Pdf, window, cx)))
-            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Standard::PdfA, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Format::Pdf, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Format::PdfA, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportMarkdown, window, cx| this.open_export(None, Format::Markdown, window, cx)))
+            .on_action(cx.listener(|this, _: &ExportGraphMarkdown, window, cx| {
+                this.open_export(None, Format::Markdown, window, cx);
+                this.export.pages = this.derived.pages(&this.workspace).iter().map(|row| row.id).collect();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| this.open_add_graph(AddMode::Connect, window, cx)))
