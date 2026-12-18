@@ -415,6 +415,14 @@ mod tests {
         assets.files.extend(files);
         let pdf = Exporter::new().pdf(&document, &assets, Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
+        let svg_then_picture = |source: &str| source.find("format: \"svg\"").unwrap() < source.find("/files/").unwrap();
+        assert!(!svg_then_picture(&document.source), "an old drawing keeps its picture under the strokes");
+
+        // A Picture Brought to the Front Is Placed After the Strokes, So It Covers Them.
+        let front = DRAWING.replace("\n```", &format!("\nimage blob:{png} 20 10 80 40\n```"));
+        graph.nodes.insert(block, Node::block(page, &front));
+        let document = document::write(&graph, page).unwrap();
+        assert!(svg_then_picture(&document.source));
     }
 
     /// A page with a D2 diagram, a broken diagram and a Rust code block.

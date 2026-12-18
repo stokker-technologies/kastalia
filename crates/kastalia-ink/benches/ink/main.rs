@@ -24,7 +24,7 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 
 // Local Imports
-use kastalia_ink::{Colour, Drawing, Point, Stroke, Tool, outline, png};
+use kastalia_ink::{Colour, Drawing, Item, Point, Stroke, Tool, outline, png};
 
 /* === Constants === */
 
@@ -53,7 +53,7 @@ fn handwriting() -> Drawing {
     drawing.set_height(600.);
     for index in 0..200 {
         let (left, top) = ((index % 10) as f32 * 70., (index / 10) as f32 * 28.);
-        drawing.strokes.push(Stroke {
+        drawing.items.push(Item::Stroke(Stroke {
             tool: if index % 25 == 0 { Tool::Highlighter } else { Tool::Pen },
             colour: Colour::ALL[index % Colour::ALL.len()],
             width: 2.5,
@@ -67,7 +67,7 @@ fn handwriting() -> Drawing {
                     }
                 })
                 .collect(),
-        });
+        }));
     }
     drawing
 }
@@ -78,7 +78,7 @@ fn ink(c: &mut Criterion) {
     let mut group = c.benchmark_group("ink");
     group.bench_function("parse_200_strokes", |b| b.iter(|| Drawing::parse(black_box(&body))));
     group.bench_function("outline_200_strokes", |b| {
-        b.iter(|| black_box(&drawing).strokes.iter().map(outline).map(|shape| shape.len()).sum::<usize>())
+        b.iter(|| black_box(&drawing).strokes().map(outline).map(|shape| shape.len()).sum::<usize>())
     });
     group.bench_function("png_200_strokes_2x", |b| b.iter(|| png(black_box(&drawing), 2., Colour::light, Some([255, 255, 255]), |_| None)));
     group.finish();

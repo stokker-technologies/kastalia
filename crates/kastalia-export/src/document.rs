@@ -280,8 +280,8 @@ fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, out: &mut
     }
 }
 
-/// A drawing block as vector SVG in the light theme's colours over its pictures, at its own size
-/// or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
+/// A drawing block in its stacking order: its pictures, and each run of strokes between them as
+/// vector SVG in the light theme's colours, at its own size or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
 fn drawing(body: &str, out: &mut Document) {
     let drawing = kastalia_ink::Drawing::parse(body);
     let start = out.source.len();
@@ -293,21 +293,32 @@ fn drawing(body: &str, out: &mut Document) {
         pt(drawing.width),
         pt(drawing.height)
     );
-    for picture in &drawing.pictures {
-        let _ = write!(
-            out.source,
-            "place(dx: {} * s, dy: {} * s, image(\"/files/{}\", width: {} * s, height: {} * s, fit: \"stretch\")); ",
-            pt(picture.x),
-            pt(picture.y),
-            picture.hash,
-            pt(picture.width),
-            pt(picture.height)
-        );
-        if !out.images.contains(&picture.hash) {
-            out.images.push(picture.hash.clone());
+    for layer in drawing.layers() {
+        match layer {
+            kastalia_ink::Layer::Picture(picture) => {
+                let _ = write!(
+                    out.source,
+                    "place(dx: {} * s, dy: {} * s, image(\"/files/{}\", width: {} * s, height: {} * s, fit: \"stretch\")); ",
+                    pt(picture.x),
+                    pt(picture.y),
+                    picture.hash,
+                    pt(picture.width),
+                    pt(picture.height)
+                );
+                if !out.images.contains(&picture.hash) {
+                    out.images.push(picture.hash.clone());
+                }
+            }
+            kastalia_ink::Layer::Strokes(strokes) => {
+                let _ = write!(
+                    out.source,
+                    "place(image(bytes({}), format: \"svg\", width: 100%)); ",
+                    string(&kastalia_ink::svg(&drawing, &strokes))
+                );
+            }
         }
     }
-    let _ = write!(out.source, "place(image(bytes({}), format: \"svg\", width: 100%)) }}) }})", string(&kastalia_ink::svg(&drawing)));
+    out.source.push_str("}) })");
     out.fallbacks.push(Fallback {
         range: start..out.source.len(),
         text: "#text(fill: muted)[Drawing]".to_owned(),
