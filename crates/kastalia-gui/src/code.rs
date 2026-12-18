@@ -118,7 +118,10 @@ impl Outliner {
             return;
         }
         match event {
-            InputEvent::Change => self.mirror_code(window, cx),
+            InputEvent::Change => {
+                self.mirror_code(window, cx);
+                self.schedule_autosave(window, cx);
+            }
             InputEvent::Blur => self.left_code_box(window, cx),
             _ => {}
         }

@@ -58,6 +58,11 @@ use kastalia_runtime::{Result, Workspace};
 /// answers a press waits for the display's refresh twice, before rendering and before showing.
 const SLOW_RESPONSE: Duration = Duration::from_millis(50);
 
+/// How long typing must pause before the edited block's text is saved, so a crash, a power cut or a
+/// killed process loses at most the last moments of typing rather than everything since the block
+/// was entered.
+const AUTOSAVE_IDLE: Duration = Duration::from_millis(1500);
+
 /// Key context of the outliner window.
 pub const OUTLINER: &str = "Outliner";
 
@@ -135,6 +140,11 @@ pub struct Outliner {
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
     /// overwritten by text nobody typed.
     editing_from: String,
+    /// The edited block's text when its edit began, kept across autosaves, so Undo stays inside the
+    /// editor for everything typed in this edit, as it did before typing was saved while it went on.
+    editing_start: String,
+    /// The pending save of the edited block's text, restarted by every change.
+    autosave: Option<Task<()>>,
     pub(crate) editor: Entity<TextareaState>,
 
     /// The code box fence blocks are edited in, and the fence it holds while one is edited.
@@ -314,6 +324,8 @@ impl Outliner {
             route: Route::Journals,
             editing: None,
             editing_from: String::new(),
+            editing_start: String::new(),
+            autosave: None,
             editor,
             code,
             coding: None,
@@ -612,6 +624,7 @@ impl Outliner {
             InputEvent::Change => {
                 self.editor_changed(cx);
                 self.follow_marker(window, cx);
+                self.schedule_autosave(window, cx);
             }
             // Focus Moving Into the Code Box Keeps the Block Edited.
             // A Failed Commit Keeps the Edit Open, So the Typed Text Is Not Lost.
@@ -766,7 +779,7 @@ impl Outliner {
 
     /// Undo reverts unsaved typing first, then the Harmos history of committed edits.
     fn on_undo(&mut self, _: &UndoEdit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.text_changed(cx) {
+        if self.typed_in_edit(cx) {
             window.dispatch_action(Box::new(input::Undo), cx);
         } else {
             self.history(true, window, cx);
@@ -774,7 +787,7 @@ impl Outliner {
     }
 
     fn on_redo(&mut self, _: &RedoEdit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.text_changed(cx) {
+        if self.typed_in_edit(cx) {
             window.dispatch_action(Box::new(input::Redo), cx);
         } else {
             self.history(false, window, cx);
@@ -885,6 +898,29 @@ impl Outliner {
         self.editing.is_some() && self.editor.read(cx).value().as_ref() != self.editing_from
     }
 
+    /// Whether the editor holds text typed in this edit, committed or not: Undo then belongs to the
+    /// editor, and the graph's history takes over once the edit ends or is typed back to its start.
+    fn typed_in_edit(&self, cx: &App) -> bool {
+        self.text_changed(cx) || (self.editing.is_some() && self.editor.read(cx).value().as_ref() != self.editing_start)
+    }
+
+    /// Saves the edited block's text once typing pauses for [`AUTOSAVE_IDLE`]. Each change restarts
+    /// the wait; leaving the block commits at once, as before.
+    pub(crate) fn schedule_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(block) = self.editing else { return };
+        self.autosave = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE_IDLE).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.editing == Some(block) {
+                    this.autosave = None;
+                    this.commit_text(window, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// Stores the editor's text into the block it edits, when the person changed it. Returns
     /// whether the text is safe: committed, unchanged, or its block gone.
     pub(crate) fn commit_text(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -929,6 +965,7 @@ impl Outliner {
         }
         self.editing = Some(block);
         self.editing_from.clone_from(&content);
+        self.editing_start.clone_from(&content);
         self.present_here();
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content.clone(), window, cx);
@@ -951,6 +988,8 @@ impl Outliner {
     pub(crate) fn stop_editing(&mut self) {
         self.editing = None;
         self.editing_from.clear();
+        self.editing_start.clear();
+        self.autosave = None;
         self.coding = None;
         self.preview = None;
         self.preview_task = None;
@@ -2070,6 +2109,41 @@ mod tests {
             assert!(next.is_some() && this.editing == next, "the block after the drawing is edited");
         });
         assert_eq!(drawn(&outliner, cx).pictures().cloned().collect::<Vec<_>>(), vec![resized], "the drawing keeps its pictures");
+    }
+
+    #[gpui_kit::test]
+    fn typing_is_saved_once_it_pauses_and_undo_stays_in_the_editor(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let stored = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).unwrap().content.clone()))
+        };
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("hello", cx));
+        assert_eq!(stored(&outliner, cx), "", "nothing is saved while typing goes on");
+        cx.executor().advance_clock(super::AUTOSAVE_IDLE);
+        cx.run_until_parked();
+        assert_eq!(stored(&outliner, cx), "hello", "a pause saves the typed text");
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(first), "the block stays edited"));
+
+        act(window, cx, |window, cx| window.input(" world", cx));
+        cx.executor().advance_clock(super::AUTOSAVE_IDLE / 2);
+        cx.run_until_parked();
+        assert_eq!(stored(&outliner, cx), "hello", "each change restarts the wait");
+        cx.executor().advance_clock(super::AUTOSAVE_IDLE);
+        cx.run_until_parked();
+        assert_eq!(stored(&outliner, cx), "hello world");
+
+        // Undo Takes Back Typing in the Editor, Not the Saved Edit in the Graph's History
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(first));
+            assert_ne!(this.editor.read(cx).value().as_ref(), "hello world", "the editor undid its typing");
+        });
+        assert_eq!(stored(&outliner, cx), "hello world", "the graph's history is untouched until the next save");
     }
 
     #[gpui_kit::test]
