@@ -207,6 +207,9 @@ pub struct Chip {
     on_click: Option<Handler>,
 }
 
+/// Adds behaviour to an element, such as a drag handle on a bullet.
+type Decorate = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
+
 /// The chrome around one block's text: nesting guides, the collapse arrow on hover and the bullet.
 #[derive(IntoElement)]
 pub struct BlockRow {
@@ -217,6 +220,7 @@ pub struct BlockRow {
     spacer: bool,
     on_toggle: Handler,
     body: AnyElement,
+    bullet: Option<Decorate>,
 }
 
 /* === Enums === */
@@ -634,7 +638,14 @@ impl BlockRow {
             spacer: false,
             on_toggle: Rc::new(|_, _, _| {}),
             body: body.into_any_element(),
+            bullet: None,
         }
+    }
+
+    /// Adds behaviour to the bullet, such as making it a drag handle.
+    pub fn bullet(mut self, decorate: impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static) -> Self {
+        self.bullet = Some(Box::new(decorate));
+        self
     }
 
     /// Marks a block with children; `collapsed` hides them, and the arrow and bullet call `on_toggle`.
@@ -690,6 +701,10 @@ impl RenderOnce for BlockRow {
                     .when(self.spacer, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
                     .child(div().size(px(6.)).rounded_full().bg(if collapsed { palette.ink } else { palette.faint })),
             );
+        let bullet = match self.bullet {
+            Some(decorate) => decorate(bullet),
+            None => bullet,
+        };
         div()
             .id(self.id)
             .test_support()
