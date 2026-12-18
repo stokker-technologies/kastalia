@@ -4,7 +4,8 @@
 
 Install [mise](https://mise.jdx.dev) and run `mise install` in the repository root.
 It installs the pinned Rust toolchain, `cargo-nextest` and `cargo-llvm-cov`.
-On Windows, building GPUI needs the Visual Studio C++ build tools.
+On Windows, building GPUI needs the Visual Studio C++ build tools, and on Linux its system
+libraries (the `apt-get` line in the README's Quick Start).
 
 ## Development Workflow
 
@@ -18,6 +19,9 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run build` | Build the desktop application |
 | `mise run test` | Run unit, integration and headless GUI tests |
 | `mise run run` | Run the desktop application |
+| `mise run dev` | Run it, rebuilding and restarting when sources change |
+| `mise run serve <graph>` | Serve a graph to the SDKs without the app |
+| `mise run sdk:python:test` | Test the Python SDK against `kastalia-serve` |
 | `mise run package` | Build the installers for this platform into `target/package` |
 
 ## Tests and Checks
