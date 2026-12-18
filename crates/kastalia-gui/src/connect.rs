@@ -251,6 +251,17 @@ impl Outliner {
     }
 
     fn server_signed_in(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
+        // Graphs opened before remotes kept the account's name learn it now.
+        let mut named = false;
+        for remote in self.registry.graphs.iter_mut().filter_map(|graph| graph.remote.as_mut()) {
+            if remote.auth == Auth::Token && remote.url == session.url && remote.account == session.account && remote.name != session.name {
+                remote.name.clone_from(&session.name);
+                named = true;
+            }
+        }
+        if named {
+            self.save_registry();
+        }
         self.server.session = Some(session);
         self.server.shown = None;
         self.server_refresh(window, cx);
@@ -307,6 +318,7 @@ impl Outliner {
                 url: session.url.clone(),
                 account: session.account.clone(),
                 auth: Auth::Token,
+                name: session.name.clone(),
             };
             let saved = this.secrets.set(&remote.secret_key(&local), &session.token);
             let _ = this.registry.set_remote(&local, Some(remote));
@@ -413,6 +425,11 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// Whether the open graph still has a server remote, which Disconnect in the Graphs view removes.
+pub(crate) fn has_server_remote(this: &Outliner) -> bool {
+    this.registry.get(&this.graph_name).and_then(|graph| graph.remote.as_ref()).is_some_and(|remote| remote.auth == Auth::Token)
+}
 
 /// The device token for the open graph's server, from the keychain.
 pub(crate) fn server_token(this: &Outliner) -> Option<(String, String)> {

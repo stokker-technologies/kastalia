@@ -21,10 +21,10 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kastalia_registry::Auth;
+use kastalia_registry::{Auth, Remote};
 
 // Local Imports
 use crate::add_graph::AddMode;
@@ -71,12 +71,9 @@ impl Outliner {
                 let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
                 let default = self.registry.is_default(&graph.name);
                 let star = graph.name.clone();
-                let editing = self.remote_of.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&graph.name));
-                let (open, remove, remote) = (graph.name.clone(), graph.name.clone(), graph.name.clone());
-                let where_ = graph
-                    .remote
-                    .as_ref()
-                    .map_or_else(|| "Local only".to_owned(), |remote| format!("Syncs with {} as {}", remote.url, remote.account));
+                let (open, remove, disconnect) = (graph.name.clone(), graph.name.clone(), graph.name.clone());
+                let where_ = graph.remote.as_ref().map_or_else(|| "Local only".to_owned(), describe_remote);
+                let disconnectable = graph.remote.as_ref().is_some_and(|remote| remote.auth != Auth::Invite);
                 v_stack()
                     .group("graph-row")
                     .py_3()
@@ -103,21 +100,25 @@ impl Outliner {
                             )
                             .child(div().flex_1().text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))
                             .when(current, |row| row.child(label("Open", &palette)))
-                            .child(
-                                Button::new(("graph-open", index))
-                                    .label("Open")
-                                    .small()
-                                    .outline()
-                                    .disabled(current)
-                                    .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&open, window, cx))),
-                            )
-                            .child(
-                                Button::new(("graph-remote", index))
-                                    .label("Remote…")
-                                    .small()
-                                    .outline()
-                                    .on_click(cx.listener(move |this, _, window, cx| this.edit_remote(&remote, window, cx))),
-                            )
+                            .when(!current, |row| {
+                                row.child(
+                                    Button::new(("graph-open", index))
+                                        .label("Open")
+                                        .small()
+                                        .outline()
+                                        .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&open, window, cx))),
+                                )
+                            })
+                            .when(disconnectable, |row| {
+                                row.child(
+                                    Button::new(("graph-disconnect", index))
+                                        .label("Disconnect")
+                                        .small()
+                                        .outline()
+                                        .tooltip("Stop syncing, and keep this graph on this device")
+                                        .on_click(cx.listener(move |this, _, window, cx| this.disconnect_remote(&disconnect, window, cx))),
+                                )
+                            })
                             .child(
                                 Button::new(("graph-remove", index))
                                     .label("Remove")
@@ -129,7 +130,6 @@ impl Outliner {
                     )
                     .child(div().font_family(MONO).text_size(ui(12.)).text_color(palette.muted).child(graph.path.display().to_string()))
                     .child(div().text_size(ui(13.)).text_color(palette.faint).child(where_))
-                    .when(editing, |card| card.child(self.render_remote_form(cx)))
             }))
     }
 
@@ -207,54 +207,6 @@ impl Outliner {
                 .into_any_element()
         });
     }
-
-    fn render_remote_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        let auth = self.remote_auth;
-        v_stack()
-            .mt_2()
-            .p_3()
-            .gap_2()
-            .rounded(px(2.))
-            .bg(palette.plate)
-            .child(div().text_size(ui(13.)).text_color(palette.muted).child(
-                "Where this graph syncs. To sign in to a Kastalia server, use File > Connect to Server. Secrets go to the system keychain.",
-            ))
-            .child(Input::new(&self.remote_url).small())
-            .child(Input::new(&self.remote_account).small())
-            .child(
-                h_stack()
-                    .gap_2()
-                    .child(Button::new("auth-password").label("Password").small().outline().selected(auth == Auth::Password).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.remote_auth = Auth::Password;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(Button::new("auth-token").label("Token").small().outline().selected(auth == Auth::Token).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.remote_auth = Auth::Token;
-                            cx.notify();
-                        },
-                    ))),
-            )
-            .child(Input::new(&self.remote_secret).small())
-            .child(
-                h_stack()
-                    .gap_2()
-                    .child(
-                        Button::new("remote-save")
-                            .label("Save Remote")
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| this.save_remote(window, cx))),
-                    )
-                    .child(Button::new("remote-cancel").label("Close").small().ghost().on_click(cx.listener(|this, _, _, cx| {
-                        this.remote_of = None;
-                        cx.notify();
-                    }))),
-            )
-    }
 }
 
 /* === Public Functions === */
@@ -265,5 +217,16 @@ pub fn count(value: usize, one: &str, many: &str) -> String {
 }
 
 /* === Private Functions === */
+
+/// Where a graph syncs, in a line: a server and who it syncs as, the PC it was joined from, or a
+/// remote that never finished signing in, which Disconnect clears.
+fn describe_remote(remote: &Remote) -> String {
+    match remote.auth {
+        Auth::Token if !remote.account.is_empty() => format!("Syncs with {} as {}", remote.host(), remote.who()),
+        Auth::Invite if !remote.name.is_empty() => format!("Joined from {}", remote.name),
+        Auth::Invite => "Joined from another PC".to_owned(),
+        _ => format!("Not signed in to {}. Disconnect it, then use File > Connect to Server.", remote.host()),
+    }
+}
 
 /* === Tests === */

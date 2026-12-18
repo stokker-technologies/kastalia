@@ -76,6 +76,7 @@ fn the_registry_round_trips_and_an_unreadable_file_is_kept() {
                 url: "https://sync.example".into(),
                 account: "me".into(),
                 auth: Auth::Token,
+                name: "Me".into(),
             }),
         )
         .unwrap();

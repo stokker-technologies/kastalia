@@ -24,7 +24,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kastalia_registry::{Auth, Registry};
+use kastalia_registry::Registry;
 
 // Local Imports
 use crate::app::Outliner;
@@ -59,10 +59,7 @@ impl Outliner {
         self.add_mode = mode;
         self.add_error = None;
         self.add_location = self.library();
-        self.remote_auth = Auth::Password;
-        for input in [&self.add_name, &self.remote_url, &self.remote_account, &self.remote_secret] {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
+        self.add_name.update(cx, |input, cx| input.set_value("", window, cx));
         self.server.error = None;
         self.server.shown = None;
         let outliner = cx.entity().downgrade();

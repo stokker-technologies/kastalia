@@ -48,7 +48,7 @@ use kastalia_domain::{
     SetProperty, SplitBlock,
 };
 use kastalia_export::Standard;
-use kastalia_registry::{Auth, Keychain, Registry, Remote, Saved, Secrets, Session};
+use kastalia_registry::{Keychain, Registry, Secrets, Session};
 use kastalia_runtime::{Result, Workspace};
 
 /* === Constants === */
@@ -99,11 +99,6 @@ pub struct Outliner {
     pub(crate) registry: Registry,
     pub(crate) secrets: Box<dyn Secrets>,
     // The graph the Graphs view is editing the remote of.
-    pub(crate) remote_of: Option<String>,
-    pub(crate) remote_url: Entity<InputState>,
-    pub(crate) remote_account: Entity<InputState>,
-    pub(crate) remote_secret: Entity<InputState>,
-    pub(crate) remote_auth: Auth,
     // The Add Graph dialog's state.
     pub(crate) add_mode: crate::add_graph::AddMode,
     pub(crate) add_name: Entity<InputState>,
@@ -241,9 +236,6 @@ impl Outliner {
         let share = crate::share::ShareForm::new(window, cx);
         let export = crate::export::ExportForm::new(window, cx);
         let server = crate::connect::ServerForm::new(window, cx);
-        let remote_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://sync.example.com"));
-        let remote_account = cx.new(|cx| InputState::new(window, cx).placeholder("Account"));
-        let remote_secret = cx.new(|cx| InputState::new(window, cx).placeholder("Password or token").masked(true));
         let data_dir = settings::data_dir();
         let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
             Some(dir) => (crate::registry::prepare(dir, &data_dir), Box::new(Keychain::default())),
@@ -289,11 +281,6 @@ impl Outliner {
             data_dir,
             registry,
             secrets,
-            remote_of: None,
-            remote_url,
-            remote_account,
-            remote_secret,
-            remote_auth: Auth::Password,
             add_mode: crate::add_graph::AddMode::Create,
             add_name,
             template_name,
@@ -531,47 +518,23 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Shows a graph's remote in the Graphs view's form.
-    pub(crate) fn edit_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let remote = self.registry.get(name).and_then(|graph| graph.remote.clone());
-        let (url, account) = remote.as_ref().map_or_else(Default::default, |remote| (remote.url.clone(), remote.account.clone()));
-        self.remote_auth = remote.as_ref().map_or(Auth::Password, |remote| remote.auth);
-        self.remote_url.update(cx, |input, cx| input.set_value(url, window, cx));
-        self.remote_account.update(cx, |input, cx| input.set_value(account, window, cx));
-        self.remote_secret.update(cx, |input, cx| input.set_value("", window, cx));
-        self.remote_of = Some(name.to_owned());
-        cx.notify();
-    }
-
-    /// Saves the form's remote for its graph, and its secret to the keychain when one was typed. An
-    /// empty URL clears the remote.
-    pub(crate) fn save_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.remote_of.clone() else { return };
-        let url = self.remote_url.read(cx).value().trim().to_owned();
-        let account = self.remote_account.read(cx).value().trim().to_owned();
-        let secret = self.remote_secret.read(cx).value().to_string();
-        let remote = (!url.is_empty()).then_some(Remote { url, account, auth: self.remote_auth });
-        if let Err(error) = self.registry.set_remote(&name, remote.clone()) {
+    /// Stops syncing a graph with its server: forgets the remote and its sign-in, and keeps the
+    /// graph's local copy, which becomes a local graph. Its server copy stays on the server.
+    pub(crate) fn disconnect_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(graph) = self.registry.get(name).cloned() else { return };
+        let Some(remote) = graph.remote else { return };
+        if let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name)) {
+            tracing::warn!(%error, "cannot delete a disconnected graph's secret");
+        }
+        if let Err(error) = self.registry.set_remote(&graph.name, None) {
             self.status = Some(error.to_string().into());
-            cx.notify();
-            return;
+            return cx.notify();
         }
         self.save_registry();
-        match (&remote, secret.is_empty()) {
-            (Some(remote), false) => match self.secrets.set(&remote.secret_key(&name), &secret) {
-                Ok(Saved::Keychain) => self.inform(format!("Saved the remote for {name}, with its secret in the system keychain.")),
-                Ok(Saved::Session) => {
-                    self.inform(format!(
-                        "Saved the remote for {name}. No keychain is available, so the secret lasts until {} quits.",
-                        crate::product!()
-                    ));
-                }
-                Err(error) => self.status = Some(format!("Saved the remote for {name}, but not its secret: {error}").into()),
-            },
-            (Some(_), true) => self.inform(format!("Saved the remote for {name}.")),
-            (None, _) => self.inform(format!("{name} has no remote.")),
+        if graph.name.eq_ignore_ascii_case(&self.graph_name) {
+            self.connect_peers(window, cx);
         }
-        self.remote_secret.update(cx, |input, cx| input.set_value("", window, cx));
+        self.inform(format!("{} no longer syncs with {}. Its copy on this device stays.", graph.name, remote.host()));
         cx.notify();
     }
 
@@ -1482,7 +1445,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
     use kastalia_domain::{EditBlock, InsertBlock};
-    use kastalia_registry::Auth;
+    use kastalia_registry::{Auth, Remote};
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
         cx.update(|cx| {
@@ -1510,7 +1473,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn new_graphs_get_their_own_folder_and_remotes_keep_secrets_out_of_the_list(cx: &mut TestAppContext) {
+    fn new_graphs_get_their_own_folder_and_disconnecting_forgets_the_remote_and_its_sign_in(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let data = tempfile::tempdir().unwrap();
         outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
@@ -1520,19 +1483,23 @@ mod tests {
             assert_eq!(this.registry.get("work").unwrap().path, data.path().join("graphs").join("Work").join("graph.db"));
         });
 
-        act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| {
-                this.edit_remote("Work", window, cx);
-                this.remote_url.update(cx, |input, cx| input.set_value("https://sync.example", window, cx));
-                this.remote_account.update(cx, |input, cx| input.set_value("me", window, cx));
-                this.remote_secret.update(cx, |input, cx| input.set_value("hunter2", window, cx));
-                this.save_remote(window, cx);
-            })
+        let remote = Remote {
+            url: "https://sync.example".into(),
+            account: "01a287f3".into(),
+            auth: Auth::Token,
+            name: "Dana".into(),
+        };
+        outliner.update(cx, |this, _| {
+            this.registry.set_remote("Work", Some(remote.clone())).unwrap();
+            this.secrets.set(&remote.secret_key("Work"), "kst_secret").unwrap();
+            assert!(!format!("{:?}", this.registry).contains("kst_secret"), "the secret stays out of the list");
+            assert!(crate::connect::has_server_remote(this));
         });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.disconnect_remote("Work", window, cx)));
         outliner.update(cx, |this, cx| {
-            let remote = this.registry.get("Work").unwrap().remote.clone().expect("the remote is saved");
-            assert_eq!(this.secrets.get(&remote.secret_key("Work")).as_deref(), Some("hunter2"));
-            assert!(!format!("{:?}", this.registry).contains("hunter2"), "the secret stays out of the list");
+            assert_eq!(this.registry.get("Work").unwrap().remote, None, "disconnecting forgets the remote");
+            assert_eq!(this.secrets.get(&remote.secret_key("Work")), None, "and its sign-in");
+            assert!(!crate::connect::has_server_remote(this), "so the graph stays local");
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
         });
@@ -1558,6 +1525,7 @@ mod tests {
                             url: "https://notes.example".into(),
                             account: "me".into(),
                             auth: Auth::Token,
+                            name: String::new(),
                         }),
                     )
                     .unwrap();

@@ -34,7 +34,7 @@ use kastalia_engine::sync::Role as PeerRole;
 use kastalia_registry::{Auth, Remote};
 
 // Local Imports
-use crate::app::{Outliner, Route};
+use crate::app::Outliner;
 use crate::components::{h_stack, icon, label, v_stack};
 use crate::theme::ui;
 
@@ -364,12 +364,10 @@ impl Outliner {
     /// A local graph: share it from this PC, or manage who it is shared with.
     fn render_share_from_this_pc(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
-        let name = self.graph_name.clone();
         let connect =
             Button::new("share-connect").label("Connect to Server").small().ghost().on_click(cx.listener(move |this, _, window, cx| {
                 window.close_dialog(cx);
-                this.navigate(Route::Graphs, window, cx);
-                this.edit_remote(&name, window, cx);
+                this.open_add_graph(crate::add_graph::AddMode::Connect, window, cx);
             }));
         let error = self.share.error.clone();
         if self.peers.hosting.is_none() {
@@ -643,6 +641,7 @@ mod tests {
             url: "https://notes.example".into(),
             account: "dana".into(),
             auth: kastalia_registry::Auth::Password,
+            name: String::new(),
         };
         let mut sharing = Offline;
         assert!(sharing.members(&remote).unwrap().is_empty());
