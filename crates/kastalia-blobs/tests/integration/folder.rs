@@ -17,6 +17,7 @@
 
 // Standard Library Imports
 use std::fs;
+use std::time::Duration;
 
 // Third Party Imports
 
@@ -69,6 +70,27 @@ fn missing_damaged_and_foreign_blobs_are_refused() {
     let stored = store.put(b"original").unwrap();
     fs::write(store.local_path(&stored).unwrap(), b"tampered").unwrap();
     assert!(matches!(store.get(&stored), Err(Error::Corrupt(_))));
+}
+
+#[test]
+fn removed_blobs_wait_in_the_trash_until_purged() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Folder::new(directory.path());
+    let blob = store.put(b"kept a while").unwrap();
+    store.remove(&blob).unwrap();
+    assert!(!store.has(&blob).unwrap());
+    assert!(store.list().unwrap().is_empty(), "the trash is not listed as blobs");
+    assert_eq!(store.get(&blob).unwrap(), b"kept a while", "a reader still finds it");
+    assert_eq!(store.purge(Duration::from_secs(3600)).unwrap(), 0, "a fresh removal is kept");
+
+    assert!(store.restore(&blob).unwrap());
+    assert!(store.has(&blob).unwrap());
+    assert!(!store.restore(&blob).unwrap(), "nothing left in the trash");
+
+    store.remove(&blob).unwrap();
+    assert_eq!(store.purge(Duration::ZERO).unwrap(), 1);
+    assert!(matches!(store.get(&blob), Err(Error::Missing(_))));
+    store.remove(&blob).unwrap();
 }
 
 #[test]
