@@ -190,7 +190,7 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     let ana = redeem(&url, &invite.code, "Ana's PC").await;
     assert_eq!(ana.account.as_ref().unwrap().name, "Ana");
     let mut ana_client = accounts(&url, &ana.token);
-    assert!(ana_client.list_graphs(pb::ListGraphsRequest {}).await.unwrap().into_inner().graphs.is_empty());
+    assert!(ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
     assert!(ana_client.create_invite(pb::CreateInviteRequest::default()).await.is_err(), "members cannot invite");
     let ana_server = ServerAddress {
         url: url.clone(),
@@ -222,7 +222,7 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     assert_eq!(twice.state, pb::SignInState::Expired as i32, "an approval is collected once");
 
     // Revoking the Phone Stops Its Token.
-    let devices = client.list_devices(pb::ListDevicesRequest {}).await.unwrap().into_inner().devices;
+    let devices = client.list_devices(pb::ListDevicesRequest::default()).await.unwrap().into_inner().devices;
     assert_eq!(devices.len(), 3);
     client.revoke_device(pb::RevokeDeviceRequest { id: phone.device.clone() }).await.unwrap();
     assert!(accounts(&url, &phone.token).who_am_i(pb::WhoAmIRequest {}).await.is_err());
@@ -239,7 +239,7 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { reopened.serve_on(listener, std::future::pending()).await.unwrap() });
     let mut client = accounts(&url, &owner.token);
-    let graphs = client.list_graphs(pb::ListGraphsRequest {}).await.unwrap().into_inner().graphs;
+    let graphs = client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
     assert_eq!(graphs.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>(), ["Notes"]);
     let again = tempfile::tempdir().unwrap();
     let rejoined = join_server(
@@ -256,7 +256,37 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     let check = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
     assert_eq!(on(&check, move |graph| graph.block(block).map(|block| block.content)).await.as_deref(), Some("from the phone"));
     client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
-    assert!(client.list_graphs(pb::ListGraphsRequest {}).await.unwrap().into_inner().graphs.is_empty());
+    assert!(client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_lists_come_in_pages() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let owner = redeem(&running.url, &setup, "Laptop").await;
+    let mut client = accounts(&running.url, &owner.token);
+    for name in ["Delta", "Alpha", "Charlie", "Bravo", "Alpha"] {
+        client.create_graph(pb::CreateGraphRequest { name: name.into(), id: String::new() }).await.unwrap();
+    }
+    let (mut names, mut page_token, mut pages) = (Vec::new(), String::new(), 0);
+    loop {
+        let page = client.list_graphs(pb::ListGraphsRequest { page_size: 2, page_token }).await.unwrap().into_inner();
+        assert!(page.graphs.len() <= 2);
+        names.extend(page.graphs.into_iter().map(|graph| graph.name));
+        pages += 1;
+        if page.next_page_token.is_empty() {
+            break;
+        }
+        page_token = page.next_page_token;
+    }
+    assert_eq!(names, ["Alpha", "Alpha", "Bravo", "Charlie", "Delta"]);
+    assert_eq!(pages, 3);
+    let devices = client.list_devices(pb::ListDevicesRequest { page_size: 1, page_token: String::new() }).await.unwrap().into_inner();
+    assert_eq!(devices.devices.len(), 1);
+    assert!(devices.next_page_token.is_empty(), "one device fits one page");
+    let bad = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token: "zz".into() }).await.unwrap_err();
+    assert_eq!(bad.code(), tonic::Code::InvalidArgument);
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -300,7 +330,7 @@ async fn deleting_a_followed_graph_answers_at_once_and_moves_it_aside_once_relea
     let started = Instant::now();
     client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(2), "deleting took {:?}", started.elapsed());
-    assert!(client.list_graphs(pb::ListGraphsRequest {}).await.unwrap().into_inner().graphs.is_empty());
+    assert!(client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
     let missing = client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap_err();
     assert_eq!(missing.code(), tonic::Code::NotFound);
 

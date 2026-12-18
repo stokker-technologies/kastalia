@@ -126,7 +126,7 @@ impl Server {
                 config,
             }),
         };
-        let records = server.control().graphs(None)?;
+        let records = server.control().graphs(None, None, usize::MAX)?;
         server.tidy(&records)?;
         for record in records {
             if let Err(error) = server.host(&record) {
