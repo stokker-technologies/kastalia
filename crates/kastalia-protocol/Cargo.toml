@@ -37,9 +37,11 @@ thiserror = { workspace = true }
 # Utilities
 
 # Serialization
+serde = { workspace = true }
 prost = { workspace = true }
 
 # Configuration
+toml = { workspace = true }
 
 # Filesystem
 
