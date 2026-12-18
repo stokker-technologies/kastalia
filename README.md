@@ -136,8 +136,7 @@ mise run run
 
 Graphs live in the graph library, `%APPDATA%\Kastalia\graphs` on Windows and
 `$XDG_DATA_HOME/kastalia/graphs` elsewhere, one folder per graph with its `graph.db` and
-attachments. The first launch after the rename copies an existing Syllogos folder into the
-Kastalia one and leaves the old folder as a backup. Pass a database path to open another file without registering it:
+attachments. Pass a database path to open another file without registering it:
 
 ```sh
 mise run run ./scratch.db
