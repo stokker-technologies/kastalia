@@ -24,6 +24,10 @@ publish.workspace = true
 name = "kastalia-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "kastalia-serve"
+path = "src/bin/serve.rs"
+
 # === Dependencies === #
 
 [dependencies]
@@ -56,6 +60,7 @@ axum = { workspace = true, features = ["http2", "json"] }
 http = { workspace = true }
 tonic = { workspace = true, features = ["codegen", "router", "server"] }
 tonic-web = { workspace = true }
+tower = { workspace = true }
 
 # === Dev Dependencies === #
 

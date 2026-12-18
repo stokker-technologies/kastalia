@@ -23,14 +23,15 @@ use tempfile::TempDir;
 
 // Local Imports
 use kastalia::{Client, Error, Outline, Position, Value, properties, proto};
-use kastalia_engine::{Access, Graph, Host, Server, ServerOptions};
+use kastalia_engine::{Access, Graph, Host};
+use kastalia_server::{GraphOptions, Serving, serve_graph};
 
 /* === Structs === */
 
 /// A served graph in a temporary folder.
 struct Served {
     folder: TempDir,
-    server: Option<Server>,
+    server: Option<Serving>,
 }
 
 /* === Implementations === */
@@ -48,7 +49,7 @@ impl Served {
         let graph = Graph::options().read_only(read_only).open(folder.path()).unwrap();
         let database = graph.path().unwrap().to_owned();
         let (host, _thread) = Host::spawn(graph).unwrap();
-        let server = Server::start(host, Some(&database), ServerOptions::default()).unwrap();
+        let server = serve_graph(host, Some(&database), GraphOptions::default()).unwrap();
         Self { folder, server: Some(server) }
     }
 
@@ -303,7 +304,7 @@ async fn owners_can_decline_writes() {
                 }
             }
         });
-        Server::start(host, Some(&database), ServerOptions::default()).unwrap()
+        serve_graph(host, Some(&database), GraphOptions::default()).unwrap()
     })
     .join()
     .unwrap();

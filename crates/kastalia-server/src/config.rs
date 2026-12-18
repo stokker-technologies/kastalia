@@ -43,6 +43,10 @@ pub struct Config {
 
     /// How long a device may go unused before its token stops working.
     pub device_idle: Duration,
+
+    /// Whether the server opens its recorded graphs itself. The app attaches the graphs it has
+    /// open instead, so it never opens one twice.
+    pub open_graphs: bool,
 }
 
 /* === Implementations === */
@@ -70,7 +74,27 @@ impl Config {
             name: get("KASTALIA_SERVER_NAME").unwrap_or_else(|| "Kastalia Server".to_owned()),
             owner_code: get("KASTALIA_OWNER_CODE"),
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
+            open_graphs: true,
         })
+    }
+
+    /// Settings for a server that keeps nothing on disk and serves only the graphs attached to it,
+    /// such as `kastalia-serve`'s.
+    pub fn memory(name: &str) -> Self {
+        Self {
+            data: PathBuf::new(),
+            library: PathBuf::new(),
+            address: SocketAddr::from(([127, 0, 0, 1], 0)),
+            name: name.to_owned(),
+            owner_code: None,
+            device_idle: Duration::from_secs(90 * 24 * 60 * 60),
+            open_graphs: false,
+        }
+    }
+
+    /// Whether the server keeps nothing on disk.
+    pub fn in_memory(&self) -> bool {
+        self.data.as_os_str().is_empty()
     }
 
     /// Settings for a server in `data` on a free loopback port, for tests.
@@ -83,6 +107,7 @@ impl Config {
             name: "Test Server".to_owned(),
             owner_code: None,
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
+            open_graphs: true,
         }
     }
 }

@@ -8,7 +8,8 @@
  */
 
 // `kastalia-serve`: serves one graph's gRPC service without the desktop app, for scripts, agents and
-// tests. It writes the endpoint file beside the graph, so the SDKs find it by the graph's folder.
+// tests, on a server that keeps nothing on disk. It writes the endpoint file beside the graph, so
+// the SDKs find it by the graph's folder.
 
 /* === Modules === */
 
@@ -24,7 +25,8 @@ use std::process::ExitCode;
 // Third Party Imports
 
 // Local Imports
-use kastalia_engine::{Graph, Host, Server, ServerOptions};
+use kastalia_engine::{Graph, Host};
+use kastalia_server::{GraphOptions, serve_graph};
 
 /* === Constants === */
 
@@ -64,7 +66,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut arguments = std::env::args().skip(1);
-    let (mut path, mut create, mut read_only, mut options) = (None::<PathBuf>, false, false, ServerOptions::default());
+    let (mut path, mut create, mut read_only, mut options) = (None::<PathBuf>, false, false, GraphOptions::default());
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--create" => create = true,
@@ -87,7 +89,7 @@ fn run() -> Result<(), String> {
     let graph = Graph::options().create(create).read_only(read_only).open(&path).map_err(|error| error.to_string())?;
     let database = graph.path().map(std::path::Path::to_path_buf);
     let (host, thread) = Host::spawn(graph).map_err(|error| error.to_string())?;
-    let server = Server::start(host, database.as_deref(), options).map_err(|error| error.to_string())?;
+    let server = serve_graph(host, database.as_deref(), options).map_err(|error| error.to_string())?;
     // The Address on Standard Output Lets a Parent Process Connect Without Reading the Endpoint File.
     println!("{}", server.url());
 

@@ -19,6 +19,7 @@
 
 mod accounts;
 pub mod config;
+mod graphs;
 mod http;
 pub mod secret;
 mod server;
@@ -26,4 +27,5 @@ mod server;
 /* === Re-Exports === */
 
 pub use config::Config;
+pub use graphs::{Attached, GraphOptions, Serving, serve_graph};
 pub use server::{Error, Result, Server, Session, now};

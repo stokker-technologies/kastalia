@@ -45,6 +45,9 @@ const WATCH_PAGE: usize = 1_000;
 /// The longest principal a caller may name.
 const PRINCIPAL_LIMIT: usize = 128;
 
+/// The largest message either side accepts, which bounds an attached file.
+pub const MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
+
 /* === Macros === */
 
 /* === Type Aliases === */
