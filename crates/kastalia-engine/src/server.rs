@@ -86,8 +86,12 @@ impl Default for ServerOptions {
 
 impl Server {
     /// Starts serving the graph behind `host`. `database` is the graph's database file, beside which
-    /// the endpoint file goes; `None` for a graph in memory.
+    /// the endpoint file goes and whose commits by other connections wake change watches; `None`
+    /// for a graph in memory.
     pub fn start(host: Host, database: Option<&Path>, options: ServerOptions) -> Result<Self> {
+        if let Some(database) = database {
+            host.follow(database)?;
+        }
         let listener = std::net::TcpListener::bind(options.address)?;
         listener.set_nonblocking(true)?;
         let url = format!("http://{}", listener.local_addr()?);
