@@ -177,40 +177,36 @@ impl Index {
             updated_at: stamp.updated_at,
         }
     }
-}
 
-impl Graph {
-    /// The page whose readable identifier is `identifier`; the first in page order when two titles
-    /// give the same one.
-    pub fn find_identifier(&self, identifier: &str) -> Option<NodeId> {
-        let wanted = identifier.trim().to_lowercase();
-        self.pages().into_iter().find(|id| self.nodes.get(id).is_some_and(|node| self::identifier(node, *id) == wanted))
-    }
-
-    /// The live nodes `query` selects, in its order. `stamp` gives each node's timestamps.
-    pub fn query(&self, query: &Query, stamp: impl Fn(NodeId) -> Stamp) -> Vec<NodeId> {
-        let wanted: Vec<String> = query.tags.iter().map(|tag| tag_key(tag)).filter(|tag| !tag.is_empty()).collect();
+    /// The live nodes of `graph`, which this index follows, that `query` selects, in its order.
+    /// `stamp` gives each node's timestamps. Tag filters start from the index's tagged sets, so
+    /// only nodes carrying every wanted tag are looked at.
+    pub fn query(&self, graph: &Graph, query: &Query, stamp: impl Fn(NodeId) -> Stamp) -> Vec<NodeId> {
         let timed = query.created != Bounds::default()
             || query.updated != Bounds::default()
             || matches!(query.sort, Sort::CreatedAt | Sort::UpdatedAt);
-        let mut found: Vec<(NodeId, &Node, Stamp)> = Vec::new();
-        let candidates: Box<dyn Iterator<Item = NodeId>> = match query.kind {
+        let tagged = self.tagged_all(&query.tags);
+        let pages = query.kind == Some(Kind::Page);
+        let candidates: Box<dyn Iterator<Item = NodeId>> = match (&tagged, pages) {
             // Pages Come in Page Order, So the Default Sort Is Already Done for Them.
-            Some(Kind::Page) => Box::new(self.pages().into_iter()),
-            _ => Box::new(self.nodes.keys().copied()),
+            (Some(tagged), true) => Box::new(graph.pages().into_iter().filter(|id| tagged.contains(id))),
+            (None, true) => Box::new(graph.pages().into_iter()),
+            (Some(tagged), false) => Box::new(tagged.iter().copied()),
+            (None, false) => Box::new(graph.nodes.keys().copied()),
         };
+        // In Page Order Without Reordering, the First `limit` Matches Are the Answer.
+        let ordered = pages && query.sort == Sort::Default && !query.descending;
+        let limit = query.limit.unwrap_or(usize::MAX);
+        let mut found: Vec<(NodeId, &Node, Stamp)> = Vec::new();
         for id in candidates {
-            let Some(node) = self.nodes.get(&id) else { continue };
+            if ordered && found.len() >= limit {
+                break;
+            }
+            let Some(node) = graph.nodes.get(&id) else { continue };
             if query.kind.is_some_and(|kind| kind != node.kind) {
                 continue;
             }
-            if !wanted.is_empty() {
-                let keys: BTreeSet<String> = tags(node).iter().map(|tag| tag_key(tag)).collect();
-                if !wanted.iter().all(|tag| keys.contains(tag)) {
-                    continue;
-                }
-            }
-            if !query.attributes.iter().all(|condition| self.meets(node, condition)) {
+            if !query.attributes.iter().all(|condition| graph.meets(node, condition)) {
                 continue;
             }
             let at = if timed { stamp(id) } else { Stamp::default() };
@@ -220,9 +216,9 @@ impl Graph {
             found.push((id, node, at));
         }
         match &query.sort {
-            Sort::Default if query.kind == Some(Kind::Page) => {}
+            Sort::Default if pages => {}
             Sort::Default => {
-                let order: BTreeMap<NodeId, usize> = self.pages().into_iter().enumerate().map(|(index, id)| (id, index)).collect();
+                let order: BTreeMap<NodeId, usize> = graph.pages().into_iter().enumerate().map(|(index, id)| (id, index)).collect();
                 found.sort_by_key(|(id, node, _)| (node.kind == Kind::Block, order.get(id).copied().unwrap_or(usize::MAX), *id));
             }
             Sort::Label => found.sort_by_cached_key(|(id, node, _)| (normalize(&label(node)), *id)),
@@ -244,8 +240,26 @@ impl Graph {
                 _ => found.reverse(),
             }
         }
-        let limit = query.limit.unwrap_or(usize::MAX);
         found.into_iter().take(limit).map(|(id, _, _)| id).collect()
+    }
+
+    /// The nodes carrying every tag in `tags`, or `None` when no tag is wanted.
+    fn tagged_all(&self, tags: &[String]) -> Option<BTreeSet<NodeId>> {
+        let mut sets: Vec<BTreeSet<NodeId>> =
+            tags.iter().filter(|tag| !tag_key(tag).is_empty()).map(|tag| self.tagged(tag).into_iter().collect()).collect();
+        sets.sort_by_key(BTreeSet::len);
+        let mut sets = sets.into_iter();
+        let first = sets.next()?;
+        Some(sets.fold(first, |all, set| all.intersection(&set).copied().collect()))
+    }
+}
+
+impl Graph {
+    /// The page whose readable identifier is `identifier`; the first in page order when two titles
+    /// give the same one.
+    pub fn find_identifier(&self, identifier: &str) -> Option<NodeId> {
+        let wanted = identifier.trim().to_lowercase();
+        self.pages().into_iter().find(|id| self.nodes.get(id).is_some_and(|node| self::identifier(node, *id) == wanted))
     }
 
     fn meets(&self, node: &Node, condition: &Condition) -> bool {
@@ -512,7 +526,8 @@ mod tests {
             .map(|(id, at)| (id, Stamp { created_at: at, updated_at: 100 - at }))
             .collect();
         let stamp = |id: NodeId| stamps.get(&id).copied().unwrap_or_default();
-        let pages = |query: Query| graph.query(&Query { kind: Some(Kind::Page), ..query }, stamp);
+        let index = Index::build(&graph);
+        let pages = |query: Query| index.query(&graph, &Query { kind: Some(Kind::Page), ..query }, stamp);
 
         assert_eq!(pages(Query::default()), [alpha, beta, gamma]);
         assert_eq!(
@@ -571,5 +586,32 @@ mod tests {
             }),
             [gamma, alpha, beta]
         );
+    }
+
+    #[test]
+    fn tag_queries_match_a_scan_of_every_node() {
+        let fixture = crate::fixture::generate(crate::fixture::Shape::SMALL);
+        let graph = &fixture.graph;
+        let index = Index::build(graph);
+        for wanted in [vec!["graph"], vec!["#Outline"], vec!["graph", "outline"], vec!["nothing-tags-this"]] {
+            let keys: Vec<String> = wanted.iter().map(|tag| tag_key(tag)).collect();
+            let mut scanned: Vec<NodeId> = graph
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    let have: BTreeSet<String> = tags(node).iter().map(|tag| tag_key(tag)).collect();
+                    keys.iter().all(|key| have.contains(key))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            let query = Query {
+                tags: wanted.iter().map(|tag| (*tag).to_owned()).collect(),
+                ..Query::default()
+            };
+            let mut found = index.query(graph, &query, |_| Stamp::default());
+            scanned.sort();
+            found.sort();
+            assert_eq!(found, scanned, "{wanted:?}");
+        }
     }
 }
