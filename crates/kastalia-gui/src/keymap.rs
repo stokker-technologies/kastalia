@@ -124,6 +124,7 @@ fn predicate(context: &str) -> Result<Option<Rc<KeyBindingContextPredicate>>, St
         "Global" => return Ok(None),
         "Outliner" => OUTLINER,
         "Editor" => BLOCK_INPUT,
+        "Search" => crate::search::SEARCH_INPUT,
         other => other,
     };
     KeyBindingContextPredicate::parse(source)

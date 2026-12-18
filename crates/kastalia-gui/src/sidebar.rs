@@ -19,8 +19,6 @@
 // Standard Library Imports
 
 // Third Party Imports
-use gpui_kit::component::Sizable;
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -78,12 +76,34 @@ impl Outliner {
                     .px_3()
                     .pb_3()
                     .gap_4()
-                    .child(div().pt_1().child(Input::new(&self.finder).small()))
+                    .child(self.render_search_button(cx))
                     .child(self.render_navigation(cx))
                     .child(self.render_favorites(cx))
                     .child(self.render_recent(cx)),
             )
             .child(self.render_footer(cx))
+    }
+
+    /// The row that opens the search palette, with its shortcut.
+    fn render_search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let shortcut = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+        h_stack()
+            .id("search-button")
+            .mt_1()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(palette.rule)
+            .bg(palette.ground)
+            .cursor_pointer()
+            .hover(|row| row.bg(palette.plate))
+            .child(icon("search", palette.muted, 14.))
+            .child(div().flex_1().text_size(ui(13.)).text_color(palette.muted).child("Search"))
+            .child(div().font_family(crate::theme::MONO).text_size(ui(11.)).text_color(palette.faint).child(shortcut))
+            .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
     }
 
     /// The theme pack's logo and name across the top of the sidebar.

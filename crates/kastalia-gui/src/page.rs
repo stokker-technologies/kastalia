@@ -412,7 +412,7 @@ impl Outliner {
             Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
             Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
             None => {
-                // The Slash Palette Opens Under the Editor, Painted Above the Blocks That Follow.
+                // The Slash Palette and the Link List Open Under the Editor, Painted Above the Blocks That Follow.
                 let top = line_px(cx) + px(6.);
                 let editor = div()
                     .relative()
@@ -421,6 +421,9 @@ impl Outliner {
                     .when(self.coding.is_none(), |editor| editor.child(self.render_editor(cx)))
                     .when_some(self.render_slash(cx), |editor, palette| {
                         editor.child(deferred(div().absolute().top(top).left_0().child(palette)).with_priority(1))
+                    })
+                    .when_some(self.render_completion(cx), |editor, list| {
+                        editor.child(deferred(div().absolute().top(top).left_0().child(list)).with_priority(1))
                     })
                     .into_any_element();
                 self.render_diagram_editor(editor, cx)
