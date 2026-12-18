@@ -253,7 +253,7 @@ impl Outliner {
             .border_color(palette.rule)
             .child(NavRow::new("settings", "Settings").icon("settings", Some(palette.muted)).on_click(cx.listener(|_, _, window, cx| {
                 let outliner = cx.entity().downgrade();
-                crate::dialog::settings(window, cx, outliner);
+                crate::settings_dialog::open(window, cx, outliner);
             })))
             .child(
                 NavRow::new("theme", self.theme_label())

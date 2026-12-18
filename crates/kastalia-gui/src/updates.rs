@@ -27,7 +27,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::*;
 use kastalia_update::{Install, Key, Release, Source, Version};
@@ -36,7 +36,7 @@ use kastalia_update::{Install, Key, Release, Source, Version};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::settings;
-use crate::theme::{MONO, Palette, TEXT_SIZE, text_px, ui};
+use crate::theme::{Palette, TEXT_SIZE, text_px, ui};
 
 /* === Constants === */
 
@@ -358,38 +358,39 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
         .unwrap_or_else(|| PROJECT_FEED.to_owned())
 }
 
-/// The Settings dialog's Updates tab.
-pub(crate) fn settings_section(entity: &Entity<Outliner>, palette: &Palette, cx: &App) -> AnyElement {
+/// The Settings dialog's Updates page: automatic checks, a manual check and where updates come from.
+pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
     let this = entity.read(cx);
-    let note = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
-    let feed_line = div().truncate().font_family(MONO).text_size(ui(12.)).text_color(palette.muted).child(format!(
-        "Version {} · {}",
-        env!("CARGO_PKG_VERSION"),
-        feed(&this.settings.updates)
-    ));
+    let source = format!("Version {} · {}", env!("CARGO_PKG_VERSION"), feed(&this.settings.updates));
+    let page = crate::settings_dialog::page("Updates", "download");
     if turned_off() {
-        return v_stack()
-            .gap_1()
-            .child(note(format!("Updates are turned off on this computer by {SWITCH}.")))
-            .child(feed_line)
-            .into_any_element();
+        let off = crate::settings_dialog::row("Updates", format!("Turned off on this computer by {SWITCH}."), move |_, _| div());
+        return page.group(SettingGroup::new().item(off));
     }
-    let toggle = {
-        let outliner = entity.downgrade();
-        Checkbox::new("automatic-updates").label("Check for Updates Automatically").checked(this.settings.updates.automatic).on_click(
-            move |_, _, cx| {
-                outliner.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
-            },
+    let automatic = {
+        let (reader, writer) = (entity.downgrade(), entity.downgrade());
+        SettingItem::new(
+            "Check Automatically",
+            SettingField::switch(
+                move |cx| reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic),
+                move |_, cx| {
+                    writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+                },
+            ),
         )
+        .description(format!("Look for a new version of {} in the background.", crate::product!()))
     };
     let check = {
         let outliner = entity.downgrade();
-        Button::new("check-updates").label("Check Now").small().outline().on_click(move |_, window, cx| {
-            window.close_dialog(cx);
-            outliner.update(cx, |this, cx| this.open_updates(window, cx)).ok();
+        crate::settings_dialog::row("Check Now", source, move |_, _| {
+            let outliner = outliner.clone();
+            Button::new("check-updates").label("Check Now").small().outline().on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                outliner.update(cx, |this, cx| this.open_updates(window, cx)).ok();
+            })
         })
     };
-    v_stack().gap_2().child(h_stack().gap_3().child(div().flex_1().child(toggle)).child(check)).child(feed_line).into_any_element()
+    page.group(SettingGroup::new().item(automatic).item(check))
 }
 
 /* === Private Functions === */
