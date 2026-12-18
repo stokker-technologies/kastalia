@@ -37,6 +37,7 @@ mod connect;
 mod derived;
 mod diagram;
 mod dialog;
+mod dragdrop;
 mod drawing;
 mod error;
 mod export;

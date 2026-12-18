@@ -142,6 +142,8 @@ pub struct Outliner {
     /// The selected blocks, and every one of them as of the last frame, for drawing.
     pub(crate) selection: Option<crate::selection::Selection>,
     pub(crate) selected_now: std::collections::HashSet<NodeId>,
+    /// Where dragged blocks would drop: the block under the pointer and the place beside it.
+    pub(crate) drop_target: Option<(NodeId, crate::dragdrop::Place)>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
     /// overwritten by text nobody typed.
@@ -346,6 +348,7 @@ impl Outliner {
             editing: None,
             selection: None,
             selected_now: std::collections::HashSet::new(),
+            drop_target: None,
             editing_from: String::new(),
             editing_start: String::new(),
             autosave: None,
@@ -1585,6 +1588,10 @@ impl Render for Outliner {
         self.sync_fullscreen(window);
         self.inks.release(window);
         self.selected_now = self.selected().into_iter().collect();
+        // A Drag Let Go Outside Any Block Leaves No Line Behind.
+        if self.drop_target.is_some() && !cx.has_active_drag() {
+            self.drop_target = None;
+        }
         let root = div();
         let root = self.selection_actions(root, cx);
         root.relative()

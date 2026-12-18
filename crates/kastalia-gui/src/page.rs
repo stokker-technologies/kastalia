@@ -37,6 +37,7 @@ use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{
     BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack,
 };
+use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::page_list::tag_pill;
@@ -470,7 +471,9 @@ impl Outliner {
             false => (self.agents.flash(id, now), self.agents.cursor_at(id, now)),
         };
         let selected = self.selected_now.contains(&id);
-        // Files Dropped on a Block Are Attached to It.
+        let dragged = self.dragged(id);
+        let drop = self.drop_target.filter(|(target, _)| *target == id).map(|(_, place)| place);
+        // Files Dropped on a Block Are Attached to It; Blocks Dropped on It Move Beside or Beneath It.
         div()
             .id(("drop", key(id)))
             .relative()
@@ -478,12 +481,19 @@ impl Outliner {
             .when(selected, |row| row.bg(palette.accent.opacity(0.14)))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(palette.plate))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| this.attach_paths(id, paths.paths(), window, cx)))
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedBlocks>, _, cx| {
+                let dragged = event.drag(cx).clone();
+                this.drag_over_block(id, depth, &dragged, event.event.position, event.bounds, cx);
+            }))
+            .on_drop(cx.listener(move |this, dragged: &DraggedBlocks, window, cx| this.drop_blocks(id, dragged, window, cx)))
             .when_some(flash, |row, (color, seq)| row.child(agent_flash(id, color, seq)))
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
-                    .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx)))),
+                    .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
+                    .bullet(move |bullet| bullet.cursor_grab().on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))),
             )
+            .when_some(drop, |row, place| row.child(drop_line(place, depth, &palette)))
             .when_some(cursor, |row, (identity, seq)| row.child(agent_cursor(id, depth, &identity, seq)))
             .into_any_element()
     }
