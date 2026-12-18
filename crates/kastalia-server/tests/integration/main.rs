@@ -258,3 +258,27 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
     assert!(client.list_graphs(pb::ListGraphsRequest {}).await.unwrap().into_inner().graphs.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_database_fault_is_unavailable_not_signed_out() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let owner = redeem(&running.url, &setup, "Laptop").await;
+    let mut client = accounts(&running.url, &owner.token);
+    client.who_am_i(pb::WhoAmIRequest {}).await.unwrap();
+
+    // The Account Database Breaks Under the Server, So Token Checks Fail.
+    let operator = rusqlite::Connection::open(data.path().join("control.db")).unwrap();
+    operator.execute_batch("ALTER TABLE devices RENAME TO devices_away").unwrap();
+    let refused = client.who_am_i(pb::WhoAmIRequest {}).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused:?}");
+    let unknown = accounts(&running.url, "not-a-token").who_am_i(pb::WhoAmIRequest {}).await.unwrap_err();
+    assert_eq!(unknown.code(), tonic::Code::Unavailable);
+
+    // Once It Is Back, the Same Token Works and a Bad One Is Unauthenticated.
+    operator.execute_batch("ALTER TABLE devices_away RENAME TO devices").unwrap();
+    client.who_am_i(pb::WhoAmIRequest {}).await.unwrap();
+    let bad = accounts(&running.url, "not-a-token").who_am_i(pb::WhoAmIRequest {}).await.unwrap_err();
+    assert_eq!(bad.code(), tonic::Code::Unauthenticated);
+    running.stop().await;
+}

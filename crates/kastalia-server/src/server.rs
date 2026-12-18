@@ -178,23 +178,21 @@ impl Server {
         Ok((device, token))
     }
 
-    /// The session a bearer token belongs to, if it is live.
-    pub fn authenticate(&self, token: &str) -> Option<Session> {
+    /// The session a bearer token belongs to, if it is live. An error means the account
+    /// database could not answer, not that the token is bad.
+    pub fn authenticate(&self, token: &str) -> Result<Option<Session>> {
         let idle = millis(self.shared.config.device_idle);
         let mut control = self.control();
-        let (device, account) = match control.device_by_token(&secret::hash(token), idle) {
-            Ok(found) => found?,
-            Err(error) => {
-                tracing::error!(%error, "cannot check a device token");
-                return None;
-            }
+        let Some((device, account)) = control.device_by_token(&secret::hash(token), idle)? else {
+            return Ok(None);
         };
+        // Last Use Only Decides When an Idle Device Expires: A Failed Update Retries Next Call.
         if now() - device.last_used_at > TOUCH_EVERY
             && let Err(error) = control.touch_device(&device.id)
         {
-            tracing::warn!(%error, "cannot record a device's last use");
+            tracing::debug!(%error, "cannot record a device's last use");
         }
-        Some(Session { account, device })
+        Ok(Some(Session { account, device }))
     }
 
     /// The device key `account` has on the sync service.
