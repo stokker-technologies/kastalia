@@ -132,7 +132,7 @@ impl Outliner {
 
     pub(crate) fn delete_block(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing == Some(block) {
-            self.editing = None;
+            self.stop_editing();
             window.focus(&self.focus, cx);
         }
         let result = self.workspace.apply(DeleteBlock { block });

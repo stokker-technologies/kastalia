@@ -55,10 +55,6 @@ const STOP_ATTEMPTS: usize = 3;
 
 /* === Type Aliases === */
 
-/// One followed transaction for the change log: its cause, its edit name, its operations and the
-/// principal that made it.
-type Logged = (Cause, String, Vec<Op>, String);
-
 /* === Structs === */
 
 /// What applying a batch of remote operations did.
@@ -76,6 +72,27 @@ pub struct Applied {
 
     /// Operations the log already held.
     pub duplicates: usize,
+}
+
+/// One followed transaction on its way to SQLite.
+#[derive(Clone, Debug)]
+struct Logged {
+    cause: Cause,
+
+    /// The edit's snake-case name, or empty for an undo or redo.
+    edit: String,
+
+    /// The operations to log; none for a remote batch, which is logged with its own ids.
+    ops: Vec<Op>,
+
+    /// The principal that made it.
+    actor: String,
+
+    /// The nodes whose rows it changed.
+    touched: Vec<NodeId>,
+
+    /// Whether its operations leave out which rows changed, as for a rebase.
+    whole: bool,
 }
 
 /// One field an operation writes, for matching remote writes against pending local ones.
@@ -109,8 +126,8 @@ pub struct Workspace {
     seen: Position,
     revision: u64,
 
-    /// The logged transactions of a write to SQLite that failed. The next write compares the whole
-    /// graph and logs these first, so the change log loses nothing.
+    /// The transactions of a write to SQLite that failed. The next write writes their nodes too and
+    /// logs their operations first, so neither the rows nor the change log lose anything.
     pending: Vec<Logged>,
 
     /// The envelopes of the remote operations being committed, logged in place of local ids.
@@ -174,8 +191,9 @@ impl Workspace {
         Self::with(Store::open_in_memory()?, Box::new(Memory::default()), principal)
     }
 
-    fn with(store: Store, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
-        let graph = store.graph().clone();
+    fn with(mut store: Store, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
+        // Harmos Holds the Only Copy of the Graph From Here On.
+        let graph = store.take_graph();
         let index = Index::build(&graph);
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-harmos").enable_all().build()?;
         let runtime = executor.block_on(Runtime::start(graph, ())).map_err(Error::history)?;
@@ -216,13 +234,6 @@ impl Workspace {
         self.revision
     }
 
-    /// Whether the graph Harmos holds equals the one SQLite last stored; a diagnostic for tests, since
-    /// it compares the whole graph.
-    pub fn is_consistent(&self) -> Result<bool> {
-        let same = self.runtime.state.state().blocking_read(|graph| graph == self.store.graph()).map_err(Error::history)?;
-        Ok(same.value)
-    }
-
     /// The references and page titles of the graph, for backlinks, tags and lookups.
     pub fn index(&self) -> &Index {
         &self.index
@@ -236,8 +247,8 @@ impl Workspace {
         let mut once = |graph: &Graph| read.take().map(|read| read(graph));
         match self.runtime.state.state().blocking_read(&mut once) {
             Ok(at) => at.value.expect("the read runs once"),
-            // Harmos Has Stopped; SQLite's Mirror Holds the Graph as Last Stored.
-            Err(_) => once(self.store.graph()).expect("a failed read never ran"),
+            // Harmos Has Stopped; SQLite Holds the Graph as Last Stored.
+            Err(_) => once(&self.store.read_graph().unwrap_or_default()).expect("a failed read never ran"),
         }
     }
 
@@ -324,23 +335,34 @@ impl Workspace {
             }
         }
         outcome.acknowledged = acks.len();
+        // Acknowledgements Come First, So This Batch's Own Operations No Longer Count as Pending.
         if !acks.is_empty() {
             self.store.acknowledge(&acks)?;
         }
-        if let Some(cursor) = envelopes.iter().filter_map(|envelope| envelope.server_seq).max()
-            && !self.store.is_hosting()
+        // The Cursor Moves Only Once the Batch Is Stored: a Failed Write Pulls the Same Batch Again.
+        let cursor = envelopes.iter().filter_map(|envelope| envelope.server_seq).max().filter(|_| !self.store.is_hosting());
+        let outcome = match fresh.is_empty() {
+            true => outcome,
+            false => self.apply_fresh(fresh, cursor.unwrap_or(0), outcome)?,
+        };
+        if let Some(cursor) = cursor
+            && self.store.cursor()? < cursor
         {
             self.store.advance(cursor)?;
         }
-        if fresh.is_empty() {
-            return Ok(outcome);
-        }
+        Ok(outcome)
+    }
+
+    /// Applies and logs the operations of a remote batch that the log does not hold yet. `cursor` is
+    /// where the batch takes a replica's cursor once it is stored.
+    fn apply_fresh(&mut self, fresh: Vec<Envelope>, cursor: i64, mut outcome: Applied) -> Result<Applied> {
+        let device = self.store.device_id();
         let pending: Vec<(Option<i64>, Op)> = match self.store.is_hosting() {
             true => Vec::new(),
             false => {
                 let first = fresh.iter().filter_map(|envelope| envelope.server_seq).min().unwrap_or(i64::MAX);
                 self.store
-                    .pending_after(self.store.cursor()?.min(first - 1))?
+                    .pending_after(self.store.cursor()?.max(cursor).min(first - 1))?
                     .into_iter()
                     .filter(|envelope| envelope.device == device)
                     .filter_map(|envelope| decode_op(&envelope.op).map(|op| (envelope.server_seq, op)))
@@ -624,87 +646,78 @@ impl Workspace {
     }
 
     /// Brings the index and SQLite up to the transactions Harmos applied since the last one seen: the
-    /// edit itself for a commit or redo, and the patch Harmos made for an undo. The nodes a transaction
-    /// touched are found in SQLite's mirror, which still holds the graph from before it.
+    /// edit itself for a commit or redo, and the patch Harmos made for an undo. Each names the nodes
+    /// it changed in the graph it left, so only their rows are written.
     fn follow(&mut self) -> Result<()> {
         let entries = self.runtime.state.blocking_query::<Edit>(self.seen).collect::<Result<Vec<_>, _>>().map_err(Error::history)?;
         let Some(last) = entries.last() else { return Ok(()) };
         self.seen = last.position;
         self.revision += 1;
         let mut logged = std::mem::take(&mut self.pending);
-        logged.extend(entries.iter().map(|entry| {
-            let (cause, name) = match entry.metadata.link {
-                Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
-                Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
-                None => (Cause::Edit, snake(entry.value.name())),
-            };
-            let actor = entry.metadata.principal.as_ref().map_or_else(|| self.actor.clone(), |principal| principal.as_str().to_owned());
-            (cause, name, entry.value.ops(), actor)
-        }));
-        let touched = (logged.len() == 1).then(|| entries[0].value.touched(self.store.graph()));
-        let (index, store, remote) = (&mut self.index, &mut self.store, &self.remote);
-        // Several Transactions at Once Log the Remote One Apart, After the Local Ones.
-        let several_remote = logged.len() > 1 && remote.is_some();
-        if several_remote {
-            logged.pop();
-        }
+        let (index, store, remote) = (&mut self.index, &mut self.store, self.remote.as_deref());
         let written = self
             .runtime
             .state
             .state()
-            .blocking_read(|graph| match touched {
-                Some(touched) => {
-                    index.update(graph, touched.iter().copied());
-                    let (cause, name, ops, actor) = &logged[0];
-                    store.sync_nodes(
-                        graph,
-                        touched,
-                        Context {
-                            actor,
-                            cause: *cause,
-                            edit: name,
-                            ops,
-                            remote: remote.as_deref(),
-                        },
-                    )
-                }
-                // Several Transactions at Once, or a Store Behind After a Failed Write: Compare Everything.
-                None => {
-                    *index = Index::build(graph);
-                    if logged.is_empty() {
-                        return store.sync(
-                            graph,
-                            Context {
-                                actor: SYNC,
-                                cause: Cause::Edit,
-                                edit: "",
-                                ops: &[],
-                                remote: None,
-                            },
-                        );
+            .blocking_read(|graph| {
+                logged.extend(entries.iter().map(|entry| {
+                    let (cause, edit) = match entry.metadata.link {
+                        Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
+                        Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
+                        None => (Cause::Edit, snake(entry.value.name())),
+                    };
+                    let actor =
+                        entry.metadata.principal.as_ref().map_or_else(|| self.actor.clone(), |principal| principal.as_str().to_owned());
+                    let whole = matches!(entry.value, Edit::Rebase(_));
+                    Logged {
+                        cause,
+                        edit,
+                        ops: entry.value.ops(),
+                        actor,
+                        touched: entry.value.touched(graph),
+                        whole,
                     }
-                    let ops: Vec<Op> = logged.iter().flat_map(|(_, _, ops, _)| ops.iter().cloned()).collect();
-                    let (cause, name, _, actor) = &logged[logged.len() - 1];
-                    store.sync(
-                        graph,
-                        Context {
-                            actor,
-                            cause: *cause,
-                            edit: name,
-                            ops: &ops,
-                            remote: None,
-                        },
-                    )
-                }
+                }));
+                let touched: std::collections::BTreeSet<NodeId> = logged.iter().flat_map(|logged| logged.touched.iter().copied()).collect();
+                index.update(graph, touched.iter().copied());
+                let whole = logged.iter().any(|logged| logged.whole);
+                // A Remote Batch Alone Is Logged With Its Own Ids; Beside Earlier Transactions It Is Logged After Them.
+                let (local, remote) = match (remote, logged.len()) {
+                    (Some(remote), 1) => (&logged[..], Some(remote)),
+                    (Some(_), _) => (&logged[..logged.len() - 1], None),
+                    (None, _) => (&logged[..], None),
+                };
+                let ops: Vec<Op> = local.iter().flat_map(|logged| logged.ops.iter().cloned()).collect();
+                let last = local.last().expect("a followed write logs at least one transaction");
+                store.sync_nodes(
+                    graph,
+                    touched,
+                    Context {
+                        actor: &last.actor,
+                        cause: last.cause,
+                        edit: &last.edit,
+                        ops: &ops,
+                        remote,
+                        whole,
+                    },
+                )
             })
             .map_err(Error::history)?
             .value;
-        // A Failed Write Leaves SQLite Behind; the Next One Catches Up in Full, So Nothing Is Replayed.
         if let Err(error) = written {
+            // A Remote Batch Is Never Logged as This Device's Own: It Keeps Only Its Nodes, and the
+            // Unmoved Cursor Brings It Back to Be Logged With Its Own Ids.
+            if self.remote.is_some()
+                && let Some(last) = logged.last_mut()
+            {
+                last.ops.clear();
+            }
             self.pending = logged;
             return Err(error.into());
         }
-        if several_remote && let Some(remote) = &self.remote {
+        if logged.len() > 1
+            && let Some(remote) = &self.remote
+        {
             self.store.record(remote)?;
         }
         Ok(())
@@ -856,7 +869,7 @@ impl Workspace {
 
     /// The live nodes `query` selects, in its order.
     pub fn query(&self, query: &Query) -> Vec<NodeId> {
-        self.read(|graph| graph.query(query, |id| self.store.stamp(id)))
+        self.read(|graph| self.index.query(graph, query, |id| self.store.stamp(id)))
     }
 }
 
