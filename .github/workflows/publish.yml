@@ -41,6 +41,15 @@ jobs:
           echo "::error::Tag $TAG does not match the workspace version $version"
           exit 1
         fi
+    # A Published Release Never Changes, So a Rebuild of One Stops Here Instead of After Two Hours of Builds.
+    - name: Refuse a Published Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |-
+        if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name' | grep -qxF "$TAG"; then
+          echo "::error::$TAG is already published; a published release never changes"
+          exit 1
+        fi
   build:
     name: Build / ${{ matrix.platform }}
     needs: [version]
@@ -266,26 +275,21 @@ jobs:
       uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
       with:
         subject-checksums: target/package/SHA256SUMS
-    - name: Draft the Release With Its Notes and Installers
+    # As in dokime: the draft is published once every asset's digest matches what this run staged, so
+    # merging the release review is the only human step. The release's state is decided once, first.
+    - name: Draft the Release and Publish It Once Its Digests Match
       env:
         GH_TOKEN: ${{ github.token }}
       run: |-
-        if gh release view "$TAG" > /dev/null 2>&1; then
-          gh release upload "$TAG" --clobber target/package/*
-        else
-          gh release create "$TAG" --draft --verify-tag --title "$PRODUCT $TAG" --notes-file target/NOTES.md target/package/*
-        fi
-    # As in dokime: the draft is published once its assets match what this run staged, so merging the
-    # release review is the only human step.
-    - name: Publish the Release Once Its Assets Match
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |-
-        if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
-          echo "$TAG is already published; leaving it as it is"
-          exit 0
-        fi
-        diff <(find target/package -maxdepth 1 -type f -printf '%f\n' | sort) <(gh release view "$TAG" --json assets --jq '.assets[].name' | sort) \
-          || { echo "::error::Finalize Release: draft assets differ from the staged files; verify $TAG manually"; exit 1; }
-        gh release edit "$TAG" --draft=false --latest
-        test "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = "false"
+        id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | if .draft then .id else \"published\" end")
+        case "$id" in
+        published) echo "::error::$TAG is already published; a published release never changes"; exit 1 ;;
+        '') gh release create "$TAG" --draft --verify-tag --title "$PRODUCT $TAG" --notes-file target/NOTES.md target/package/*
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id") ;;
+        *) gh release upload "$TAG" --clobber target/package/* ;;
+        esac
+        (cd target/package && sha256sum -- * | awk '{ print $2 " sha256:" $1 }' | sort) > target/staged.txt
+        gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[] | "\(.name) \(.digest)"' | sort > target/drafted.txt
+        diff target/staged.txt target/drafted.txt \
+          || { echo "::error::Finalize Release: the draft's assets differ from the staged files; verify $TAG manually"; exit 1; }
+        gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f make_latest=true --jq '.draft' | grep -qx false
