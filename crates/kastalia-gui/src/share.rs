@@ -642,6 +642,7 @@ mod tests {
             account: "dana".into(),
             auth: kastalia_registry::Auth::Password,
             name: String::new(),
+            ..Remote::default()
         };
         let mut sharing = Offline;
         assert!(sharing.members(&remote).unwrap().is_empty());

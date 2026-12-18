@@ -354,6 +354,7 @@ impl Outliner {
         this.apply_theme(window, cx);
         this.serve(window, cx);
         this.connect_peers(window, cx);
+        this.sync_servers(window, cx);
         this.schedule_updates(cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
@@ -530,6 +531,10 @@ impl Outliner {
     pub(crate) fn disconnect_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
         let Some(remote) = graph.remote else { return };
+        // A Server Graph Disconnected Here Is Stopped, So the Account's Sync Does Not Copy It Again.
+        if remote.is_server() && !remote.graph.is_empty() {
+            self.registry.set_stopped(&remote.url, &remote.account, &remote.graph, true);
+        }
         if let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name)) {
             tracing::warn!(%error, "cannot delete a disconnected graph's secret");
         }
@@ -1517,6 +1522,7 @@ mod tests {
             account: "01a287f3".into(),
             auth: Auth::Token,
             name: "Dana".into(),
+            ..Remote::default()
         };
         outliner.update(cx, |this, _| {
             this.registry.set_remote("Work", Some(remote.clone())).unwrap();
@@ -1555,6 +1561,7 @@ mod tests {
                             account: "me".into(),
                             auth: Auth::Token,
                             name: String::new(),
+                            ..kastalia_registry::Remote::default()
                         }),
                     )
                     .unwrap();

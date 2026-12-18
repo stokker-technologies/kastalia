@@ -170,41 +170,72 @@ impl Outliner {
             )
     }
 
-    /// Asks how to remove a graph: take it off the list and keep its files, or delete it and all
-    /// its data, which takes typing its name. Cancel and Confirm sit at the bottom.
+    /// Asks how to remove a graph. A local graph comes off the list with its files kept, or is
+    /// deleted with all its data; a graph synced with a server leaves this device only, or is
+    /// deleted everywhere. Only the permanent choice asks for the graph's name.
     pub(crate) fn confirm_remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.delete_confirm.update(cx, |input, cx| input.set_value("", window, cx));
         self.removal = Removal::default();
+        let server = self
+            .registry
+            .get(name)
+            .and_then(|graph| graph.remote.as_ref())
+            .filter(|remote| remote.is_server())
+            .map(|remote| remote.host().to_owned());
+        let synced = server.is_some();
         let outliner = cx.entity().downgrade();
         let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
         let (name, confirm_name, run_name) = (name.to_owned(), name.to_owned(), name.to_owned());
-        crate::dialog::Form::new("Remove Graph", move |_, cx| {
-            run.update(cx, |this, cx| match this.removal {
-                Removal::Forget => this.forget_graph(&run_name, cx),
-                Removal::Delete => this.delete_graph(&run_name, cx),
+        crate::dialog::Form::new("Remove Graph", move |window, cx| {
+            run.update(cx, |this, cx| match (this.removal, synced) {
+                (Removal::Keep, false) => this.forget_graph(&run_name, cx),
+                (Removal::Destroy, false) => this.delete_graph(&run_name, cx),
+                (Removal::Keep, true) => this.leave_server_graph(&run_name, cx),
+                (Removal::Destroy, true) => this.delete_server_graph(&run_name, window, cx),
             })
             .ok();
         })
         .body(move |_, cx| {
-            body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_remove(&name, this.downgrade(), cx))
+            body.upgrade().map_or_else(
+                || div().into_any_element(),
+                |this| this.read(cx).render_remove(&name, server.as_deref(), this.downgrade(), cx),
+            )
         })
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
             let this = this.read(cx);
+            let (keep, destroy) = Removal::labels(synced);
             Some(match this.removal {
-                Removal::Forget => crate::dialog::Confirm::primary("Remove From List"),
-                Removal::Delete => crate::dialog::Confirm::danger("Delete Permanently")
-                    .enabled(this.delete_confirm.read(cx).value().trim() == confirm_name),
+                Removal::Keep => crate::dialog::Confirm::primary(keep),
+                Removal::Destroy => {
+                    crate::dialog::Confirm::danger(destroy).enabled(this.delete_confirm.read(cx).value().trim() == confirm_name)
+                }
             })
         })
         .open(window, cx);
     }
 
-    fn render_remove(&self, name: &str, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
+    /// The Remove Graph dialog's body: the two ways to remove `name`, and the name to type for the
+    /// permanent one. `server` names the server a synced graph lives on.
+    fn render_remove(&self, name: &str, server: Option<&str>, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
         let palette = self.palette;
         let removal = self.removal;
+        let (keep, destroy) = Removal::labels(server.is_some());
+        let (keep_text, destroy_text) = match server {
+            None => (
+                "Kastalia forgets it. Its folder and files stay where they are, so Add Graph can open it again.".to_owned(),
+                "Moves the database, attached files and backups to the trash, and forgets its sign-in.".to_owned(),
+            ),
+            Some(server) => (
+                format!(
+                    "Stops syncing it here and moves this copy to the trash. It stays on {server}, so Connect to Server can bring it back."
+                ),
+                format!("Deletes it on {server} for every device, then moves this copy to the trash. Only its owner can."),
+            ),
+        };
         let option = |id: &'static str, title: &'static str, text: String| {
-            Radio::new(id).label(title).child(div().text_size(ui(13.)).text_color(palette.muted).child(text))
+            // The Radio's Text Column Is as Wide as the Radio, Beside Its Indicator, So the Text Leaves That Room.
+            Radio::new(id).w_full().label(title).child(div().pr_6().text_size(ui(13.)).text_color(palette.muted).child(text))
         };
         let choose = outliner.clone();
         v_stack()
@@ -215,22 +246,14 @@ impl Outliner {
             .child(
                 RadioGroup::vertical("removal")
                     .selected_index(Some(removal as usize))
-                    .child(option(
-                        "removal-forget",
-                        "Remove From List",
-                        "Kastalia forgets it. Its folder and files stay where they are, so Add Graph can open it again.".into(),
-                    ))
-                    .child(option(
-                        "removal-delete",
-                        "Delete Permanently",
-                        "Moves the database, attached files and backups to the trash, and forgets its sign-in.".into(),
-                    ))
+                    .child(option("removal-keep", keep, keep_text))
+                    .child(option("removal-destroy", destroy, destroy_text))
                     .on_click(move |index, window, cx| {
-                        let removal = if *index == Removal::Delete as usize { Removal::Delete } else { Removal::Forget };
+                        let removal = if *index == Removal::Destroy as usize { Removal::Destroy } else { Removal::Keep };
                         choose
                             .update(cx, |this, cx| {
                                 this.removal = removal;
-                                if removal == Removal::Delete {
+                                if removal == Removal::Destroy {
                                     this.delete_confirm.update(cx, |input, cx| input.focus(window, cx));
                                 }
                                 cx.notify();
@@ -238,7 +261,7 @@ impl Outliner {
                             .ok();
                     }),
             )
-            .when(removal == Removal::Delete, |body| {
+            .when(removal == Removal::Destroy, |body| {
                 body.child(
                     v_stack()
                         .gap_1()
@@ -253,11 +276,18 @@ impl Outliner {
 /// How the Remove Graph dialog removes its graph, in the order it offers them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Removal {
-    /// Takes the graph off the list and keeps its files.
+    /// Keeps the graph's data: off the list for a local graph, off this device for a synced one.
     #[default]
-    Forget = 0,
-    /// Moves the graph's folder to the trash.
-    Delete = 1,
+    Keep = 0,
+    /// Deletes the graph's data: here for a local graph, everywhere for a synced one.
+    Destroy = 1,
+}
+
+impl Removal {
+    /// The two choices' names, for a local or a server-synced graph.
+    fn labels(synced: bool) -> (&'static str, &'static str) {
+        if synced { ("Remove From This Device", "Delete Everywhere") } else { ("Remove From List", "Delete Permanently") }
+    }
 }
 
 /* === Public Functions === */

@@ -90,7 +90,12 @@ impl Outliner {
         })
         .keep_open()
         .open(window, cx);
-        self.add_name.update(cx, |input, cx| input.focus(window, cx));
+        // A Signed-In Account Is Listed Afresh, Which Also Brings Any Graph Added Elsewhere Since.
+        if let Some(session) = self.server.session.clone() {
+            self.sync_account(session, window, cx);
+        }
+        let field = if mode == AddMode::Connect && self.server.session.is_none() { &self.server.url } else { &self.add_name };
+        field.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn render_add_graph(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {

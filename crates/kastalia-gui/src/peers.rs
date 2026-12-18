@@ -249,6 +249,7 @@ impl Outliner {
             account: self.settings.name.clone().unwrap_or_default(),
             auth: Auth::Invite,
             name: joined.host_name.clone(),
+            ..Remote::default()
         };
         let _ = self.registry.set_remote(&name, Some(remote));
         self.save_registry();
