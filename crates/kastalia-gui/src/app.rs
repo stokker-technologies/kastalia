@@ -128,6 +128,10 @@ pub struct Outliner {
     pub(crate) palette: Palette,
     pub(crate) route: Route,
     pub(crate) editing: Option<NodeId>,
+    /// The edited block's text when its edit began or was last committed: the editor is dirty
+    /// only when it differs from this, so a change an agent or peer made meanwhile is not
+    /// overwritten by text nobody typed.
+    editing_from: String,
     pub(crate) editor: Entity<TextareaState>,
 
     /// The code box fence blocks are edited in, and the fence it holds while one is edited.
@@ -305,6 +309,7 @@ impl Outliner {
             palette: Palette::light(),
             route: Route::Journals,
             editing: None,
+            editing_from: String::new(),
             editor,
             code,
             coding: None,
@@ -603,9 +608,11 @@ impl Outliner {
                 self.follow_marker(window, cx);
             }
             // Focus Moving Into the Code Box Keeps the Block Edited.
+            // A Failed Commit Keeps the Edit Open, So the Typed Text Is Not Lost.
             InputEvent::Blur if self.coding.is_none() => {
-                self.commit_text(window, cx);
-                self.stop_editing();
+                if self.commit_text(window, cx) {
+                    self.stop_editing();
+                }
                 cx.notify();
             }
             _ => {}
@@ -743,7 +750,9 @@ impl Outliner {
         if self.dismiss_slash(cx) || self.stop_sketch(cx) {
             return;
         }
-        self.commit_text(window, cx);
+        if !self.commit_text(window, cx) {
+            return cx.notify();
+        }
         self.stop_editing();
         window.focus(&self.focus, cx);
         cx.notify();
@@ -865,22 +874,31 @@ impl Outliner {
         }
     }
 
+    /// Whether the person typed since the edit began or was last committed.
     fn text_changed(&self, cx: &App) -> bool {
-        let Some(block) = self.editing else { return false };
-        let value = self.editor.read(cx).value();
-        self.workspace.read(|graph| graph.node(block).map(|node| node.content.as_str()).unwrap_or_default() != value.as_ref())
+        self.editing.is_some() && self.editor.read(cx).value().as_ref() != self.editing_from
     }
 
-    /// Stores the editor's text into the block it edits, when it changed.
-    pub(crate) fn commit_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(block) = self.editing else { return };
-        if !self.text_changed(cx) || self.workspace.read(|graph| graph.node(block).is_none()) {
-            return;
+    /// Stores the editor's text into the block it edits, when the person changed it. Returns
+    /// whether the text is safe: committed, unchanged, or its block gone.
+    pub(crate) fn commit_text(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(block) = self.editing else { return true };
+        if !self.text_changed(cx) {
+            return true;
         }
         let content = self.editor.read(cx).value().to_string();
-        let result = self.workspace.apply(EditBlock { block, content });
-        self.report(result);
+        // Gone, or Already Holding the Text, as After a Typed Task Marker Became the Status.
+        if self.workspace.read(|graph| graph.node(block).is_none_or(|node| node.content == content)) {
+            self.editing_from = content;
+            return true;
+        }
+        let result = self.workspace.apply(EditBlock { block, content: content.clone() });
         self.layout = None;
+        let committed = self.report(result).is_some();
+        if committed {
+            self.editing_from = content;
+        }
+        committed
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
@@ -905,6 +923,7 @@ impl Outliner {
             self.stop_editing();
         }
         self.editing = Some(block);
+        self.editing_from.clone_from(&content);
         self.present_here();
         self.editor.update(cx, |editor, cx| {
             editor.set_value(content.clone(), window, cx);
@@ -926,6 +945,7 @@ impl Outliner {
     /// Leaves the edited block without committing, dropping its preview.
     pub(crate) fn stop_editing(&mut self) {
         self.editing = None;
+        self.editing_from.clear();
         self.coding = None;
         self.preview = None;
         self.preview_task = None;
@@ -969,7 +989,7 @@ impl Outliner {
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
         self.notice = None;
-        self.editing = None;
+        self.stop_editing();
         self.sketch = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
@@ -1239,7 +1259,7 @@ impl Outliner {
             into: previous,
             content: format!("{head}{tail}"),
         });
-        self.editing = None;
+        self.stop_editing();
         if self.report(result).is_some() {
             self.edit(previous, Caret::At(caret), window, cx);
         }
@@ -1721,6 +1741,31 @@ mod tests {
             let graph = this.workspace.read(kastalia_domain::Graph::clone);
             assert!(graph.node(second).is_none(), "one undo removes the block enter made");
             assert_eq!(graph.node(first).unwrap().content, "", "and gives back the text before enter");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn leaving_an_untouched_edit_keeps_a_change_made_meanwhile(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        // An Agent Writes the Block While It Is Open Here; Nothing Was Typed, So Escape Keeps It.
+        outliner.update(cx, |this, _| this.workspace.apply(EditBlock { block: first, content: "from an agent".into() }).unwrap());
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None);
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "from an agent");
+        });
+
+        // Typed Text Still Wins.
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input(" and me", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "from an agent and me");
         });
     }
 
