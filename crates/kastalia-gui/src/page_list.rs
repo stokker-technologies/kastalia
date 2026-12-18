@@ -19,7 +19,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 // Third Party Imports
 use gpui_kit::component::Sizable;
@@ -36,7 +36,7 @@ use crate::page::column;
 use crate::theme::{MONO, Palette, ui};
 use crate::views::{empty, heading};
 use kastalia_domain::markup::normalize;
-use kastalia_domain::{Condition, NodeId, Query, Sort};
+use kastalia_domain::{Condition, Query, Sort};
 
 /* === Constants === */
 
@@ -161,16 +161,17 @@ impl Outliner {
         let palette = self.palette;
         let text = self.page_list.filter.read(cx).value().to_string();
         let filter = Filter::parse(&text);
-        let rows = self.derived.listed(&self.workspace, &filter, &self.page_list.order);
-        let total = self.derived.pages(&self.workspace).len();
-        let caption = if rows.len() == total { format!("{total} pages") } else { format!("{} of {total} pages", rows.len()) };
+        let listed = self.derived.listed(&self.workspace, &filter, &self.page_list.order);
+        let pages = self.derived.pages(&self.workspace);
+        let total = pages.len();
+        let caption = if listed.len() == total { format!("{total} pages") } else { format!("{} of {total} pages", listed.len()) };
         let columns = filter.columns();
         // With No Filter and No Sort, Named Pages Show as the Namespace Tree, Then Journals.
         let tree = filter == Filter::default() && self.page_list.order == Order::default();
-        let entries: Vec<(PageRow, Option<Branch>)> = if tree {
+        let entries: Vec<(&PageRow, Option<Branch>)> = if tree {
             let hierarchy = self.derived.hierarchy(&self.workspace);
-            let by_id: HashMap<NodeId, &PageRow> = rows.iter().map(|row| (row.id, row)).collect();
-            let journals = rows.iter().filter(|row| row.journal).map(|row| (row.id, 0));
+            let positions = self.derived.positions(&self.workspace);
+            let journals = pages.iter().filter(|row| row.journal).map(|row| (row.id, 0));
             hierarchy
                 .rows(|page| self.expanded_pages.contains(&page))
                 .into_iter()
@@ -181,12 +182,13 @@ impl Outliner {
                         children: hierarchy.children_of(id).len(),
                         open: self.expanded_pages.contains(&id),
                     };
-                    Some(((*by_id.get(&id)?).clone(), Some(branch)))
+                    Some((&pages[*positions.get(&id)?], Some(branch)))
                 })
                 .collect()
         } else {
-            rows.iter().map(|row| (row.clone(), None)).collect()
+            listed.iter().map(|&position| (&pages[position], None)).collect()
         };
+        let offset = local_offset();
         column()
             .pt_10()
             .child(heading("All Pages", &caption))
@@ -208,8 +210,8 @@ impl Outliner {
                     .child(div().w(px(COUNT_WIDTH)).child(label("Blocks", &palette)))
                     .child(div().w(px(COUNT_WIDTH)).child(label("References", &palette))),
             )
-            .when(rows.is_empty(), |list| list.child(empty("No page matches the filter.", &palette)))
-            .children(entries.iter().map(|(page, branch)| self.listed_page(page, *branch, &columns, cx)))
+            .when(listed.is_empty(), |list| list.child(empty("No page matches the filter.", &palette)))
+            .children(entries.into_iter().map(|(page, branch)| self.listed_page(page, branch, &columns, offset, cx)))
     }
 
     /// A column title that sorts by `sort` when clicked, with an arrow while it does.
@@ -231,7 +233,9 @@ impl Outliner {
     }
 
     /// One page row; in the tree, `branch` places it under its parent with a fold arrow.
-    fn listed_page(&self, page: &PageRow, branch: Option<Branch>, columns: &[String], cx: &mut Context<Self>) -> AnyElement {
+    fn listed_page(
+        &self, page: &PageRow, branch: Option<Branch>, columns: &[String], offset: time::UtcOffset, cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.palette;
         let id = page.id;
         let twisty = branch.map(|branch| {
@@ -284,8 +288,8 @@ impl Outliner {
                 let value = page.attributes.get(key).cloned().unwrap_or_default();
                 div().w(px(ATTRIBUTE_WIDTH)).pr_2().truncate().text_size(ui(13.)).text_color(palette.muted).child(value)
             }))
-            .child(date_cell(page.updated_at, &palette))
-            .child(date_cell(page.created_at, &palette))
+            .child(date_cell(page.updated_at, offset, &palette))
+            .child(date_cell(page.created_at, offset, &palette))
             .child(count_cell(page.blocks, &palette))
             .child(count_cell(page.references, &palette))
             .on_click(self.opener(id, cx))
@@ -308,13 +312,18 @@ pub(crate) fn tag_pill(tag: &str, palette: &Palette) -> Div {
         .child(format!("#{tag}"))
 }
 
-/// Unix milliseconds in local time: `Today, HH:MM` for today, else `YYYY-MM-DD`; empty for an
+/// The local time zone's offset from UTC, looked up once per list since the lookup reads the system's
+/// zone files.
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+}
+
+/// Unix milliseconds at `offset`: `Today, HH:MM` for today, else `YYYY-MM-DD`; empty for an
 /// unknown time.
-pub(crate) fn local_date(ms: i64) -> String {
+fn local_date(ms: i64, offset: time::UtcOffset) -> String {
     if ms <= 0 {
         return String::new();
     }
-    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     let Ok(time) = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000) else { return String::new() };
     let time = time.to_offset(offset);
     if time.date() == time::OffsetDateTime::now_utc().to_offset(offset).date() {
@@ -325,8 +334,8 @@ pub(crate) fn local_date(ms: i64) -> String {
 
 /* === Private Functions === */
 
-fn date_cell(ms: i64, palette: &Palette) -> Div {
-    div().w(px(DATE_WIDTH)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(local_date(ms))
+fn date_cell(ms: i64, offset: time::UtcOffset, palette: &Palette) -> Div {
+    div().w(px(DATE_WIDTH)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(local_date(ms, offset))
 }
 
 fn count_cell(value: usize, palette: &Palette) -> Div {
