@@ -108,6 +108,8 @@ pub struct Outliner {
     // The Add Graph dialog's state.
     pub(crate) add_mode: crate::add_graph::AddMode,
     pub(crate) add_name: Entity<InputState>,
+    /// The Graphs view's filter line, shown once the list is long.
+    pub(crate) graph_filter: Entity<InputState>,
     /// The Make Template dialog's name field, and the block it names.
     pub(crate) template_name: Entity<InputState>,
     pub(crate) template_target: Option<NodeId>,
@@ -254,6 +256,7 @@ impl Outliner {
         let code_language = Self::language_field(window, cx);
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let settings_state = cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
@@ -275,6 +278,8 @@ impl Outliner {
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&server.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
@@ -302,6 +307,7 @@ impl Outliner {
             secrets,
             add_mode: crate::add_graph::AddMode::Create,
             add_name,
+            graph_filter,
             template_name,
             template_target: None,
             add_location: PathBuf::new(),
@@ -1738,6 +1744,44 @@ mod tests {
             assert_eq!(this.graph_name, "Research", "a graph folder opens its graph.db: {:?}", this.add_error);
             assert_eq!(crate::graphs::count(1, "graph", "graphs"), "1 graph");
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_long_graph_library_filters_by_name(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| {
+            for index in 0..500 {
+                this.registry.add(&format!("Graph {index}"), &std::path::PathBuf::from(format!("/graphs/{index}/graph.db"))).unwrap();
+            }
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Graphs, window, cx)));
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.try_find(("graph-open", 2usize)).is_some(), "the first rows are drawn");
+            assert!(window.try_find(("graph-open", 400usize)).is_none(), "rows off screen are not built");
+        })
+        .unwrap();
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.graph_filter.update(cx, |input, cx| input.set_value("graph 49", window, cx)));
+        });
+        outliner.read_with(cx, |this, cx| {
+            let shown: Vec<String> = this.shown_graphs(cx).into_iter().map(|(_, graph)| graph.name).collect();
+            // Every Word Must Appear: Graph 49, 149, 249, 349, 449 and 490 to 499.
+            assert_eq!(shown.len(), 15, "{shown:?}");
+            assert!(shown.iter().all(|name| name.contains("49")));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn all_pages_lists_a_thousand_pages_and_filters_them(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        outliner.update(cx, |this, _| (0..1000).for_each(|index| _ = this.workspace.page(&format!("Page {index:04}")).unwrap()));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Pages, window, cx)));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.page_rows(cx).1.len(), 1001, "every page and today's journal"));
+        // A Filter Narrows the Rows the List Is Built From.
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.page_list.filter.update(cx, |input, cx| input.set_value("Page 0999", window, cx)));
+        });
+        outliner.read_with(cx, |this, cx| assert_eq!(this.page_rows(cx).1.len(), 1));
     }
 
     #[gpui_kit::test]

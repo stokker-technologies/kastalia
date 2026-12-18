@@ -30,17 +30,23 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Outliner, key};
-use crate::components::{h_stack, icon, label};
+use crate::components::{LongList, h_stack, icon, label};
 use crate::derived::PageRow;
 use crate::page::column;
 use crate::theme::{MONO, Palette, ui};
-use crate::views::{empty, heading};
+use crate::views::heading;
 use kastalia_domain::markup::normalize;
 use kastalia_domain::{Condition, Query, Sort};
 
 /* === Constants === */
 
 const TITLE_WIDTH: f32 = 240.;
+
+/// The height of a page row.
+const PAGE_ROW: f32 = 34.;
+
+/// The window height above and below the page list: the toolbar, heading, filter and column titles.
+const RESERVED: f32 = 260.;
 const DATE_WIDTH: f32 = 105.;
 const COUNT_WIDTH: f32 = 70.;
 const ATTRIBUTE_WIDTH: f32 = 110.;
@@ -74,7 +80,7 @@ pub(crate) struct Filter {
 
 /// Where a page sits in the namespace tree.
 #[derive(Clone, Copy, Debug)]
-struct Branch {
+pub(crate) struct Branch {
     depth: usize,
     children: usize,
     open: bool,
@@ -159,36 +165,11 @@ impl Filter {
 impl Outliner {
     pub(crate) fn render_all_pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let text = self.page_list.filter.read(cx).value().to_string();
-        let filter = Filter::parse(&text);
-        let listed = self.derived.listed(&self.workspace, &filter, &self.page_list.order);
-        let pages = self.derived.pages(&self.workspace);
-        let total = pages.len();
-        let caption = if listed.len() == total { format!("{total} pages") } else { format!("{} of {total} pages", listed.len()) };
+        let (filter, rows) = self.page_rows(cx);
+        let total = self.derived.pages(&self.workspace).len();
+        let matching = self.derived.listed(&self.workspace, &filter, &self.page_list.order).len();
+        let caption = if matching == total { format!("{total} pages") } else { format!("{matching} of {total} pages") };
         let columns = filter.columns();
-        // With No Filter and No Sort, Named Pages Show as the Namespace Tree, Then Journals.
-        let tree = filter == Filter::default() && self.page_list.order == Order::default();
-        let entries: Vec<(&PageRow, Option<Branch>)> = if tree {
-            let hierarchy = self.derived.hierarchy(&self.workspace);
-            let positions = self.derived.positions(&self.workspace);
-            let journals = pages.iter().filter(|row| row.journal).map(|row| (row.id, 0));
-            hierarchy
-                .rows(|page| self.expanded_pages.contains(&page))
-                .into_iter()
-                .chain(journals)
-                .filter_map(|(id, depth)| {
-                    let branch = Branch {
-                        depth,
-                        children: hierarchy.children_of(id).len(),
-                        open: self.expanded_pages.contains(&id),
-                    };
-                    Some((&pages[*positions.get(&id)?], Some(branch)))
-                })
-                .collect()
-        } else {
-            listed.iter().map(|&position| (&pages[position], None)).collect()
-        };
-        let offset = local_offset();
         column()
             .pt_10()
             .child(heading("All Pages", &caption))
@@ -210,8 +191,53 @@ impl Outliner {
                     .child(div().w(px(COUNT_WIDTH)).child(label("Blocks", &palette)))
                     .child(div().w(px(COUNT_WIDTH)).child(label("References", &palette))),
             )
-            .when(listed.is_empty(), |list| list.child(empty("No page matches the filter.", &palette)))
-            .children(entries.into_iter().map(|(page, branch)| self.listed_page(page, branch, &columns, offset, cx)))
+            // Only the Rows on Screen Are Built: a Graph Can Hold Thousands of Pages.
+            .child(
+                LongList::new(
+                    "all-pages",
+                    rows.len(),
+                    PAGE_ROW,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let (filter, rows) = this.page_rows(cx);
+                        let (pages, columns, offset) = (this.derived.pages(&this.workspace), filter.columns(), local_offset());
+                        rows[range]
+                            .iter()
+                            .map(|&(position, branch)| this.listed_page(&pages[position], branch, &columns, offset, cx))
+                            .collect()
+                    }),
+                )
+                .fill_window(RESERVED)
+                .unframed()
+                .empty("No page matches the filter."),
+            )
+    }
+
+    /// The filter line read, and the rows All Pages lists as places in the derived page list: the
+    /// namespace tree then the journals with no filter and no sort, else the filtered, sorted pages.
+    pub(crate) fn page_rows(&self, cx: &App) -> (Filter, Vec<(usize, Option<Branch>)>) {
+        let filter = Filter::parse(&self.page_list.filter.read(cx).value());
+        if filter != Filter::default() || self.page_list.order != Order::default() {
+            let listed = self.derived.listed(&self.workspace, &filter, &self.page_list.order);
+            return (filter, listed.iter().map(|&position| (position, None)).collect());
+        }
+        let pages = self.derived.pages(&self.workspace);
+        let hierarchy = self.derived.hierarchy(&self.workspace);
+        let positions = self.derived.positions(&self.workspace);
+        let journals = pages.iter().filter(|row| row.journal).map(|row| (row.id, 0));
+        let rows = hierarchy
+            .rows(|page| self.expanded_pages.contains(&page))
+            .into_iter()
+            .chain(journals)
+            .filter_map(|(id, depth)| {
+                let branch = Branch {
+                    depth,
+                    children: hierarchy.children_of(id).len(),
+                    open: self.expanded_pages.contains(&id),
+                };
+                Some((*positions.get(&id)?, Some(branch)))
+            })
+            .collect();
+        (filter, rows)
     }
 
     /// A column title that sorts by `sort` when clicked, with an arrow while it does.
@@ -256,7 +282,7 @@ impl Outliner {
         h_stack()
             .id(("page-row", key(id)))
             .px_2()
-            .min_h(px(34.))
+            .h(ui(PAGE_ROW))
             .border_b_1()
             .border_color(palette.rule)
             .cursor_pointer()

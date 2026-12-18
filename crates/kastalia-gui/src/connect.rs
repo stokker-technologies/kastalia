@@ -32,7 +32,7 @@ use kastalia_transport::web::{Transport, server_transport};
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{h_stack, label, v_stack};
+use crate::components::{LIST_ROW, ListRow, LongList, h_stack, label, matches_words, v_stack};
 use crate::theme::{MONO, ui};
 
 /* === Constants === */
@@ -47,6 +47,8 @@ pub(crate) struct ServerForm {
     pub(crate) url: Entity<InputState>,
     pub(crate) code: Entity<InputState>,
     pub(crate) approve: Entity<InputState>,
+    /// Filters the account's graphs, which can number in the hundreds.
+    pub(crate) filter: Entity<InputState>,
     pub(crate) session: Option<ServerSession>,
     pub(crate) graphs: Vec<pb::Graph>,
     pub(crate) busy: bool,
@@ -84,6 +86,7 @@ impl ServerForm {
             url: cx.new(|cx| InputState::new(window, cx).placeholder("sync.example.com")),
             code: cx.new(|cx| InputState::new(window, cx).placeholder("Setup, invite or pairing code")),
             approve: cx.new(|cx| InputState::new(window, cx).placeholder("Code shown on the other device")),
+            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name")),
             session: None,
             graphs: Vec::new(),
             busy: false,
@@ -140,30 +143,20 @@ impl Outliner {
                         })
                 }),
             Some(session) => {
-                let graphs = form.graphs.iter().map(|graph| {
-                    let (id, name) = (graph.id.clone(), graph.name.clone());
+                let shown = self.shown_server_graphs(cx).len();
+                // Only the Rows on Screen Are Built: an Account Can Hold Hundreds of Graphs.
+                let rows = {
                     let outliner = outliner.clone();
-                    let here = self.registry.synced(&session.url, &session.account, &id, &name).is_some();
-                    h_stack()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(graph.name.clone()))
-                        .child(div().text_size(ui(12.)).text_color(palette.faint).child(if here {
-                            "On This Device"
-                        } else {
-                            "Not Synced Here"
-                        }))
-                        .child(
-                            Button::new(SharedString::from(format!("server-open-{id}")))
-                                .label(if here { "Open" } else { "Sync Here" })
-                                .small()
-                                .outline()
-                                .disabled(form.busy)
-                                .on_click(move |_, window, cx| {
-                                    let (id, name) = (id.clone(), name.clone());
-                                    outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
-                                }),
-                        )
-                });
+                    let empty = if form.graphs.is_empty() { "No graphs yet." } else { "No graph matches the filter." };
+                    LongList::new("server-graphs", shown, LIST_ROW, move |range, _, cx| {
+                        let Some(this) = outliner.upgrade() else { return Vec::new() };
+                        let this = this.read(cx);
+                        let graphs = this.shown_server_graphs(cx);
+                        range.map(|row| this.render_server_graph(row, &graphs[row], outliner.clone())).collect()
+                    })
+                    .visible(5)
+                    .empty(empty)
+                };
                 v_stack()
                     .gap_1()
                     .child(note(format!(
@@ -171,8 +164,8 @@ impl Outliner {
                         session.server, session.name
                     )))
                     .child(field("Graphs on the Server"))
-                    .when(form.graphs.is_empty(), |list| list.child(note("No graphs yet.".into())))
-                    .children(graphs)
+                    .when(form.graphs.len() > crate::graphs::FILTER_FROM, |list| list.child(Input::new(&form.filter).small()))
+                    .child(rows)
                     .child(field("New Graph"))
                     .child(h_stack().gap_2().child(div().flex_1().child(Input::new(&self.add_name).small())).child(button(
                         "server-create",
@@ -196,6 +189,33 @@ impl Outliner {
             .child(body)
             .when_some(shown, |form, shown| form.child(shown))
             .when_some(form.error.clone(), |form, error| form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
+    }
+
+    /// The account's graphs whose names hold the filter's text.
+    fn shown_server_graphs(&self, cx: &App) -> Vec<pb::Graph> {
+        let filter = self.server.filter.read(cx).value();
+        self.server.graphs.iter().filter(|graph| matches_words(&filter, &[&graph.name])).cloned().collect()
+    }
+
+    /// A row of the account's graph list: its name, whether it is here, and Open or Sync Here.
+    fn render_server_graph(&self, row: usize, graph: &pb::Graph, outliner: WeakEntity<Self>) -> AnyElement {
+        let Some(session) = &self.server.session else { return div().into_any_element() };
+        let (id, name) = (graph.id.clone(), graph.name.clone());
+        let here = self.registry.synced(&session.url, &session.account, &id, &name).is_some();
+        ListRow::new(row, graph.name.clone())
+            .detail(if here { "On This Device" } else { "Not Synced Here" })
+            .trailing(
+                Button::new(SharedString::from(format!("server-open-{id}")))
+                    .label(if here { "Open" } else { "Sync Here" })
+                    .small()
+                    .outline()
+                    .disabled(self.server.busy)
+                    .on_click(move |_, window, cx| {
+                        let (id, name) = (id.clone(), name.clone());
+                        outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
+                    }),
+            )
+            .into_any_element()
     }
 
     /// Signs in with the typed code.

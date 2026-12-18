@@ -30,12 +30,18 @@ use kastalia_registry::{Auth, Remote};
 // Local Imports
 use crate::add_graph::AddMode;
 use crate::app::Outliner;
-use crate::components::{h_stack, icon, label, v_stack};
+use crate::components::{LIST_ROW, ListRow, LongList, h_stack, icon, label, matches_words, v_stack};
 use crate::page::column;
 use crate::theme::{MONO, ui};
 use crate::views::{empty, heading};
 
 /* === Constants === */
+
+/// Lists longer than this get a filter line.
+pub(crate) const FILTER_FROM: usize = 8;
+
+/// The window height above and below the Graphs view's list: the toolbar, heading, library and filter.
+const RESERVED: f32 = 340.;
 
 /* === Macros === */
 
@@ -52,11 +58,12 @@ use crate::views::{empty, heading};
 impl Outliner {
     pub(crate) fn render_graphs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let graphs = self.registry.graphs.clone();
+        let total = self.registry.graphs.len();
+        let shown = self.shown_graphs(cx).len();
         column()
             .pt_10()
             .child(
-                h_stack().child(div().flex_1().child(heading("Graphs", &count(graphs.len(), "graph", "graphs")))).child(
+                h_stack().child(div().flex_1().child(heading("Graphs", &count(total, "graph", "graphs")))).child(
                     div().pb_6().child(
                         Button::new("add-graph")
                             .label("Add Graph…")
@@ -66,72 +73,95 @@ impl Outliner {
                     ),
                 ),
             )
-            .when(graphs.is_empty(), |page| page.child(empty("Add a graph with Add Graph.", &palette)))
+            .when(total == 0, |page| page.child(empty("Add a graph with Add Graph.", &palette)))
             .child(self.render_library(cx))
-            .children(graphs.into_iter().enumerate().map(|(index, graph)| {
-                let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
-                let default = self.registry.is_default(&graph.name);
-                let star = graph.name.clone();
-                let (open, remove, disconnect) = (graph.name.clone(), graph.name.clone(), graph.name.clone());
-                let where_ = graph.remote.as_ref().map_or_else(|| "Local only".to_owned(), describe_remote);
-                let disconnectable = graph.remote.as_ref().is_some_and(|remote| remote.auth != Auth::Invite);
-                v_stack()
-                    .group("graph-row")
-                    .py_3()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(palette.rule)
-                    .child(
-                        h_stack()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .id(("graph-default", index))
-                                    .cursor_pointer()
-                                    .when(!default, |star| star.opacity(0.).group_hover("graph-row", |style| style.opacity(1.)))
-                                    .child(icon(
-                                        if default { "star-fill" } else { "star" },
-                                        if default { palette.bronze } else { palette.faint },
-                                        16.,
-                                    ))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| this.set_default_graph(&star, cx))),
-                            )
-                            .child(div().flex_1().text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(graph.name.clone()))
-                            .when(current, |row| row.child(label("Open", &palette)))
-                            .when(!current, |row| {
-                                row.child(
-                                    Button::new(("graph-open", index))
-                                        .label("Open")
-                                        .small()
-                                        .outline()
-                                        .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&open, window, cx))),
-                                )
-                            })
-                            .when(disconnectable, |row| {
-                                row.child(
-                                    Button::new(("graph-disconnect", index))
-                                        .label("Disconnect")
-                                        .small()
-                                        .outline()
-                                        .tooltip("Stop syncing, and keep this graph on this device")
-                                        .on_click(cx.listener(move |this, _, window, cx| this.disconnect_remote(&disconnect, window, cx))),
-                                )
-                            })
-                            .child(
-                                Button::new(("graph-remove", index))
-                                    .label("Remove")
-                                    .small()
-                                    .ghost()
-                                    .disabled(current)
-                                    .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove, window, cx))),
-                            ),
-                    )
-                    .child(div().font_family(MONO).text_size(ui(12.)).text_color(palette.muted).child(graph.path.display().to_string()))
-                    .child(div().text_size(ui(13.)).text_color(palette.faint).child(where_))
-            }))
+            .when(total > FILTER_FROM, |page| page.child(div().pt_4().child(Input::new(&self.graph_filter).small())))
+            .when(total > 0, |page| {
+                page.child(
+                    div().pt_4().child(
+                        LongList::new(
+                            "graph-rows",
+                            shown,
+                            LIST_ROW,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                let graphs = this.shown_graphs(cx);
+                                graphs[range.clone()]
+                                    .iter()
+                                    .zip(range)
+                                    .map(|((index, graph), row)| this.render_graph_row(row, *index, graph, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .fill_window(RESERVED)
+                        .empty("No graph matches the filter."),
+                    ),
+                )
+            })
+    }
+
+    /// The registered graphs whose names hold the filter's text, with their places in the registry.
+    pub(crate) fn shown_graphs(&self, cx: &App) -> Vec<(usize, kastalia_registry::Graph)> {
+        let filter = self.graph_filter.read(cx).value();
+        self.registry
+            .graphs
+            .iter()
+            .enumerate()
+            .filter(|(_, graph)| matches_words(&filter, &[&graph.name]))
+            .map(|(index, graph)| (index, graph.clone()))
+            .collect()
+    }
+
+    /// The graph at `index` of the registry, drawn as row `row` of the list: the default star, its
+    /// name, where it syncs and its folder, and Open, Disconnect and Remove.
+    fn render_graph_row(&self, row: usize, index: usize, graph: &kastalia_registry::Graph, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
+        let default = self.registry.is_default(&graph.name);
+        let star = graph.name.clone();
+        let (open, remove, disconnect) = (graph.name.clone(), graph.name.clone(), graph.name.clone());
+        let where_ = graph.remote.as_ref().map_or_else(|| "Local only".to_owned(), describe_remote);
+        let disconnectable = graph.remote.as_ref().is_some_and(|remote| remote.auth != Auth::Invite);
+        let star = div()
+            .id(("graph-default", index))
+            .cursor_pointer()
+            .when(!default, |star| star.opacity(0.).group_hover("graph-row", |style| style.opacity(1.)))
+            .child(icon(if default { "star-fill" } else { "star" }, if default { palette.bronze } else { palette.faint }, 16.))
+            .tooltip(move |window, cx| Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_default_graph(&star, cx)));
+        let open = match current {
+            true => label("Open", &palette).into_any_element(),
+            false => Button::new(("graph-open", index))
+                .label("Open")
+                .small()
+                .outline()
+                .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&open, window, cx)))
+                .into_any_element(),
+        };
+        let row = ListRow::new(row, graph.name.clone()).detail(format!("{where_} · {}", graph.path.display())).leading(star).trailing(open);
+        let row = match disconnectable {
+            true => row.trailing(
+                Button::new(("graph-disconnect", index))
+                    .label("Disconnect")
+                    .small()
+                    .outline()
+                    .tooltip("Stop syncing, and keep this graph on this device")
+                    .on_click(cx.listener(move |this, _, window, cx| this.disconnect_remote(&disconnect, window, cx))),
+            ),
+            false => row,
+        };
+        div()
+            .group("graph-row")
+            .child(
+                row.trailing(
+                    Button::new(("graph-remove", index))
+                        .label("Remove")
+                        .small()
+                        .ghost()
+                        .disabled(current)
+                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove, window, cx))),
+                ),
+            )
+            .into_any_element()
     }
 
     /// Where Add Graph creates new graphs, with a button to choose another folder.

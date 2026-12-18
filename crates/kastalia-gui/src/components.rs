@@ -40,6 +40,9 @@ const BULLET: f32 = 18.;
 /// Where a block's text starts, past its arrow and bullet.
 pub const TEXT_OFFSET: f32 = ARROW + BULLET + 4.;
 
+/// The height of a `ListRow`: a title over a detail line.
+pub const LIST_ROW: f32 = 48.;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -47,7 +50,39 @@ pub const TEXT_OFFSET: f32 = ARROW + BULLET + 4.;
 /// A click handler a parent passes down, usually made with `cx.listener`.
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// Builds the rows of a `LongList` in a range.
+type Rows = Box<dyn Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
+
 /* === Structs === */
+
+/// A list that can grow to thousands of rows, such as graphs, pages, people or devices: only the
+/// rows on screen are built. Every row has the same height, `row_height`, and the list is as tall
+/// as its rows up to `visible` of them, then scrolls. With no rows it shows `empty` instead.
+#[derive(IntoElement)]
+pub struct LongList {
+    id: ElementId,
+    count: usize,
+    row_height: f32,
+    visible: usize,
+    /// When set, the list shows as many rows as fit the window less this much height.
+    reserved: Option<f32>,
+    empty: SharedString,
+    framed: bool,
+    scroll: Option<UniformListScrollHandle>,
+    rows: Rows,
+}
+
+/// A row of a `LongList`: a title with an optional badge over a muted detail line, with leading
+/// and trailing elements such as a star or buttons. Long text is cut off, so rows keep one height.
+#[derive(IntoElement)]
+pub struct ListRow {
+    index: usize,
+    title: SharedString,
+    badge: Option<SharedString>,
+    detail: Option<SharedString>,
+    leading: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
+}
 
 /// A clickable list row: an icon, a label and an optional trailing element, highlighted when active.
 #[derive(IntoElement)]
@@ -638,7 +673,166 @@ impl RenderOnce for BlockRow {
     }
 }
 
+impl LongList {
+    /// `rows` builds the rows in a range of `0..count`; each must be `row_height` tall.
+    pub fn new(
+        id: impl Into<ElementId>, count: usize, row_height: f32,
+        rows: impl Fn(std::ops::Range<usize>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            count,
+            row_height,
+            visible: 8,
+            reserved: None,
+            empty: SharedString::default(),
+            framed: true,
+            scroll: None,
+            rows: Box::new(rows),
+        }
+    }
+
+    /// How many rows show before the list scrolls.
+    pub fn visible(mut self, visible: usize) -> Self {
+        self.visible = visible.max(1);
+        self
+    }
+
+    /// Shows as many rows as fit the window's height less `reserved`, for a list that is a page's
+    /// main content.
+    pub fn fill_window(mut self, reserved: f32) -> Self {
+        self.reserved = Some(reserved);
+        self
+    }
+
+    /// What shows when there are no rows, such as "No graph matches the filter."
+    pub fn empty(mut self, empty: impl Into<SharedString>) -> Self {
+        self.empty = empty.into();
+        self
+    }
+
+    /// Leaves out the border, for a list that is a page's main table.
+    pub fn unframed(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    /// Keeps the scroll position in `scroll`, so it survives the list being rebuilt.
+    pub fn track_scroll(mut self, scroll: &UniformListScrollHandle) -> Self {
+        self.scroll = Some(scroll.clone());
+        self
+    }
+}
+
+impl RenderOnce for LongList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let visible = match self.reserved {
+            Some(reserved) => {
+                let rem = window.rem_size();
+                let room = f32::from(window.viewport_size().height - ui(reserved).to_pixels(rem));
+                (room / f32::from(ui(self.row_height).to_pixels(rem))).floor().max(3.) as usize
+            }
+            None => self.visible,
+        };
+        let rows = self.count.min(visible).max(1);
+        let height = ui(self.row_height * rows as f32);
+        let body = if self.count == 0 {
+            div()
+                .h(height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_4()
+                .text_size(ui(13.))
+                .text_color(palette.muted)
+                .child(self.empty)
+                .into_any_element()
+        } else {
+            let render = self.rows;
+            uniform_list(self.id, self.count, move |range, window, cx| render(range, window, cx))
+                .when_some(self.scroll, |list, scroll| list.track_scroll(&scroll))
+                .h(height)
+                .into_any_element()
+        };
+        div().w_full().when(self.framed, |frame| frame.border_1().border_color(palette.rule).rounded_md().overflow_hidden()).child(body)
+    }
+}
+
+impl ListRow {
+    /// The row at `index` of its list; rows after the first draw a rule above them.
+    pub fn new(index: usize, title: impl Into<SharedString>) -> Self {
+        Self {
+            index,
+            title: title.into(),
+            badge: None,
+            detail: None,
+            leading: None,
+            trailing: Vec::new(),
+        }
+    }
+
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = Some(badge.into());
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
+        self
+    }
+
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing.push(trailing.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let badge = self.badge.map(|badge| {
+            div().flex_shrink_0().px_1p5().rounded_sm().bg(palette.plate).text_size(ui(11.)).text_color(palette.muted).child(badge)
+        });
+        h_stack()
+            .h(ui(LIST_ROW))
+            .w_full()
+            .px_3()
+            .gap_3()
+            .when(self.index > 0, |row| row.border_t_1().border_color(palette.rule))
+            .children(self.leading)
+            .child(
+                v_stack()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_stack()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(self.title))
+                            .children(badge),
+                    )
+                    .when_some(self.detail, |text, detail| {
+                        text.child(div().min_w_0().truncate().text_size(ui(12.)).text_color(palette.muted).child(detail))
+                    }),
+            )
+            .children(self.trailing)
+    }
+}
+
 /* === Public Functions === */
+
+/// Whether every word of a search `query` appears in one of `fields`, ignoring case: how every
+/// long list filters.
+pub fn matches_words(query: &str, fields: &[&str]) -> bool {
+    let haystack = fields.join(" ").to_lowercase();
+    query.split_whitespace().all(|word| haystack.contains(&word.to_lowercase()))
+}
 
 /// A Lucide icon from the bundled assets, tinted.
 pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
