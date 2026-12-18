@@ -39,6 +39,10 @@ def test_pages_and_outlines_round_trip(graph: kastalia.Graph) -> None:
     graph.move_block(second, tree.blocks[0].id, index=0)
     assert graph.block(second).parent == tree.blocks[0].id
     graph.set_content(second, "Moved")
+    books = tree.blocks[0].id
+    graph.set_content(books, "Folded Books", collapsed=True)
+    assert graph.undo()
+    assert (graph.block(books).content, graph.block(books).collapsed) == ("Books", False)
     graph.delete_block(top)
     assert graph.block(top) is None
     assert graph.undo()
@@ -170,8 +174,10 @@ def test_attachments_and_journals(graph: kastalia.Graph, tmp_path: Path) -> None
     assert graph.undo()
 
     day = datetime.date(2026, 12, 13)
+    assert graph.journal_page(day) is None
     journal = graph.journal(day)
     assert graph.journal(day) == journal
+    assert graph.journal_page(day).id == journal
     assert graph.journals()[0].title == "Dec 13th, 2026"
 
 

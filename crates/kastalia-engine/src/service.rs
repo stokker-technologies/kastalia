@@ -141,7 +141,8 @@ impl GraphService for GraphServer {
                 Some(Page::Title(title)) => graph.page(&title),
                 Some(Page::Id(id)) => graph.page_by_id(convert::id(&id)?),
                 Some(Page::Identifier(identifier)) => graph.page_by_identifier(&identifier),
-                None => return Err(Error::Invalid("name the page by title, id or identifier".into())),
+                Some(Page::Journal(date)) => graph.journal_page(convert::date_from(&date)?),
+                None => return Err(Error::Invalid("name the page by title, id, identifier or journal day".into())),
             };
             Ok(pb::GetPageResponse {
                 page: found.as_ref().map(convert::page_info),
@@ -420,9 +421,13 @@ impl GraphService for GraphServer {
     }
 
     async fn set_content(&self, request: Request<pb::SetContentRequest>) -> CallResult<pb::SetContentResponse> {
-        let pb::SetContentRequest { block, content } = request.get_ref().clone();
+        let pb::SetContentRequest { block, content, collapsed } = request.get_ref().clone();
         self.edit(&request, move |graph| {
-            graph.set_content(convert::id(&block)?, &content)?;
+            let block = convert::id(&block)?;
+            match collapsed {
+                Some(collapsed) => graph.set_content_and_collapsed(block, &content, collapsed)?,
+                None => graph.set_content(block, &content)?,
+            }
             Ok(pb::SetContentResponse {})
         })
         .await

@@ -152,7 +152,7 @@ message ListPagesResponse {
   repeated PageInfo pages = 1;
 }
 
-// Names a page by title or id.
+// Names a page by title, id, identifier or journal day.
 message GetPageRequest {
   // How the page is named.
   oneof page {
@@ -162,6 +162,8 @@ message GetPageRequest {
     string id = 2;
     // The page's readable identifier, such as `projects/kastalia`.
     string identifier = 3;
+    // The journal page of a day, without creating it.
+    kastalia.model.v1.Date journal = 4;
   }
 }
 
@@ -421,6 +423,8 @@ message SetContentRequest {
   string block = 1;
   // The new text.
   string content = 2;
+  // When set, also folds or unfolds the block, in the same edit and undo step as the text.
+  optional bool collapsed = 3;
 }
 
 // The text was replaced.
