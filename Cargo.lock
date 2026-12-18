@@ -6146,7 +6146,6 @@ dependencies = [
  "kastalia-runtime",
  "kastalia-storage",
  "kastalia-transport",
- "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -6154,7 +6153,6 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tracing",
- "uuid",
 ]
 
 [[package]]

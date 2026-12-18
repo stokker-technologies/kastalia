@@ -24,7 +24,7 @@
 // Standard Library Imports
 use std::path::Path;
 use std::sync::{Arc, OnceLock, Weak};
-use std::thread::{JoinHandle, Thread};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 // Third Party Imports
@@ -72,8 +72,9 @@ pub struct Jobs {
 struct Signal {
     changes: watch::Sender<u64>,
 
-    /// The follower thread, woken when someone subscribes so it starts checking at once.
-    follower: OnceLock<Thread>,
+    /// The follower thread, woken when someone subscribes so it starts checking at once, and
+    /// joined when the signal goes, so the graph's files are closed once its last host is.
+    follower: OnceLock<JoinHandle<()>>,
 }
 
 /// One call for the graph's owner: run it on the graph, or decline it, which answers the caller
@@ -165,7 +166,7 @@ impl Host {
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         let receiver = self.signal.changes.subscribe();
         if let Some(follower) = self.signal.follower.get() {
-            follower.unpark();
+            follower.thread().unpark();
         }
         receiver
     }
@@ -187,8 +188,20 @@ impl Host {
         let signal = Arc::downgrade(&self.signal);
         let thread = std::thread::Builder::new().name("kastalia-follow".into()).spawn(move || follow(&log, &signal))?;
         // A Second Follower From a Racing Call Ends on Its Own Once the Host Is Dropped.
-        let _ = self.signal.follower.set(thread.thread().clone());
+        let _ = self.signal.follower.set(thread);
         Ok(())
+    }
+}
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        // The Follower Holds the Graph's Database Open; Windows Cannot Move a Folder Until It Ends.
+        if let Some(follower) = self.follower.take() {
+            follower.thread().unpark();
+            if follower.thread().id() != std::thread::current().id() {
+                let _ = follower.join();
+            }
+        }
     }
 }
 
