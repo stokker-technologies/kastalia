@@ -29,6 +29,10 @@ use harmos_storage::StorageFuture;
 
 /* === Constants === */
 
+/// The folder under the root that removed blobs move to, laid out like the root itself. Older builds
+/// never look inside it: its entries are not shaped like hashes.
+pub const TRASH: &str = ".trash";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -86,6 +90,11 @@ impl Folder {
     /// The folder the blobs live in.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Where a removed blob waits in the trash.
+    fn trashed(&self, hash: &str) -> Result<PathBuf> {
+        Ok(self.root.join(TRASH).join(relative(hash)?))
     }
 
     /// Stores `bytes` already known to hash to `hash`.
@@ -165,18 +174,76 @@ impl BlobStore for Folder {
         Ok(hashes)
     }
 
+    /// Moves the blob into the trash rather than deleting it, stamped with the time it went, so a
+    /// build that still needs it, or a restore, can bring it back until [`BlobStore::purge`] lets it go.
     fn remove(&self, hash: &str) -> Result<()> {
-        match fs::remove_file(self.root.join(relative(hash)?)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
+        let path = self.root.join(relative(hash)?);
+        let trashed = self.trashed(hash)?;
+        fs::create_dir_all(trashed.parent().unwrap_or(&self.root))?;
+        match fs::rename(&path, &trashed) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        // Renaming Keeps the Old Time; the Trash Counts From the Removal.
+        fs::OpenOptions::new().write(true).open(&trashed)?.set_modified(std::time::SystemTime::now())?;
+        Ok(())
+    }
+
+    fn restore(&self, hash: &str) -> Result<bool> {
+        let trashed = self.trashed(hash)?;
+        if !trashed.is_file() {
+            return Ok(false);
+        }
+        let path = self.root.join(relative(hash)?);
+        fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
+        match fs::rename(&trashed, &path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(path.is_file()),
+            Err(error) => Err(error.into()),
         }
     }
 
+    fn purge(&self, kept: std::time::Duration) -> Result<usize> {
+        let trash = self.root.join(TRASH);
+        let shards = match fs::read_dir(&trash) {
+            Ok(shards) => shards,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let now = std::time::SystemTime::now();
+        let mut purged = 0;
+        for shard in shards {
+            let shard = shard?.path();
+            if !shard.is_dir() {
+                continue;
+            }
+            for blob in fs::read_dir(&shard)? {
+                let blob = blob?;
+                if check(&blob.file_name().to_string_lossy()).is_err() {
+                    continue;
+                }
+                let removed = blob.metadata()?.modified()?;
+                if now.duration_since(removed).is_ok_and(|age| age >= kept) {
+                    fs::remove_file(blob.path())?;
+                    purged += 1;
+                }
+            }
+        }
+        Ok(purged)
+    }
+
+    /// The blob's file, or its file in the trash, which a reader may still open; only
+    /// [`BlobStore::restore`] moves it back.
     fn local_path(&self, hash: &str) -> Result<PathBuf> {
         check(hash)?;
         let path = self.root.join(relative(hash)?);
-        match path.is_file() {
-            true => Ok(path),
+        if path.is_file() {
+            return Ok(path);
+        }
+        let trashed = self.trashed(hash)?;
+        match trashed.is_file() {
+            true => Ok(trashed),
             false => Err(Error::Missing(hash.to_owned())),
         }
     }

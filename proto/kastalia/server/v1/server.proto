@@ -159,12 +159,19 @@ message CreateInviteResponse {
 }
 
 // Asks for the caller's devices.
-message ListDevicesRequest {}
+message ListDevicesRequest {
+  // The most devices to return; 0 asks for the server's default, and the server caps it.
+  uint32 page_size = 1;
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 2;
+}
 
 // The caller's devices.
 message ListDevicesResponse {
   // The signed-in devices, newest first.
   repeated Device devices = 1;
+  // Asks for the next page; empty on the last page.
+  string next_page_token = 2;
 }
 
 // Signs a device out.
@@ -177,12 +184,19 @@ message RevokeDeviceRequest {
 message RevokeDeviceResponse {}
 
 // Asks for the caller's graphs.
-message ListGraphsRequest {}
+message ListGraphsRequest {
+  // The most graphs to return; 0 asks for the server's default, and the server caps it.
+  uint32 page_size = 1;
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 2;
+}
 
 // The caller's graphs.
 message ListGraphsResponse {
   // The graphs, by name.
   repeated Graph graphs = 1;
+  // Asks for the next page; empty on the last page.
+  string next_page_token = 2;
 }
 
 // Creates a graph.

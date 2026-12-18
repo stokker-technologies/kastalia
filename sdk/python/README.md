@@ -5,33 +5,36 @@ that the desktop app runs for the graph it has open, or that `kastalia-serve` ru
 
 ## Install
 
+The SDK is not on PyPI yet; install it from this repository:
+
 ```sh
-uv add kastalia
+uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia@dev#subdirectory=sdk/python"
 ```
 
 ## Quick Start
+
+A client talks to the server of one graph: the app serves the graph it has open, and
+`kastalia-serve <graph folder> --create` serves one without the app. Pass the graph's folder; the
+app shows it in View > Panels > Agent Edits under Pair an Agent.
 
 ```python
 import datetime
 import kastalia
 from kastalia import Outline
 
-# The app serves its open graph; or run `kastalia-serve <graph folder>`.
-with kastalia.connect("~/.local/share/kastalia/graphs/default", principal="agent:notes") as graph:
+with kastalia.connect("path/to/graph", principal="agent:notes") as graph:
     page = graph.create_page("Reading List", [Outline("Books", ["The Odyssey", "The Iliad"])])
     graph.insert_block(page, "Articles #todo")
     graph.set_property(page, "due", datetime.date(2026, 12, 24))
 
     for hit in graph.search("odyssey"):
         print(hit.kind, hit.text)
-
-    for batch in graph.watch():  # new changes by anyone, as they happen
-        for change in batch:
-            print(change.actor, change.op, change.node)
 ```
 
 `connect` finds the server from the endpoint file (`graph.db.endpoint`) beside the graph. Pass
-`url=` and `token=` instead to reach a server elsewhere.
+`url=` and `token=` instead to reach a server elsewhere. [examples/tour.py](examples/tour.py)
+builds and reads back a small page, and [examples/watch.py](examples/watch.py) prints changes by
+anyone as they happen with `graph.watch()`.
 
 ## Principals and Undo
 

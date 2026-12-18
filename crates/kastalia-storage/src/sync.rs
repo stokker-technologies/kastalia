@@ -168,9 +168,10 @@ impl Store {
                 "UPDATE changes SET server_seq = ?3 WHERE device = ?1 AND counter = ?2",
                 params![device.to_string(), counter, seq],
             )?;
-            self.head = self.head.max(*seq);
         }
         transaction.commit()?;
+        // The Head Moves Only Once the Acknowledgements Are Stored.
+        self.head = acks.iter().fold(self.head, |head, (_, _, seq)| head.max(*seq));
         Ok(())
     }
 
@@ -211,7 +212,8 @@ impl Store {
         if self.graph_id == id {
             return Ok(());
         }
-        if !self.graph().nodes.is_empty() || !self.graph().tombstones.is_empty() || self.last_change()? > 0 {
+        let content: bool = self.connection.query_row("SELECT EXISTS (SELECT 1 FROM nodes)", [], |row| row.get(0))?;
+        if content || self.last_change()? > 0 {
             return Err(crate::Error::NotEmpty);
         }
         self.connection.execute("UPDATE meta SET value = ?1 WHERE key = 'graph_id'", [id.to_string()])?;
@@ -415,8 +417,8 @@ mod tests {
 
     fn commit(store: &mut Store, graph: &mut Graph, edit: impl Into<Edit>) {
         let edit = edit.into();
-        let touched = edit.touched(graph);
         edit.commit_to(graph).unwrap();
+        let touched = edit.touched(graph);
         let ops = edit.ops();
         store
             .sync_nodes(
@@ -428,6 +430,7 @@ mod tests {
                     edit: "test",
                     ops: &ops,
                     remote: None,
+                    whole: false,
                 },
             )
             .unwrap();
@@ -457,6 +460,34 @@ mod tests {
         assert_eq!(log.iter().map(|envelope| envelope.server_seq).collect::<Vec<_>>(), [Some(1), Some(2), Some(3)]);
         assert!(matches!(decode_op(&log[2].op), Some(Op::Text(_))));
         assert_eq!(store.sequenced_after(2, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_acknowledgement_leaves_the_head_alone() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut graph = Graph::default();
+        let (page, block) = (NodeId::generate(), NodeId::generate());
+        commit(
+            &mut store,
+            &mut graph,
+            CreatePage {
+                page,
+                title: "Notes".into(),
+                journal: None,
+                block,
+            },
+        );
+        store
+            .connection
+            .execute_batch("CREATE TRIGGER full BEFORE UPDATE ON changes WHEN NEW.counter = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            .unwrap();
+        let device = store.device_id();
+        assert!(store.acknowledge(&[(device, 1, 5), (device, 2, 6)]).is_err());
+        assert_eq!(store.head(), 0);
+        assert_eq!(store.sequence_of(device, 1).unwrap(), None);
+        store.connection.execute_batch("DROP TRIGGER full").unwrap();
+        store.acknowledge(&[(device, 1, 5), (device, 2, 6)]).unwrap();
+        assert_eq!(store.head(), 6);
     }
 
     #[test]

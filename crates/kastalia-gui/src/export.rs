@@ -41,7 +41,7 @@ use crate::system;
 use crate::theme::{Palette, ui};
 use kastalia_domain::NodeId;
 use kastalia_domain::namespace::Hierarchy;
-use kastalia_export::{Diagram, Diagrams, Exporter, Standard, Template};
+use kastalia_export::{Diagram, Diagrams, Exporter, Prepared, Standard, Template};
 
 /* === Constants === */
 
@@ -59,11 +59,11 @@ const LISTED: usize = 200;
 /* === Structs === */
 
 /// One row of the dialog's page list: the page, how deep it sits in the tree, and the title shown.
-#[derive(Clone, Debug)]
-struct Listed {
-    row: PageRow,
+#[derive(Clone, Copy, Debug)]
+struct Listed<'a> {
+    row: &'a PageRow,
     depth: usize,
-    shown: String,
+    shown: &'a str,
 }
 
 /// The Export PDF dialog's fields, kept by the outliner between frames.
@@ -206,7 +206,7 @@ impl Outliner {
                         if chosen { palette.accent } else { palette.muted },
                         15.,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().child(listed.shown))
+                    .child(div().flex_1().min_w_0().truncate().child(listed.shown.to_owned()))
                     .child(div().text_size(ui(12.)).text_color(palette.faint).child(blocks(listed.row.blocks)))
                     .on_click(move |_, _, cx| {
                         outliner
@@ -310,8 +310,8 @@ impl Outliner {
         .detach();
     }
 
-    /// Draws the diagrams of `pages` in the workers, then writes the PDF to `path` and closes the
-    /// dialog.
+    /// Draws the diagrams of `pages` in the workers, then typesets the PDF in the background,
+    /// writes it to `path` and closes the dialog. Only reading the graph and its files runs here.
     fn export_to(&mut self, pages: Vec<(NodeId, usize)>, standard: Standard, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
         let sources = self.workspace.read(|graph| kastalia_export::document::diagram_sources_of(graph, &ids));
@@ -320,16 +320,34 @@ impl Outliner {
         self.export.busy = true;
         self.export.error = None;
         cx.notify();
+        let template = self.export_template_path();
         let drawing = cx.background_spawn(async move { draw_diagrams(&service, &sources, &theme) });
         cx.spawn_in(window, async move |this, cx| {
             let (diagrams, undrawn) = drawing.await;
-            this.update_in(cx, |this, window, cx| {
-                this.export.busy = false;
+            let Ok((prepared, title)) = this.update(cx, |this, _| {
                 let title = match pages.as_slice() {
                     [(page, _)] => this.workspace.read(|graph| graph.node(*page).map(|node| node.title.clone()).unwrap_or_default()),
                     pages => format!("{} pages", pages.len()),
                 };
-                match this.write_pdf(&pages, standard, &diagrams, &path) {
+                let blobs = this.workspace.blobs();
+                (this.workspace.read(|graph| Prepared::new(graph, &pages, blobs, &diagrams)), title)
+            }) else {
+                return;
+            };
+            let target = path.clone();
+            let written = cx
+                .background_spawn(async move {
+                    let template = match template? {
+                        Some(path) => Template::load(&path).map_err(|error| error.to_string())?,
+                        None => Template::default(),
+                    };
+                    let pdf = Exporter::new().export(&prepared.map_err(|error| error.to_string())?, &template, standard);
+                    std::fs::write(&target, pdf.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.export.busy = false;
+                match written {
                     Ok(()) => {
                         window.close_dialog(cx);
                         let note = match undrawn {
@@ -357,26 +375,16 @@ impl Outliner {
         }
     }
 
-    fn write_pdf(&self, pages: &[(NodeId, usize)], standard: Standard, diagrams: &Diagrams, path: &Path) -> Result<(), String> {
-        let template = self.export_template()?;
-        let exporter = Exporter::new();
-        let blobs = self.workspace.blobs();
-        let pdf = self
-            .workspace
-            .read(|graph| exporter.export_pages(graph, pages, blobs, standard, &template, diagrams))
-            .map_err(|error| error.to_string())?;
-        std::fs::write(path, pdf).map_err(|error| error.to_string())
-    }
-
-    /// The template chosen in Settings, read from disk at each export so edits apply at once.
-    fn export_template(&self) -> Result<Template, String> {
-        let Some(name) = &self.settings.export_template else { return Ok(Template::default()) };
+    /// Where the template chosen in Settings is, or `None` for the built-in one. The template is
+    /// read from disk at each export, so edits apply at once.
+    fn export_template_path(&self) -> Result<Option<PathBuf>, String> {
+        let Some(name) = &self.settings.export_template else { return Ok(None) };
         let found =
             self.templates_dir().and_then(|dir| kastalia_export::template::discover(&dir).into_iter().find(|(found, _)| found == name));
         let Some((_, path)) = found else {
             return Err(format!("the export template {name} is no longer in the templates folder; choose another in Settings"));
         };
-        Template::load(&path).map_err(|error| error.to_string())
+        Ok(Some(path))
     }
 
     /// Where export templates live: the config directory's `templates` folder.
@@ -434,30 +442,22 @@ fn paper() -> Palette {
 
 /// The dialog's page list. Without a query: the named pages as their tree, every branch open, then
 /// the journals. With one: every page whose full title holds it, ignoring case, flat.
-fn listed(pages: &[PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed> {
+fn listed<'a>(pages: &'a [PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed<'a>> {
     let query = query.trim().to_lowercase();
     if !query.is_empty() {
         return pages
             .iter()
             .filter(|row| row.title.to_lowercase().contains(&query))
-            .map(|row| Listed {
-                row: row.clone(),
-                depth: 0,
-                shown: row.title.clone(),
-            })
+            .map(|row| Listed { row, depth: 0, shown: &row.title })
             .collect();
     }
     let by_id: std::collections::HashMap<NodeId, &PageRow> = pages.iter().map(|row| (row.id, row)).collect();
     let tree = hierarchy.rows(|_| true).into_iter().filter_map(|(page, depth)| {
-        let row = by_id.get(&page)?;
-        let shown = if depth == 0 { row.title.clone() } else { row.short.clone() };
-        Some(Listed { row: (*row).clone(), depth, shown })
+        let row = *by_id.get(&page)?;
+        let shown = if depth == 0 { &row.title } else { &row.short };
+        Some(Listed { row, depth, shown })
     });
-    let journals = pages.iter().filter(|row| row.journal).map(|row| Listed {
-        row: row.clone(),
-        depth: 0,
-        shown: row.title.clone(),
-    });
+    let journals = pages.iter().filter(|row| row.journal).map(|row| Listed { row, depth: 0, shown: &row.title });
     tree.chain(journals).collect()
 }
 
@@ -513,22 +513,36 @@ fn blocks(count: usize) -> String {
     if count == 1 { "1 block".to_owned() } else { format!("{count} blocks") }
 }
 
-/// Draws each D2 source through the workers for print, with labels outlined; a source that does
-/// not draw is left out, to be printed as code, and counted.
+/// Draws each D2 source through the workers for print, with labels outlined, one worker per core;
+/// a source that does not draw is left out, to be printed as code, and counted.
 fn draw_diagrams(service: &kastalia_diagram::Diagrams, sources: &[String], theme: &kastalia_diagram::Theme) -> (Diagrams, usize) {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let drawn: Vec<_> = std::thread::scope(|scope| {
+        let lanes: Vec<_> = (0..cores.min(sources.len()))
+            .map(|lane| {
+                scope.spawn(move || {
+                    sources
+                        .iter()
+                        .skip(lane)
+                        .step_by(cores)
+                        .map(|source| (source, service.svg(source, theme).and_then(|svg| kastalia_diagram::outlined(&svg))))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        lanes.into_iter().flat_map(|lane| lane.join().unwrap_or_default()).collect()
+    });
     let mut diagrams = Diagrams::new();
-    let mut undrawn = 0;
-    for source in sources {
-        match service.svg(source, theme).and_then(|svg| kastalia_diagram::outlined(&svg)) {
+    for (source, result) in drawn {
+        match result {
             Ok((svg, width)) => {
                 diagrams.insert(source.clone(), Diagram { svg, width });
             }
-            Err(error) => {
-                tracing::warn!(%error, "cannot draw a diagram for export");
-                undrawn += 1;
-            }
+            Err(error) => tracing::warn!(%error, "cannot draw a diagram for export"),
         }
     }
+    // The Sources Are Distinct, So Any Not Drawn Failed, Including Those of a Lane That Panicked.
+    let undrawn = sources.len() - diagrams.len();
     (diagrams, undrawn)
 }
 
@@ -595,10 +609,10 @@ mod tests {
         let (graph, rows, _) = tree();
         let hierarchy = graph.hierarchy();
         let all = listed(&rows, &hierarchy, "");
-        let shown: Vec<(&str, usize)> = all.iter().map(|listed| (listed.shown.as_str(), listed.depth)).collect();
+        let shown: Vec<(&str, usize)> = all.iter().map(|listed| (listed.shown, listed.depth)).collect();
         assert_eq!(shown, [("Projects", 0), ("Acme", 1), ("Q1", 2), ("Beta", 1), ("Rust", 0), ("Dec 13th, 2026", 0)]);
         let found = listed(&rows, &hierarchy, " acme ");
-        assert_eq!(found.iter().map(|listed| listed.shown.as_str()).collect::<Vec<_>>(), ["Projects/Acme", "Projects/Acme/Q1"]);
+        assert_eq!(found.iter().map(|listed| listed.shown).collect::<Vec<_>>(), ["Projects/Acme", "Projects/Acme/Q1"]);
         assert!(listed(&rows, &hierarchy, "nothing").is_empty());
     }
 

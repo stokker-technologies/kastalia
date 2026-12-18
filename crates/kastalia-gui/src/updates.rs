@@ -27,7 +27,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::setting::{SettingGroup, SettingPage};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::*;
 use kastalia_update::{Install, Key, Release, Source, Version};
@@ -360,40 +361,80 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
 
 /// The Settings dialog's Updates page: automatic checks, a manual check and where updates come from.
 pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
+    use crate::settings_dialog::Row;
     let this = entity.read(cx);
-    let source = format!("Version {} · {}", env!("CARGO_PKG_VERSION"), feed(&this.settings.updates));
-    let page = crate::settings_dialog::page("Updates", "download");
+    let page = crate::settings_dialog::page("Updates");
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     if turned_off() {
-        let off = crate::settings_dialog::row("Updates", format!("Turned off on this computer by {SWITCH}."), move |_, _| div());
-        return page.group(SettingGroup::new().item(off));
+        let off = Row::text(version).description(format!("Updates are turned off on this computer by {SWITCH}.")).keywords(["updates"]);
+        return page.group(SettingGroup::new().item(off.item()));
     }
-    let automatic = {
-        let (reader, writer) = (entity.downgrade(), entity.downgrade());
-        SettingItem::new(
-            "Check Automatically",
-            SettingField::switch(
-                move |cx| reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic),
-                move |_, cx| {
-                    writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
-                },
-            ),
-        )
-        .description(format!("Look for a new version of {} in the background.", crate::product!()))
+    let checked = match this.settings.updates.checked {
+        Some(checked) => {
+            format!("Last checked {}.", ago(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(), checked))
+        }
+        None => "Not checked yet.".to_owned(),
     };
     let check = {
         let outliner = entity.downgrade();
-        crate::settings_dialog::row("Check Now", source, move |_, _| {
+        Row::new(version, move |_, _| {
             let outliner = outliner.clone();
             Button::new("check-updates").label("Check Now").small().outline().on_click(move |_, window, cx| {
                 window.close_dialog(cx);
                 outliner.update(cx, |this, cx| this.open_updates(window, cx)).ok();
             })
         })
+        .description(checked)
+        .keywords(["updates", "check now"])
     };
-    page.group(SettingGroup::new().item(automatic).item(check))
+    let automatic = {
+        let (reader, writer, resetter) = (entity.downgrade(), entity.downgrade(), entity.downgrade());
+        let modified = entity.downgrade();
+        Row::new("Check Automatically", move |_, cx| {
+            let checked = reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic);
+            let writer = writer.clone();
+            Switch::new("check-automatically").checked(checked).on_click(move |_, _, cx| {
+                writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+            })
+        })
+        .description(format!("Look for a new version of {} in the background.", crate::product!()))
+        .resets(
+            move |cx| modified.upgrade().is_some_and(|entity| !entity.read(cx).settings.updates.automatic),
+            move |_, cx| {
+                resetter.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+            },
+        )
+    };
+    let source = feed(&this.settings.updates);
+    let copy = source.clone();
+    let feed = Row::new("Update Feed", move |_, _| {
+        let copy = copy.clone();
+        Button::new("copy-feed").label("Copy").small().outline().on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+        })
+    })
+    .description(source)
+    .keywords(["feed", "url", FEED_VARIABLE]);
+    page.group(SettingGroup::new().item(check.item()).item(automatic.item())).group(
+        SettingGroup::new()
+            .title("Advanced")
+            .description(format!("Set feed under [updates] in settings.toml, or {FEED_VARIABLE}, to use another feed."))
+            .item(feed.item()),
+    )
 }
 
 /* === Private Functions === */
+
+/// How long before `now` the moment `then` was, both in seconds since the Unix epoch.
+pub(crate) fn ago(now: u64, then: u64) -> String {
+    let plural = |count: u64, unit: &str| format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
+    match now.saturating_sub(then) {
+        seconds if seconds < 60 => "just now".to_owned(),
+        seconds if seconds < 60 * 60 => plural(seconds / 60, "minute"),
+        seconds if seconds < 24 * 60 * 60 => plural(seconds / (60 * 60), "hour"),
+        seconds => plural(seconds / (24 * 60 * 60), "day"),
+    }
+}
 
 /// The Update dialog's body for the current phase.
 fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
@@ -595,6 +636,15 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn last_checked_reads_as_time_ago() {
+        assert_eq!(ago(100, 90), "just now");
+        assert_eq!(ago(3_600 + 60, 3_600), "1 minute ago");
+        assert_eq!(ago(20_000, 20_000 - 3 * 3_600), "3 hours ago");
+        assert_eq!(ago(10 * 86_400, 8 * 86_400), "2 days ago");
+        assert_eq!(ago(5, 10), "just now", "a clock that went back reads as now");
+    }
 
     #[::core::prelude::v1::test]
     fn the_project_feed_is_the_latest_release() {

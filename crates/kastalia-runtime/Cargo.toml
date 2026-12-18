@@ -99,6 +99,7 @@ tempfile = { workspace = true, default-features = true }
 # Networking
 
 # Storage
+rusqlite = { workspace = true }
 
 # UI
 

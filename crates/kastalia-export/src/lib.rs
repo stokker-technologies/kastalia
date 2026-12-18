@@ -87,6 +87,13 @@ struct Sheet<'a> {
     assets: &'a Assets,
 }
 
+/// What a PDF is made from, taken from the graph and its files: the document and its images.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    document: Document,
+    images: Vec<(String, Bytes)>,
+}
+
 /// What an export reads besides its document: the helpers' and template's sources, the images and
 /// template files, and, when the template brings fonts, the bundled fonts with them.
 #[derive(Default)]
@@ -123,40 +130,12 @@ impl Exporter {
         }
     }
 
-    /// The PDF of `page` in the default template, with its attached images read from `blobs`.
-    pub fn export(&self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard) -> Result<Vec<u8>> {
-        self.export_with(graph, page, blobs, standard, &Template::default())
-    }
-
-    /// The PDF of `page` in `template`, with its attached images read from `blobs`. Fonts in the
-    /// template (`.ttf`, `.otf`, `.ttc`) join the bundled ones for this export.
-    pub fn export_with(
-        &self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template,
-    ) -> Result<Vec<u8>> {
-        self.export_page(graph, page, blobs, standard, template, &Diagrams::new())
-    }
-
-    /// The PDF of `page` in `template`, with its attached images read from `blobs` and its D2
-    /// diagrams taken from `diagrams` (see [`document::diagram_sources`]); a diagram missing there
-    /// is printed as its source.
-    pub fn export_page(
-        &self, graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template, diagrams: &Diagrams,
-    ) -> Result<Vec<u8>> {
-        self.export_pages(graph, &[(page, 0)], blobs, standard, template, diagrams)
-    }
-
-    /// One PDF of several pages, each with its depth in the exported tree, in the order given (see
-    /// [`document::write_pages`]); otherwise as [`Exporter::export_page`].
-    pub fn export_pages(
-        &self, graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, standard: Standard, template: &Template,
-        diagrams: &Diagrams,
-    ) -> Result<Vec<u8>> {
-        let document = document::write_pages(graph, pages, diagrams).ok_or(Error::NoPage)?;
+    /// The PDF of `prepared` in `template`. Fonts in the template (`.ttf`, `.otf`, `.ttc`) join the
+    /// bundled ones for this export. Needs no graph, so it runs off the thread that holds one.
+    pub fn export(&self, prepared: &Prepared, template: &Template, standard: Standard) -> Result<Vec<u8>> {
         let mut assets = Assets::new(template)?;
-        for hash in &document.images {
-            if let Ok(bytes) = blobs.get(hash) {
-                assets.files.insert(image_id(hash), Bytes::new(bytes));
-            }
+        for (hash, bytes) in &prepared.images {
+            assets.files.insert(image_id(hash), bytes.clone());
         }
         let added: Vec<Font> = template
             .files
@@ -168,7 +147,7 @@ impl Exporter {
             let fonts: Vec<Font> = self.fonts.iter().cloned().chain(added).collect();
             assets.fonts = Some((LazyHash::new(FontBook::from_fonts(&fonts)), fonts));
         }
-        self.pdf(&document, &assets, standard)
+        self.pdf(&prepared.document, &assets, standard)
     }
 
     /// Compiles `document`, swapping in fallbacks for the parts that fail, and writes the PDF.
@@ -206,6 +185,18 @@ impl Exporter {
 impl Default for Exporter {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Prepared {
+    /// The Typst document of `pages`, each with its depth in the exported tree, in the order given
+    /// (see [`document::write_pages`]), with its attached images read from `blobs` and its D2
+    /// diagrams taken from `diagrams` (see [`document::diagram_sources_of`]); a diagram missing
+    /// there is printed as its source.
+    pub fn new(graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, diagrams: &Diagrams) -> Result<Self> {
+        let document = document::write_pages(graph, pages, diagrams).ok_or(Error::NoPage)?;
+        let images = document.images.iter().filter_map(|hash| Some((hash.clone(), Bytes::new(blobs.get(hash).ok()?)))).collect();
+        Ok(Self { document, images })
     }
 }
 
@@ -339,6 +330,13 @@ mod tests {
     use kastalia_blobs::Memory;
     use kastalia_domain::{File, Node, Property, PropertyKind};
 
+    /// The PDF of `page` alone.
+    fn export_page(
+        graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template, diagrams: &Diagrams,
+    ) -> Result<Vec<u8>> {
+        Exporter::new().export(&Prepared::new(graph, &[(page, 0)], blobs, diagrams)?, template, standard)
+    }
+
     /// A page with every kind of block content, including a broken formula and a missing image.
     fn graph(blobs: &Memory) -> (Graph, NodeId) {
         let mut graph = Graph::default();
@@ -452,7 +450,7 @@ mod tests {
         assert!(document.source.contains("#raw(\"broken\", block: true, lang: \"d2\")"), "an undrawn diagram is printed as code");
         assert!(document.source.contains("#raw(\"fn main() {}\", block: true, lang: \"rust\")"));
         assert!(document.source.contains("#raw(\"plain\", block: true)"));
-        let pdf = Exporter::new().export_page(&graph, page, &Memory::default(), Standard::PdfA, &Template::default(), &diagrams).unwrap();
+        let pdf = export_page(&graph, page, &Memory::default(), Standard::PdfA, &Template::default(), &diagrams).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
@@ -460,7 +458,7 @@ mod tests {
     fn a_diagram_that_fails_to_typeset_falls_back_to_its_source() {
         let (graph, page) = fenced();
         let diagrams = Diagrams::from([("a -> b".to_owned(), Diagram { svg: "not svg".to_owned(), width: 10. })]);
-        let pdf = Exporter::new().export_page(&graph, page, &Memory::default(), Standard::Pdf, &Template::default(), &diagrams).unwrap();
+        let pdf = export_page(&graph, page, &Memory::default(), Standard::Pdf, &Template::default(), &diagrams).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
@@ -488,9 +486,8 @@ mod tests {
         assert!(!document.source.contains("\"parent\""), "the parent link is bookkeeping, not a property to print");
         let kickoff = document.source.find("Kickoff").unwrap();
         assert!(document.source.find("Overview").unwrap() < kickoff && kickoff < document.source.find("Plan").unwrap());
-        let pdf = Exporter::new()
-            .export_pages(&graph, &pages, &Memory::default(), Standard::Pdf, &Template::default(), &Diagrams::new())
-            .unwrap();
+        let prepared = Prepared::new(&graph, &pages, &Memory::default(), &Diagrams::new()).unwrap();
+        let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
@@ -506,7 +503,7 @@ mod tests {
     fn pages_export_to_pdf() {
         let blobs = Memory::default();
         let (graph, page) = graph(&blobs);
-        let pdf = Exporter::new().export(&graph, page, &blobs, Standard::Pdf).unwrap();
+        let pdf = export_page(&graph, page, &blobs, Standard::Pdf, &Template::default(), &Diagrams::new()).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(!contains(&pdf, b"pdfaid:part"));
     }
@@ -515,7 +512,7 @@ mod tests {
     fn pdf_a_exports_declare_part_two_level_b() {
         let blobs = Memory::default();
         let (graph, page) = graph(&blobs);
-        let pdf = Exporter::new().export(&graph, page, &blobs, Standard::PdfA).unwrap();
+        let pdf = export_page(&graph, page, &blobs, Standard::PdfA, &Template::default(), &Diagrams::new()).unwrap();
         assert!(contains(&pdf, b"<pdfaid:part>2</pdfaid:part>"));
         assert!(contains(&pdf, b"<pdfaid:conformance>B</pdfaid:conformance>"));
         assert!(contains(&pdf, b"/OutputIntents"));
@@ -545,7 +542,7 @@ mod tests {
         graph.nodes.get_mut(&parent).unwrap().children.push(child);
         node.children.push(parent);
         graph.nodes.insert(page, node);
-        let pdf = Exporter::new().export(&graph, page, &Memory::default(), Standard::Pdf).unwrap();
+        let pdf = export_page(&graph, page, &Memory::default(), Standard::Pdf, &Template::default(), &Diagrams::new()).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
@@ -556,7 +553,7 @@ mod tests {
         let template = Template::from_source(
             "#let tag(body) = text(fill: red, body)\n#let template(title: none, properties: (), body) = { set page(paper: \"us-letter\"); heading(title); body }\n",
         );
-        let pdf = Exporter::new().export_with(&graph, page, &blobs, Standard::Pdf, &template).unwrap();
+        let pdf = export_page(&graph, page, &blobs, Standard::Pdf, &template, &Diagrams::new()).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         // US Letter Is 612 by 792 Points, A4 595 by 842.
         assert!(contains(&pdf, b"612 792"));
@@ -567,7 +564,7 @@ mod tests {
         let blobs = Memory::default();
         let (graph, page) = graph(&blobs);
         let template = Template::from_source(include_str!("../../../docs/templates/example.typ"));
-        let pdf = Exporter::new().export_with(&graph, page, &blobs, Standard::PdfA, &template).unwrap();
+        let pdf = export_page(&graph, page, &blobs, Standard::PdfA, &template, &Diagrams::new()).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
@@ -576,7 +573,7 @@ mod tests {
         let blobs = Memory::default();
         let (graph, page) = graph(&blobs);
         let template = Template::from_source("#let template(title: none, properties: (), body) = body\n#let broken = (\n");
-        let error = Exporter::new().export_with(&graph, page, &blobs, Standard::Pdf, &template).unwrap_err();
+        let error = export_page(&graph, page, &blobs, Standard::Pdf, &template, &Diagrams::new()).unwrap_err();
         let Error::Typst(message) = error else { panic!("{error}") };
         assert!(message.contains("template/template.typ:"), "{message}");
     }
@@ -584,7 +581,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn a_missing_page_is_an_error() {
         let blobs = Memory::default();
-        let result = Exporter::new().export(&Graph::default(), NodeId::generate(), &blobs, Standard::Pdf);
+        let result = export_page(&Graph::default(), NodeId::generate(), &blobs, Standard::Pdf, &Template::default(), &Diagrams::new());
         assert!(matches!(result, Err(Error::NoPage)));
     }
 

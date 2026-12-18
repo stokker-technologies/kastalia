@@ -27,15 +27,15 @@ use sha2::{Digest, Sha256};
 
 // Local Imports
 use super::fixture_graph::{BORROWING, CODE, CONTENTS, DELETED, FILE, JOURNAL, LINKS, MATH, OWNERSHIP, RUST, TASK, TYPST, property, write};
-use kastalia_domain::{EditBlock, Graph, NodeId, PropertyKind};
-use kastalia_storage::schema::VERSION;
+use kastalia_domain::{EditBlock, NodeId, PropertyKind};
+use kastalia_storage::schema::{MINIMUM, VERSION};
 use kastalia_storage::{Cause, Context, Store};
 
 /* === Constants === */
 
-/// Schema versions that only development builds before v0.1.0 wrote, so no build exists to record
-/// them. The version 1 fixture migrates through both.
-const UNRECORDED: [i64; 2] = [2, 3];
+/// Schema versions this build upgrades that only development builds before v0.1.0 wrote, so no
+/// build exists to record them. Version 3 is the released version 4 fixture without its file rows.
+const UNRECORDED: [i64; 1] = [3];
 
 /* === Macros === */
 
@@ -84,15 +84,6 @@ fn graph_id(path: &Path) -> String {
 fn assert_backed_up(directory: &Path, found: i64) {
     let backup = directory.join(format!("graph.v{found}-backup.db.bak"));
     assert_eq!(user_version(&backup), found, "the backup is the graph as the version {found} build left it");
-}
-
-/// The live page titled `title`.
-fn page(graph: &Graph, title: &str) -> NodeId {
-    graph.nodes.iter().find(|(_, node)| node.title == title).map(|(id, _)| *id).unwrap_or_else(|| panic!("no page {title:?}"))
-}
-
-fn contents(graph: &Graph, parent: NodeId) -> Vec<&str> {
-    graph.node(parent).unwrap().children.iter().map(|child| graph.node(*child).unwrap().content.as_str()).collect()
 }
 
 /// Asserts the store holds the graph `fixture_graph` records, by its fixed ids.
@@ -157,6 +148,7 @@ fn assert_writable(path: &Path, block: NodeId) {
         edit: edit.name(),
         ops: &ops,
         remote: None,
+        whole: false,
     };
     store.sync(&graph, context).unwrap();
     drop(store);
@@ -178,7 +170,7 @@ fn sha256(path: &Path) -> String {
 
 #[test]
 fn every_schema_version_has_a_fixture() {
-    for version in 1..=VERSION {
+    for version in MINIMUM..=VERSION {
         if UNRECORDED.contains(&version) {
             continue;
         }
@@ -209,40 +201,9 @@ fn fixtures_match_their_recorded_checksums() {
 }
 
 #[test]
-fn the_version_one_fixture_migrates_to_this_version() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("graph.db");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch(&std::fs::read_to_string(fixtures().join("v1.sql")).unwrap()).unwrap();
-    drop(connection);
-
-    let store = Store::open(&path).unwrap();
-    assert_eq!(user_version(&path), VERSION);
-    assert_backed_up(directory.path(), 1);
-    let graph = store.graph();
-    let rust = page(graph, "Rust");
-    assert_eq!(contents(graph, rust), vec!["ownership *matters*", "read about [[Typst]] and #gpui"]);
-    let ownership = graph.node(rust).unwrap().children[0];
-    assert!(graph.node(ownership).unwrap().collapsed);
-    assert_eq!(contents(graph, ownership), vec!["borrowing, see `&mut`"]);
-    let journal = page(graph, "Dec 12th, 2026");
-    assert_eq!(graph.node(journal).unwrap().journal, Some(20_261_212));
-    let task = graph.node(journal).unwrap().children[0];
-    assert_eq!(graph.node(task).unwrap().properties["scheduled"], property(PropertyKind::Date, "2026-12-14"));
-    let properties = &graph.node(rust).unwrap().properties;
-    assert_eq!(properties["favorite"], property(PropertyKind::Checkbox, "true"));
-    assert_eq!(properties["rating"], property(PropertyKind::Number, "4.5"));
-    assert_eq!(properties["summary"], property(PropertyKind::Text, "a systems language"));
-    assert_eq!(store.referencing("rust").unwrap(), vec![task]);
-    assert_eq!(store.referencing("gpui").unwrap().len(), 1);
-    drop(store);
-    assert_writable(&path, task);
-}
-
-#[test]
 fn recorded_fixtures_open_migrate_and_stay_writable() {
     let mut opened = 0;
-    for version in 1..=VERSION {
+    for version in MINIMUM..=VERSION {
         let Some(fixture) = database(version) else { continue };
         let (directory, path) = copy(&fixture);
         let graph = graph_id(&path);

@@ -395,16 +395,14 @@ pub fn day(date: &Date) -> String {
     format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
 }
 
-/// Parses `YYYY-MM-DD`.
+/// Parses `YYYY-MM-DD`, refusing days a month does not have.
 pub fn parse_day(text: &str) -> Result<Date, String> {
-    let invalid = || format!("{text:?} is not a date like 2026-12-24");
-    let mut parts = text.trim().splitn(3, '-');
-    let mut next = || parts.next().and_then(|part| part.parse::<i64>().ok()).ok_or_else(invalid);
-    let (year, month, day) = (next()?, next()?, next()?);
-    let month = u32::try_from(month).ok().filter(|month| (1..=12).contains(month)).ok_or_else(invalid)?;
-    let day = u32::try_from(day).ok().filter(|day| (1..=31).contains(day)).ok_or_else(invalid)?;
-    let year = i32::try_from(year).map_err(|_| invalid())?;
-    Ok(Date { year, month, day })
+    let day = calendar_day(text).ok_or_else(|| format!("{text:?} is not a date like 2026-12-24"))?;
+    Ok(Date {
+        year: day.year(),
+        month: u32::from(u8::from(day.month())),
+        day: u32::from(day.day()),
+    })
 }
 
 /// A property value as JSON: strings, numbers, booleans, `{"date": "YYYY-MM-DD"}` and
@@ -452,16 +450,17 @@ pub fn parse_instant(text: &str) -> Result<i64, String> {
     let text = text.trim();
     let time = match time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339) {
         Ok(time) => time,
-        Err(_) => parse_day(text).ok().and_then(date).ok_or_else(|| format!("{text:?} is not a YYYY-MM-DD day or an RFC 3339 time"))?,
+        Err(_) => calendar_day(text)
+            .map(|day| day.midnight().assume_utc())
+            .ok_or_else(|| format!("{text:?} is not a YYYY-MM-DD day or an RFC 3339 time"))?,
     };
     i64::try_from(time.unix_timestamp_nanos() / 1_000_000).map_err(|_| format!("{text:?} is out of range"))
 }
 
-/// Midnight UTC of `day`.
-fn date(day: Date) -> Option<time::OffsetDateTime> {
-    let month = time::Month::try_from(u8::try_from(day.month).ok()?).ok()?;
-    let date = time::Date::from_calendar_date(day.year, month, u8::try_from(day.day).ok()?).ok()?;
-    Some(date.midnight().assume_utc())
+/// A `YYYY-MM-DD` day on the calendar.
+fn calendar_day(text: &str) -> Option<time::Date> {
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    time::Date::parse(text.trim(), &format).ok()
 }
 
 /// A properties map as JSON values, by key.
@@ -542,6 +541,8 @@ mod tests {
         }
         assert_eq!(value_from_json(&Json::Null).unwrap(), None);
         assert!(value_from_json(&serde_json::json!({ "date": "24.12.2026" })).is_err());
+        assert!(value_from_json(&serde_json::json!({ "date": "2026-02-31" })).is_err());
+        assert_eq!(parse_day(" 2028-02-29 "), Ok(Date { year: 2028, month: 2, day: 29 }));
         assert!(value_from_json(&serde_json::json!([1])).is_err());
     }
 
