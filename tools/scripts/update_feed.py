@@ -7,10 +7,12 @@
 # ***
 
 
-"""Writes the update feed (latest.json) for a release from its signed update files.
+"""Signs a release's update files and writes its update feed (latest.json).
 
-Every <name>.sig beside an update file adds that file under its <os>-<arch>-<kind> key: the
-Windows setup as "setup", the macOS archive as "app" and the AppImage as "appimage". The feed
+Every platform the release has a portable archive for (<binary>-<version>-<os>-<arch>.zip or
+.tar.gz) must have its update file: the Windows setup ("setup"), the macOS archive ("app") or
+the AppImage ("appimage"). Each is signed with `cargo packager signer sign`, which reads the key
+from CARGO_PACKAGER_SIGN_PRIVATE_KEY, and listed under its <os>-<arch>-<kind> key. The feed
 points at the release's download URLs, so it is valid once the release is published; apps find
 it at <repository>/releases/latest/download/latest.json. See docs/updates.md.
 """
@@ -22,6 +24,7 @@ import argparse
 import datetime
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,8 +40,8 @@ from pathlib import Path
 # === Constants === #
 
 PACKAGE = Path("target/package")
-# Update kinds by file ending, after <binary>-<version>-<os>-<arch>.
-KINDS = {"-setup.exe": "setup", ".tar.gz": "app", ".AppImage": "appimage"}
+# Each operating system's update file, by its ending after <binary>-<version>-<os>-<arch>, and kind.
+UPDATES = {"windows": ("-setup.exe", "setup"), "macos": (".tar.gz", "app"), "linux": (".AppImage", "appimage")}
 # Notes longer than this are cut; the release page has them all.
 NOTES_LIMIT = 8000
 
@@ -50,7 +53,7 @@ NOTES_LIMIT = 8000
 # === Public Functions === #
 
 def main() -> int:
-    """Collect the signed files and write the feed."""
+    """Sign the update files and write the feed."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tag", required=True, help="The release tag, such as v0.1.1")
     parser.add_argument("--repository", required=True, help="owner/name on GitHub")
@@ -69,9 +72,6 @@ def main() -> int:
         "page": f"{base}/tag/{args.tag}",
         "platforms": platforms(args.directory, args.binary, version, f"{base}/download/{args.tag}"),
     }
-    if not feed["platforms"]:
-        print("error: no signed update files found", file=sys.stderr)
-        return 1
     output = args.output or args.directory / "latest.json"
     output.write_text(json.dumps(feed, indent=2) + "\n")
     for key, asset in feed["platforms"].items():
@@ -80,21 +80,23 @@ def main() -> int:
 
 
 def platforms(directory: Path, binary: str, version: str, download: str) -> dict:
-    """The feed entries for every signed update file in the directory."""
-    pattern = re.compile(rf"^{re.escape(binary)}-{re.escape(version)}-(?P<os>[a-z]+)-(?P<arch>[a-z0-9_]+)(?P<end>.+)$")
+    """Sign every platform's update file and return the feed entries; refuse a missing one."""
+    pattern = re.compile(rf"^{re.escape(binary)}-{re.escape(version)}-(?P<os>[a-z]+)-(?P<arch>[a-z0-9_]+)\.(zip|tar\.gz)$")
+    portables = [match for path in sorted(directory.iterdir()) if (match := pattern.match(path.name))]
+    if not portables:
+        raise SystemExit(f"error: no {binary} {version} portable archives in {directory}")
     entries = {}
-    for signature in sorted(directory.glob(f"{binary}-*.sig")):
-        asset = signature.with_suffix("")
-        match = pattern.match(asset.name)
-        kind = KINDS.get(match["end"]) if match else None
-        if not match or not kind or not asset.is_file():
-            print(f"skipping {signature.name}: not an update file", file=sys.stderr)
-            continue
-        if kind == "app" and match["os"] != "macos":
-            continue
+    for match in portables:
+        if match["os"] not in UPDATES:
+            raise SystemExit(f"error: no update file is defined for {match[0]}")
+        ending, kind = UPDATES[match["os"]]
+        asset = directory / f"{binary}-{version}-{match['os']}-{match['arch']}{ending}"
+        if not asset.is_file():
+            raise SystemExit(f"error: {match[0]} has no update file {asset.name}")
+        subprocess.run(["cargo", "packager", "signer", "sign", str(asset)], check=True)
         entries[f"{match['os']}-{match['arch']}-{kind}"] = {
             "url": f"{download}/{asset.name}",
-            "signature": signature.read_text().strip(),
+            "signature": Path(f"{asset}.sig").read_text().strip(),
             "size": asset.stat().st_size,
         }
     return entries
