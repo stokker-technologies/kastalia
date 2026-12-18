@@ -324,23 +324,34 @@ impl Workspace {
             }
         }
         outcome.acknowledged = acks.len();
+        // Acknowledgements Come First, So This Batch's Own Operations No Longer Count as Pending.
         if !acks.is_empty() {
             self.store.acknowledge(&acks)?;
         }
-        if let Some(cursor) = envelopes.iter().filter_map(|envelope| envelope.server_seq).max()
-            && !self.store.is_hosting()
+        // The Cursor Moves Only Once the Batch Is Stored: a Failed Write Pulls the Same Batch Again.
+        let cursor = envelopes.iter().filter_map(|envelope| envelope.server_seq).max().filter(|_| !self.store.is_hosting());
+        let outcome = match fresh.is_empty() {
+            true => outcome,
+            false => self.apply_fresh(fresh, cursor.unwrap_or(0), outcome)?,
+        };
+        if let Some(cursor) = cursor
+            && self.store.cursor()? < cursor
         {
             self.store.advance(cursor)?;
         }
-        if fresh.is_empty() {
-            return Ok(outcome);
-        }
+        Ok(outcome)
+    }
+
+    /// Applies and logs the operations of a remote batch that the log does not hold yet. `cursor` is
+    /// where the batch takes a replica's cursor once it is stored.
+    fn apply_fresh(&mut self, fresh: Vec<Envelope>, cursor: i64, mut outcome: Applied) -> Result<Applied> {
+        let device = self.store.device_id();
         let pending: Vec<(Option<i64>, Op)> = match self.store.is_hosting() {
             true => Vec::new(),
             false => {
                 let first = fresh.iter().filter_map(|envelope| envelope.server_seq).min().unwrap_or(i64::MAX);
                 self.store
-                    .pending_after(self.store.cursor()?.min(first - 1))?
+                    .pending_after(self.store.cursor()?.max(cursor).min(first - 1))?
                     .into_iter()
                     .filter(|envelope| envelope.device == device)
                     .filter_map(|envelope| decode_op(&envelope.op).map(|op| (envelope.server_seq, op)))
@@ -701,6 +712,14 @@ impl Workspace {
             .value;
         // A Failed Write Leaves SQLite Behind; the Next One Catches Up in Full, So Nothing Is Replayed.
         if let Err(error) = written {
+            // A Remote Batch Is Never Logged as This Device's Own: It Keeps Only Its Place, and the
+            // Unmoved Cursor Brings It Back to Be Logged With Its Own Ids.
+            if !several_remote
+                && self.remote.is_some()
+                && let Some(last) = logged.last_mut()
+            {
+                last.2.clear();
+            }
             self.pending = logged;
             return Err(error.into());
         }
