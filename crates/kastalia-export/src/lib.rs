@@ -194,9 +194,20 @@ impl Prepared {
     /// diagrams taken from `diagrams` (see [`document::diagram_sources_of`]); a diagram missing
     /// there is printed as its source.
     pub fn new(graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, diagrams: &Diagrams) -> Result<Self> {
+        Ok(Self::without_images(graph, pages, diagrams)?.read_images(blobs))
+    }
+
+    /// The document alone, as `new` makes it, for `read_images` to finish where reading files may
+    /// take a while, off the thread that holds the graph.
+    pub fn without_images(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams) -> Result<Self> {
         let document = document::write_pages(graph, pages, diagrams).ok_or(Error::NoPage)?;
-        let images = document.images.iter().filter_map(|hash| Some((hash.clone(), Bytes::new(blobs.get(hash).ok()?)))).collect();
-        Ok(Self { document, images })
+        Ok(Self { document, images: Vec::new() })
+    }
+
+    /// Reads the document's attached images from `blobs`.
+    pub fn read_images(mut self, blobs: &dyn BlobStore) -> Self {
+        self.images = self.document.images.iter().filter_map(|hash| Some((hash.clone(), Bytes::new(blobs.get(hash).ok()?)))).collect();
+        self
     }
 }
 

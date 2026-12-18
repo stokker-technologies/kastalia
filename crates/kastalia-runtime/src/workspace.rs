@@ -20,6 +20,7 @@
 // Standard Library Imports
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 // Third Party Imports
 use harmos_runtime::Response;
@@ -120,7 +121,7 @@ pub struct Workspace {
     actor: String,
 
     store: Store,
-    blobs: Box<dyn BlobStore>,
+    blobs: Arc<dyn BlobStore>,
     index: Index,
 
     /// The last Harmos entry applied to the served graph and SQLite. Commits, undos and redos are
@@ -211,7 +212,7 @@ impl Workspace {
             principal,
             actor,
             store,
-            blobs,
+            blobs: Arc::from(blobs),
             index,
             seen,
             revision: 0,
@@ -858,6 +859,11 @@ impl Workspace {
     /// The store that holds attached files' bytes, for viewers that need them or a local file.
     pub fn blobs(&self) -> &dyn BlobStore {
         self.blobs.as_ref()
+    }
+
+    /// The attached files' store, shared, for reading them off the thread that holds the workspace.
+    pub fn blob_store(&self) -> Arc<dyn BlobStore> {
+        Arc::clone(&self.blobs)
     }
 
     /// The Harmos layout of each storage root behind this graph, the database and then its files:
