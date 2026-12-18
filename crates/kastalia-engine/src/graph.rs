@@ -316,13 +316,17 @@ impl<'w> Graph<'w> {
     /// Pages that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_pages(&self, query: &Query) -> Vec<PageInfo> {
         let query = Query { kind: Some(Kind::Page), ..query.clone() };
-        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| {
+            graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect()
+        })
     }
 
     /// Blocks that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_blocks(&self, query: &Query) -> Vec<BlockInfo> {
         let query = Query { kind: Some(Kind::Block), ..query.clone() };
-        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+        self.view(|graph| {
+            graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect()
+        })
     }
 
     /// The page with id `id`.

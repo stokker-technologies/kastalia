@@ -856,7 +856,7 @@ impl Workspace {
 
     /// The live nodes `query` selects, in its order.
     pub fn query(&self, query: &Query) -> Vec<NodeId> {
-        self.read(|graph| graph.query(query, |id| self.store.stamp(id)))
+        self.read(|graph| self.index.query(graph, query, |id| self.store.stamp(id)))
     }
 }
 
