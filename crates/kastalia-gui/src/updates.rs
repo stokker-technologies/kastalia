@@ -9,8 +9,8 @@
 
 // Updates in the app: a quiet check shortly after launch and once a day, Help > Check for Updates…,
 // a toolbar badge while a release waits, and the Update dialog that downloads it, checks its
-// signature and restarts into it. Network and disk work runs on a thread of its own; the UI polls
-// its phase only while it runs, so nothing here touches typing or scrolling.
+// signature and restarts into it. Network and disk work runs on a thread of its own that sends each
+// new phase to the UI, so nothing here touches typing or scrolling.
 
 /* === Modules === */
 
@@ -20,7 +20,6 @@
 
 // Standard Library Imports
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
@@ -50,9 +49,6 @@ const RECHECK: Duration = Duration::from_secs(60 * 60);
 /// How long automatic checks wait between asks, in seconds.
 const INTERVAL: u64 = 24 * 60 * 60;
 
-/// How often the UI looks at a running check or download.
-const POLL: Duration = Duration::from_millis(150);
-
 /// The longest release notes shown.
 const NOTES: usize = 4000;
 
@@ -79,10 +75,9 @@ const FEED_VARIABLE: &str = "KASTALIA_UPDATE_FEED";
 pub(crate) struct Updates {
     pub(crate) install: Install,
     key: Option<Key>,
-    phase: Arc<Mutex<Phase>>,
+    phase: Phase,
     /// Whether the latest check was asked for, so its answer shows even when there is no release.
     manual: bool,
-    polling: bool,
 }
 
 /* === Enums === */
@@ -107,22 +102,21 @@ impl Updates {
         Self {
             install: Install::detect(),
             key: key(),
-            phase: Arc::new(Mutex::new(Phase::Idle)),
+            phase: Phase::Idle,
             manual: false,
-            polling: false,
         }
     }
 
     pub(crate) fn phase(&self) -> Phase {
-        self.phase.lock().map(|phase| phase.clone()).unwrap_or(Phase::Idle)
+        self.phase.clone()
     }
 
-    fn set(&self, phase: Phase) {
-        set(&self.phase, phase);
+    fn set(&mut self, phase: Phase) {
+        self.phase = phase;
     }
 
     fn busy(&self) -> bool {
-        matches!(self.phase(), Phase::Checking | Phase::Downloading { .. })
+        matches!(self.phase, Phase::Checking | Phase::Downloading { .. })
     }
 
     /// Whether this copy can install the release itself, or only point to it.
@@ -178,23 +172,21 @@ impl Outliner {
         };
         self.updates.manual = manual;
         self.updates.set(Phase::Checking);
-        let (install, phase) = (self.updates.install.clone(), self.updates.phase.clone());
-        spawn("update-check", move || {
-            let next = match source.check(&current(), &install) {
+        let install = self.updates.install.clone();
+        self.run_update_worker("update-check", None, cx, move |send| {
+            send(match source.check(&current(), &install) {
                 Ok(Some(release)) => Phase::Available(release),
                 Ok(None) => Phase::Current,
                 Err(error) => {
                     tracing::info!(%error, "update check failed");
                     Phase::Failed { error: error.to_string(), release: None }
                 }
-            };
-            set(&phase, next);
+            });
         });
         if self.config_dir.is_some() {
             self.settings.updates.checked = Some(now());
             self.save_settings();
         }
-        self.poll_updates(cx);
         cx.notify();
     }
 
@@ -238,41 +230,62 @@ impl Outliner {
         self.settings.updates.skip.as_deref() == Some(release.version.to_string().as_str())
     }
 
-    /// Redraws while the worker runs and settles quiet answers to automatic checks.
-    fn poll_updates(&mut self, cx: &mut Context<Self>) {
-        if self.updates.polling {
+    /// Runs `work` on a thread of its own and shows each phase it sends, the newest first when
+    /// several wait. A worker that cannot start, or stops without settling, fails about `release`.
+    fn run_update_worker(
+        &mut self, name: &str, release: Option<Release>, cx: &mut Context<Self>, work: impl FnOnce(&dyn Fn(Phase)) + Send + 'static,
+    ) {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+            work(&|phase| {
+                sender.send(phase).ok();
+            })
+        });
+        if let Err(error) = started {
+            tracing::warn!(%error, "cannot start the update worker");
+            self.updates.set(Phase::Failed {
+                error: format!("Cannot start the update worker: {error}"),
+                release,
+            });
+            self.settle_update();
             return;
         }
-        self.updates.polling = true;
         cx.spawn(async move |this, cx| {
-            let mut last = None;
-            loop {
-                cx.background_executor().timer(POLL).await;
-                let finished = this.update(cx, |this, cx| {
-                    let phase = this.updates.phase();
-                    if last.as_ref() != Some(&phase) {
-                        last = Some(phase.clone());
-                        this.settle_update(phase, cx);
-                        cx.notify();
-                    }
-                    let finished = !this.updates.busy();
-                    this.updates.polling = !finished;
-                    finished
+            while let Some(mut phase) = receiver.recv().await {
+                while let Ok(newer) = receiver.try_recv() {
+                    phase = newer;
+                }
+                let shown = this.update(cx, |this, cx| {
+                    this.updates.set(phase);
+                    this.settle_update();
+                    cx.notify();
                 });
-                if finished.unwrap_or(true) {
+                if shown.is_err() {
                     return;
                 }
             }
+            // The Worker Is Gone; One That Panicked Must Not Leave the Dialog Waiting Forever.
+            this.update(cx, |this, cx| {
+                if this.updates.busy() {
+                    this.updates.set(Phase::Failed {
+                        error: "The update worker stopped unexpectedly.".into(),
+                        release,
+                    });
+                    this.settle_update();
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
     /// An automatic check that found nothing, failed or found a skipped release goes back to idle.
-    fn settle_update(&mut self, phase: Phase, _: &mut Context<Self>) {
+    fn settle_update(&mut self) {
         if self.updates.manual {
             return;
         }
-        let quiet = match &phase {
+        let quiet = match &self.updates.phase {
             Phase::Current | Phase::Failed { release: None, .. } => true,
             Phase::Available(release) => self.skipped(release),
             _ => false,
@@ -292,11 +305,10 @@ impl Outliner {
             done: 0,
             total: release.asset.as_ref().and_then(|asset| asset.size),
         });
-        let phase = self.updates.phase.clone();
         let folder = settings::cache_dir().join("updates");
-        spawn("update-download", move || {
-            let progress = |done, total| set(&phase, Phase::Downloading { release: release.clone(), done, total });
-            let next = match source.download(&release, &folder, progress) {
+        self.run_update_worker("update-download", Some(release.clone()), cx, move |send| {
+            let progress = |done, total| send(Phase::Downloading { release: release.clone(), done, total });
+            send(match source.download(&release, &folder, progress) {
                 Ok(path) => Phase::Ready { release, path },
                 Err(error) => {
                     tracing::warn!(%error, "update download failed");
@@ -305,10 +317,8 @@ impl Outliner {
                         release: Some(release),
                     }
                 }
-            };
-            set(&phase, next);
+            });
         });
-        self.poll_updates(cx);
         cx.notify();
     }
 
@@ -616,19 +626,6 @@ fn current() -> Version {
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
-}
-
-fn set(phase: &Mutex<Phase>, next: Phase) {
-    if let Ok(mut phase) = phase.lock() {
-        *phase = next;
-    }
-}
-
-/// Runs `work` on a thread of its own, so a slow network never holds a shared worker.
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
-    if let Err(error) = std::thread::Builder::new().name(name.to_owned()).spawn(work) {
-        tracing::warn!(%error, "cannot start the update worker");
-    }
 }
 
 /* === Tests === */
