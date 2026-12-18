@@ -229,7 +229,7 @@ impl Outliner {
         let signing_in = async move {
             let mut client = accounts(&url, "")?;
             let info = client.get_server_info(pb::GetServerInfoRequest {}).await.map_err(status)?.into_inner();
-            let request = pb::RedeemCodeRequest { code, device_name };
+            let request = pb::RedeemCodeRequest { code, device_name, name: String::new() };
             let signed_in =
                 client.redeem_code(request).await.map_err(status)?.into_inner().signed_in.ok_or("The server signed nobody in.")?;
             session(url, info.name, signed_in)

@@ -27,12 +27,12 @@ pub mod service;
 /* === Re-Exports === */
 
 pub use device::Device;
-pub use invite::{Invite, InviteError};
+pub use invite::{Invite, InviteError, PeerKeys};
 pub use kastalia_storage::Role;
 pub use kastalia_transport::web::ServerAddress;
 pub use kastalia_transport::{EndpointAddr, EndpointId, Options as PeerOptions, Peer, Relays, SecretKey};
 pub use replica::{Joined, Replica, ReplicaOptions, Status, Upstream, join, join_server};
-pub use service::{HostService, Hosted, Presence};
+pub use service::{Caller, Gate, HostService, Hosted, Presence};
 
 /* === Constants === */
 

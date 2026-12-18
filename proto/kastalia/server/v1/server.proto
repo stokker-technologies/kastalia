@@ -21,7 +21,8 @@ option csharp_namespace = "Kastalia.Server.V1";
 service AccountService {
   // Says what the server is and how people sign in to it. Needs no token.
   rpc GetServerInfo(GetServerInfoRequest) returns (GetServerInfoResponse);
-  // Trades a setup, invite or pairing code for a device token.
+  // Trades a setup, invite, pairing or share code for a device token. A share code redeemed with a
+  // token adds the graph to the caller's account instead of making a new one.
   rpc RedeemCode(RedeemCodeRequest) returns (RedeemCodeResponse);
   // Starts a sign-in that a signed-in device approves with the returned user code.
   rpc BeginSignIn(BeginSignInRequest) returns (BeginSignInResponse);
@@ -39,12 +40,19 @@ service AccountService {
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
   // Signs one of the caller's devices out, the calling device included.
   rpc RevokeDevice(RevokeDeviceRequest) returns (RevokeDeviceResponse);
-  // Lists the graphs the caller owns.
+  // Lists the graphs the caller owns or that are shared with it, with its role on each.
   rpc ListGraphs(ListGraphsRequest) returns (ListGraphsResponse);
   // Creates a graph on the server, or adopts a local graph's id so it uploads as itself.
   rpc CreateGraph(CreateGraphRequest) returns (CreateGraphResponse);
   // Deletes one of the caller's graphs on the server. Replicas keep their copies.
   rpc DeleteGraph(DeleteGraphRequest) returns (DeleteGraphResponse);
+  // Makes a code that shares one of the caller's graphs with a role. Whoever redeems it signs in,
+  // with a new account when they have none here, and can open the graph. Owners only.
+  rpc CreateShareCode(CreateShareCodeRequest) returns (CreateShareCodeResponse);
+  // Lists the people a graph is shared with. Owners only.
+  rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
+  // Stops sharing a graph with someone. Owners only.
+  rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse);
 }
 
 // === Requests and Responses === //
@@ -70,6 +78,8 @@ message RedeemCodeRequest {
   string code = 1;
   // The device's name, such as "Dana's Laptop".
   string device_name = 2;
+  // The person's name, for an account a share code creates; empty keeps the code's own name.
+  string name = 3;
 }
 
 // The device the code signed in.
@@ -222,6 +232,47 @@ message DeleteGraphRequest {
 // The graph is deleted.
 message DeleteGraphResponse {}
 
+// Asks for a code that shares a graph.
+message CreateShareCodeRequest {
+  // The graph's id.
+  string graph = 1;
+  // The role the code grants: "editor" or "viewer".
+  string role = 2;
+  // How many people can use it; 0 for any number until it expires.
+  uint32 uses = 3;
+  // Days until it expires; 0 for the server's default of 7.
+  uint32 days = 4;
+}
+
+// The new share code.
+message CreateShareCodeResponse {
+  // The one-time code.
+  Code code = 1;
+}
+
+// Asks who a graph is shared with.
+message ListMembersRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The people a graph is shared with, by name, the owner not included.
+message ListMembersResponse {
+  // The members.
+  repeated Member members = 1;
+}
+
+// Asks to stop sharing a graph with someone.
+message RemoveMemberRequest {
+  // The graph's id.
+  string graph = 1;
+  // The member's account id.
+  string account = 2;
+}
+
+// The graph is no longer shared with them.
+message RemoveMemberResponse {}
+
 // === Messages === //
 
 // A signed-in device and its token.
@@ -276,6 +327,18 @@ message Graph {
   string name = 2;
   // When it was created, in Unix milliseconds.
   int64 created_at = 3;
+  // The caller's role on it: "owner", "editor" or "viewer".
+  string role = 4;
+}
+
+// Someone a graph is shared with.
+message Member {
+  // Their account id.
+  string account = 1;
+  // Their account's name.
+  string name = 2;
+  // Their role: "editor" or "viewer".
+  string role = 3;
 }
 
 // === Enums === //

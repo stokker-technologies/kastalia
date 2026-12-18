@@ -8,9 +8,8 @@
  */
 
 // The server's state: the account database, the hosted graphs and the sync service that serves
-// them. Each account is a synthetic device key on the sync service, derived from the server's own
-// secret, so the sync service's per-graph access list decides who may read and push: the owner
-// account is put on its graphs' lists as their owner.
+// them. The account database decides who may open each graph: its owner, and the accounts it is
+// shared with, each with a role. Graphs live in the graph library, one folder each.
 
 /* === Imports === */
 
@@ -22,28 +21,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
-use sha2::{Digest, Sha256};
+use tonic::Status;
 
 // Local Imports
 use crate::config::Config;
 use crate::secret;
 use kastalia_domain::NodeId;
-use kastalia_engine::sync::{HostService, Hosted, Role};
+use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
 use kastalia_engine::{Graph, Host};
 use kastalia_runtime::files_folder;
+use kastalia_storage::Log;
 use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord};
-use kastalia_transport::{EndpointId, SecretKey};
 
 /* === Constants === */
 
 /// The account database in the data folder.
 const CONTROL: &str = "control.db";
-
-/// The server's own secret, from which every account's key derives.
-const KEY: &str = "server.key";
-
-/// The folder of hosted graphs, one subfolder per graph id.
-const GRAPHS: &str = "graphs";
 
 /// The name prefix of a graph folder still being made.
 const STAGING: &str = ".new-";
@@ -78,13 +71,17 @@ pub struct Session {
 
 struct Shared {
     config: Config,
-    control: Mutex<Control>,
+    control: Arc<Mutex<Control>>,
     sync: HostService,
-    secret: [u8; 32],
 
     /// The job queue to each hosted graph's owner thread, and the thread, which ends and lets go of
     /// the graph once every queue to it is dropped.
     hosts: Mutex<HashMap<String, (Host, JoinHandle<Graph<'static>>)>>,
+}
+
+/// Admits signed-in accounts to the graphs they own or that are shared with them.
+struct Members {
+    control: Arc<Mutex<Control>>,
 }
 
 /* === Enums === */
@@ -113,22 +110,19 @@ impl Server {
     /// Opens the data folder, creating it on first start, and starts hosting every graph in it.
     /// Blocks on the graphs' own executors, so call it off the async threads.
     pub fn open(config: Config) -> Result<Self> {
-        std::fs::create_dir_all(config.data.join(GRAPHS))?;
-        let secret = load_secret(&config.data.join(KEY))?;
-        let control = Control::open(config.data.join(CONTROL))?;
-        let own_key = SecretKey::from_bytes(&derive(&secret, "server")).public();
+        std::fs::create_dir_all(&config.library)?;
+        let control = Arc::new(Mutex::new(Control::open(config.data.join(CONTROL))?));
         let server = Self {
             shared: Arc::new(Shared {
-                sync: HostService::new(own_key, &config.name),
-                control: Mutex::new(control),
+                sync: HostService::new(&config.name, Members { control: Arc::clone(&control) }),
+                control,
                 hosts: Mutex::new(HashMap::new()),
-                secret,
                 config,
             }),
         };
+        server.tidy()?;
         let records = server.control().graphs(None, None, usize::MAX)?;
-        server.tidy(&records)?;
-        for record in records {
+        for (record, _) in records {
             if let Err(error) = server.host(&record) {
                 tracing::error!(graph = %record.id, %error, "cannot open a hosted graph; it stays offline");
             }
@@ -199,11 +193,6 @@ impl Server {
         Ok(Some(Session { account, device }))
     }
 
-    /// The device key `account` has on the sync service.
-    pub fn account_key(&self, account: &str) -> EndpointId {
-        SecretKey::from_bytes(&derive(&self.shared.secret, &format!("account:{account}"))).public()
-    }
-
     /// Creates a graph named `name` owned by `owner` and starts hosting it. `id` keeps the id of a
     /// graph the owner already has, so its replica can follow this one.
     pub fn create_graph(&self, owner: &Account, name: &str, id: Option<NodeId>) -> Result<GraphRecord> {
@@ -213,8 +202,8 @@ impl Server {
         {
             return Err(Error::Invalid("a graph with this id exists on the server".into()));
         }
-        let staging = self.shared.config.data.join(GRAPHS).join(format!("{STAGING}{}", uuid::Uuid::new_v4().simple()));
-        let made = self.make_graph(&staging, owner, id);
+        let staging = self.shared.config.library.join(format!("{STAGING}{}", uuid::Uuid::new_v4().simple()));
+        let made = self.make_graph(&staging, id);
         let id = match made {
             Ok(id) => id,
             Err(error) => {
@@ -222,50 +211,47 @@ impl Server {
                 return Err(error);
             }
         };
-        std::fs::rename(&staging, self.graph_folder(&id)).inspect_err(|_| drop(std::fs::remove_dir_all(&staging)))?;
+        std::fs::rename(&staging, self.shared.config.library.join(&id)).inspect_err(|_| drop(std::fs::remove_dir_all(&staging)))?;
         // From Here On the Folder Is This Call's: Undo Each Step on Failure.
-        let record = match self.control().add_graph(&id, &owner.id, &name) {
+        let record = match self.control().add_graph(&id, &owner.id, &name, &id) {
             Ok(record) => record,
             Err(error) => {
-                self.undo_create(&id, None);
+                drop(self.retire_folder(&id, &self.shared.config.library.join(&id)));
                 return Err(error.into());
             }
         };
         if let Err(error) = self.host(&record) {
-            self.undo_create(&id, Some(&owner.id));
+            self.undo_create(&record);
             return Err(error);
         }
         self.control().audit(Some(&owner.id), None, "graph.create", &id)?;
         Ok(record)
     }
 
-    /// Takes back a graph `create_graph` could not finish: its record, when `owner` is given, and
-    /// its folder. What fails here the next start tidies.
-    fn undo_create(&self, id: &str, owner: Option<&str>) {
-        let undone = match owner {
-            Some(owner) => self.control().delete_graph(owner, id).map(drop).map_err(Error::from),
-            None => Ok(()),
-        };
-        if let Err(error) = undone.and_then(|()| self.retire(id)) {
-            tracing::error!(graph = %id, %error, "cannot undo a failed graph creation; the next start tidies it");
+    /// Takes back a graph `create_graph` recorded but could not host: its record and its folder.
+    /// What fails here the next start tidies.
+    fn undo_create(&self, record: &GraphRecord) {
+        let undone = self.control().delete_graph(&record.owner, &record.id).map(drop).map_err(Error::from);
+        if let Err(error) = undone.and_then(|()| self.retire(record)) {
+            tracing::error!(graph = %record.id, %error, "cannot undo a failed graph creation; the next start tidies it");
         }
     }
 
-    /// Makes a new graph in `staging`, hosted with `owner` as its owner; returns its id.
-    fn make_graph(&self, staging: &Path, owner: &Account, id: Option<NodeId>) -> Result<String> {
+    /// Makes a new graph in `staging` that sequences its log; returns its id.
+    fn make_graph(&self, staging: &Path, id: Option<NodeId>) -> Result<String> {
         let mut graph = Graph::create(staging)?;
         let workspace = graph.workspace_mut()?;
         if let Some(id) = id {
             workspace.store_mut().adopt_graph_id(id)?;
         }
         workspace.start_hosting()?;
-        workspace.store_mut().set_peer(&self.account_key(&owner.id).to_string(), &owner.name, Role::Owner)?;
         Ok(graph.id().to_string())
     }
 
     /// Stops hosting `owner`'s graph `id`; its folder moves aside once its owner thread lets go of
     /// it, or at the next start. `false` when they own no such graph.
     pub fn delete_graph(&self, owner: &str, id: &str) -> Result<bool> {
+        let Some(record) = self.control().graph(id)?.filter(|record| record.owner == owner) else { return Ok(false) };
         if !self.control().delete_graph(owner, id)? {
             return Ok(false);
         }
@@ -277,58 +263,75 @@ impl Server {
         match removed {
             // Streams Still Following the Graph Can Hold It, So the Call Does Not Wait for Them.
             Some((host, thread)) => {
-                let (server, id) = (self.clone(), id.to_owned());
+                let server = self.clone();
                 after_release(host, thread, move || {
-                    if let Err(error) = server.retire(&id) {
-                        tracing::error!(graph = %id, %error, "cannot move a deleted graph aside; the next start retries");
+                    if let Err(error) = server.retire(&record) {
+                        tracing::error!(graph = %record.id, %error, "cannot move a deleted graph aside; the next start retries");
                     }
                 })?;
             }
-            None => self.retire(id)?,
+            None => self.retire(&record)?,
         }
         Ok(true)
     }
 
     /// Finishes what a crash interrupted: drops half-made graphs and moves aside the folders of
-    /// graphs that are no longer live, such as one deleted while a device still followed it.
-    fn tidy(&self, live: &[GraphRecord]) -> Result<()> {
-        for entry in std::fs::read_dir(self.shared.config.data.join(GRAPHS))? {
+    /// deleted graphs, such as one deleted while a device still followed it. Every other folder in
+    /// the library is left alone: it may be a graph the server does not own.
+    fn tidy(&self) -> Result<()> {
+        for entry in std::fs::read_dir(&self.shared.config.library)? {
             let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(STAGING) {
+            if entry.file_name().to_string_lossy().starts_with(STAGING) {
                 std::fs::remove_dir_all(entry.path())?;
-            } else if !live.iter().any(|record| record.id == name) {
-                tracing::info!(graph = %name, "moving aside the folder of a graph that is no longer live");
-                self.retire(&name)?;
             }
+        }
+        let deleted = self.control().deleted_graphs()?;
+        for record in deleted {
+            self.retire(&record)?;
         }
         Ok(())
     }
 
-    /// Moves graph `id`'s folder to the deleted folder, if it is still there.
-    fn retire(&self, id: &str) -> Result<()> {
+    /// Moves a deleted graph's folder to the deleted folder, if it is still there and the server
+    /// made it. A graph attached from elsewhere keeps its folder.
+    fn retire(&self, record: &GraphRecord) -> Result<()> {
+        match self.owns_folder(record) {
+            true => self.retire_folder(&record.id, &self.graph_folder(record)),
+            false => Ok(()),
+        }
+    }
+
+    fn retire_folder(&self, id: &str, folder: &Path) -> Result<()> {
+        if !folder.exists() {
+            return Ok(());
+        }
+        tracing::info!(graph = %id, "moving aside the folder of a deleted graph");
         let deleted = self.shared.config.data.join(DELETED);
         std::fs::create_dir_all(&deleted)?;
-        match std::fs::rename(self.graph_folder(id), deleted.join(format!("{id}-{}", now()))) {
+        match std::fs::rename(folder, deleted.join(format!("{id}-{}", now()))) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
     }
 
-    fn graph_folder(&self, id: &str) -> PathBuf {
-        self.shared.config.data.join(GRAPHS).join(id)
+    /// Where a graph's folder is: in the library, or where it was attached from.
+    fn graph_folder(&self, record: &GraphRecord) -> PathBuf {
+        match record.folder.as_str() {
+            "" => self.shared.config.library.join(&record.id),
+            folder => self.shared.config.library.join(folder),
+        }
+    }
+
+    /// Whether the server made a graph's folder, inside its library.
+    fn owns_folder(&self, record: &GraphRecord) -> bool {
+        !Path::new(&record.folder).is_absolute()
     }
 
     /// Opens a recorded graph and serves it on the sync service.
     fn host(&self, record: &GraphRecord) -> Result<()> {
         let id = NodeId::parse(&record.id).ok_or_else(|| Error::Invalid(format!("bad graph id {}", record.id)))?;
-        let folder = self.graph_folder(&record.id);
-        let mut graph = Graph::open(&folder)?;
-        // Keep the Owner's Name and Role Current, Such as After a Rename.
-        if let Some(owner) = self.control().account(&record.owner)? {
-            graph.workspace_mut()?.store_mut().set_peer(&self.account_key(&owner.id).to_string(), &owner.name, Role::Owner)?;
-        }
-        let (host, thread) = Host::spawn(graph)?;
+        let folder = self.graph_folder(record);
+        let (host, thread) = Host::spawn(Graph::open(&folder)?)?;
         let database = folder.join("graph.db");
         self.shared.sync.share(Hosted {
             id,
@@ -378,6 +381,19 @@ impl Server {
     }
 }
 
+impl Gate for Members {
+    fn admit(&self, request: &tonic::Extensions, graph: NodeId, _: &Log) -> Result<Option<Caller>, Status> {
+        let session = request.get::<Session>().ok_or_else(|| Status::unauthenticated("sign in first"))?;
+        let role = self.control.lock().expect("control lock").role(&graph.to_string(), &session.account.id);
+        let role = role.map_err(|error| Status::unavailable(format!("the server cannot check access right now: {error}")))?;
+        Ok(role.map(|role| Caller {
+            id: session.device.id.clone(),
+            name: session.account.name.clone(),
+            role,
+        }))
+    }
+}
+
 /* === Public Functions === */
 
 /// Milliseconds since the Unix epoch.
@@ -406,41 +422,4 @@ fn millis(duration: Duration) -> i64 {
 pub(crate) fn clean_name(name: &str, fallback: &str) -> String {
     let name: String = name.trim().chars().filter(|letter| !letter.is_control()).take(80).collect();
     if name.is_empty() { fallback.to_owned() } else { name }
-}
-
-fn derive(secret: &[u8; 32], label: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(secret);
-    hasher.update(label.as_bytes());
-    hasher.finalize().into()
-}
-
-/// The server's secret, made on first start. Losing it changes every account's key, so graphs
-/// would no longer recognise their owners: back it up with the data folder.
-fn load_secret(path: &Path) -> Result<[u8; 32]> {
-    match std::fs::read(path) {
-        Ok(bytes) => bytes.try_into().map_err(|_| Error::Invalid(format!("{} is not a 32-byte key", path.display()))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut secret = [0_u8; 32];
-            secret[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-            secret[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-            let staging = path.with_extension("new");
-            std::fs::write(&staging, secret)?;
-            restrict(&staging)?;
-            std::fs::rename(&staging, path)?;
-            Ok(secret)
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-#[cfg(unix)]
-fn restrict(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn restrict(_: &Path) -> std::io::Result<()> {
-    Ok(())
 }

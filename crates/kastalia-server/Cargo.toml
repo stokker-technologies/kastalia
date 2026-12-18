@@ -33,7 +33,6 @@ kastalia-engine = { workspace = true }
 kastalia-protocol = { workspace = true }
 kastalia-runtime = { workspace = true }
 kastalia-storage = { workspace = true }
-kastalia-transport = { workspace = true }
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
@@ -62,6 +61,7 @@ tonic-web = { workspace = true }
 
 [dev-dependencies]
 kastalia-engine = { workspace = true }
+kastalia-transport = { workspace = true }
 rusqlite = { workspace = true }
 tempfile = { workspace = true, default-features = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

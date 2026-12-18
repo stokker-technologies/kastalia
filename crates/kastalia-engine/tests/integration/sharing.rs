@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 // Local Imports
 use kastalia_engine::model::Position;
 use kastalia_engine::sync::{
-    Device, HostService, Hosted, Invite, Peer, PeerOptions, Replica, ReplicaOptions, Role, Status, Upstream, join,
+    Device, HostService, Hosted, Invite, Peer, PeerKeys, PeerOptions, Replica, ReplicaOptions, Role, Status, Upstream, join,
 };
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_runtime::files_folder;
@@ -120,7 +120,13 @@ async fn a_guest_joins_edits_and_keeps_editing_while_the_host_is_away() {
     .await;
     let device = Device::ephemeral();
     let port = free_port();
-    let service = HostService::new(device.id(), "Dana's PC");
+    let service = HostService::new(
+        "Dana's PC",
+        PeerKeys {
+            owner: device.id(),
+            owner_name: "Dana's PC".into(),
+        },
+    );
     let (host_peer, serving) = serve(&device, port, &service).await;
     let invite = Invite::new(host_peer.addr(), id, Role::Editor);
     let (invite_id, hash) = (invite.id.clone(), invite.secret_hash());
@@ -215,7 +221,13 @@ async fn a_viewer_follows_but_cannot_push_and_strangers_are_refused() {
     })
     .await;
     let device = Device::ephemeral();
-    let service = HostService::new(device.id(), "Dana's PC");
+    let service = HostService::new(
+        "Dana's PC",
+        PeerKeys {
+            owner: device.id(),
+            owner_name: "Dana's PC".into(),
+        },
+    );
     let (host_peer, _serving) = serve(&device, 0, &service).await;
     let invite = Invite::new(host_peer.addr(), id, Role::Viewer);
     let (invite_id, hash) = (invite.id.clone(), invite.secret_hash());
@@ -270,7 +282,13 @@ async fn live_streams_wake_on_edits_and_end_when_the_graph_is_unshared() {
     })
     .await;
     let device = Device::ephemeral();
-    let service = HostService::new(device.id(), "Dana's PC");
+    let service = HostService::new(
+        "Dana's PC",
+        PeerKeys {
+            owner: device.id(),
+            owner_name: "Dana's PC".into(),
+        },
+    );
     service.share(hosted(folder.path(), host.clone(), id)).unwrap();
     let mut request = tonic::Request::new(pb::SubscribeRequest { graph: id.to_string(), after: 0 });
     request.extensions_mut().insert(Caller(device.id()));

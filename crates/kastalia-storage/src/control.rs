@@ -25,13 +25,14 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 // Local Imports
+use crate::Role;
 use crate::error::Result;
 use crate::store::now;
 
 /* === Constants === */
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 const V1: &str = "
 CREATE TABLE accounts (
@@ -86,6 +87,29 @@ CREATE TABLE audit (
     device TEXT,
     action TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT ''
+);
+";
+
+/// Version 2: where each graph lives, who else may open it, and the codes that share it. A graph's
+/// folder is relative to the graph library, or absolute; empty means the folder named by its id.
+const V2: &str = "
+ALTER TABLE graphs ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+CREATE TABLE members (
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+    added_at INTEGER NOT NULL,
+    PRIMARY KEY (graph, account)
+);
+CREATE INDEX members_account ON members (account);
+CREATE TABLE shares (
+    hash TEXT PRIMARY KEY,
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+    created_by TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    uses_left INTEGER
 );
 ";
 
@@ -147,6 +171,18 @@ pub struct GraphRecord {
     pub owner: String,
     pub name: String,
     pub created_at: i64,
+
+    /// Where the graph's folder is: relative to the graph library, or absolute.
+    pub folder: String,
+}
+
+/// Someone a graph is shared with, other than its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub account: String,
+    pub name: String,
+    pub role: Role,
+    pub added_at: i64,
 }
 
 /* === Enums === */
@@ -218,11 +254,13 @@ impl Control {
         if found > VERSION {
             return Err(crate::Error::NeedsMigration { found, supported: VERSION });
         }
-        if found < 1 {
-            let transaction = connection.transaction()?;
-            transaction.execute_batch(V1)?;
-            transaction.pragma_update(None, "user_version", 1)?;
-            transaction.commit()?;
+        for (version, step) in [(1, V1), (2, V2)] {
+            if found < version {
+                let transaction = connection.transaction()?;
+                transaction.execute_batch(step)?;
+                transaction.pragma_update(None, "user_version", version)?;
+                transaction.commit()?;
+            }
         }
         Ok(Self { connection })
     }
@@ -474,24 +512,24 @@ impl Control {
 
     // --- Graphs ---
 
-    pub fn add_graph(&mut self, id: &str, owner: &str, name: &str) -> Result<GraphRecord> {
+    pub fn add_graph(&mut self, id: &str, owner: &str, name: &str, folder: &str) -> Result<GraphRecord> {
         let created_at = now();
-        self.connection
-            .execute("INSERT INTO graphs (id, owner, name, created_at) VALUES (?1, ?2, ?3, ?4)", params![id, owner, name, created_at])?;
+        self.connection.execute(
+            "INSERT INTO graphs (id, owner, name, created_at, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, owner, name, created_at, folder],
+        )?;
         Ok(GraphRecord {
             id: id.to_owned(),
             owner: owner.to_owned(),
             name: name.to_owned(),
             created_at,
+            folder: folder.to_owned(),
         })
     }
 
     /// The live graph `id`, whoever owns it.
     pub fn graph(&self, id: &str) -> Result<Option<GraphRecord>> {
-        Ok(self
-            .connection
-            .query_row("SELECT id, owner, name, created_at FROM graphs WHERE id = ?1 AND deleted_at IS NULL", [id], graph)
-            .optional()?)
+        Ok(self.connection.query_row(&format!("{GRAPH} WHERE id = ?1 AND deleted_at IS NULL"), [id], graph).optional()?)
     }
 
     /// Whether a graph with `id` ever existed, deleted ones included, so an id is never reused.
@@ -499,25 +537,128 @@ impl Control {
         Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM graphs WHERE id = ?1)", [id], |row| row.get(0))?)
     }
 
-    /// Up to `limit` of the live graphs `owner` owns, or of every live graph when `owner` is
-    /// `None`, by name, after the graph `after` names by its name and id.
-    pub fn graphs(&self, owner: Option<&str>, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<GraphRecord>> {
+    /// Up to `limit` of the live graphs `account` can open, with its role on each, or of every live
+    /// graph as its owner when `account` is `None`, by name, after the graph `after` names by its
+    /// name and id.
+    pub fn graphs(&self, account: Option<&str>, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<(GraphRecord, Role)>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, owner, name, created_at FROM graphs WHERE deleted_at IS NULL AND (?1 IS NULL OR owner = ?1)
-               AND (?2 IS NULL OR (name, id) > (?2, ?3))
+            "SELECT id, owner, name, created_at, folder, role FROM (
+                 SELECT g.*, 'owner' AS role FROM graphs g WHERE ?1 IS NULL OR g.owner = ?1
+                 UNION ALL
+                 SELECT g.*, m.role FROM graphs g JOIN members m ON m.graph = g.id WHERE m.account = ?1
+             )
+             WHERE deleted_at IS NULL AND (?2 IS NULL OR (name, id) > (?2, ?3))
              ORDER BY name, id LIMIT ?4",
         )?;
         let (name, id) = after.unzip();
-        let rows = statement.query_map(params![owner, name, id, limit_of(limit)], graph)?;
+        let rows = statement.query_map(params![account, name, id, limit_of(limit)], |row| Ok((graph(row)?, role(row, 5)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Marks `owner`'s graph `id` deleted; returns whether it was live.
+    /// The deleted graphs, whose folders may still wait to be moved aside.
+    pub fn deleted_graphs(&self) -> Result<Vec<GraphRecord>> {
+        let mut statement = self.connection.prepare(&format!("{GRAPH} WHERE deleted_at IS NOT NULL"))?;
+        let rows = statement.query_map([], graph)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks `owner`'s graph `id` deleted; returns whether it was live. Its members and share codes
+    /// go with it.
     pub fn delete_graph(&mut self, owner: &str, id: &str) -> Result<bool> {
+        let transaction = self.connection.transaction()?;
+        let deleted = transaction
+            .execute("UPDATE graphs SET deleted_at = ?3 WHERE id = ?1 AND owner = ?2 AND deleted_at IS NULL", params![id, owner, now()])?
+            > 0;
+        if deleted {
+            transaction.execute("DELETE FROM members WHERE graph = ?1", [id])?;
+            transaction.execute("DELETE FROM shares WHERE graph = ?1", [id])?;
+        }
+        transaction.commit()?;
+        Ok(deleted)
+    }
+
+    // --- Sharing ---
+
+    /// `account`'s role on the live graph `graph`: owner, member, or none.
+    pub fn role(&self, graph: &str, account: &str) -> Result<Option<Role>> {
         Ok(self
             .connection
-            .execute("UPDATE graphs SET deleted_at = ?3 WHERE id = ?1 AND owner = ?2 AND deleted_at IS NULL", params![id, owner, now()])?
-            > 0)
+            .query_row(
+                "SELECT CASE WHEN g.owner = ?2 THEN 'owner' ELSE m.role END FROM graphs g
+                 LEFT JOIN members m ON m.graph = g.id AND m.account = ?2
+                 WHERE g.id = ?1 AND g.deleted_at IS NULL",
+                params![graph, account],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .and_then(|role| Role::parse(&role)))
+    }
+
+    /// Stores a code that shares `graph` with `role`, usable `uses` times (any number when `None`)
+    /// until `expires_at`. Sharing never hands out ownership.
+    pub fn add_share(&mut self, hash: &str, graph: &str, role: Role, created_by: &str, expires_at: i64, uses: Option<i64>) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO shares (hash, graph, role, created_by, created_at, expires_at, uses_left) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![hash, graph, role.as_str(), created_by, now(), expires_at, uses],
+        )?;
+        Ok(())
+    }
+
+    /// Spends one use of a live share code and returns its graph and role.
+    pub fn take_share(&mut self, hash: &str) -> Result<Option<(String, Role)>> {
+        let transaction = self.connection.transaction()?;
+        let found: Option<(String, String)> = transaction
+            .query_row(
+                "SELECT s.graph, s.role FROM shares s JOIN graphs g ON g.id = s.graph
+                 WHERE s.hash = ?1 AND s.expires_at > ?2 AND (s.uses_left IS NULL OR s.uses_left > 0) AND g.deleted_at IS NULL",
+                params![hash, now()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if found.is_some() {
+            transaction.execute("UPDATE shares SET uses_left = uses_left - 1 WHERE hash = ?1 AND uses_left IS NOT NULL", [hash])?;
+        }
+        transaction.commit()?;
+        Ok(found.and_then(|(graph, role)| Some((graph, Role::parse(&role)?))))
+    }
+
+    /// Gives `account` `role` on `graph`, keeping the better role when it has one already. The
+    /// owner stays the owner.
+    pub fn add_member(&mut self, graph: &str, account: &str, role: Role) -> Result<Role> {
+        if let Some(had) = self.role(graph, account)?
+            && had >= role
+        {
+            return Ok(had);
+        }
+        self.connection.execute(
+            "INSERT INTO members (graph, account, role, added_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (graph, account) DO UPDATE SET role = excluded.role",
+            params![graph, account, role.as_str(), now()],
+        )?;
+        Ok(role)
+    }
+
+    /// Everyone `graph` is shared with, by name.
+    pub fn members(&self, graph: &str) -> Result<Vec<Member>> {
+        let mut statement = self.connection.prepare(
+            "SELECT m.account, a.name, m.role, m.added_at FROM members m JOIN accounts a ON a.id = m.account
+             WHERE m.graph = ?1 ORDER BY a.name, m.account",
+        )?;
+        let rows = statement.query_map([graph], |row| {
+            Ok(Member {
+                account: row.get(0)?,
+                name: row.get(1)?,
+                role: role(row, 2)?,
+                added_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stops sharing `graph` with `account`; returns whether it was shared with them.
+    pub fn remove_member(&mut self, graph: &str, account: &str) -> Result<bool> {
+        Ok(self.connection.execute("DELETE FROM members WHERE graph = ?1 AND account = ?2", params![graph, account])? > 0)
     }
 
     // --- Audit ---
@@ -558,13 +699,22 @@ fn account(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
+/// The columns [`graph`] reads, in its order.
+const GRAPH: &str = "SELECT id, owner, name, created_at, folder FROM graphs";
+
 fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
     Ok(GraphRecord {
         id: row.get(0)?,
         owner: row.get(1)?,
         name: row.get(2)?,
         created_at: row.get(3)?,
+        folder: row.get(4)?,
     })
+}
+
+fn role(row: &Row<'_>, index: usize) -> rusqlite::Result<Role> {
+    let text: String = row.get(index)?;
+    Role::parse(&text).ok_or_else(|| rusqlite::Error::InvalidColumnType(index, text, rusqlite::types::Type::Text))
 }
 
 /* === Tests === */
@@ -636,13 +786,13 @@ mod tests {
         let mut control = Control::open_in_memory().unwrap();
         control.create_account("a1", "Dana", "", false).unwrap();
         for (id, name) in [("g1", "B"), ("g2", "A"), ("g3", "B"), ("g4", "C")] {
-            control.add_graph(id, "a1", name).unwrap();
+            control.add_graph(id, "a1", name, "").unwrap();
         }
         let first = control.graphs(Some("a1"), None, 2).unwrap();
-        assert_eq!(first.iter().map(|graph| graph.id.as_str()).collect::<Vec<_>>(), ["g2", "g1"]);
+        assert_eq!(first.iter().map(|(graph, _)| graph.id.as_str()).collect::<Vec<_>>(), ["g2", "g1"]);
         let last = first.last().unwrap();
-        let rest = control.graphs(Some("a1"), Some((&last.name, &last.id)), 10).unwrap();
-        assert_eq!(rest.iter().map(|graph| graph.id.as_str()).collect::<Vec<_>>(), ["g3", "g4"]);
+        let rest = control.graphs(Some("a1"), Some((&last.0.name, &last.0.id)), 10).unwrap();
+        assert_eq!(rest.iter().map(|(graph, _)| graph.id.as_str()).collect::<Vec<_>>(), ["g3", "g4"]);
         for id in ["d1", "d2", "d3"] {
             control.add_device(id, "a1", id, id).unwrap();
         }
@@ -659,13 +809,55 @@ mod tests {
         let mut control = Control::open_in_memory().unwrap();
         control.create_account("a1", "Dana", "", false).unwrap();
         control.create_account("a2", "Sam", "", false).unwrap();
-        control.add_graph("g1", "a1", "Notes").unwrap();
-        control.add_graph("g2", "a2", "Recipes").unwrap();
+        control.add_graph("g1", "a1", "Notes", "").unwrap();
+        control.add_graph("g2", "a2", "Recipes", "").unwrap();
         assert_eq!(control.graphs(Some("a1"), None, usize::MAX).unwrap().len(), 1);
         assert_eq!(control.graphs(None, None, usize::MAX).unwrap().len(), 2);
         assert!(!control.delete_graph("a2", "g1").unwrap(), "only the owner deletes a graph");
         assert!(control.delete_graph("a1", "g1").unwrap());
         assert!(control.graph("g1").unwrap().is_none());
         assert!(control.graph_id_taken("g1").unwrap());
+    }
+
+    #[test]
+    fn a_share_code_makes_a_member_who_sees_the_graph() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        control.create_account("a2", "Sam", "", false).unwrap();
+        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
+        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1)).unwrap();
+        assert_eq!(control.take_share("s1").unwrap(), Some(("g1".into(), Role::Viewer)));
+        assert_eq!(control.take_share("s1").unwrap(), None, "a single-use code is spent");
+        assert_eq!(control.add_member("g1", "a2", Role::Viewer).unwrap(), Role::Viewer);
+        assert_eq!(control.add_member("g1", "a2", Role::Editor).unwrap(), Role::Editor, "a better role replaces a worse one");
+        assert_eq!(control.add_member("g1", "a2", Role::Viewer).unwrap(), Role::Editor, "and is kept");
+        assert_eq!(control.add_member("g1", "a1", Role::Viewer).unwrap(), Role::Owner, "the owner stays the owner");
+        assert_eq!(control.role("g1", "a2").unwrap(), Some(Role::Editor));
+        let seen = control.graphs(Some("a2"), None, 10).unwrap();
+        assert_eq!(seen.iter().map(|(graph, role)| (graph.id.as_str(), *role)).collect::<Vec<_>>(), [("g1", Role::Editor)]);
+        assert_eq!(control.members("g1").unwrap().iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["Sam"]);
+        assert!(control.remove_member("g1", "a2").unwrap());
+        assert_eq!(control.role("g1", "a2").unwrap(), None);
+        control.add_share("s2", "g1", Role::Editor, "a1", now() + DAY, None).unwrap();
+        assert!(control.delete_graph("a1", "g1").unwrap());
+        assert_eq!(control.take_share("s2").unwrap(), None, "a deleted graph shares nothing");
+        assert_eq!(control.deleted_graphs().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_version_1_database_gains_folders_and_members() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("control.db");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(V1).unwrap();
+            connection.pragma_update(None, "user_version", 1).unwrap();
+            connection.execute("INSERT INTO accounts (id, name, created_at) VALUES ('a1', 'Dana', 1)", []).unwrap();
+            connection.execute("INSERT INTO graphs (id, owner, name, created_at) VALUES ('g1', 'a1', 'Notes', 1)", []).unwrap();
+        }
+        let control = Control::open(&path).unwrap();
+        let record = control.graph("g1").unwrap().unwrap();
+        assert_eq!(record.folder, "", "an older graph keeps the folder named by its id");
+        assert_eq!(control.role("g1", "a1").unwrap(), Some(Role::Owner));
     }
 }

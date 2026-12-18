@@ -23,7 +23,8 @@ use tonic::{Request, Response, Status};
 use crate::secret;
 use crate::server::{Error, Server, Session, clean_name, now};
 use kastalia_domain::NodeId;
-use kastalia_storage::control::{self, CodeKind, Grant, SignIn};
+use kastalia_storage::Role;
+use kastalia_storage::control::{self, CodeKind, SignIn};
 
 /* === Constants === */
 
@@ -33,8 +34,11 @@ const PROTOCOL: u32 = 1;
 /// How long a pairing code works.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 
-/// How long an invite works.
+/// How long an invite works, and a share code unless its maker asks otherwise.
 const INVITE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The longest a share code can work, in days.
+const MAX_SHARE_DAYS: u32 = 365;
 
 /// How long a device may wait for its sign-in to be approved, and how often it asks.
 const SIGN_IN_LIFE: Duration = Duration::from_secs(10 * 60);
@@ -68,17 +72,41 @@ impl Accounts {
         })
     }
 
-    /// Creates the account a setup or invite code grants.
-    fn create_account(&self, grant: &Grant, device_name: &str) -> Result<String, Status> {
+    /// Creates the account a code grants, named `name`.
+    fn create_account(&self, name: &str, operator: bool, kind: &str, device_name: &str) -> Result<String, Status> {
         let id = uuid::Uuid::now_v7().simple().to_string();
-        let fallback = if grant.operator { "Owner" } else { "Member" };
-        let name = clean_name(&grant.name, fallback);
+        let name = clean_name(name, if operator { "Owner" } else { "Member" });
         let mut control = self.server.control();
-        control.create_account(&id, &name, "", grant.operator).map_err(internal)?;
-        control
-            .audit(Some(&id), None, "account.create", &format!("{} via {} code from {device_name}", name, grant.kind.as_str()))
-            .map_err(internal)?;
+        control.create_account(&id, &name, "", operator).map_err(internal)?;
+        control.audit(Some(&id), None, "account.create", &format!("{name} via {kind} code from {device_name}")).map_err(internal)?;
         Ok(id)
+    }
+
+    /// Puts the caller, or a new account when nobody is signed in, on the graph a share code
+    /// names. Signs a new account's device in; a signed-in caller keeps its token.
+    fn redeem_share(
+        &self, session: Option<Session>, graph: &str, role: Role, request: &pb::RedeemCodeRequest,
+    ) -> Result<Option<pb::SignedIn>, Status> {
+        let account = match &session {
+            Some(session) => session.account.id.clone(),
+            None => self.create_account(&request.name, false, "share", &request.device_name)?,
+        };
+        let mut control = self.server.control();
+        let role = control.add_member(graph, &account, role).map_err(internal)?;
+        control
+            .audit(Some(&account), session.as_ref().map(|session| session.device.id.as_str()), "graph.join", &format!("{graph} as {role}"))
+            .map_err(internal)?;
+        drop(control);
+        match session {
+            Some(_) => Ok(None),
+            None => self.signed_in(&account, &request.device_name).map(Some),
+        }
+    }
+
+    /// The caller's graph `id`, when the caller owns it.
+    fn owned(&self, session: &Session, id: &str) -> Result<control::GraphRecord, Status> {
+        let record = self.server.control().graph(id).map_err(internal)?;
+        record.filter(|record| record.owner == session.account.id).ok_or_else(|| Status::not_found("you own no such graph"))
     }
 }
 
@@ -94,13 +122,24 @@ impl AccountService for Accounts {
     }
 
     async fn redeem_code(&self, request: Request<pb::RedeemCodeRequest>) -> Result<Response<pb::RedeemCodeResponse>, Status> {
+        let caller = request.extensions().get::<Session>().cloned();
         let request = request.into_inner();
-        let grant = self.server.control().take_code(&secret::hash_code(&request.code)).map_err(internal)?;
-        let grant = grant.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
+        let hash = secret::hash_code(&request.code);
+        let grant = self.server.control().take_code(&hash).map_err(internal)?;
+        let Some(grant) = grant else {
+            let share = self.server.control().take_share(&hash).map_err(internal)?;
+            let (graph, role) =
+                share.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
+            let signed_in = self.redeem_share(caller, &graph, role, &request)?;
+            return Ok(Response::new(pb::RedeemCodeResponse { signed_in }));
+        };
         let account = match (&grant.kind, &grant.account) {
             (CodeKind::Pairing, Some(account)) => account.clone(),
             (CodeKind::Pairing, None) => return Err(Status::permission_denied("the code names no account")),
-            (CodeKind::Setup | CodeKind::Invite, _) => self.create_account(&grant, &request.device_name)?,
+            (CodeKind::Setup | CodeKind::Invite, _) => {
+                let name = if request.name.trim().is_empty() { &grant.name } else { &request.name };
+                self.create_account(name, grant.operator, grant.kind.as_str(), &request.device_name)?
+            }
         };
         let signed_in = self.signed_in(&account, &request.device_name)?;
         Ok(Response::new(pb::RedeemCodeResponse { signed_in: Some(signed_in) }))
@@ -221,9 +260,9 @@ impl AccountService for Accounts {
         let after = after.as_ref().map(|(name, id)| (name.as_str(), id.as_str()));
         let limit = page_size(request.page_size);
         let mut graphs = self.server.control().graphs(Some(&session.account.id), after, limit + 1).map_err(internal)?;
-        let next_page_token = next_page(&mut graphs, limit, |graph| (graph.name.clone(), graph.id.clone()));
+        let next_page_token = next_page(&mut graphs, limit, |(graph, _)| (graph.name.clone(), graph.id.clone()));
         Ok(Response::new(pb::ListGraphsResponse {
-            graphs: graphs.iter().map(graph_to_pb).collect(),
+            graphs: graphs.iter().map(|(graph, role)| graph_to_pb(graph, *role)).collect(),
             next_page_token,
         }))
     }
@@ -243,7 +282,9 @@ impl AccountService for Accounts {
                 Error::Invalid(message) => Status::already_exists(message),
                 error => internal(error),
             })?;
-        Ok(Response::new(pb::CreateGraphResponse { graph: Some(graph_to_pb(&record)) }))
+        Ok(Response::new(pb::CreateGraphResponse {
+            graph: Some(graph_to_pb(&record, Role::Owner)),
+        }))
     }
 
     async fn delete_graph(&self, request: Request<pb::DeleteGraphRequest>) -> Result<Response<pb::DeleteGraphResponse>, Status> {
@@ -258,6 +299,62 @@ impl AccountService for Accounts {
             return Err(Status::not_found("you own no such graph"));
         }
         Ok(Response::new(pb::DeleteGraphResponse {}))
+    }
+
+    async fn create_share_code(
+        &self, request: Request<pb::CreateShareCodeRequest>,
+    ) -> Result<Response<pb::CreateShareCodeResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        let graph = self.owned(&session, &request.graph)?;
+        let role = Role::parse(&request.role)
+            .filter(|role| *role != Role::Owner)
+            .ok_or_else(|| Status::invalid_argument("a share code grants \"editor\" or \"viewer\""))?;
+        let life = match request.days {
+            0 => INVITE_LIFE,
+            days => Duration::from_secs(u64::from(days.min(MAX_SHARE_DAYS)) * 24 * 60 * 60),
+        };
+        let uses = (request.uses > 0).then_some(i64::from(request.uses));
+        let code = secret::code(3);
+        let expires_at = now() + i64::try_from(life.as_millis()).unwrap_or(i64::MAX);
+        let mut control = self.server.control();
+        control.add_share(&secret::hash_code(&code), &graph.id, role, &session.account.id, expires_at, uses).map_err(internal)?;
+        control
+            .audit(Some(&session.account.id), Some(&session.device.id), "code.share", &format!("{} as {role}", graph.id))
+            .map_err(internal)?;
+        Ok(Response::new(pb::CreateShareCodeResponse {
+            code: Some(pb::Code { code, expires_at }),
+        }))
+    }
+
+    async fn list_members(&self, request: Request<pb::ListMembersRequest>) -> Result<Response<pb::ListMembersResponse>, Status> {
+        let session = session(&request)?;
+        let graph = self.owned(&session, &request.into_inner().graph)?;
+        let members = self.server.control().members(&graph.id).map_err(internal)?;
+        Ok(Response::new(pb::ListMembersResponse {
+            members: members
+                .into_iter()
+                .map(|member| pb::Member {
+                    account: member.account,
+                    name: member.name,
+                    role: member.role.as_str().to_owned(),
+                })
+                .collect(),
+        }))
+    }
+
+    async fn remove_member(&self, request: Request<pb::RemoveMemberRequest>) -> Result<Response<pb::RemoveMemberResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        let graph = self.owned(&session, &request.graph)?;
+        let mut control = self.server.control();
+        if !control.remove_member(&graph.id, &request.account).map_err(internal)? {
+            return Err(Status::not_found("the graph is not shared with them"));
+        }
+        control
+            .audit(Some(&session.account.id), Some(&session.device.id), "graph.unshare", &format!("{} from {}", graph.id, request.account))
+            .map_err(internal)?;
+        Ok(Response::new(pb::RemoveMemberResponse {}))
     }
 }
 
@@ -315,11 +412,12 @@ fn account_to_pb(account: &control::Account) -> pb::Account {
     }
 }
 
-fn graph_to_pb(graph: &control::GraphRecord) -> pb::Graph {
+fn graph_to_pb(graph: &control::GraphRecord, role: Role) -> pb::Graph {
     pb::Graph {
         id: graph.id.clone(),
         name: graph.name.clone(),
         created_at: graph.created_at,
+        role: role.as_str().to_owned(),
     }
 }
 

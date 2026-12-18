@@ -87,6 +87,7 @@ async fn redeem(url: &str, code: &str, device: &str) -> pb::SignedIn {
     let request = pb::RedeemCodeRequest {
         code: code.to_owned(),
         device_name: device.to_owned(),
+        name: String::new(),
     };
     accounts(url, "").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap()
 }
@@ -110,14 +111,19 @@ where
     }
 }
 
-/// Joins `graph` as the device holding `token` into `folder` and starts following it.
+/// Joins `graph` as the device holding `token` into `folder` and starts following it, as its owner.
 async fn follow(url: &str, token: &str, graph: NodeId, folder: &Path) -> (Host, Replica) {
+    follow_as(url, token, graph, folder, Role::Owner).await
+}
+
+/// Joins `graph` as the device holding `token`, which has `role` on it, and starts following it.
+async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: Role) -> (Host, Replica) {
     let server = ServerAddress {
         url: url.to_owned(),
         token: token.to_owned(),
     };
     let joined = join_server(&server, graph, folder).await.unwrap();
-    assert_eq!(joined.role, Role::Owner);
+    assert_eq!(joined.role, role);
     let path = folder.to_owned();
     let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
     let replica = Replica::start(
@@ -154,6 +160,7 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     let again = pb::RedeemCodeRequest {
         code: setup.clone(),
         device_name: "Other".into(),
+        name: String::new(),
     };
     assert!(accounts(&url, "").redeem_code(again).await.is_err(), "a setup code works once");
 
@@ -349,7 +356,7 @@ async fn deleting_a_followed_graph_answers_at_once_and_moves_it_aside_once_relea
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restart_drops_half_made_graphs_and_moves_dead_ones_aside() {
+async fn a_restart_drops_half_made_graphs_and_moves_deleted_ones_aside() {
     let data = tempfile::tempdir().unwrap();
     let (running, setup) = start(data.path()).await;
     let owner = redeem(&running.url, &setup, "Laptop").await;
@@ -362,18 +369,108 @@ async fn a_restart_drops_half_made_graphs_and_moves_dead_ones_aside() {
         .unwrap();
     running.stop().await;
 
-    // A Crash Left a Graph Half Made and the Folder of One Whose Record Is Gone.
+    // A Crash Left a Graph Half Made and a Deleted Graph's Folder in Place. Beside Them Is a Folder
+    // the Server Does Not Own, Such as One of the App's Graphs.
     let graphs = data.path().join("graphs");
     std::fs::create_dir_all(graphs.join(".new-interrupted")).unwrap();
-    std::fs::create_dir_all(graphs.join("orphan")).unwrap();
+    std::fs::create_dir_all(graphs.join("Someone Else's")).unwrap();
+    let control = rusqlite::Connection::open(data.path().join("control.db")).unwrap();
+    control.execute("UPDATE graphs SET deleted_at = 1 WHERE id = ?1", [&graph.id]).unwrap();
+    drop(control);
     let config = Config::local(data.path());
     let reopened = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
     let mut left: Vec<_> = std::fs::read_dir(&graphs).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     left.sort();
-    assert_eq!(left, std::slice::from_ref(&graph.id));
+    assert_eq!(left, ["Someone Else's"]);
     let moved: Vec<_> =
         std::fs::read_dir(data.path().join("deleted")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(moved.len(), 1);
-    assert!(moved[0].starts_with("orphan-"));
+    assert!(moved[0].starts_with(&graph.id));
     tokio::task::spawn_blocking(move || reopened.close(Duration::from_secs(5))).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let owner = redeem(&url, &setup, "Laptop").await;
+    let mut client = accounts(&url, &owner.token);
+    let graph =
+        client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap().into_inner().graph.unwrap();
+    client.create_graph(pb::CreateGraphRequest { name: "Diary".into(), id: String::new() }).await.unwrap();
+    let id = NodeId::parse(&graph.id).unwrap();
+    let laptop_folder = tempfile::tempdir().unwrap();
+    let (laptop, _laptop_sync) = follow(&url, &owner.token, id, &laptop_folder.path().join("Notes")).await;
+    let page = on(&laptop, |graph| graph.create_page("Plans", &["from the owner".into()]).unwrap()).await;
+
+    // Sam Has No Account Here: the Code Makes One, Named as Sam Asks, and Signs Sam In.
+    let share = |role: &str, uses: u32| pb::CreateShareCodeRequest {
+        graph: graph.id.clone(),
+        role: role.to_owned(),
+        uses,
+        days: 0,
+    };
+    let code = client.create_share_code(share("editor", 1)).await.unwrap().into_inner().code.unwrap();
+    let request = pb::RedeemCodeRequest {
+        code: code.code.clone(),
+        device_name: "Sam's PC".into(),
+        name: "Sam".into(),
+    };
+    let sam = accounts(&url, "").redeem_code(request.clone()).await.unwrap().into_inner().signed_in.unwrap();
+    assert_eq!(sam.account.as_ref().unwrap().name, "Sam");
+    assert!(accounts(&url, "").redeem_code(request).await.is_err(), "a single-use code is spent");
+    let mut sam_client = accounts(&url, &sam.token);
+    let seen = sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
+    assert_eq!(seen.iter().map(|graph| (graph.name.as_str(), graph.role.as_str())).collect::<Vec<_>>(), [("Notes", "editor")]);
+    assert_eq!(sam_client.create_share_code(share("viewer", 0)).await.unwrap_err().code(), tonic::Code::NotFound, "only the owner shares");
+
+    // Sam Follows the Graph and Edits It; the Owner Sees the Edit.
+    let sam_folder = tempfile::tempdir().unwrap();
+    let (sam_graph, _sam_sync) = follow_as(&url, &sam.token, id, &sam_folder.path().join("Notes"), Role::Editor).await;
+    eventually("the owner's page for Sam", || {
+        let sam_graph = sam_graph.clone();
+        async move { on(&sam_graph, move |graph| graph.tree(page).is_ok()).await }
+    })
+    .await;
+    let block = on(&sam_graph, move |graph| graph.insert_block(page, Position::Last, "from Sam").unwrap()).await;
+    eventually("Sam's block for the owner", || {
+        let laptop = laptop.clone();
+        async move { on(&laptop, move |graph| graph.block(block).map(|block| block.content)).await.as_deref() == Some("from Sam") }
+    })
+    .await;
+
+    // Ana, Signed In Already, Redeems a Viewer Code: It Joins Her Account and She Keeps Her Token.
+    let invite =
+        client.create_invite(pb::CreateInviteRequest { name: "Ana".into(), operator: false }).await.unwrap().into_inner().code.unwrap();
+    let ana = redeem(&url, &invite.code, "Ana's PC").await;
+    let viewer = client.create_share_code(share("viewer", 0)).await.unwrap().into_inner().code.unwrap();
+    let mut ana_client = accounts(&url, &ana.token);
+    let request = pb::RedeemCodeRequest {
+        code: viewer.code,
+        device_name: "Ana's PC".into(),
+        name: String::new(),
+    };
+    assert!(ana_client.redeem_code(request).await.unwrap().into_inner().signed_in.is_none());
+    let seen = ana_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
+    assert_eq!(seen.iter().map(|graph| graph.role.as_str()).collect::<Vec<_>>(), ["viewer"]);
+    let ana_folder = tempfile::tempdir().unwrap();
+    let (_ana_graph, _ana_sync) = follow_as(&url, &ana.token, id, &ana_folder.path().join("Notes"), Role::Viewer).await;
+    assert_eq!(client.create_share_code(share("owner", 0)).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+
+    // The Owner Sees Both and Takes Sam Off; Sam Can No Longer Reach the Graph.
+    let members = client.list_members(pb::ListMembersRequest { graph: graph.id.clone() }).await.unwrap().into_inner().members;
+    assert_eq!(
+        members.iter().map(|member| (member.name.as_str(), member.role.as_str())).collect::<Vec<_>>(),
+        [("Ana", "viewer"), ("Sam", "editor")]
+    );
+    let sam_id = sam.account.unwrap().id;
+    client.remove_member(pb::RemoveMemberRequest { graph: graph.id.clone(), account: sam_id }).await.unwrap();
+    let sam_server = ServerAddress {
+        url: url.clone(),
+        token: sam.token.clone(),
+    };
+    assert!(join_server(&sam_server, id, &tempfile::tempdir().unwrap().path().join("Notes")).await.is_err());
+    assert!(sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
+    running.stop().await;
 }
