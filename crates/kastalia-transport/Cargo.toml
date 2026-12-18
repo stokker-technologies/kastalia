@@ -22,6 +22,11 @@ publish.workspace = true
 
 # === Features === #
 
+[features]
+# Reach servers through iroh tunnels, and serve through one: for the desktop app, which shares from
+# PCs behind NAT. Headless builds leave iroh out.
+tunnel = ["dep:iroh", "dep:tokio-stream"]
+
 # === Dependencies === #
 
 [dependencies]
@@ -49,7 +54,7 @@ tracing = { workspace = true }
 
 # Async
 tokio = { workspace = true, features = ["macros", "net", "time"] }
-tokio-stream = { workspace = true }
+tokio-stream = { workspace = true, optional = true }
 
 # Networking
 hyper-util = { workspace = true, features = ["client-legacy", "http1"] }
@@ -57,7 +62,7 @@ hyper-rustls = { workspace = true }
 http = { workspace = true }
 tonic-web = { workspace = true }
 rustls = { workspace = true }
-iroh = { workspace = true }
+iroh = { workspace = true, optional = true }
 tonic = { workspace = true, features = ["channel", "router", "server"] }
 tower = { workspace = true }
 
@@ -74,6 +79,7 @@ tower = { workspace = true }
 [dev-dependencies]
 # Local
 kastalia-protocol = { workspace = true }
+tempfile = { workspace = true, default-features = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 # Git

@@ -66,7 +66,7 @@ tower = { workspace = true }
 
 [dev-dependencies]
 kastalia-engine = { workspace = true }
-kastalia-transport = { workspace = true }
+kastalia-transport = { workspace = true, features = ["tunnel"] }
 rusqlite = { workspace = true }
 tempfile = { workspace = true, default-features = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

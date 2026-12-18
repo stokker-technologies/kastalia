@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 
 // Local Imports
 use kastalia_engine::model::{NodeId, Position};
-use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, Upstream, join_server};
+use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, join_server};
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_server::{Config, Server};
 
@@ -126,15 +126,7 @@ async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: R
     assert_eq!(joined.role, role);
     let path = folder.to_owned();
     let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
-    let replica = Replica::start(
-        host.clone(),
-        ReplicaOptions {
-            graph,
-            upstream: Upstream::Server(server),
-            database: joined.database,
-        },
-        &joined.host_name,
-    );
+    let replica = Replica::start(host.clone(), ReplicaOptions { graph, server, database: joined.database }, &joined.host_name);
     let status = replica.status();
     eventually("the replica to come online", || {
         let online = matches!(*status.borrow(), Status::Online { .. });
@@ -456,6 +448,14 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
     assert_eq!(seen.iter().map(|graph| graph.role.as_str()).collect::<Vec<_>>(), ["viewer"]);
     let ana_folder = tempfile::tempdir().unwrap();
     let (_ana_graph, _ana_sync) = follow_as(&url, &ana.token, id, &ana_folder.path().join("Notes"), Role::Viewer).await;
+    let (transport, origin) = server_transport(&ServerAddress {
+        url: url.clone(),
+        token: ana.token.clone(),
+    })
+    .unwrap();
+    let mut ana_sync = kastalia_protocol::sync::v1::sync_service_client::SyncServiceClient::with_origin(transport, origin);
+    let push = kastalia_protocol::sync::v1::PushRequest { graph: graph.id.clone(), ops: Vec::new() };
+    assert_eq!(ana_sync.push(push).await.unwrap_err().code(), tonic::Code::PermissionDenied, "a viewer cannot push");
     assert_eq!(client.create_share_code(share("owner", 0)).await.unwrap_err().code(), tonic::Code::InvalidArgument);
 
     // The Owner Sees Both and Takes Sam Off; Sam Can No Longer Reach the Graph.
@@ -501,4 +501,63 @@ async fn the_server_answers_through_an_iroh_tunnel_with_the_same_sign_in() {
     let me = client(&signed_in.token).who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner();
     assert_eq!(me.device, signed_in.device);
     assert_eq!(client("nope").who_am_i(pb::WhoAmIRequest {}).await.unwrap_err().code(), tonic::Code::Unauthenticated);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share_code() {
+    use kastalia_transport::{Options, Peer, SecretKey, web};
+
+    // The App's Server Shares the Graph It Has Open, Where the App Keeps It.
+    let data = tempfile::tempdir().unwrap();
+    let config = Config {
+        open_graphs: false,
+        ..Config::local(data.path())
+    };
+    let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
+    let library = tempfile::tempdir().unwrap();
+    let folder = library.path().join("Notes");
+    let (host, database, id) = tokio::task::spawn_blocking(move || {
+        let mut graph = Graph::create(&folder).unwrap();
+        graph.workspace_mut().unwrap().start_hosting().unwrap();
+        let (database, id) = (graph.path().unwrap().to_owned(), graph.id());
+        (Host::spawn(graph).unwrap().0, database, id)
+    })
+    .await
+    .unwrap();
+    let page = on(&host, |graph| graph.create_page("Plans", &["from the host".into()]).unwrap()).await;
+    let owner = server.local_owner("Dana").unwrap();
+    let shared = server.share_graph(&owner, id, "Notes", &database, host.clone()).unwrap();
+    let (code, _) = server.share_code(&owner.id, &id.to_string(), Role::Editor, Some(1), None).unwrap();
+
+    // Through the Tunnel, the Code Signs Ana In, and She Follows and Edits the Graph.
+    let tunnel = Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap();
+    let _serving = tunnel.serve(tonic::service::Routes::from(server.router()));
+    let url = web::tunnel_url(&tunnel.addr());
+    let request = pb::RedeemCodeRequest {
+        code,
+        device_name: "Ana's PC".into(),
+        name: "Ana".into(),
+    };
+    let ana = accounts(&url, "").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap();
+    let ana_folder = tempfile::tempdir().unwrap();
+    let (ana_graph, _ana_sync) = follow_as(&url, &ana.token, id, &ana_folder.path().join("Notes"), Role::Editor).await;
+    eventually("the host's page at Ana's", || {
+        let ana_graph = ana_graph.clone();
+        async move { on(&ana_graph, move |graph| graph.tree(page).is_ok()).await }
+    })
+    .await;
+    let block = on(&ana_graph, move |graph| graph.insert_block(page, Position::Last, "from Ana").unwrap()).await;
+    eventually("Ana's block at the host", || {
+        let host = host.clone();
+        async move { on(&host, move |graph| graph.block(block).map(|block| block.content)).await.as_deref() == Some("from Ana") }
+    })
+    .await;
+    let members = server.members(&owner.id, &id.to_string()).unwrap();
+    assert_eq!(members.iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["Ana"]);
+
+    // The Graph Stays Where It Was; Once It Is No Longer Shared, Ana Is Told So.
+    assert!(!data.path().join("graphs").join(id.to_string()).exists(), "the server keeps no copy of its own");
+    drop(shared);
+    let refused = join_server(&ServerAddress { url, token: ana.token }, id, &tempfile::tempdir().unwrap().path().join("Notes")).await;
+    assert!(refused.is_err(), "nobody reaches a graph its host stopped sharing");
 }

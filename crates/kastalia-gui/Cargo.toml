@@ -41,7 +41,7 @@ kastalia-math = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-server = { workspace = true }
 kastalia-runtime = { workspace = true }
-kastalia-transport = { workspace = true }
+kastalia-transport = { workspace = true, features = ["tunnel"] }
 kastalia-update = { workspace = true }
 
 # Git

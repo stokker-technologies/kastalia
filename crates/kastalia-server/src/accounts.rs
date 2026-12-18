@@ -34,11 +34,8 @@ const PROTOCOL: u32 = 1;
 /// How long a pairing code works.
 const PAIRING_LIFE: Duration = Duration::from_secs(10 * 60);
 
-/// How long an invite works, and a share code unless its maker asks otherwise.
+/// How long an invite works.
 const INVITE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// The longest a share code can work, in days.
-const MAX_SHARE_DAYS: u32 = 365;
 
 /// How long a device may wait for its sign-in to be approved, and how often it asks.
 const SIGN_IN_LIFE: Duration = Duration::from_secs(10 * 60);
@@ -101,12 +98,6 @@ impl Accounts {
             Some(_) => Ok(None),
             None => self.signed_in(&account, &request.device_name).map(Some),
         }
-    }
-
-    /// The caller's graph `id`, when the caller owns it.
-    fn owned(&self, session: &Session, id: &str) -> Result<control::GraphRecord, Status> {
-        let record = self.server.control().graph(id).map_err(internal)?;
-        record.filter(|record| record.owner == session.account.id).ok_or_else(|| Status::not_found("you own no such graph"))
     }
 }
 
@@ -306,22 +297,12 @@ impl AccountService for Accounts {
     ) -> Result<Response<pb::CreateShareCodeResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
-        let graph = self.owned(&session, &request.graph)?;
         let role = Role::parse(&request.role)
             .filter(|role| *role != Role::Owner)
             .ok_or_else(|| Status::invalid_argument("a share code grants \"editor\" or \"viewer\""))?;
-        let life = match request.days {
-            0 => INVITE_LIFE,
-            days => Duration::from_secs(u64::from(days.min(MAX_SHARE_DAYS)) * 24 * 60 * 60),
-        };
-        let uses = (request.uses > 0).then_some(i64::from(request.uses));
-        let code = secret::code(3);
-        let expires_at = now() + i64::try_from(life.as_millis()).unwrap_or(i64::MAX);
-        let mut control = self.server.control();
-        control.add_share(&secret::hash_code(&code), &graph.id, role, &session.account.id, expires_at, uses).map_err(internal)?;
-        control
-            .audit(Some(&session.account.id), Some(&session.device.id), "code.share", &format!("{} as {role}", graph.id))
-            .map_err(internal)?;
+        let uses = (request.uses > 0).then_some(request.uses);
+        let days = (request.days > 0).then_some(request.days);
+        let (code, expires_at) = self.server.share_code(&session.account.id, &request.graph, role, uses, days).map_err(owned)?;
         Ok(Response::new(pb::CreateShareCodeResponse {
             code: Some(pb::Code { code, expires_at }),
         }))
@@ -329,8 +310,7 @@ impl AccountService for Accounts {
 
     async fn list_members(&self, request: Request<pb::ListMembersRequest>) -> Result<Response<pb::ListMembersResponse>, Status> {
         let session = session(&request)?;
-        let graph = self.owned(&session, &request.into_inner().graph)?;
-        let members = self.server.control().members(&graph.id).map_err(internal)?;
+        let members = self.server.members(&session.account.id, &request.into_inner().graph).map_err(owned)?;
         Ok(Response::new(pb::ListMembersResponse {
             members: members
                 .into_iter()
@@ -346,14 +326,7 @@ impl AccountService for Accounts {
     async fn remove_member(&self, request: Request<pb::RemoveMemberRequest>) -> Result<Response<pb::RemoveMemberResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
-        let graph = self.owned(&session, &request.graph)?;
-        let mut control = self.server.control();
-        if !control.remove_member(&graph.id, &request.account).map_err(internal)? {
-            return Err(Status::not_found("the graph is not shared with them"));
-        }
-        control
-            .audit(Some(&session.account.id), Some(&session.device.id), "graph.unshare", &format!("{} from {}", graph.id, request.account))
-            .map_err(internal)?;
+        self.server.remove_member(&session.account.id, &request.graph, &request.account).map_err(owned)?;
         Ok(Response::new(pb::RemoveMemberResponse {}))
     }
 }
@@ -418,6 +391,15 @@ fn graph_to_pb(graph: &control::GraphRecord, role: Role) -> pb::Graph {
         name: graph.name.clone(),
         created_at: graph.created_at,
         role: role.as_str().to_owned(),
+    }
+}
+
+/// A sharing call's error: not found when the caller owns no such graph.
+fn owned(error: Error) -> Status {
+    match error {
+        Error::NotFound => Status::not_found("you own no such graph"),
+        Error::Invalid(message) => Status::invalid_argument(message),
+        error => internal(error),
     }
 }
 

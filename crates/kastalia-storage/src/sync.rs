@@ -278,11 +278,6 @@ impl Log {
         sequenced_after(&self.connection, after, limit)
     }
 
-    /// The device `key` on the graph's access list, if it is there.
-    pub fn peer(&self, key: &str) -> Result<Option<crate::Peer>> {
-        crate::access::peer_in(&self.connection, key)
-    }
-
     /// Whether the log holds operations the host has not sequenced: a replica's outbox.
     pub fn has_unsent(&self) -> Result<bool> {
         Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM changes WHERE server_seq IS NULL)", [], |row| row.get(0))?)

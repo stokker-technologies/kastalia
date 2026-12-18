@@ -77,7 +77,6 @@ tonic = { workspace = true, features = ["codegen", "router", "server"] }
 # Local
 kastalia-domain = { workspace = true, features = ["fixtures"] }
 kastalia-runtime = { workspace = true }
-kastalia-transport = { workspace = true }
 
 # Git
 

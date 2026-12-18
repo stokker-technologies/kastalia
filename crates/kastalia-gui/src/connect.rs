@@ -28,7 +28,7 @@ use gpui_kit::*;
 use kastalia_engine::sync::{ServerAddress, join_server};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
 use kastalia_registry::{Auth, Remote, Saved, Server};
-use kastalia_transport::web::{Transport, server_transport};
+use kastalia_transport::web::{TUNNEL, Transport, server_transport};
 
 // Local Imports
 use crate::app::Outliner;
@@ -36,6 +36,9 @@ use crate::components::{LIST_ROW, ListRow, LongList, h_stack, label, matches_wor
 use crate::theme::{MONO, ui};
 
 /* === Constants === */
+
+/// How a share link starts.
+const SHARE_LINK: &str = "kastalia://connect/";
 
 /// How many server graphs are copied here at once.
 const JOINS: usize = 4;
@@ -84,7 +87,7 @@ impl ServerForm {
     pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             url: cx.new(|cx| InputState::new(window, cx).placeholder("sync.example.com")),
-            code: cx.new(|cx| InputState::new(window, cx).placeholder("Setup, invite or pairing code")),
+            code: cx.new(|cx| InputState::new(window, cx).placeholder("Code or share link")),
             approve: cx.new(|cx| InputState::new(window, cx).placeholder("Code shown on the other device")),
             filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name")),
             session: None,
@@ -125,7 +128,7 @@ impl Outliner {
                 .child(field("Code"))
                 .child(Input::new(&form.code).small())
                 .child(note(
-                    "A setup code from the server's logs, an invite from its operator, or a pairing code from another of your devices."
+                    "A share link someone sent you, a setup code from the server's logs, an invite from its operator, or a pairing code from another of your devices."
                         .into(),
                 ))
                 .child({
@@ -218,21 +221,38 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// Signs in with the typed code.
+    /// Signs in with the typed code, or with a share link pasted in either field. A device signed
+    /// in to that server already redeems a share code into its own account.
     pub(crate) fn server_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = normalize_url(&self.server.url.read(cx).value());
-        let code = self.server.code.read(cx).value().trim().to_owned();
+        let (typed_url, typed_code) = (self.server.url.read(cx).value().to_string(), self.server.code.read(cx).value().to_string());
+        let (url, code) = match parse_share_link(&typed_url).or_else(|| parse_share_link(&typed_code)) {
+            Some((url, code)) => (url, code),
+            None => (normalize_url(&typed_url), typed_code.trim().to_owned()),
+        };
         if url.is_empty() || code.is_empty() {
             return self.server_fail("Enter the server's address and a code.".into(), cx);
         }
-        let device_name = self.device_name();
+        let known = self.registry.servers.iter().find(|server| server.url == url).cloned();
+        let token = known.as_ref().and_then(|server| self.secrets.get(&server.secret_key())).unwrap_or_default();
+        let (device_name, name) = (self.device_name(), self.display_name());
         let signing_in = async move {
-            let mut client = accounts(&url, "")?;
+            let mut client = accounts(&url, &token)?;
             let info = client.get_server_info(pb::GetServerInfoRequest {}).await.map_err(status)?.into_inner();
-            let request = pb::RedeemCodeRequest { code, device_name, name: String::new() };
-            let signed_in =
-                client.redeem_code(request).await.map_err(status)?.into_inner().signed_in.ok_or("The server signed nobody in.")?;
-            session(url, info.name, signed_in)
+            let request = pb::RedeemCodeRequest { code, device_name, name };
+            match client.redeem_code(request).await.map_err(status)?.into_inner().signed_in {
+                Some(signed_in) => session(url, info.name, signed_in),
+                // Signed In Already: the Code Joined This Account.
+                None => {
+                    let known = known.ok_or("The server signed nobody in.")?;
+                    Ok(ServerSession {
+                        url,
+                        token,
+                        account: known.account,
+                        name: known.name,
+                        server: info.name,
+                    })
+                }
+            }
         };
         let waiting = self.server.waiting;
         self.server_call(false, signing_in, window, cx, move |this, session, window, cx| {
@@ -281,7 +301,7 @@ impl Outliner {
     fn server_poll(
         &mut self, url: String, server: String, begun: pb::BeginSignInResponse, waiting: u64, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        let Ok(runtime) = self.peers.runtime() else { return };
+        let Ok(runtime) = crate::service::runtime() else { return };
         let interval = Duration::from_secs(u64::from(begun.interval.max(1)));
         let polling = runtime.spawn(async move {
             let mut client = accounts(&url, "")?;
@@ -625,7 +645,7 @@ impl Outliner {
         &mut self, quiet: bool, call: impl Future<Output = Result<T, String>> + Send + 'static, window: &mut Window,
         cx: &mut Context<Self>, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let running = match self.peers.runtime() {
+        let running = match crate::service::runtime() {
             Ok(runtime) => runtime.spawn(call),
             Err(error) if quiet => return tracing::warn!(%error, "no sync runtime for a server call"),
             Err(error) => return self.server_fail(error.to_string(), cx),
@@ -685,16 +705,30 @@ pub(crate) fn server_token(this: &Outliner) -> Option<(String, String)> {
     Some((remote.url.clone(), this.secrets.get(&remote.secret_key(&graph.name))?))
 }
 
-/// A typed address as a URL: `https://` unless it names this machine, which gets `http://`.
+/// A typed address as a URL: `https://` unless it names this machine, which gets `http://`. An
+/// iroh tunnel address stays as it is.
 pub(crate) fn normalize_url(typed: &str) -> String {
     let typed = typed.trim().trim_end_matches('/');
-    if typed.is_empty() || typed.contains("://") {
+    if typed.is_empty() || typed.contains("://") || typed.starts_with(TUNNEL) {
         return typed.to_owned();
     }
     let local = ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"]
         .iter()
         .any(|host| typed == *host || typed.starts_with(&format!("{host}:")));
     format!("{}://{typed}", if local { "http" } else { "https" })
+}
+
+/// A link that shares a graph: its code and the server that has it, as
+/// `kastalia://connect/<code>/<server address>`.
+pub(crate) fn share_link(url: &str, code: &str) -> String {
+    format!("{SHARE_LINK}{code}/{url}")
+}
+
+/// The server address and code a share link carries.
+pub(crate) fn parse_share_link(text: &str) -> Option<(String, String)> {
+    let (code, url) = text.trim().strip_prefix(SHARE_LINK)?.split_once('/')?;
+    let url = normalize_url(url);
+    (!code.trim().is_empty() && !url.is_empty()).then(|| (url, code.trim().to_owned()))
 }
 
 /* === Private Functions === */
@@ -770,6 +804,15 @@ pub(crate) fn status(status: tonic::Status) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn share_links_carry_a_code_and_any_kind_of_address() {
+        for url in ["https://notes.example.com", "iroh:abc?relay=https://relay.example&addr=10.0.0.2:5000"] {
+            assert_eq!(parse_share_link(&share_link(url, "ABCDE-FGHJK-LMNPQ")), Some((url.to_owned(), "ABCDE-FGHJK-LMNPQ".to_owned())));
+        }
+        assert_eq!(parse_share_link("https://notes.example.com"), None);
+        assert_eq!(normalize_url("iroh:abc"), "iroh:abc");
+    }
 
     #[::core::prelude::v1::test]
     fn typed_addresses_become_urls() {

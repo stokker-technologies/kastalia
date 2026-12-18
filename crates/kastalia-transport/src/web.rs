@@ -15,6 +15,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+#[cfg(feature = "tunnel")]
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -24,12 +25,15 @@ use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tonic::body::Body;
-use tonic::transport::{Channel, Uri};
+#[cfg(feature = "tunnel")]
+use tonic::transport::Channel;
+use tonic::transport::Uri;
 use tonic_web::GrpcWebClientLayer;
 use tower::ServiceExt as _;
 use tower::util::BoxCloneSyncService;
 
 // Local Imports
+#[cfg(feature = "tunnel")]
 use crate::{EndpointAddr, EndpointId, Options, Peer, RelayUrl, TransportAddr};
 
 /* === Constants === */
@@ -38,10 +42,12 @@ use crate::{EndpointAddr, EndpointId, Options, Peer, RelayUrl, TransportAddr};
 pub const TUNNEL: &str = "iroh:";
 
 /// The origin generated clients name for a tunnelled server.
+#[cfg(feature = "tunnel")]
 const TUNNEL_ORIGIN: &str = "http://kastalia.peer";
 
 /// This process's endpoint for tunnels it dials, bound on first use with a throwaway key: the
 /// server knows the device by its token, never by its key.
+#[cfg(feature = "tunnel")]
 static DIALLER: tokio::sync::OnceCell<Arc<Peer>> = tokio::sync::OnceCell::const_new();
 
 /* === Type Aliases === */
@@ -83,14 +89,14 @@ impl std::error::Error for TransportError {
 
 /* === Public Functions === */
 
-/// Boxes a peer channel as a [`Transport`].
-pub fn peer_transport(channel: Channel) -> Transport {
-    BoxCloneSyncService::new(channel.map_err(|error| TransportError(Box::new(error))))
-}
-
 /// A transport to `server`: gRPC-Web over HTTPS or plain HTTP, or gRPC through an iroh tunnel, as
 /// its URL says. The returned origin is what a generated client's `with_origin` takes.
 pub fn server_transport(server: &ServerAddress) -> Result<(Transport, Uri), BoxError> {
+    #[cfg(not(feature = "tunnel"))]
+    if server.url.starts_with(TUNNEL) {
+        return Err(format!("{} is an iroh tunnel, which this build cannot reach", server.url).into());
+    }
+    #[cfg(feature = "tunnel")]
     if server.url.starts_with(TUNNEL) {
         let addr = parse_tunnel(&server.url).ok_or_else(|| format!("{} is not a tunnel address", server.url))?;
         let dial = || async {
@@ -126,6 +132,7 @@ pub fn server_transport(server: &ServerAddress) -> Result<(Transport, Uri), BoxE
     Ok((BoxCloneSyncService::new(service), origin))
 }
 
+#[cfg(feature = "tunnel")]
 /// A gRPC transport through an iroh tunnel to the server at `addr`, dialled from the endpoint
 /// `peer` gives, with `token` on every call. The tunnel opens on the first call.
 pub fn tunnel<F, Fut>(peer: F, addr: EndpointAddr, token: &str) -> Result<Transport, BoxError>
@@ -158,6 +165,7 @@ where
     Ok(BoxCloneSyncService::new(service))
 }
 
+#[cfg(feature = "tunnel")]
 /// The tunnel address of the server at `addr`, which [`server_transport`] dials.
 pub fn tunnel_url(addr: &EndpointAddr) -> String {
     let mut url = format!("{TUNNEL}{}", addr.id);
@@ -173,6 +181,7 @@ pub fn tunnel_url(addr: &EndpointAddr) -> String {
     url
 }
 
+#[cfg(feature = "tunnel")]
 /// The endpoint a tunnel address names.
 pub fn parse_tunnel(url: &str) -> Option<EndpointAddr> {
     let rest = url.trim().strip_prefix(TUNNEL)?.trim_start_matches('/');
