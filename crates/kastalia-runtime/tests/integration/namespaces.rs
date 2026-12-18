@@ -85,3 +85,19 @@ fn arranging_files_flat_namespaced_pages_once() {
     });
     assert_eq!(workspace.arrange_namespaces().unwrap(), 0);
 }
+
+#[test]
+fn a_replica_leaves_arranging_namespaces_to_its_server() {
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    let (page, block) = (workspace.allocate(), workspace.allocate());
+    workspace
+        .apply(CreatePage {
+            page,
+            title: "Areas/Running".into(),
+            journal: None,
+            block,
+        })
+        .unwrap();
+    workspace.store_mut().set_sync_value("remote_server", "https://notes.example").unwrap();
+    assert_eq!(workspace.arrange_namespaces().unwrap(), 0, "the server files them for everyone");
+}

@@ -557,8 +557,8 @@ impl Workspace {
     /// how many pages it filed, and commits nothing when there are none. A replica of a shared graph
     /// files nothing: the host does it for everyone.
     pub fn arrange_namespaces(&mut self) -> Result<usize> {
-        // A Replica Leaves This to the Host, Whose Graph It Mirrors.
-        if self.store.sync_value("remote")?.is_some() {
+        // A Replica Leaves This to the Server, Whose Graph It Mirrors (Its Address Is `remote_server`).
+        if self.store.sync_value("remote_server")?.is_some() {
             return Ok(0);
         }
         let principal = self.actor.clone();
