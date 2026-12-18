@@ -327,7 +327,15 @@ impl Outliner {
         let listed = session.clone();
         let listing = async move {
             let mut client = accounts(&listed.url, &listed.token)?;
-            Ok(client.list_graphs(pb::ListGraphsRequest {}).await.map_err(status)?.into_inner().graphs)
+            let (mut graphs, mut page_token) = (Vec::new(), String::new());
+            loop {
+                let page = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+                graphs.extend(page.graphs);
+                if page.next_page_token.is_empty() {
+                    break Ok(graphs);
+                }
+                page_token = page.next_page_token;
+            }
         };
         self.server_background(listing, window, cx, move |this, graphs, window, cx| {
             if this.server.session.as_ref().is_some_and(|shown| shown.url == session.url && shown.account == session.account) {

@@ -123,7 +123,7 @@ impl Server {
                 config,
             }),
         };
-        let records = server.control().graphs(None)?;
+        let records = server.control().graphs(None, None, usize::MAX)?;
         for record in records {
             if let Err(error) = server.host(&record) {
                 tracing::error!(graph = %record.id, %error, "cannot open a hosted graph; it stays offline");
