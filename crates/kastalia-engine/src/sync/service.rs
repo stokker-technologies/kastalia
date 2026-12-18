@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, RwLock};
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
 use kastalia_transport::{EndpointId, MAX_MESSAGE, caller};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_stream::Stream;
 use tonic::service::Routes;
 use tonic::{Request, Response, Status};
@@ -90,6 +90,9 @@ struct Graph {
     hosted: Hosted,
     log: Mutex<Log>,
     blobs: Folder,
+
+    /// Set once the graph is unshared, which ends its live streams.
+    unshared: watch::Sender<bool>,
     presence: broadcast::Sender<Presence>,
     present: Mutex<HashMap<String, Presence>>,
 }
@@ -125,6 +128,7 @@ impl HostService {
         let graph = Arc::new(Graph {
             blobs: Folder::open(&hosted.files)?,
             log: Mutex::new(log),
+            unshared: watch::channel(false).0,
             presence: broadcast::channel(256).0,
             present: Mutex::new(HashMap::new()),
             hosted,
@@ -135,7 +139,9 @@ impl HostService {
 
     /// Stops serving a graph; its open streams end.
     pub fn unshare(&self, graph: NodeId) {
-        self.shared.graphs.write().expect("graphs lock").remove(&graph.to_string());
+        if let Some(graph) = self.shared.graphs.write().expect("graphs lock").remove(&graph.to_string()) {
+            graph.unshared.send_replace(true);
+        }
     }
 
     pub fn is_shared(&self, graph: NodeId) -> bool {
@@ -286,7 +292,9 @@ impl SyncService for HostService {
                 workspace.apply_remote(&envelopes)?;
                 let mut acks = Vec::with_capacity(envelopes.len());
                 for envelope in &envelopes {
-                    let seq = workspace.store().sequence_of(envelope.device, envelope.counter)?.unwrap_or(0);
+                    let seq = workspace.store().sequence_of(envelope.device, envelope.counter)?.ok_or_else(|| {
+                        crate::Error::Sync(format!("operation {}:{} was not sequenced", envelope.device, envelope.counter))
+                    })?;
                     acks.push(pb::Ack {
                         device: envelope.device.to_string(),
                         counter: envelope.counter,
@@ -318,6 +326,7 @@ impl SyncService for HostService {
         let mut cursor = request.into_inner().after;
         let (sender, receiver) = mpsc::channel::<Result<pb::SubscribeResponse, Status>>(16);
         let mut changed = found.hosted.host.subscribe();
+        let mut unshared = found.unshared.subscribe();
         let mut presence = found.presence.subscribe();
         let present: Vec<Presence> = found.present.lock().expect("presence lock").values().cloned().collect();
         tokio::spawn(async move {
@@ -363,6 +372,10 @@ impl SyncService for HostService {
                             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                             Err(broadcast::error::RecvError::Closed) => break 'stream,
                         },
+                        _ = async { unshared.wait_for(|unshared| *unshared).await.map(drop) } => {
+                            let _ = sender.send(Err(Status::not_found("the graph is no longer shared"))).await;
+                            break 'stream;
+                        }
                         () = sender.closed() => break 'stream,
                     }
                 }
@@ -403,7 +416,13 @@ impl SyncService for HostService {
         let data = tokio::task::spawn_blocking(move || found.blobs.get(&hash))
             .await
             .map_err(|error| Status::internal(error.to_string()))?
-            .map_err(|_| Status::not_found("the host does not have that file"))?;
+            .map_err(|error| match error {
+                kastalia_blobs::Error::Missing(_) => Status::not_found("the host does not have that file"),
+                kastalia_blobs::Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Status::not_found("the host does not have that file")
+                }
+                error => internal(error),
+            })?;
         Ok(Response::new(pb::GetBlobResponse { data }))
     }
 

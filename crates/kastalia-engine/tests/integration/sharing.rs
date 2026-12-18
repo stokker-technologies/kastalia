@@ -254,3 +254,45 @@ async fn a_viewer_follows_but_cannot_push_and_strangers_are_refused() {
     assert_eq!(content(&host, block).await.as_deref(), Some("for viewers"));
     assert!(matches!(&*replica.status().borrow(), Status::Online { role: Role::Viewer, .. }));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_streams_wake_on_edits_and_end_when_the_graph_is_unshared() {
+    use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService};
+    use kastalia_transport::Caller;
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_owned();
+    let (host, id) = blocking(move || {
+        let mut graph = Graph::create(&path).unwrap();
+        graph.workspace_mut().unwrap().start_hosting().unwrap();
+        let id = graph.id();
+        (Host::spawn(graph).unwrap().0, id)
+    })
+    .await;
+    let device = Device::ephemeral();
+    let service = HostService::new(device.id(), "Dana's PC");
+    service.share(hosted(folder.path(), host.clone(), id)).unwrap();
+    let mut request = tonic::Request::new(pb::SubscribeRequest { graph: id.to_string(), after: 0 });
+    request.extensions_mut().insert(Caller(device.id()));
+    let mut stream = service.subscribe(request).await.unwrap().into_inner();
+    let wait = Duration::from_secs(5);
+    // A Write Job Wakes the Stream Without Waiting for a Poll.
+    on(&host, |graph| graph.create_page("Woken", &[]).unwrap()).await;
+    let event = tokio::time::timeout(wait, tokio_stream::StreamExt::next(&mut stream))
+        .await
+        .expect("the stream answers in time")
+        .unwrap()
+        .unwrap()
+        .event;
+    assert!(matches!(event, Some(pb::subscribe_response::Event::Operations(ops)) if !ops.ops.is_empty()));
+
+    // Unsharing Ends the Stream With a Status, So the Graph's Owner Can Be Released.
+    service.unshare(id);
+    let status = tokio::time::timeout(wait, tokio_stream::StreamExt::next(&mut stream))
+        .await
+        .expect("the stream answers in time")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::NotFound);
+    assert!(tokio::time::timeout(wait, tokio_stream::StreamExt::next(&mut stream)).await.expect("the stream answers in time").is_none());
+}
