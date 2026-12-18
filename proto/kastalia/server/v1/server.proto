@@ -53,6 +53,14 @@ service AccountService {
   rpc ListMembers(ListMembersRequest) returns (ListMembersResponse);
   // Stops sharing a graph with someone. Owners only.
   rpc RemoveMember(RemoveMemberRequest) returns (RemoveMemberResponse);
+  // Lists everyone the caller shares any of its graphs with, by name, one entry per person.
+  rpc ListPeople(ListPeopleRequest) returns (ListPeopleResponse);
+  // Stops sharing every one of the caller's graphs with someone.
+  rpc RemovePerson(RemovePersonRequest) returns (RemovePersonResponse);
+  // Lists the share codes for the caller's graphs that can still be redeemed, newest first.
+  rpc ListShareCodes(ListShareCodesRequest) returns (ListShareCodesResponse);
+  // Withdraws one of the caller's share codes, so nobody can redeem it any more.
+  rpc RevokeShareCode(RevokeShareCodeRequest) returns (RevokeShareCodeResponse);
 }
 
 // === Requests and Responses === //
@@ -273,6 +281,62 @@ message RemoveMemberRequest {
 // The graph is no longer shared with them.
 message RemoveMemberResponse {}
 
+// Asks who the caller shares its graphs with.
+message ListPeopleRequest {
+  // The most people to return; 0 asks for the server's default, and the server caps it.
+  uint32 page_size = 1;
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 2;
+  // Keeps only people whose name or email contains this text, case ignored; empty keeps everyone.
+  // A page token belongs to the query it was read with.
+  string query = 3;
+}
+
+// The people the caller shares its graphs with.
+message ListPeopleResponse {
+  // The people, by name.
+  repeated Person people = 1;
+  // Asks for the next page; empty on the last page.
+  string next_page_token = 2;
+}
+
+// Asks to stop sharing all of the caller's graphs with someone.
+message RemovePersonRequest {
+  // Their account id.
+  string account = 1;
+}
+
+// None of the caller's graphs is shared with them any more.
+message RemovePersonResponse {}
+
+// Asks for the caller's live share codes.
+message ListShareCodesRequest {
+  // The most codes to return; 0 asks for the server's default, and the server caps it.
+  uint32 page_size = 1;
+  // The next_page_token of the previous page; empty for the first page.
+  string page_token = 2;
+  // Keeps only codes whose graph name contains this text, case ignored; empty keeps all of them.
+  // A page token belongs to the query it was read with.
+  string query = 3;
+}
+
+// The caller's live share codes.
+message ListShareCodesResponse {
+  // The codes, newest first.
+  repeated ShareCode share_codes = 1;
+  // Asks for the next page; empty on the last page.
+  string next_page_token = 2;
+}
+
+// Withdraws a share code.
+message RevokeShareCodeRequest {
+  // The code's id, from `ShareCode.id`.
+  string id = 1;
+}
+
+// The share code no longer works.
+message RevokeShareCodeResponse {}
+
 // === Messages === //
 
 // A signed-in device and its token.
@@ -339,6 +403,41 @@ message Member {
   string name = 2;
   // Their role: "editor" or "viewer".
   string role = 3;
+}
+
+// Someone the caller shares graphs with, across all of them.
+message Person {
+  // Their account id.
+  string account = 1;
+  // Their account's name.
+  string name = 2;
+  // Their account's email, when an issuer gave one.
+  string email = 3;
+  // Their best role on any of the caller's graphs: "editor" or "viewer".
+  string role = 4;
+  // How many of the caller's graphs they can open.
+  uint32 graphs = 5;
+  // When the first of those graphs was shared with them, in Unix milliseconds.
+  int64 since = 6;
+}
+
+// A share code that can still be redeemed. The code itself is shown only when it is made; the
+// server keeps only an id for it.
+message ShareCode {
+  // The code's id, to withdraw it with.
+  string id = 1;
+  // The id of the graph it shares.
+  string graph = 2;
+  // The name of the graph it shares.
+  string graph_name = 3;
+  // The role it grants: "editor" or "viewer".
+  string role = 4;
+  // When it was made, in Unix milliseconds.
+  int64 created_at = 5;
+  // When it expires, in Unix milliseconds.
+  int64 expires_at = 6;
+  // How many more people can use it; unset for any number until it expires.
+  optional uint32 uses_left = 7;
 }
 
 // === Enums === //

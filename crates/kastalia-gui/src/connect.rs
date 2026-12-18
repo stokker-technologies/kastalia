@@ -790,6 +790,42 @@ pub(crate) async fn all_devices(client: &mut AccountServiceClient<Transport>) ->
     }
 }
 
+/// Everyone the account shares its graphs with, following the server's pages.
+pub(crate) async fn all_people(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Person>, String> {
+    let (mut people, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let request = pb::ListPeopleRequest {
+            page_size: 0,
+            page_token,
+            query: String::new(),
+        };
+        let page = client.list_people(request).await.map_err(status)?.into_inner();
+        people.extend(page.people);
+        if page.next_page_token.is_empty() {
+            return Ok(people);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
+/// The account's share codes that still work, following the server's pages.
+pub(crate) async fn all_share_codes(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::ShareCode>, String> {
+    let (mut codes, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let request = pb::ListShareCodesRequest {
+            page_size: 0,
+            page_token,
+            query: String::new(),
+        };
+        let page = client.list_share_codes(request).await.map_err(status)?.into_inner();
+        codes.extend(page.share_codes);
+        if page.next_page_token.is_empty() {
+            return Ok(codes);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
 pub(crate) fn status(status: tonic::Status) -> String {
     match status.code() {
         tonic::Code::Unavailable | tonic::Code::Unknown | tonic::Code::Internal if status.message().is_empty() => {

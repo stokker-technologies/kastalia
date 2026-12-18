@@ -358,7 +358,7 @@ impl Server {
 
     /// Everyone `owner` shares a graph with, across all of their graphs.
     pub fn people(&self, owner: &str) -> Result<Vec<Person>> {
-        Ok(self.control().people(owner)?)
+        Ok(self.control().people(owner, "", None, usize::MAX)?)
     }
 
     /// Stops sharing every one of `owner`'s graphs with `account`.
@@ -373,7 +373,7 @@ impl Server {
 
     /// The share codes for `owner`'s graphs that can still be redeemed, newest first.
     pub fn shares(&self, owner: &str) -> Result<Vec<Share>> {
-        Ok(self.control().shares(owner)?)
+        Ok(self.control().shares(owner, "", None, usize::MAX)?)
     }
 
     /// Withdraws one of `owner`'s share codes, named by its hash.

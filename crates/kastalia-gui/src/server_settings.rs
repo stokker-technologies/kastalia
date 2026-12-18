@@ -35,6 +35,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use kastalia_engine::sync::Role;
 use kastalia_protocol::server::v1 as pb;
 
 // Local Imports
@@ -218,7 +219,26 @@ impl Source for Account {
                         })
                         .collect())
                 }
-                Kind::People | Kind::Invites => Err(format!("This server can't list {} yet.", kind.label().to_lowercase())),
+                Kind::People => {
+                    let people = crate::connect::all_people(&mut client).await?;
+                    Ok(people
+                        .into_iter()
+                        .map(|person| {
+                            let role = Role::parse(&person.role).unwrap_or(Role::Viewer);
+                            person_entry(now, person.account, person.name, role, person.graphs, person.since)
+                        })
+                        .collect())
+                }
+                Kind::Invites => {
+                    let codes = crate::connect::all_share_codes(&mut client).await?;
+                    Ok(codes
+                        .into_iter()
+                        .map(|code| {
+                            let role = Role::parse(&code.role).unwrap_or(Role::Viewer);
+                            invite_entry(now, code.id, code.graph_name, role, code.uses_left.map(u64::from), code.expires_at)
+                        })
+                        .collect())
+                }
             }
         })
     }
@@ -226,12 +246,14 @@ impl Source for Account {
     fn revoke(&self, kind: Kind, id: String) -> Call<()> {
         let (url, token) = (self.url.clone(), self.token.clone());
         Box::pin(async move {
-            if kind != Kind::Devices {
-                return Err(format!("This server can't revoke {} yet.", kind.label().to_lowercase()));
-            }
             let mut client = crate::connect::accounts(&url, &token)?;
-            client.revoke_device(pb::RevokeDeviceRequest { id }).await.map_err(crate::connect::status)?;
-            Ok(())
+            match kind {
+                Kind::Devices => client.revoke_device(pb::RevokeDeviceRequest { id }).await.map(drop),
+                Kind::People => client.remove_person(pb::RemovePersonRequest { account: id }).await.map(drop),
+                Kind::Invites => client.revoke_share_code(pb::RevokeShareCodeRequest { id }).await.map(drop),
+                Kind::Graphs => return Err("Graphs are removed from the graph list.".into()),
+            }
+            .map_err(crate::connect::status)
         })
     }
 }
@@ -660,18 +682,7 @@ fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) ->
         Kind::People => server
             .people(owner)?
             .into_iter()
-            .map(|person| Entry {
-                detail: format!(
-                    "{} on {} · since {}",
-                    role_name(person.role),
-                    plural(person.graphs.into(), "graph"),
-                    crate::updates::ago(now, ms(person.since))
-                ),
-                id: person.account,
-                title: person.name,
-                badge: None,
-                revocable: true,
-            })
+            .map(|person| person_entry(now, person.account, person.name, person.role, person.graphs, person.since))
             .collect(),
         Kind::Devices => server
             .devices(owner)?
@@ -692,27 +703,42 @@ fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) ->
             .shares(owner)?
             .into_iter()
             .map(|share| {
-                let uses = share
-                    .uses_left
-                    .map_or_else(|| "any number of uses".to_owned(), |left| format!("{} left", plural(left.unsigned_abs(), "use")));
-                Entry {
-                    detail: format!("{} · {uses} · expires {}", role_name(share.role), until(now, ms(share.expires_at))),
-                    id: share.hash,
-                    title: share.graph_name,
-                    badge: None,
-                    revocable: true,
-                }
+                let uses = share.uses_left.map(|left| left.unsigned_abs());
+                invite_entry(now, share.hash, share.graph_name, share.role, uses, share.expires_at)
             })
             .collect(),
     })
 }
 
+/// Someone the owner shares graphs with: their role, on how many graphs, and since when.
+fn person_entry(now: u64, account: String, name: String, role: Role, graphs: u32, since: i64) -> Entry {
+    Entry {
+        detail: format!("{} on {} · since {}", role_name(role), plural(graphs.into(), "graph"), crate::updates::ago(now, ms(since))),
+        id: account,
+        title: name,
+        badge: None,
+        revocable: true,
+    }
+}
+
+/// A share code that still works, named by the graph it shares; `uses` is none for any number.
+fn invite_entry(now: u64, id: String, graph_name: String, role: Role, uses: Option<u64>, expires_at: i64) -> Entry {
+    let uses = uses.map_or_else(|| "any number of uses".to_owned(), |left| format!("{} left", plural(left, "use")));
+    Entry {
+        detail: format!("{} · {uses} · expires {}", role_name(role), until(now, ms(expires_at))),
+        id,
+        title: graph_name,
+        badge: None,
+        revocable: true,
+    }
+}
+
 /// A role as people read it.
-fn role_name(role: kastalia_engine::sync::Role) -> &'static str {
+fn role_name(role: Role) -> &'static str {
     match role {
-        kastalia_engine::sync::Role::Owner => "Owner",
-        kastalia_engine::sync::Role::Editor => "Editor",
-        kastalia_engine::sync::Role::Viewer => "Viewer",
+        Role::Owner => "Owner",
+        Role::Editor => "Editor",
+        Role::Viewer => "Viewer",
     }
 }
 

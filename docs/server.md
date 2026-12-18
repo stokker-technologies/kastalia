@@ -60,6 +60,12 @@ over the internet; platforms such as Railway terminate TLS for you.
 Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v1.AccountService` and
 `kastalia.sync.v1.SyncService`, `/healthz`, and `/.well-known/kastalia` (name, version, protocol).
 
+Lists that can run long come in pages: `ListGraphs`, `ListDevices`, `ListPeople` (everyone the
+caller shares graphs with) and `ListShareCodes` (the caller's live share codes) take a `page_size`
+(100 by default, at most 500) and return a `next_page_token` until the last page. `ListPeople` and
+`ListShareCodes` also take a `query` that keeps only matching names. `RemovePerson` and
+`RevokeShareCode` undo them.
+
 ### Commands
 
 The binary also manages accounts from the same data folder, while the server runs or not:
