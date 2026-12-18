@@ -30,7 +30,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::clipboard::{self, Copy};
-use crate::components::{Card, ToolButton, h_stack, label, v_stack};
+use crate::components::{Card, Tab, ToolButton, h_stack, label, v_stack};
 use crate::page::agent_badge;
 use crate::settings::Panel;
 use crate::theme::{MONO, Palette, ui};
@@ -93,19 +93,8 @@ impl Outliner {
         let palette = self.palette;
         let panel = self.settings.panel;
         let tabs = Panel::ALL.map(|each| {
-            let active = each == panel;
-            div()
-                .id(SharedString::from(format!("panel-{}", each.title())))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(ui(13.))
-                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                .text_color(if active { palette.ink } else { palette.muted })
-                .when(active, |tab| tab.bg(palette.plate))
-                .hover(|tab| tab.bg(palette.plate))
-                .child(each.title())
+            Tab::new(SharedString::from(format!("panel-{}", each.title())), each.title())
+                .active(each == panel)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_panel(each, cx)))
         });
         let body = match panel {

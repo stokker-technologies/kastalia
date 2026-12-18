@@ -119,6 +119,16 @@ pub struct PropertyRow {
     on_remove: Handler,
 }
 
+/// One tab in a row of tabs, such as the right sidebar's panels or the Settings dialog's pages:
+/// its label, bold and on a plate when it is the active one.
+#[derive(IntoElement)]
+pub struct Tab {
+    id: ElementId,
+    label: SharedString,
+    active: bool,
+    on_click: Option<Handler>,
+}
+
 /// A bordered tag chip with a use count.
 #[derive(IntoElement)]
 pub struct Chip {
@@ -252,6 +262,47 @@ impl RenderOnce for Section {
             .when(empty, |stack| stack.child(div().px_2().text_size(ui(13.)).text_color(palette.faint).child(self.hint)))
             .children(self.rows)
             .children(self.footer)
+    }
+}
+
+impl Tab {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            active: false,
+            on_click: None,
+        }
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Tab {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let active = self.active;
+        div()
+            .id(self.id)
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_size(ui(13.))
+            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+            .text_color(if active { palette.ink } else { palette.muted })
+            .when(active, |tab| tab.bg(palette.plate))
+            .hover(|tab| tab.bg(palette.plate))
+            .child(self.label)
+            .when_some(self.on_click, |tab, handler| tab.on_click(move |event, window, cx| handler(event, window, cx)))
     }
 }
 
