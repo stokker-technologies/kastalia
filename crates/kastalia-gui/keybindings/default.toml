@@ -2,9 +2,9 @@
 # user.toml beside it: a binding there replaces the same keys here, and "" turns one off.
 #
 # Each table is a context: Global works everywhere, Outliner in the window, Editor while a block is
-# being edited, Search while the search palette is open and Title while a page title is being
-# renamed. Keys are written like "secondary-z": secondary is Ctrl on Windows and Linux and Cmd on
-# macOS. Values are command names. Restart Kastalia after editing.
+# being edited, Selection while blocks are selected, Search while the search palette is open and
+# Title while a page title is being renamed. Keys are written like "secondary-z": secondary is Ctrl
+# on Windows and Linux and Cmd on macOS. Values are command names. Restart Kastalia after editing.
 
 [Global]
 "secondary-q" = "Quit"
@@ -29,6 +29,21 @@
 "secondary-shift-z" = "RedoEdit"
 "secondary-y" = "RedoEdit"
 
+[Selection]
+"up" = "PreviousBlock"
+"down" = "NextBlock"
+"shift-up" = "SelectUp"
+"shift-down" = "SelectDown"
+"enter" = "EditSelection"
+"backspace" = "DeleteSelection"
+"delete" = "DeleteSelection"
+"secondary-c" = "CopySelection"
+"secondary-x" = "CutSelection"
+"tab" = "IndentBlock"
+"shift-tab" = "OutdentBlock"
+"alt-shift-up" = "MoveBlockUp"
+"alt-shift-down" = "MoveBlockDown"
+
 [Editor]
 "tab" = "IndentBlock"
 "shift-tab" = "OutdentBlock"
@@ -43,6 +58,9 @@
 "secondary-y" = "RedoEdit"
 "secondary-shift-a" = "AttachToBlock"
 "secondary-enter" = "CycleTask"
+"shift-up" = "SelectUp"
+"shift-down" = "SelectDown"
+"secondary-v" = "PasteOutline"
 
 [Search]
 "up" = "SearchUp"

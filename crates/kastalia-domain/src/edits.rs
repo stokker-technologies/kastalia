@@ -109,6 +109,8 @@ edits! {
     PasteBlocks,
     ArrangePages,
     RenamePage,
+    DeleteBlocks,
+    MoveBlocks,
 }
 
 /* === Type Aliases === */
@@ -182,6 +184,19 @@ pub struct MergeBlock {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteBlock {
     pub block: NodeId,
+}
+
+/// Deletes several blocks and everything beneath them as one step, as deleting a selection does.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct DeleteBlocks {
+    pub blocks: Vec<NodeId>,
+}
+
+/// Moves several blocks as one step, as indenting, outdenting or dragging a selection does. Each move
+/// is checked against the graph as it was before the edit, so the moves must not depend on each other.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct MoveBlocks {
+    pub moves: Vec<MoveBlock>,
 }
 
 /// Deletes a page and its whole outline, leaving tombstones, so an undo brings it back. References to
@@ -657,6 +672,51 @@ impl Lower for DeleteBlock {
 
     fn ops(&self) -> Vec<Op> {
         vec![Op::Delete(DeleteNode { node: self.block })]
+    }
+}
+
+impl Lower for DeleteBlocks {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let mut seen = std::collections::HashSet::new();
+        for block in &self.blocks {
+            graph.require_block(*block)?;
+            if !seen.insert(*block) {
+                return Err(Error::NodeTaken(*block));
+            }
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.blocks.iter().map(|block| Op::Delete(DeleteNode { node: *block })).collect()
+    }
+}
+
+impl Lower for MoveBlocks {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let mut seen = std::collections::HashSet::new();
+        for movement in &self.moves {
+            movement.check(graph)?;
+            if !seen.insert(movement.block) {
+                return Err(Error::NodeTaken(movement.block));
+            }
+            // Two Blocks May Not Each Move Under the Other's Outline.
+            if let Some(other) = self.moves.iter().find(|other| {
+                other.block != movement.block
+                    && graph.is_within(movement.parent, other.block)
+                    && graph.is_within(other.parent, movement.block)
+            }) {
+                return Err(Error::Cycle {
+                    block: movement.block,
+                    parent: other.block,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.moves.iter().flat_map(Lower::ops).collect()
     }
 }
 
