@@ -108,6 +108,7 @@ edits! {
     SetProperties,
     PasteBlocks,
     ArrangePages,
+    RenamePage,
 }
 
 /* === Type Aliases === */
@@ -198,6 +199,24 @@ pub struct DeletePage {
 pub struct ArrangePages {
     pub create: Vec<CreatePage>,
     pub parents: Vec<PageParent>,
+}
+
+/// Renames pages and rewrites what names them as one step, so references keep pointing at the page
+/// and one undo restores every title and text. [`crate::rename::rename`] builds it: the page, the
+/// namespace pages under it, each block whose links or tags named an old title, and `tags` property
+/// members that did.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct RenamePage {
+    pub titles: Vec<PageTitle>,
+    pub blocks: Vec<EditBlock>,
+    pub values: Vec<SetProperty>,
+}
+
+/// One new title of a [`RenamePage`] edit.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PageTitle {
+    pub page: NodeId,
+    pub title: String,
 }
 
 /// One link of an [`ArrangePages`] edit: `page` goes under `parent`, or to the top level with none.
@@ -807,6 +826,64 @@ impl Lower for ArrangePages {
                 value: link.parent.map(parent_property),
             })
         }));
+        ops
+    }
+}
+
+impl Lower for RenamePage {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let mut renamed: HashMap<NodeId, String> = HashMap::new();
+        for entry in &self.titles {
+            let node = graph.require(entry.page)?;
+            if node.kind != Kind::Page {
+                return Err(Error::NotAPage(entry.page));
+            }
+            if node.journal.is_some() {
+                return Err(Error::JournalTitle(entry.page));
+            }
+            if entry.title.trim().is_empty() {
+                return Err(Error::EmptyTitle);
+            }
+            if renamed.insert(entry.page, normalize(&entry.title)).is_some() {
+                return Err(Error::NodeTaken(entry.page));
+            }
+        }
+        // Every Page's Title After the Edit Is Its Own: a Rename May Not Land on Another Page's Title.
+        let mut seen: HashMap<String, NodeId> = HashMap::new();
+        for (id, node) in &graph.nodes {
+            if node.kind != Kind::Page {
+                continue;
+            }
+            let key = renamed.get(id).cloned().unwrap_or_else(|| normalize(&node.title));
+            if let Some(other) = seen.insert(key, *id)
+                && (renamed.contains_key(id) || renamed.contains_key(&other))
+            {
+                let taken = self.titles.iter().find(|entry| entry.page == *id || entry.page == other);
+                return Err(Error::TitleTaken(taken.map(|entry| entry.title.clone()).unwrap_or_default()));
+            }
+        }
+        for block in &self.blocks {
+            block.check(graph)?;
+        }
+        for value in &self.values {
+            value.check(graph)?;
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops: Vec<Op> = self
+            .titles
+            .iter()
+            .map(|entry| {
+                Op::Title(SetTitle {
+                    node: entry.page,
+                    title: entry.title.trim().to_owned(),
+                })
+            })
+            .collect();
+        ops.extend(self.blocks.iter().flat_map(Lower::ops));
+        ops.extend(self.values.iter().flat_map(Lower::ops));
         ops
     }
 }
