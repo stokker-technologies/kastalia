@@ -96,8 +96,14 @@ def mode() -> dict[str, str]:
         return skip
     # A review prepared from an older revision would undo whatever dev gained since, such as a merged
     # release review, so only the newest dev revision may prepare one. Tagging stays open to any run.
-    stale = git("ls-remote", "origin", "refs/heads/dev").split()[:1] != [head]
-    if remote_tag(name):
+    stale = not at_dev_tip(head)
+    tagged = remote_tag(name)
+    if tagged:
+        # A tag whose run stopped before main fast-forwarded resumes there, and then publishes.
+        git("fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        if not ancestor(tagged, "origin/main"):
+            print(f"{name} is tagged but main has not reached it; resuming the release", flush=True)
+            return {"mode": "tag", "sha": tagged, "version": version}
         # Released: refresh the review of the next version when commits since warrant one.
         if bumped_version() == version:
             print(f"{name} is released and nothing since warrants a new version", flush=True)
@@ -119,9 +125,11 @@ def prepare() -> None:
     dirty = git("status", "--porcelain", "--untracked-files=no")
     if dirty:
         raise Refusal(f"Prepare Release: the checkout has uncommitted changes:\n{dirty}")
+    base = git("rev-parse", "HEAD")
     current = workspace_version()
-    planned = current if not remote_tag(f"v{current}") else bumped_version()
-    if planned == current and remote_tag(f"v{current}"):
+    released = bool(remote_tag(f"v{current}"))
+    planned = bumped_version() if released else current
+    if released and planned == current:
         raise Refusal(f"Prepare Release: v{current} is released and nothing since warrants a new version")
     name = f"v{planned}"
     set_version(current, planned)
@@ -136,6 +144,9 @@ def prepare() -> None:
             "commit", "-m", f"chore(release): prepare {name}")
     else:
         print(f"{name}: nothing to change; the review is current", flush=True)
+    # The checks above can take minutes; a review from a revision dev has since left behind would undo it.
+    if not at_dev_tip(base):
+        raise Refusal(f"Prepare Release: dev moved while {name} was prepared; the newer revision prepares the review")
     git("push", "--force", "origin", f"HEAD:refs/heads/{branch}")
     repository = os.environ["GITHUB_REPOSITORY"]
     owner = repository.split("/")[0]
@@ -160,7 +171,7 @@ def tag(sha: str) -> None:
     existing = remote_tag(name)
     if existing and existing != sha:
         raise Refusal(f"Tag Release: {name} already names {existing[:7]}; a release tag never moves")
-    if subprocess.run(["git", "merge-base", "--is-ancestor", "origin/main", sha], check=False).returncode:
+    if not ancestor("origin/main", sha):
         raise Refusal(f"Tag Release: main is not an ancestor of {name}; main only fast-forwards to release tags")
     if not existing:
         git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
@@ -188,14 +199,19 @@ def set_version(current: str, planned: str) -> None:
     if current == planned:
         return
     path = Path("Cargo.toml")
-    text = path.read_text(encoding="utf-8")
-    text = re.sub(r'(?m)^(version = ")' + re.escape(current) + '(")', rf"\g<1>{planned}\g<2>", text, count=1)
-    text = text.replace(f'version = "={current}" }}', f'version = "={planned}" }}')
-    path.write_text(text, encoding="utf-8")
+    text = substitute(path, path.read_text(encoding="utf-8"), r'(?m)^(version = ")' + re.escape(current) + '(")', planned)
+    path.write_text(text.replace(f'version = "={current}" }}', f'version = "={planned}" }}'), encoding="utf-8")
     for carrier, pattern in CARRIERS.items():
         file = Path(carrier)
-        if file.is_file():
-            file.write_text(re.sub(pattern, rf"\g<1>{planned}\g<2>", file.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        file.write_text(substitute(file, file.read_text(encoding="utf-8"), pattern, planned), encoding="utf-8")
+
+
+def substitute(path: Path, text: str, pattern: str, version: str) -> str:
+    """Put `version` into the one version line `pattern` finds, refusing when it finds none."""
+    text, count = re.subn(pattern, rf"\g<1>{version}\g<2>", text, count=1)
+    if not count:
+        raise Refusal(f"Prepare Release: {path} has no version line where {pattern!r} expects one")
+    return text
 
 
 def merged_review(name: str, head: str) -> dict | None:
@@ -206,12 +222,22 @@ def merged_review(name: str, head: str) -> dict | None:
     merged = [review for review in reviews if review.get("merged_at") and review.get("merge_commit_sha")]
     for review in sorted(merged, key=lambda review: review["merged_at"], reverse=True):
         target = review["merge_commit_sha"]
-        if subprocess.run(["git", "merge-base", "--is-ancestor", target, head], check=False).returncode:
+        if not ancestor(target, head):
             continue
         version = tomllib.loads(git("show", f"{target}:Cargo.toml"))["workspace"]["package"]["version"]
         if f"v{version}" == name:
             return review
     return None
+
+
+def at_dev_tip(sha: str) -> bool:
+    """Whether `sha` is still the tip of dev on the remote."""
+    return git("ls-remote", "origin", "refs/heads/dev").split()[:1] == [sha]
+
+
+def ancestor(older: str, newer: str) -> bool:
+    """Whether `older` is an ancestor of (or the same revision as) `newer`."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], check=False).returncode == 0
 
 
 def validated(sha: str) -> bool:
