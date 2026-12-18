@@ -53,29 +53,6 @@ pub fn between(before: Option<&str>, after: Option<&str>) -> String {
     key.into_iter().map(|digit| DIGITS[digit] as char).collect()
 }
 
-/// `count` keys in ascending order, spread evenly so later inserts between them stay short.
-pub fn spread(count: usize) -> Vec<String> {
-    let mut width = 1;
-    while BASE.checked_pow(width).is_some_and(|room| room <= count) {
-        width += 1;
-    }
-    let room = BASE.pow(width) as u128;
-    (1..=count as u128)
-        .map(|position| {
-            let mut value = position * room / (count as u128 + 1);
-            let mut key = vec![0; width as usize];
-            for slot in key.iter_mut().rev() {
-                *slot = (value % BASE as u128) as usize;
-                value /= BASE as u128;
-            }
-            while key.last() == Some(&0) {
-                key.pop();
-            }
-            key.into_iter().map(|digit| DIGITS[digit] as char).collect()
-        })
-        .collect()
-}
-
 /// Whether `key` is a well-formed order key: base-62 digits that do not end in zero.
 pub fn is_valid(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|byte| DIGITS.contains(&byte)) && !key.ends_with('0')
@@ -148,16 +125,6 @@ mod tests {
         }
         assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(keys.iter().all(|key| key.len() <= 40 && is_valid(key)));
-    }
-
-    #[test]
-    fn spread_keys_ascend_and_leave_room() {
-        for count in [0, 1, 2, 61, 62, 63, 5000] {
-            let keys = spread(count);
-            assert_eq!(keys.len(), count);
-            assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
-            assert!(keys.iter().all(|key| is_valid(key)));
-        }
     }
 
     #[test]
