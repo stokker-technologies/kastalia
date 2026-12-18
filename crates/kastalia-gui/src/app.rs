@@ -36,8 +36,8 @@ use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
 use crate::menu::{
     About, CheckForUpdates, ConnectToServer, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals, GoPages, GoProperties, GoTags,
-    GoTasks, ImportLogseq, JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ShowAgentEdits,
-    ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    GoTasks, ImportLogseq, JoinSharedGraph, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, RestoreBackup,
+    ShowAgentEdits, ShowBackups, ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -149,6 +149,9 @@ pub struct Outliner {
     autosave: Option<Task<()>>,
     /// Set once leaving was refused because edits could not be saved, so a second try goes ahead.
     unsaved_warned: bool,
+    /// The loop that backs up the open graph, and the graph and revision it last checked.
+    pub(crate) backups: Option<Task<()>>,
+    pub(crate) backed_up: Option<(PathBuf, u64)>,
     pub(crate) editor: Entity<TextareaState>,
 
     /// The code box fence blocks are edited in, and the fence it holds while one is edited.
@@ -330,6 +333,8 @@ impl Outliner {
             editing_start: String::new(),
             autosave: None,
             unsaved_warned: false,
+            backups: None,
+            backed_up: None,
             editor,
             code,
             coding: None,
@@ -380,6 +385,7 @@ impl Outliner {
         this.connect_peers(window, cx);
         this.sync_servers(window, cx);
         this.schedule_updates(cx);
+        this.schedule_backups(cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
         window.focus(&this.focus, cx);
         this
@@ -1472,6 +1478,8 @@ impl Render for Outliner {
             .on_action(cx.listener(Self::on_redo))
             .on_action(cx.listener(Self::on_attach))
             .on_action(cx.listener(|this, _: &ImportLogseq, window, cx| this.import_logseq(window, cx)))
+            .on_action(cx.listener(|this, _: &RestoreBackup, window, cx| this.restore_backup(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBackups, _, cx| this.show_backups(cx)))
             .on_action(cx.listener(|this, _: &JoinSharedGraph, window, cx| this.open_join(window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Standard::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Standard::PdfA, window, cx)))

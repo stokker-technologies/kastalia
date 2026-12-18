@@ -12,6 +12,7 @@
 /* === Modules === */
 
 pub mod access;
+pub mod backup;
 pub mod control;
 pub mod error;
 pub mod layout;

@@ -38,6 +38,7 @@ thiserror = { workspace = true, default-features = true }
 # Logging
 
 # Utilities
+time = { workspace = true }
 
 # Serialization
 prost = { workspace = true }

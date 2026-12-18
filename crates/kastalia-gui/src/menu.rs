@@ -38,6 +38,8 @@ gpui_kit::actions!(
         JoinSharedGraph,
         ManageGraphs,
         ImportLogseq,
+        RestoreBackup,
+        ShowBackups,
         ExportPdf,
         ExportPdfA,
         OpenSettings,
@@ -93,6 +95,10 @@ impl Menus {
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
             MenuItem::submenu(Menu::new("Export").items([MenuItem::action("Page as PDF…", ExportPdf)])),
+            MenuItem::submenu(
+                Menu::new("Backups")
+                    .items([MenuItem::action("Restore From Backup…", RestoreBackup), MenuItem::action("Show Backups Folder", ShowBackups)]),
+            ),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]);
