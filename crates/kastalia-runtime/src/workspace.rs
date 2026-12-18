@@ -526,6 +526,18 @@ impl Workspace {
     /// Harmos keeps its cleanup after a failed stop, so a second stop resumes it. A graph closed
     /// right after it opens can finalize the storage worker before storage has closed ("storage
     /// cleanup is not ready"); the retry then completes the close.
+    /// Whether every edit shown is in SQLite. After a failed write (a full disk, a lost permission)
+    /// edits stay in memory and this is `false` until [`Workspace::save_pending`] or a later edit
+    /// writes them.
+    pub fn is_saved(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Writes the edits a failed write left in memory, without waiting for another edit.
+    pub fn save_pending(&mut self) -> Result<()> {
+        self.follow()
+    }
+
     pub fn close(self) -> Result<()> {
         let mut result = self.executor.block_on(self.runtime.stop());
         for _ in 1..STOP_ATTEMPTS {
@@ -653,9 +665,14 @@ impl Workspace {
     /// it changed in the graph it left, so only their rows are written.
     fn follow(&mut self) -> Result<()> {
         let entries = self.runtime.state.blocking_query::<Edit>(self.seen).collect::<Result<Vec<_>, _>>().map_err(Error::history)?;
-        let Some(last) = entries.last() else { return Ok(()) };
-        self.seen = last.position;
-        self.revision += 1;
+        // With Nothing New, Writes a Failed Write Left Behind Are Retried on Their Own.
+        if entries.is_empty() && self.pending.is_empty() {
+            return Ok(());
+        }
+        if let Some(last) = entries.last() {
+            self.seen = last.position;
+            self.revision += 1;
+        }
         let mut logged = std::mem::take(&mut self.pending);
         let (index, store, remote) = (&mut self.index, &mut self.store, self.remote.as_deref());
         let written = self

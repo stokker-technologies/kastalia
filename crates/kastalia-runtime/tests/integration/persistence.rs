@@ -85,6 +85,40 @@ fn a_write_that_fails_is_stored_with_the_next_one() {
 }
 
 #[test]
+fn a_failed_write_is_reported_unsaved_and_saved_without_another_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Rust").unwrap();
+    let first = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+    assert!(workspace.is_saved());
+
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    disk.execute_batch("CREATE TRIGGER full BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+    assert!(
+        workspace
+            .apply(EditBlock {
+                block: first,
+                content: "ownership".into()
+            })
+            .is_err()
+    );
+    assert!(!workspace.is_saved(), "the edit is only in memory");
+    assert!(workspace.save_pending().is_err(), "the disk still refuses");
+    assert!(!workspace.is_saved());
+
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    workspace.save_pending().unwrap();
+    assert!(workspace.is_saved());
+    workspace.save_pending().unwrap();
+    workspace.close().unwrap();
+
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.read(|graph| graph.node(first).unwrap().content.clone()), "ownership");
+    reopened.close().unwrap();
+}
+
+#[test]
 fn edits_undo_redo_and_persist_across_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
