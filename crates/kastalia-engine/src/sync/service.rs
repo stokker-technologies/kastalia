@@ -207,6 +207,9 @@ impl Graph {
     async fn run<R: Send + 'static>(
         &self, access: Access, call: impl for<'w> FnOnce(&mut crate::Graph<'w>) -> crate::Result<R> + Send + 'static,
     ) -> Result<R, Status> {
+        if self.hosted.host.is_full() {
+            return Err(Status::resource_exhausted("the host is busy; try again shortly"));
+        }
         match self.hosted.host.run(PRINCIPAL.to_owned(), access, call).await {
             Some(Outcome::Ran(result)) => result.map_err(internal),
             Some(Outcome::Declined) => Err(Status::unavailable("the host declined the call")),

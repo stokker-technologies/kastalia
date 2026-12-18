@@ -36,6 +36,10 @@ use crate::graph::Graph;
 
 /* === Constants === */
 
+/// The most calls that wait for the graph's owner. Past it, callers wait for room, and the services
+/// turn new requests away with `ResourceExhausted` rather than queue without bound.
+const QUEUE: usize = 1_024;
+
 /// How often the follower asks SQLite whether another connection committed, while someone waits
 /// for changes. The check reads a counter in shared memory, so it costs no disk access.
 const FOLLOW: Duration = Duration::from_millis(25);
@@ -55,13 +59,13 @@ type Call = Box<dyn for<'w> FnOnce(Option<&mut Graph<'w>>) + Send>;
 /// Sends calls to whoever owns the graph.
 #[derive(Clone)]
 pub struct Host {
-    jobs: mpsc::UnboundedSender<Job>,
+    jobs: mpsc::Sender<Job>,
     signal: Arc<Signal>,
 }
 
 /// The queue of calls the graph's owner runs, in order.
 pub struct Jobs {
-    jobs: mpsc::UnboundedReceiver<Job>,
+    jobs: mpsc::Receiver<Job>,
 }
 
 /// A counter bumped after every change to the graph, and the follower that watches the database.
@@ -102,7 +106,7 @@ pub enum Outcome<R> {
 
 impl Host {
     pub fn channel() -> (Host, Jobs) {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::channel(QUEUE);
         let signal = Arc::new(Signal {
             changes: watch::channel(0).0,
             follower: OnceLock::new(),
@@ -124,7 +128,8 @@ impl Host {
         Ok((host, thread))
     }
 
-    /// Runs `call` on the graph as `principal`. `None` when the owner has gone.
+    /// Runs `call` on the graph as `principal`, waiting for room in the queue. `None` when the
+    /// owner has gone.
     pub async fn run<R, F>(&self, principal: String, access: Access, call: F) -> Option<Outcome<R>>
     where
         R: Send + 'static,
@@ -146,8 +151,13 @@ impl Host {
                 let _ = reply.send(outcome);
             }),
         };
-        self.jobs.send(job).ok()?;
+        self.jobs.send(job).await.ok()?;
         answer.await.ok()
+    }
+
+    /// Whether the queue to the owner is full, so a new call would wait for room.
+    pub fn is_full(&self) -> bool {
+        self.jobs.capacity() == 0
     }
 
     /// A receiver that wakes after the graph may have changed. Read what changed after waking;
@@ -249,3 +259,29 @@ fn follow(log: &Log, signal: &Weak<Signal>) {
 }
 
 /* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_full_queue_is_reported_and_drains() {
+        let (host, mut jobs) = Host::channel();
+        let waiting: Vec<_> = (0..QUEUE)
+            .map(|_| {
+                let host = host.clone();
+                tokio::spawn(async move { host.run("agent:test".into(), Access::Read, |_| ()).await })
+            })
+            .collect();
+        while !host.is_full() {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..QUEUE {
+            jobs.next().await.expect("a queued job").decline();
+        }
+        assert!(!host.is_full());
+        for answer in waiting {
+            assert!(matches!(answer.await.unwrap(), Some(Outcome::Declined)));
+        }
+    }
+}
