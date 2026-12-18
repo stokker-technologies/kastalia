@@ -21,7 +21,6 @@
 
 // Standard Library Imports
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 // Third Party Imports
 
@@ -46,9 +45,6 @@ use kastalia_storage::{ChangeRecord, Store};
 
 /// The principal edits are attributed to unless the options or the caller name another.
 pub const DEFAULT_PRINCIPAL: &str = "agent:sdk";
-
-/// How often [`Graph::wait_for_changes`] looks for new changes.
-const POLL: Duration = Duration::from_millis(20);
 
 /* === Macros === */
 
@@ -316,13 +312,17 @@ impl<'w> Graph<'w> {
     /// Pages that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_pages(&self, query: &Query) -> Vec<PageInfo> {
         let query = Query { kind: Some(Kind::Page), ..query.clone() };
-        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect())
+        self.view(|graph| {
+            graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| page_info(graph, id)).collect()
+        })
     }
 
     /// Blocks that meet `query`'s tag, attribute and time conditions, in its order.
     pub fn query_blocks(&self, query: &Query) -> Vec<BlockInfo> {
         let query = Query { kind: Some(Kind::Block), ..query.clone() };
-        self.view(|graph| graph.query(&query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect())
+        self.view(|graph| {
+            graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect()
+        })
     }
 
     /// The page with id `id`.
@@ -485,23 +485,6 @@ impl<'w> Graph<'w> {
     /// Changes logged after sequence number `after`, oldest first. Pass 0 for the whole log.
     pub fn changes_since(&self, after: i64) -> Result<Vec<Change>> {
         Ok(self.store().changes_since(after)?.into_iter().map(change).collect())
-    }
-
-    /// Waits up to `timeout` for changes after `after`, by any writer, and returns them; empty when
-    /// none came. A read-only graph is refreshed first, so reads after it see the changes.
-    pub fn wait_for_changes(&mut self, after: i64, timeout: Duration) -> Result<Vec<Change>> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            self.refresh()?;
-            if self.last_change()? > after {
-                return self.changes_since(after);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(Vec::new());
-            }
-            std::thread::sleep(POLL.min(deadline - now));
-        }
     }
 
     // --- Editing ---

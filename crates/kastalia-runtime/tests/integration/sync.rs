@@ -72,7 +72,11 @@ fn pull(replica: &mut Workspace, host: &Workspace) {
 
 /// Starts a replica from the host's snapshot, as joining does.
 fn join(host: &Workspace) -> Workspace {
-    let mut replica = Workspace::open_in_memory().unwrap();
+    join_into(host, Workspace::open_in_memory().unwrap())
+}
+
+/// Builds `replica`, an empty graph, from the host's snapshot.
+fn join_into(host: &Workspace, mut replica: Workspace) -> Workspace {
     replica.store_mut().adopt_graph_id(host.store().graph_id()).unwrap();
     let head = host.store().head();
     let ops = host.read(snapshot);
@@ -198,6 +202,64 @@ fn a_joined_replica_starts_from_the_snapshot_and_follows_edits() {
     // Remote Operations Never Enter the Person's Undo.
     assert!(host.undo().unwrap());
     assert_eq!(host.read(|graph| graph.node(block).unwrap().content.clone()), "before sharing");
+}
+
+#[test]
+fn a_batch_that_fails_to_store_is_pulled_again() {
+    let mut host = Workspace::open_in_memory().unwrap();
+    let (page, block) = (NodeId::generate(), NodeId::generate());
+    host.apply(CreatePage {
+        page,
+        title: "Notes".into(),
+        journal: None,
+        block,
+    })
+    .unwrap();
+    host.start_hosting().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut replica = join_into(&host, Workspace::open(&path).unwrap());
+    let cursor = replica.store().cursor().unwrap();
+
+    // The Disk Refuses the Host's Next Operation, as When It Is Full.
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    let host_device = host.store().device_id().to_string();
+    disk.execute_batch(&format!(
+        "CREATE TRIGGER full BEFORE INSERT ON changes WHEN NEW.device = '{host_device}' BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    ))
+    .unwrap();
+    host.apply(EditBlock { block, content: "from the host".into() }).unwrap();
+    let batch = host.store().sequenced_after(cursor, 10_000).unwrap();
+    assert!(replica.apply_remote(&batch).is_err());
+    assert_eq!(replica.store().cursor().unwrap(), cursor, "the cursor stays before the batch it could not store");
+
+    // The Same Batch Comes Again Once the Disk Has Room, and Is Logged as the Host's, Not as This Device's.
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    pull(&mut replica, &host);
+    assert_eq!(shape(&replica), shape(&host));
+    assert!(replica.store().unsent(10).unwrap().is_empty(), "nothing of the host's is pushed back as this device's");
+    assert!(replica.store().contains(host.store().device_id(), batch[0].counter).unwrap());
+
+    // Lost Before It Was Stored, the Batch Is Still Recoverable After a Restart.
+    disk.execute_batch(&format!(
+        "CREATE TRIGGER full BEFORE INSERT ON changes WHEN NEW.device = '{host_device}' BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    ))
+    .unwrap();
+    host.apply(EditBlock {
+        block,
+        content: "after the restart".into(),
+    })
+    .unwrap();
+    let cursor = replica.store().cursor().unwrap();
+    assert!(replica.apply_remote(&host.store().sequenced_after(cursor, 10_000).unwrap()).is_err());
+    replica.close().unwrap();
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    let mut replica = Workspace::open(&path).unwrap();
+    assert_eq!(replica.store().cursor().unwrap(), cursor);
+    pull(&mut replica, &host);
+    assert_eq!(shape(&replica), shape(&host));
+    assert!(replica.store().unsent(10).unwrap().is_empty());
+    replica.close().unwrap();
 }
 
 #[test]

@@ -18,7 +18,7 @@
 // Standard Library Imports
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 // Third Party Imports
@@ -26,6 +26,7 @@ use std::rc::Rc;
 // Local Imports
 
 use crate::page_list::{Filter, Order};
+use crate::views::GraphLayout;
 use kastalia_domain::{Graph, Hierarchy, NodeId, Property, PropertyKind, Sort, metadata};
 use kastalia_runtime::Workspace;
 
@@ -74,9 +75,11 @@ struct Cache {
     favorites: Option<Rc<Vec<NodeId>>>,
     tags: Option<Rc<Vec<(String, usize)>>>,
     pages: Option<Rc<Vec<PageRow>>>,
+    positions: Option<Rc<HashMap<NodeId, usize>>>,
     hierarchy: Option<Rc<Hierarchy>>,
-    listed: Option<(Filter, Order, Rc<Vec<PageRow>>)>,
+    listed: Option<(Filter, Order, Rc<Vec<usize>>)>,
     reversals: Option<(bool, bool)>,
+    graph_layout: Option<Rc<GraphLayout>>,
     linked: HashMap<NodeId, Groups>,
     unlinked: HashMap<NodeId, Groups>,
 }
@@ -143,15 +146,27 @@ impl Derived {
         })
     }
 
+    /// Each page's position in [`Self::pages`].
+    pub fn positions(&self, workspace: &Workspace) -> Rc<HashMap<NodeId, usize>> {
+        let rows = self.pages(workspace);
+        self.with(workspace, |cache| {
+            cache
+                .positions
+                .get_or_insert_with(|| Rc::new(rows.iter().enumerate().map(|(position, row)| (row.id, position)).collect()))
+                .clone()
+        })
+    }
+
     /// Named pages as a tree of namespaces.
     pub fn hierarchy(&self, workspace: &Workspace) -> Rc<Hierarchy> {
         self.with(workspace, |cache| cache.hierarchy.get_or_insert_with(|| Rc::new(workspace.read(Graph::hierarchy))).clone())
     }
 
-    /// The pages All Pages lists for `filter`, in `order`. The unsorted order is named pages by
-    /// title, then journals.
-    pub fn listed(&self, workspace: &Workspace, filter: &Filter, order: &Order) -> Rc<Vec<PageRow>> {
+    /// The pages All Pages lists for `filter`, in `order`, as positions in [`Self::pages`]. The
+    /// unsorted order is named pages by title, then journals.
+    pub fn listed(&self, workspace: &Workspace, filter: &Filter, order: &Order) -> Rc<Vec<usize>> {
         let rows = self.pages(workspace);
+        let positions = self.positions(workspace);
         self.with(workspace, |cache| {
             if let Some((cached_filter, cached_order, listed)) = &cache.listed
                 && cached_filter == filter
@@ -159,18 +174,18 @@ impl Derived {
             {
                 return listed.clone();
             }
-            let by_id: HashMap<NodeId, &PageRow> = rows.iter().map(|row| (row.id, row)).collect();
-            let mut listed: Vec<PageRow> = if order.sort == Sort::Default {
-                let selected: HashSet<NodeId> = if filter.tags.is_empty() && filter.attributes.is_empty() {
-                    by_id.keys().copied().collect()
-                } else {
-                    workspace.query(&filter.query(&Order::default())).into_iter().collect()
-                };
-                rows.iter().filter(|row| selected.contains(&row.id)).cloned().collect()
+            let queried = !filter.tags.is_empty() || !filter.attributes.is_empty();
+            let mut listed: Vec<usize> = if order.sort != Sort::Default {
+                workspace.query(&filter.query(order)).into_iter().filter_map(|id| positions.get(&id).copied()).collect()
+            } else if queried {
+                let mut selected: Vec<usize> =
+                    workspace.query(&filter.query(&Order::default())).into_iter().filter_map(|id| positions.get(&id).copied()).collect();
+                selected.sort_unstable();
+                selected
             } else {
-                workspace.query(&filter.query(order)).into_iter().filter_map(|id| by_id.get(&id).map(|row| (*row).clone())).collect()
+                (0..rows.len()).collect()
             };
-            listed.retain(|row| filter.matches(&row.title));
+            listed.retain(|&position| filter.matches(&rows[position].title));
             if order.sort == Sort::Default && order.descending {
                 listed.reverse();
             }
@@ -178,6 +193,11 @@ impl Derived {
             cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
             listed
         })
+    }
+
+    /// Where Graph View places each page.
+    pub fn graph_layout(&self, workspace: &Workspace) -> Rc<GraphLayout> {
+        self.with(workspace, |cache| cache.graph_layout.get_or_insert_with(|| Rc::new(workspace.read(GraphLayout::compute))).clone())
     }
 
     /// Whether there is an edit to undo, and one to redo.

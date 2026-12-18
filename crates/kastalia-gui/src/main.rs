@@ -50,6 +50,7 @@ mod page_menu;
 mod panels;
 mod peers;
 mod registry;
+mod server_settings;
 mod service;
 mod settings;
 mod settings_dialog;
@@ -102,7 +103,7 @@ use kastalia_runtime::Workspace;
 
 /// Frees the space of files deleted in an earlier session: with no undo history yet, nothing can
 /// bring their blobs back.
-pub(crate) fn collect(workspace: &Workspace) {
+fn collect(workspace: &Workspace) {
     match workspace.collect_blobs() {
         Ok(0) => {}
         Ok(removed) => tracing::info!(removed, "deleted blobs no file uses"),
@@ -111,7 +112,7 @@ pub(crate) fn collect(workspace: &Workspace) {
 }
 
 /// Files pages with namespaced titles from before namespaces under their parent pages.
-pub(crate) fn arrange(workspace: &mut Workspace) {
+fn arrange(workspace: &mut Workspace) {
     match workspace.arrange_namespaces() {
         Ok(0) => {}
         Ok(filed) => tracing::info!(filed, "filed namespaced pages under their parents"),
@@ -119,7 +120,7 @@ pub(crate) fn arrange(workspace: &mut Workspace) {
     }
 }
 
-fn open(path: PathBuf) -> Result<Workspace, Error> {
+pub(crate) fn open(path: PathBuf) -> Result<Workspace, Error> {
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
@@ -135,12 +136,7 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_diagram::WORKER_FLAG) {
         return kastalia_diagram::serve();
     }
-    // Before Logging, Which Would Create the New Data Folder and Hide the Old One.
-    let migrated = settings::migrate_legacy();
     logging();
-    for line in migrated {
-        tracing::info!(%line, "moved from Syllogos");
-    }
     let (path, graph_name) = database();
     let workspace = match open(path) {
         Ok(workspace) => workspace,
@@ -242,7 +238,7 @@ fn database() -> (PathBuf, String) {
         Ok(graph) => {
             let graph = graph.clone();
             registry.default = Some(graph.name.clone());
-            registry::save(&registry, &config);
+            let _ = registry::save(&registry, &config);
             (graph.path, graph.name)
         }
         Err(error) => {
