@@ -41,6 +41,8 @@ pub(crate) struct ServerForm {
     pub(crate) url: Entity<InputState>,
     pub(crate) code: Entity<InputState>,
     pub(crate) approve: Entity<InputState>,
+    /// Filters the account's graphs, which can number in the hundreds.
+    pub(crate) filter: Entity<InputState>,
     pub(crate) session: Option<ServerSession>,
     pub(crate) graphs: Vec<pb::Graph>,
     pub(crate) busy: bool,
@@ -71,6 +73,7 @@ impl ServerForm {
             url: cx.new(|cx| InputState::new(window, cx).placeholder("sync.example.com")),
             code: cx.new(|cx| InputState::new(window, cx).placeholder("Setup, invite or pairing code")),
             approve: cx.new(|cx| InputState::new(window, cx).placeholder("Code shown on the other device")),
+            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name")),
             session: None,
             graphs: Vec::new(),
             busy: false,
@@ -125,30 +128,18 @@ impl Outliner {
                         })
                 }),
             Some(session) => {
-                let graphs = form.graphs.iter().map(|graph| {
-                    let (id, name) = (graph.id.clone(), graph.name.clone());
+                let shown = self.shown_server_graphs(cx).len();
+                // Only the Rows on Screen Are Built: an Account Can Hold Hundreds of Graphs.
+                let rows = {
                     let outliner = outliner.clone();
-                    let here = self.registry.synced(&session.url, &session.account, &id, &name).is_some();
-                    h_stack()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().truncate().child(graph.name.clone()))
-                        .child(div().text_size(ui(12.)).text_color(palette.faint).child(if here {
-                            "On This Device"
-                        } else {
-                            "Not Synced Here"
-                        }))
-                        .child(
-                            Button::new(SharedString::from(format!("server-open-{id}")))
-                                .label(if here { "Open" } else { "Sync Here" })
-                                .small()
-                                .outline()
-                                .disabled(form.busy)
-                                .on_click(move |_, window, cx| {
-                                    let (id, name) = (id.clone(), name.clone());
-                                    outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
-                                }),
-                        )
-                });
+                    uniform_list("server-graphs", shown, move |range, _, cx| {
+                        let Some(this) = outliner.upgrade() else { return Vec::new() };
+                        let this = this.read(cx);
+                        this.shown_server_graphs(cx)[range].iter().map(|graph| this.render_server_graph(graph, outliner.clone())).collect::<Vec<_>>()
+                    })
+                    .with_sizing_behavior(ListSizingBehavior::Infer)
+                    .max_h(px(280.))
+                };
                 v_stack()
                     .gap_1()
                     .child(note(format!(
@@ -156,8 +147,10 @@ impl Outliner {
                         session.server, session.name
                     )))
                     .child(field("Graphs on the Server"))
+                    .when(form.graphs.len() > crate::graphs::FILTER_FROM, |list| list.child(Input::new(&form.filter).small()))
                     .when(form.graphs.is_empty(), |list| list.child(note("No graphs yet.".into())))
-                    .children(graphs)
+                    .when(!form.graphs.is_empty() && shown == 0, |list| list.child(note("No graph matches the filter.".into())))
+                    .child(rows)
                     .child(field("New Graph"))
                     .child(h_stack().gap_2().child(div().flex_1().child(Input::new(&self.add_name).small())).child(button(
                         "server-create",
@@ -181,6 +174,36 @@ impl Outliner {
             .child(body)
             .when_some(shown, |form, shown| form.child(shown))
             .when_some(form.error.clone(), |form, error| form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
+    }
+
+    /// The account's graphs whose names hold the filter's text.
+    fn shown_server_graphs(&self, cx: &App) -> Vec<pb::Graph> {
+        let filter = self.server.filter.read(cx).value().trim().to_lowercase();
+        self.server.graphs.iter().filter(|graph| filter.is_empty() || graph.name.to_lowercase().contains(&filter)).cloned().collect()
+    }
+
+    /// A row of the account's graph list: its name, whether it is here, and Open or Sync Here.
+    fn render_server_graph(&self, graph: &pb::Graph, outliner: WeakEntity<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let Some(session) = &self.server.session else { return h_stack() };
+        let (id, name) = (graph.id.clone(), graph.name.clone());
+        let here = self.registry.synced(&session.url, &session.account, &id, &name).is_some();
+        h_stack()
+            .gap_2()
+            .py_0p5()
+            .child(div().flex_1().min_w_0().truncate().child(graph.name.clone()))
+            .child(div().text_size(ui(12.)).text_color(palette.faint).child(if here { "On This Device" } else { "Not Synced Here" }))
+            .child(
+                Button::new(SharedString::from(format!("server-open-{id}")))
+                    .label(if here { "Open" } else { "Sync Here" })
+                    .small()
+                    .outline()
+                    .disabled(self.server.busy)
+                    .on_click(move |_, window, cx| {
+                        let (id, name) = (id.clone(), name.clone());
+                        outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
+                    }),
+            )
     }
 
     /// Signs in with the typed code.

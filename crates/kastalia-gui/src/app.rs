@@ -103,6 +103,8 @@ pub struct Outliner {
     // The Add Graph dialog's state.
     pub(crate) add_mode: crate::add_graph::AddMode,
     pub(crate) add_name: Entity<InputState>,
+    /// The Graphs view's filter line, shown once the list is long.
+    pub(crate) graph_filter: Entity<InputState>,
     /// The Make Template dialog's name field, and the block it names.
     pub(crate) template_name: Entity<InputState>,
     pub(crate) template_target: Option<NodeId>,
@@ -236,6 +238,7 @@ impl Outliner {
         let code_language = Self::language_field(window, cx);
         let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
+        let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
         let delete_confirm = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let settings_state = cx.new(|cx| gpui_kit::component::setting::SettingsState::new(window, cx));
@@ -256,6 +259,8 @@ impl Outliner {
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&server.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
@@ -288,6 +293,7 @@ impl Outliner {
             secrets,
             add_mode: crate::add_graph::AddMode::Create,
             add_name,
+            graph_filter,
             template_name,
             template_target: None,
             add_location: PathBuf::new(),
