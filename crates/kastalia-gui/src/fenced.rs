@@ -137,7 +137,6 @@ impl Outliner {
         }
         let result = self.workspace.apply(DeleteBlock { block });
         self.report(result);
-        self.layout = None;
         cx.notify();
     }
 

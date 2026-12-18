@@ -26,6 +26,7 @@ use std::rc::Rc;
 // Local Imports
 
 use crate::page_list::{Filter, Order};
+use crate::views::GraphLayout;
 use kastalia_domain::{Graph, Hierarchy, NodeId, Property, PropertyKind, Sort, metadata};
 use kastalia_runtime::Workspace;
 
@@ -77,6 +78,7 @@ struct Cache {
     hierarchy: Option<Rc<Hierarchy>>,
     listed: Option<(Filter, Order, Rc<Vec<PageRow>>)>,
     reversals: Option<(bool, bool)>,
+    graph_layout: Option<Rc<GraphLayout>>,
     linked: HashMap<NodeId, Groups>,
     unlinked: HashMap<NodeId, Groups>,
 }
@@ -178,6 +180,11 @@ impl Derived {
             cache.listed = Some((filter.clone(), order.clone(), listed.clone()));
             listed
         })
+    }
+
+    /// Where Graph View places each page.
+    pub fn graph_layout(&self, workspace: &Workspace) -> Rc<GraphLayout> {
+        self.with(workspace, |cache| cache.graph_layout.get_or_insert_with(|| Rc::new(workspace.read(GraphLayout::compute))).clone())
     }
 
     /// Whether there is an edit to undo, and one to redo.

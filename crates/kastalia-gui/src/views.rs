@@ -38,10 +38,18 @@ type PropertyUse = (NodeId, Option<(NodeId, String)>, String);
 
 /* === Constants === */
 
-/// Pair interactions the graph layout may spend, and its round limits.
-const PAIR_BUDGET: f32 = 2_400_000.;
-const MIN_ROUNDS: f32 = 12.;
-const MAX_ROUNDS: f32 = 240.;
+/// Pair interactions the graph layout may spend, and its round limits. Repulsion only reaches
+/// nearby pages, so a round grows with the page count, and the floor stays cheap for large graphs.
+const PAIR_BUDGET: usize = 1_200_000;
+const MIN_ROUNDS: usize = 6;
+const MAX_ROUNDS: usize = 240;
+
+/// How far apart pages settle at least, and how many of those spacings repulsion reaches.
+const MIN_SPACING: f32 = 6.;
+const REACH: f32 = 2.;
+
+/// The turn between successive starting positions, which spreads them evenly.
+const GOLDEN_ANGLE: f32 = 2.399_963;
 
 const GRAPH_WIDTH: f32 = 860.;
 const GRAPH_HEIGHT: f32 = 620.;
@@ -52,10 +60,10 @@ const GRAPH_HEIGHT: f32 = 620.;
 
 /* === Structs === */
 
-/// Page positions for the graph view, laid out once per graph change.
+/// Page positions for the graph view, laid out once per workspace revision.
 #[derive(Clone, Debug, Default)]
 pub struct GraphLayout {
-    pub nodes: Vec<(NodeId, String, Point<f32>, usize)>,
+    pub nodes: Vec<(NodeId, SharedString, Point<f32>, usize)>,
     // Each node's kind, in the order of `nodes`.
     pub kinds: Vec<Kind>,
     pub edges: Vec<(usize, usize)>,
@@ -97,29 +105,78 @@ impl GraphLayout {
 
         let count = pages.len().max(1) as f32;
         let (width, height) = (GRAPH_WIDTH - 80., GRAPH_HEIGHT - 80.);
-        let ideal = ((width * height) / count).sqrt().clamp(40., 160.);
+        // Each Page Gets an Equal Share of the Canvas, So Large Graphs Pack Tighter Instead of Piling Up.
+        let ideal = ((width * height) / count).sqrt().clamp(MIN_SPACING, 160.);
+        // Pages Start Spread Evenly Over a Disc, Like Seeds in a Sunflower, So No Region Starts Crowded.
         let mut positions: Vec<Point<f32>> = (0..pages.len())
             .map(|position| {
-                let angle = position as f32 / count * std::f32::consts::TAU;
-                let radius = 0.35 * width.min(height) * (0.6 + 0.4 * ((position * 7 % 11) as f32 / 11.));
+                let angle = position as f32 * GOLDEN_ANGLE;
+                let radius = 0.45 * width.min(height) * ((position as f32 + 0.5) / count).sqrt();
                 point(width / 2. + radius * angle.cos(), height / 2. + radius * angle.sin())
             })
             .collect();
-        // Repulsion Is Quadratic, So Large Graphs Get Fewer Rounds Within the Same Pair Budget.
-        let rounds = (PAIR_BUDGET / (count * count)).clamp(MIN_ROUNDS, MAX_ROUNDS) as usize;
-        let cooling = 0.01_f32.powf(1. / rounds as f32);
+        // Pages Repel Only Within `reach`, Found Through a Grid of Cells That Size, So a Round Costs
+        // About pages × Neighbours Instead of pages².
+        let reach = REACH * ideal;
+        let (columns, rows) = ((width / reach) as usize + 1, (height / reach) as usize + 1);
+        let cell_of = |position: Point<f32>| {
+            ((position.x / reach) as usize).min(columns - 1) + ((position.y / reach) as usize).min(rows - 1) * columns
+        };
+        let (mut rounds, mut round, mut spent) = (MAX_ROUNDS, 0, 0usize);
         let mut temperature = width / 8.;
-        for _ in 0..rounds {
-            let mut shift = vec![point(0f32, 0f32); positions.len()];
-            for a in 0..positions.len() {
-                for b in (a + 1)..positions.len() {
-                    let delta = positions[a] - positions[b];
-                    let distance = (delta.x * delta.x + delta.y * delta.y).sqrt().max(0.5);
-                    let force = ideal * ideal / distance;
-                    let push = point(delta.x / distance * force, delta.y / distance * force);
-                    shift[a] += push;
-                    shift[b] -= push;
+        let floor = temperature * 0.01;
+        let mut members: Vec<usize> = (0..positions.len()).collect();
+        let mut starts = vec![0usize; columns * rows + 1];
+        while round < rounds {
+            // Bucket Pages by Cell: `members[starts[cell]..starts[cell + 1]]` Are the Pages in `cell`.
+            starts.fill(0);
+            for position in &positions {
+                starts[cell_of(*position) + 1] += 1;
+            }
+            for cell in 0..columns * rows {
+                starts[cell + 1] += starts[cell];
+            }
+            let mut next = starts.clone();
+            for (page, position) in positions.iter().enumerate() {
+                let cell = cell_of(*position);
+                members[next[cell]] = page;
+                next[cell] += 1;
+            }
+            let placed: Vec<Point<f32>> = members.iter().map(|&page| positions[page]).collect();
+            // Each Cell Meets Itself and Four of Its Neighbours, So Every Nearby Pair Meets Once.
+            let mut push = vec![point(0f32, 0f32); positions.len()];
+            let mut pairs = 0usize;
+            for cell in 0..columns * rows {
+                let (column, row) = (cell % columns, cell / columns);
+                let here = starts[cell]..starts[cell + 1];
+                for (x, y) in
+                    [(column, row), (column + 1, row), (column.wrapping_sub(1), row + 1), (column, row + 1), (column + 1, row + 1)]
+                {
+                    if x >= columns || y >= rows {
+                        continue;
+                    }
+                    let near = y * columns + x;
+                    for a in here.clone() {
+                        let from = if near == cell { a + 1 } else { starts[near] };
+                        pairs += starts[near + 1].saturating_sub(from);
+                        for b in from..starts[near + 1] {
+                            let delta = placed[a] - placed[b];
+                            let square = delta.x * delta.x + delta.y * delta.y;
+                            if square > reach * reach {
+                                continue;
+                            }
+                            // The Push Is ideal² / distance Along the Unit Vector Between the Two.
+                            let force = ideal * ideal / square.max(0.25);
+                            let shove = point(delta.x * force, delta.y * force);
+                            push[a] += shove;
+                            push[b] -= shove;
+                        }
+                    }
                 }
+            }
+            let mut shift = vec![point(0f32, 0f32); positions.len()];
+            for (slot, &page) in members.iter().enumerate() {
+                shift[page] = push[slot];
             }
             for &(a, b) in &edges {
                 let delta = positions[a] - positions[b];
@@ -138,8 +195,27 @@ impl GraphLayout {
                 position.x = (position.x + shift.x / length * step).clamp(0., width);
                 position.y = (position.y + shift.y / length * step).clamp(0., height);
             }
-            temperature *= cooling;
+            // The Last Round Shows What One Costs, and the Budget Left Sets How Many Follow; the
+            // Temperature Then Cools to Its Floor by the Planned Last Round.
+            spent += pairs + edges.len();
+            round += 1;
+            let left = PAIR_BUDGET.saturating_sub(spent) / (pairs + edges.len()).max(1);
+            rounds = (round + left).clamp(MIN_ROUNDS, MAX_ROUNDS).max(round);
+            if rounds > round {
+                temperature *= (floor / temperature).powf(1. / (rounds - round) as f32);
+            }
         }
+        // Springs and Nearby Repulsion Settle Into a Cloud of Their Own Size; It Is Stretched to Fill the Canvas.
+        let (low, high) = positions.iter().fold((point(f32::MAX, f32::MAX), point(f32::MIN, f32::MIN)), |(low, high), position| {
+            (point(low.x.min(position.x), low.y.min(position.y)), point(high.x.max(position.x), high.y.max(position.y)))
+        });
+        let span = point((high.x - low.x).max(1.), (high.y - low.y).max(1.));
+        if positions.len() > 1 {
+            for position in &mut positions {
+                *position = point((position.x - low.x) / span.x * width, (position.y - low.y) / span.y * height);
+            }
+        }
+        tracing::debug!(pages = pages.len(), rounds, pairs = spent, "laid out the graph view");
 
         let mut degree = vec![0usize; pages.len()];
         for &(a, b) in &edges {
@@ -160,7 +236,7 @@ impl GraphLayout {
             .zip(positions)
             .zip(degree)
             .map(|((id, position), degree)| {
-                let title = graph.node(*id).map(|node| node.title.clone()).unwrap_or_default();
+                let title = graph.node(*id).map(|node| SharedString::from(node.title.clone())).unwrap_or_default();
                 (*id, title, point(position.x + 40., position.y + 40.), degree)
             })
             .collect();
@@ -233,7 +309,7 @@ impl Outliner {
 
     pub(crate) fn render_graph(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let layout = self.layout.clone().unwrap_or_default();
+        let layout = self.derived.graph_layout(&self.workspace);
         let radius = |degree: usize| (8. + (degree as f32).sqrt() * 4.) / 2.;
         let colour = |kind: Kind| match kind {
             Kind::Journal => palette.journal,
@@ -334,7 +410,7 @@ impl Outliner {
                         .absolute()
                         .size_full(),
                     )
-                    .children(layout.nodes.into_iter().enumerate().map(|(index, (id, title, position, degree))| {
+                    .children(layout.nodes.iter().enumerate().map(|(index, &(id, ref title, position, degree))| {
                         let size = radius(degree) * 2.;
                         let fill = colour(layout.kinds[index]);
                         let dim = !lit[index];
@@ -364,7 +440,7 @@ impl Outliner {
                                     .text_color(if focused { palette.ink } else { palette.muted })
                                     .truncate()
                                     .max_w(px(140.))
-                                    .child(title),
+                                    .child(title.clone()),
                             )
                             .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                                 let next = if *hovering { Some(index) } else { this.graph_hover.filter(|&node| node != index) };
