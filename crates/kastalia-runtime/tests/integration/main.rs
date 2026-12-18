@@ -11,6 +11,7 @@
 
 /* === Modules === */
 
+mod backups;
 mod incremental;
 mod metadata;
 mod namespaces;

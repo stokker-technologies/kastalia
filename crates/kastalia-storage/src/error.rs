@@ -52,6 +52,12 @@ pub enum Error {
     #[error("the graph already has content, so it cannot take another graph's id")]
     NotEmpty,
 
+    #[error("backup {path} failed its check: {reason}")]
+    Backup { path: String, reason: String },
+
+    #[error("backup file: {0}")]
+    Io(#[from] std::io::Error),
+
     #[error("stored node {id} has unknown {field} {value:?}")]
     Corrupt { id: String, field: &'static str, value: String },
 }

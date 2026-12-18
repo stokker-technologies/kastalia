@@ -28,6 +28,7 @@ pub(crate) use product;
 mod add_graph;
 mod agents;
 mod app;
+mod backups;
 mod clipboard;
 mod code;
 mod components;
