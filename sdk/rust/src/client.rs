@@ -188,6 +188,12 @@ impl Client {
         Ok(self.service.get_page(pb::GetPageRequest { page }).await?.into_inner().page)
     }
 
+    /// The journal page of `date`, without creating it.
+    pub async fn journal_page(&mut self, date: Date) -> Result<Option<pb::PageInfo>> {
+        let page = Some(pb::get_page_request::Page::Journal(date));
+        Ok(self.service.get_page(pb::GetPageRequest { page }).await?.into_inner().page)
+    }
+
     /// Pages that meet `query`'s tag, attribute and time conditions, in its order, each with its
     /// metadata.
     pub async fn query_pages(&mut self, query: pb::NodeQuery) -> Result<Vec<pb::PageInfo>> {
@@ -348,9 +354,16 @@ impl Client {
 
     /// Replaces a block's text.
     pub async fn set_content(&mut self, block: &str, content: &str) -> Result<()> {
+        self.edit_block(block, content, None).await
+    }
+
+    /// Replaces a block's text and, when `collapsed` is given, folds or unfolds it, in one edit
+    /// that one undo reverts.
+    pub async fn edit_block(&mut self, block: &str, content: &str, collapsed: Option<bool>) -> Result<()> {
         let request = pb::SetContentRequest {
             block: block.to_owned(),
             content: content.to_owned(),
+            collapsed,
         };
         self.service.set_content(request).await?;
         Ok(())

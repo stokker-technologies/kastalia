@@ -87,6 +87,10 @@ async fn pages_and_outlines_round_trip() {
     graph.move_block(&after, &books, Position::Index(0)).await.unwrap();
     assert_eq!(graph.block(&after).await.unwrap().unwrap().parent, books);
     graph.set_content(&after, "Moved").await.unwrap();
+    graph.edit_block(&books, "Folded Books", Some(true)).await.unwrap();
+    assert!(graph.undo().await.unwrap(), "text and fold are one edit");
+    let books_now = graph.block(&books).await.unwrap().unwrap();
+    assert_eq!((books_now.content.as_str(), books_now.collapsed), ("Books", false));
     graph.delete_block(&first).await.unwrap();
     assert!(graph.block(&first).await.unwrap().is_none());
     assert!(graph.undo().await.unwrap(), "the delete is undone");
@@ -236,8 +240,10 @@ async fn journals_get_the_apps_ids() {
     let served = Served::start(false);
     let mut graph = served.client("agent:test").await;
     let day = kastalia::Date { year: 2026, month: 12, day: 13 };
+    assert!(graph.journal_page(day).await.unwrap().is_none(), "looking a journal up does not create it");
     let page = graph.journal(day).await.unwrap();
     assert_eq!(graph.journal(day).await.unwrap(), page);
+    assert_eq!(graph.journal_page(day).await.unwrap().unwrap().id, page);
     let journals = graph.journals().await.unwrap();
     assert_eq!(journals[0].journal, Some(day));
     assert_eq!(journals[0].title, "Dec 13th, 2026");

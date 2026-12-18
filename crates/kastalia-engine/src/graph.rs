@@ -34,7 +34,7 @@ use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{normalize, plain};
 use kastalia_domain::{
-    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Query,
+    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
     SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, task};
@@ -566,6 +566,14 @@ impl<'w> Graph<'w> {
     pub fn set_content(&mut self, block: NodeId, content: &str) -> Result<()> {
         self.require_block(block)?;
         self.commit(EditBlock { block, content: content.to_owned() })
+    }
+
+    /// Replaces a block's text and folds or unfolds it in one edit, so one undo reverts both.
+    pub fn set_content_and_collapsed(&mut self, block: NodeId, content: &str, collapsed: bool) -> Result<()> {
+        self.require_block(block)?;
+        let mut ops = kastalia_domain::Edit::from(EditBlock { block, content: content.to_owned() }).ops();
+        ops.extend(kastalia_domain::Edit::from(SetCollapsed { block, collapsed }).ops());
+        self.commit(Patch { ops })
     }
 
     /// Moves a block with its children under the page or block `parent`, at `position`.
