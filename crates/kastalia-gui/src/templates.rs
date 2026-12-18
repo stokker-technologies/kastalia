@@ -114,7 +114,6 @@ impl Outliner {
         let Some(paste) = self.report(paste) else { return };
         let result = self.workspace.apply(paste);
         if self.report(result).is_some() {
-            self.layout = None;
             self.edit(block, Caret::End, window, cx);
         }
         cx.notify();

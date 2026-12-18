@@ -159,7 +159,6 @@ pub struct Outliner {
     // Pages whose child pages All Pages shows; the others are folded.
     pub(crate) expanded_pages: std::collections::HashSet<NodeId>,
     pub(crate) graph_menu: bool,
-    pub(crate) layout: Option<crate::views::GraphLayout>,
     // The Graph View node under the pointer, by its index in the layout.
     pub(crate) graph_hover: Option<usize>,
     pub(crate) derived: Derived,
@@ -333,7 +332,6 @@ impl Outliner {
             child_pages_open: true,
             expanded_pages: std::collections::HashSet::new(),
             graph_menu: false,
-            layout: None,
             graph_hover: None,
             derived: Derived::default(),
             diagrams: Diagrams::new(
@@ -898,7 +896,6 @@ impl Outliner {
             return true;
         }
         let result = self.workspace.apply(EditBlock { block, content: content.clone() });
-        self.layout = None;
         let committed = self.report(result).is_some();
         if committed {
             self.editing_from = content;
@@ -1022,7 +1019,6 @@ impl Outliner {
         self.commit_text(window, cx);
         let result = self.workspace.page(title);
         if let Some(page) = self.report(result) {
-            self.layout = None;
             if aside {
                 self.open_aside(page, cx);
             } else {
@@ -1164,7 +1160,6 @@ impl Outliner {
         self.serve(window, cx);
         self.connect_peers(window, cx);
         self.right.clear();
-        self.layout = None;
         self.derived = Derived::default();
         self.stop_editing();
         self.navigate(Route::Journals, window, cx);
@@ -1283,7 +1278,6 @@ impl Outliner {
         self.commit_text(window, cx);
         let result = if undo { self.workspace.undo() } else { self.workspace.redo() };
         self.report(result);
-        self.layout = None;
         self.reload_sketch();
         self.editing = self.editing.filter(|block| self.workspace.read(|graph| graph.node(*block).is_some()));
         if let Some(block) = self.editing {
@@ -1374,10 +1368,6 @@ impl Render for Outliner {
         self.math.release(window);
         self.sync_fullscreen(window);
         self.inks.release(window);
-        if self.route == Route::Graph && self.layout.is_none() {
-            self.layout = Some(self.workspace.read(crate::views::GraphLayout::compute));
-            self.graph_hover = None;
-        }
         div()
             .relative()
             .flex()
