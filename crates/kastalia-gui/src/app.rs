@@ -117,6 +117,8 @@ pub struct Outliner {
     pub(crate) sharing: Box<dyn crate::share::Sharing>,
     // The graph name typed to confirm deleting it.
     pub(crate) delete_confirm: Entity<InputState>,
+    // How the Remove Graph dialog removes its graph.
+    pub(crate) removal: crate::graphs::Removal,
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
@@ -253,7 +255,6 @@ impl Outliner {
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&finder, window, Self::on_finder),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
-            cx.subscribe_in(&template_name, window, Self::on_template_name),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
@@ -293,6 +294,7 @@ impl Outliner {
             add_error: None,
             server,
             delete_confirm,
+            removal: crate::graphs::Removal::default(),
             share,
             export,
             sharing: Box::new(crate::share::Offline),

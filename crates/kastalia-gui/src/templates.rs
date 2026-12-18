@@ -22,9 +22,7 @@
 
 // Third Party Imports
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::Input;
 use gpui_kit::*;
 
 // Local Imports
@@ -61,13 +59,17 @@ impl Outliner {
         self.template_target = Some(block);
         self.template_name.update(cx, |input, cx| input.set_value(suggested, window, cx));
         let outliner = cx.entity().downgrade();
-        crate::dialog::open(window, cx, "Make Template", move |_, cx| {
-            outliner.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_name_template(this.downgrade(), cx))
-        });
+        let body = outliner.clone();
+        crate::dialog::Form::new("Make Template", move |_, cx| {
+            outliner.update(cx, |this, cx| this.save_template_name(cx)).ok();
+        })
+        .body(move |_, cx| body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_name_template(cx)))
+        .action(crate::dialog::Confirm::primary("Make Template"))
+        .open(window, cx);
         self.template_name.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    fn render_name_template(&self, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
+    fn render_name_template(&self, _: &App) -> AnyElement {
         let palette = self.palette;
         v_stack()
             .gap_2()
@@ -83,25 +85,13 @@ impl Outliner {
                     .text_color(palette.faint)
                     .child("Variables fill in on insert: <% today %>, <% yesterday %>, <% tomorrow %>, <% time %> and <% current page %>."),
             )
-            .child(h_stack().pt_1().justify_end().child(Button::new("template-save").label("Make Template").small().primary().on_click(
-                move |_, window, cx| {
-                    outliner.update(cx, |this, cx| this.save_template_name(window, cx)).ok();
-                },
-            )))
             .into_any_element()
     }
 
-    pub(crate) fn on_template_name(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let InputEvent::PressEnter { .. } = event {
-            self.save_template_name(window, cx);
-        }
-    }
-
     /// Names the dialog's block as a template, or makes it a plain block again with an empty name.
-    fn save_template_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_template_name(&mut self, cx: &mut Context<Self>) {
         let Some(block) = self.template_target.take() else { return };
         let name = self.template_name.read(cx).value().trim().to_owned();
-        window.close_dialog(cx);
         self.set_template(block, (!name.is_empty()).then_some(name), cx);
     }
 
