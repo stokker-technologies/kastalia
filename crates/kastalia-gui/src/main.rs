@@ -50,6 +50,7 @@ mod page_menu;
 mod panels;
 mod peers;
 mod registry;
+mod server_settings;
 mod service;
 mod settings;
 mod settings_dialog;
@@ -135,12 +136,7 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_diagram::WORKER_FLAG) {
         return kastalia_diagram::serve();
     }
-    // Before Logging, Which Would Create the New Data Folder and Hide the Old One.
-    let migrated = settings::migrate_legacy();
     logging();
-    for line in migrated {
-        tracing::info!(%line, "moved from Syllogos");
-    }
     let (path, graph_name) = database();
     let workspace = match open(path) {
         Ok(workspace) => workspace,

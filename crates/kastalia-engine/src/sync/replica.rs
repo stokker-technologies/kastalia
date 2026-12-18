@@ -26,7 +26,7 @@ use std::time::Duration;
 use kastalia_protocol::sync::v1::{self as pb, sync_service_client::SyncServiceClient};
 use kastalia_transport::web::{ServerAddress, Transport, peer_transport, server_transport};
 use kastalia_transport::{EndpointAddr, MAX_MESSAGE, Peer};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 
@@ -48,6 +48,9 @@ const POLL: Duration = Duration::from_millis(40);
 
 /// The most operations one push carries.
 const BATCH: usize = 500;
+
+/// The most attached files fetched from the host at once.
+const FETCHES: usize = 4;
 
 /// The longest wait between attempts to reach the host.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -95,9 +98,14 @@ pub struct Joined {
 pub struct Replica {
     status: watch::Receiver<Status>,
     presence: broadcast::Sender<Presence>,
-    here: mpsc::UnboundedSender<(Option<NodeId>, Option<NodeId>)>,
+
+    /// Where this person is now; only the latest place matters, so a slow host never queues old ones.
+    here: watch::Sender<Place>,
     task: JoinHandle<()>,
 }
+
+/// A page and block someone is at.
+type Place = (Option<NodeId>, Option<NodeId>);
 
 /* === Enums === */
 
@@ -139,7 +147,7 @@ impl Replica {
     pub fn start(host: Host, options: ReplicaOptions, host_name: &str) -> Self {
         let (status_sender, status) = watch::channel(Status::Connecting);
         let presence = broadcast::channel(256).0;
-        let (here, places) = mpsc::unbounded_channel();
+        let (here, places) = watch::channel((None, None));
         let task = tokio::spawn(follow(host, options, host_name.to_owned(), status_sender, presence.clone(), places));
         Self { status, presence, here, task }
     }
@@ -156,7 +164,7 @@ impl Replica {
 
     /// Tells the others where this person is.
     pub fn present(&self, page: Option<NodeId>, block: Option<NodeId>) {
-        let _ = self.here.send((page, block));
+        self.here.send_replace((page, block));
     }
 }
 
@@ -296,9 +304,7 @@ async fn build(client: &mut Client, graph: NodeId, database: &Path, values: Vec<
     let snapshot = client.get_snapshot(pb::GetSnapshotRequest { graph: id.clone() }).await.map_err(status)?.into_inner();
     let hashes: BTreeSet<String> = snapshot.ops.iter().filter_map(attached_hash).collect();
     let files = Folder::open(files_folder(database))?;
-    for hash in hashes {
-        fetch_blob(client, &id, &files, &hash).await?;
-    }
+    fetch_blobs(client, &id, &files, hashes).await?;
     let head = snapshot.head;
     let envelopes = snapshot_envelopes(graph, head, snapshot.ops);
     let target = database.to_path_buf();
@@ -333,31 +339,61 @@ fn sized(client: Client) -> Client {
     client.max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE)
 }
 
+/// A failed call to the host. Only a refusal of this device ends sync for good: everything else,
+/// a file the host lacks included, is retried.
 fn status(status: tonic::Status) -> Error {
     match status.code() {
-        tonic::Code::PermissionDenied | tonic::Code::Unauthenticated | tonic::Code::NotFound => Error::Denied(status.message().to_owned()),
+        tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => Error::Denied(status.message().to_owned()),
         _ => Error::Sync(status.message().to_owned()),
     }
 }
 
-async fn fetch_blob(client: &mut Client, graph: &str, files: &Folder, hash: &str) -> Result<()> {
-    if files.has(hash)? {
-        return Ok(());
+/// A failed hello: a graph the host does not know, or no longer shares, is refused too.
+fn hello_status(status: tonic::Status) -> Error {
+    match status.code() {
+        tonic::Code::NotFound => Error::Denied(status.message().to_owned()),
+        _ => self::status(status),
     }
-    let data = client
-        .get_blob(pb::GetBlobRequest {
-            graph: graph.to_owned(),
-            hash: hash.to_owned(),
-        })
-        .await
-        .map_err(status)?
-        .into_inner()
-        .data;
-    let stored = files.put(&data)?;
-    if stored != hash {
-        return Err(Error::Sync(format!("the host sent other bytes for file {hash}")));
+}
+
+/// Fetches the attached files in `hashes` that `files` lacks, [`FETCHES`] at a time, checking each
+/// against its hash.
+async fn fetch_blobs(client: &Client, graph: &str, files: &Folder, hashes: BTreeSet<String>) -> Result<()> {
+    let mut fetching = tokio::task::JoinSet::new();
+    for hash in hashes {
+        if files.has(&hash)? {
+            continue;
+        }
+        if fetching.len() >= FETCHES
+            && let Some(done) = fetching.join_next().await
+        {
+            done.map_err(|error| Error::Sync(error.to_string()))??;
+        }
+        let (mut client, graph, files) = (client.clone(), graph.to_owned(), files.clone());
+        fetching.spawn(async move {
+            let data = client.get_blob(pb::GetBlobRequest { graph, hash: hash.clone() }).await.map_err(status)?.into_inner().data;
+            match files.put(&data)? == hash {
+                true => Ok(()),
+                false => Err(Error::Sync(format!("the host sent other bytes for file {hash}"))),
+            }
+        });
+    }
+    while let Some(done) = fetching.join_next().await {
+        done.map_err(|error| Error::Sync(error.to_string()))??;
     }
     Ok(())
+}
+
+/// The operations of a page of the host's sequenced log. A malformed one, or one without its
+/// sequence number, refuses the whole page, so the replica never logs it as its own outbox.
+fn sequenced(ops: Vec<pb::Envelope>) -> Result<Vec<Envelope>> {
+    ops.into_iter()
+        .map(|op| {
+            envelope_from_pb(op)
+                .filter(|envelope| envelope.server_seq.is_some())
+                .ok_or_else(|| Error::Sync("the host sent a malformed operation".into()))
+        })
+        .collect()
 }
 
 /// Runs `call` on the local graph's owner.
@@ -371,7 +407,7 @@ async fn run<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut crat
 /// The replica's whole life: sessions with the host, with backoff between them.
 async fn follow(
     host: Host, options: ReplicaOptions, host_name: String, status: watch::Sender<Status>, presence: broadcast::Sender<Presence>,
-    mut places: mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
+    mut places: watch::Receiver<Place>,
 ) {
     let mut backoff = Duration::from_millis(500);
     let mut host_name = host_name;
@@ -401,11 +437,11 @@ async fn follow(
 /// side drops.
 async fn session(
     host: &Host, options: &ReplicaOptions, host_name: &mut String, status: &watch::Sender<Status>, presence: &broadcast::Sender<Presence>,
-    places: &mut mpsc::UnboundedReceiver<(Option<NodeId>, Option<NodeId>)>,
+    places: &mut watch::Receiver<Place>,
 ) -> Result<()> {
     let graph = options.graph.to_string();
     let mut client = options.upstream.client().await?;
-    let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(status_error)?.into_inner();
+    let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(hello_status)?.into_inner();
     let role = role_from_pb(hello.role).unwrap_or(Role::Viewer);
     hello.host_name.clone_into(host_name);
     let files = Folder::open(files_folder(&options.database))?;
@@ -430,11 +466,9 @@ async fn session(
                 let Some(event) = event else { return Err(Error::Sync("the host ended the stream".into())) };
                 match event.map_err(status_error)?.event {
                     Some(pb::subscribe_response::Event::Operations(operations)) => {
-                        let envelopes: Vec<Envelope> = operations.ops.into_iter().filter_map(envelope_from_pb).collect();
+                        let envelopes = sequenced(operations.ops)?;
                         let hashes: BTreeSet<String> = envelopes.iter().filter_map(|envelope| attached_hash(&envelope.op)).collect();
-                        for hash in hashes {
-                            fetch_blob(&mut client, &graph, &files, &hash).await?;
-                        }
+                        fetch_blobs(&client, &graph, &files, hashes).await?;
                         run(host, move |graph| Ok(graph.workspace_mut()?.apply_remote(&envelopes)?)).await?;
                     }
                     Some(pb::subscribe_response::Event::Presence(event)) => {
@@ -443,8 +477,11 @@ async fn session(
                     None => {}
                 }
             }
-            place = places.recv() => {
-                let Some((page, block)) = place else { return Ok(()) };
+            changed = places.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+                let (page, block) = *places.borrow_and_update();
                 let request = pb::PresentRequest {
                     graph: graph.clone(),
                     page: page.map(|page| page.to_string()).unwrap_or_default(),
@@ -480,22 +517,26 @@ async fn push(client: &mut Client, host: &Host, graph: &str, files: &Folder, rol
         if unsent.is_empty() {
             return Ok(());
         }
+        // An Operation Never Goes Out Without Its File: a File That Cannot Be Read Here Holds the Outbox.
         for hash in unsent.iter().filter_map(|envelope| attached_hash(&envelope.op)).collect::<BTreeSet<_>>() {
-            if let Ok(data) = files.get(&hash) {
-                client.put_blob(pb::PutBlobRequest { graph: graph.to_owned(), data }).await.map_err(status_error)?;
-            }
+            let data = files.get(&hash)?;
+            client.put_blob(pb::PutBlobRequest { graph: graph.to_owned(), data }).await.map_err(status_error)?;
         }
         let request = pb::PushRequest {
             graph: graph.to_owned(),
             ops: unsent.iter().map(envelope_to_pb).collect(),
         };
         let acks = client.push(request).await.map_err(status_error)?.into_inner().acks;
+        let sent = unsent.len();
+        // Every Operation Sent Comes Back Sequenced, or the Outbox Would Send the Same Batch Forever.
         let acks: Vec<(NodeId, i64, i64)> = acks
             .into_iter()
             .filter(|ack| ack.seq > 0)
             .filter_map(|ack| Some((NodeId::parse(&ack.device)?, ack.counter, ack.seq)))
             .collect();
-        let sent = unsent.len();
+        if acks.len() != sent {
+            return Err(Error::Sync(format!("the host sequenced {} of {sent} operations", acks.len())));
+        }
         run(host, move |graph| Ok(graph.workspace_mut()?.acknowledge(&acks)?)).await?;
         if sent < BATCH {
             return Ok(());
@@ -512,6 +553,31 @@ fn status_error(status: tonic::Status) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_with_a_malformed_or_unsequenced_operation_is_refused() {
+        let op = |device: String, seq: i64| pb::Envelope {
+            device,
+            counter: 1,
+            op: Some(kastalia_protocol::model::v1::Op::default()),
+            seq,
+            ..pb::Envelope::default()
+        };
+        let device = NodeId::generate().to_string();
+        assert_eq!(sequenced(vec![op(device.clone(), 7)]).unwrap()[0].server_seq, Some(7));
+        assert!(sequenced(vec![op(device.clone(), 7), op("not an id".into(), 8)]).is_err());
+        assert!(sequenced(vec![op(device, 0)]).is_err(), "an unsequenced operation would join the outbox");
+    }
+
+    #[test]
+    fn only_a_refusal_ends_sync_for_good() {
+        let denied = |error: Error| matches!(error, Error::Denied(_));
+        assert!(denied(status(tonic::Status::permission_denied("revoked"))));
+        assert!(denied(status(tonic::Status::unauthenticated("signed out"))));
+        assert!(!denied(status(tonic::Status::not_found("no such file"))), "a missing file is retried");
+        assert!(!denied(status(tonic::Status::unavailable("restarting"))));
+        assert!(denied(hello_status(tonic::Status::not_found("no such graph"))));
+    }
 
     #[test]
     fn host_addresses_round_trip() {
