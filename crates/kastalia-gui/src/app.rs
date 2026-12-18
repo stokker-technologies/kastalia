@@ -119,6 +119,8 @@ pub struct Outliner {
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
+    /// The Settings dialog's open tab, kept while the app runs so the dialog reopens where it was left.
+    pub(crate) settings_tab: crate::dialog::SettingsTab,
     pub(crate) themes: Vec<Named>,
     pub(crate) palette: Palette,
     pub(crate) route: Route,
@@ -294,6 +296,7 @@ impl Outliner {
             sharing: Box::new(crate::share::Offline),
             config_dir,
             settings,
+            settings_tab: crate::dialog::SettingsTab::default(),
             themes,
             palette: Palette::light(),
             route: Route::Journals,
@@ -551,6 +554,12 @@ impl Outliner {
             self.settings.hidden.insert(entry.to_owned());
         }
         self.save_settings();
+        cx.notify();
+    }
+
+    /// Switches the Settings dialog to `tab`.
+    pub(crate) fn show_settings_tab(&mut self, tab: crate::dialog::SettingsTab, cx: &mut Context<Self>) {
+        self.settings_tab = tab;
         cx.notify();
     }
 
@@ -1620,7 +1629,21 @@ mod tests {
             assert!(window.has_active_dialog(cx), "Ctrl+, or Cmd+, opens Settings");
         });
         outliner.read_with(cx, |this, _| {
-            assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden)
+            assert!(this.settings.hidden.is_empty(), "opening Settings changes nothing: {:?}", this.settings.hidden);
+            assert_eq!(this.settings_tab, crate::dialog::SettingsTab::Appearance, "Settings opens on Appearance");
+        });
+        for tab in crate::dialog::SettingsTab::ALL {
+            outliner.update(cx, |this, cx| this.show_settings_tab(tab, cx));
+            act(window, cx, |window, cx| {
+                use gpui_kit::component::WindowExt as _;
+                window.refresh();
+                assert!(window.has_active_dialog(cx), "the {} tab draws inside the open dialog", tab.title());
+            });
+        }
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.press(&secondary(","), cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.settings_tab, crate::dialog::SettingsTab::Updates, "Settings reopens on the tab it was left on");
         });
     }
 

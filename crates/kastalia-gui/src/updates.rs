@@ -358,7 +358,7 @@ pub(crate) fn feed(updates: &settings::Updates) -> String {
         .unwrap_or_else(|| PROJECT_FEED.to_owned())
 }
 
-/// The Settings dialog's Updates section.
+/// The Settings dialog's Updates tab.
 pub(crate) fn settings_section(entity: &Entity<Outliner>, palette: &Palette, cx: &App) -> AnyElement {
     let this = entity.read(cx);
     let note = |text: String| div().text_size(ui(13.)).text_color(palette.muted).child(text);
