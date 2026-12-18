@@ -125,13 +125,19 @@ again. Escape closes the board, then the drawing.
 
 Pictures go on drawings with the secondary key and V (the clipboard's image) or Insert Image. The
 bytes go to the blob store first, and the drawing gains an `image blob:<hash> x y w h` line in the
-same edit as any stroke, so undo takes a picture back and sync carries it as text. Pictures sit
-under the strokes. The select tool moves a picture and resizes it from its corner, keeping its
-shape; Delete or the toolbar's Delete removes the selected one. Each move, resize or removal is one
-edit. `blob:` words in block text count as references for blob collection
+same edit as any stroke, so undo takes a picture back and sync carries it as text. The lines of a
+drawing are its stacking order, bottom first, and new pictures and strokes go on top; drawings from
+before stacking order wrote every picture first, so they still show their pictures under the
+strokes. The select tool picks a picture or a stroke: it moves either, and resizes a picture from
+its corner, keeping its shape. Page Up and Page Down bring the selection forward or send it
+backward past the nearest item it overlaps, Home and End bring it to the front or send it to the
+back (Inkscape's keys), and a right-click selects what it is on and offers the same four moves and
+Delete. Delete or the toolbar's Delete removes the selected item. Each move, resize, restack or
+removal is one edit. `blob:` words in block text count as references for blob collection
 (`markup::blob_refs`), so a picture's bytes stay as long as a drawing names them. The app decodes a
 picture once per blob, at most 2048 pixels on a side; Copy Image and PDF export draw the original
-bytes, PDF placing them under the stroke SVG. GPUI does not deliver pen pressure yet, so a pen draws as
+bytes in stacking order, PDF placing each picture and each run of strokes between pictures (one SVG)
+in turn. GPUI does not deliver pen pressure yet, so a pen draws as
 a mouse and the width follows the speed; points keep a pressure value so real pressure can replace
 the estimate. Two people drawing in the same block at once conflict like text edits until sync
 merges strokes as a set. PDF export places each drawing as vector SVG. Reading a 200-stroke

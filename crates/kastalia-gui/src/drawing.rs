@@ -12,7 +12,10 @@
 // A drawing at rest is painted from its strokes as vector paths, so it is sharp at every zoom, and
 // carries the hover Copy button and a right-click menu like diagrams. A click opens it for drawing:
 // a toolbar with the pen, highlighter and eraser, the colours and Undo appears above it, and a grip
-// under it changes its height. Each finished stroke, erase gesture or resize is one `EditBlock`,
+// under it changes its height. The select tool picks a picture or a stroke to move, delete or
+// restack: Page Up and Page Down bring it forward or send it backward, Home and End bring it to
+// the front or send it to the back, and its right-click menu offers the same. Each finished
+// stroke, erase gesture, move, restack or resize is one `EditBlock`,
 // so it enters the undo history and reaches SQLite like typing does, and nothing runs on the edit
 // path while the pen moves except adding a point to the stroke in progress.
 //
@@ -45,7 +48,7 @@ use crate::theme::{Palette, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
 use kastalia_domain::markup::fence;
-use kastalia_ink::{Colour, Drawing, LANGUAGE, Picture, Point as Sample, Stroke, Tool, outline};
+use kastalia_ink::{Arrange, Colour, Drawing, Item, LANGUAGE, Picture, Point as Sample, Stroke, Tool, outline};
 use kastalia_runtime::BlobStore;
 
 /* === Constants === */
@@ -99,6 +102,12 @@ const PICTURE_MIN: f32 = 16.;
 /// How close to a selected picture's corner a press resizes it, in logical pixels.
 const HANDLE_REACH: f32 = 12.;
 
+/// How close to a stroke a press of the select tool picks it, in logical pixels.
+const STROKE_REACH: f32 = 6.;
+
+/// How far a selected stroke's frame stands off it, in logical pixels.
+const STROKE_FRAME: f32 = 4.;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -108,11 +117,11 @@ type Shape = (Vec<(f32, f32)>, Colour, f32);
 
 /* === Structs === */
 
-/// A drawing with its strokes outlined, ready to paint.
+/// A drawing with its strokes outlined, ready to paint: one shape per item, none for pictures.
 #[derive(Debug)]
 pub struct Inked {
     pub drawing: Drawing,
-    shapes: Vec<Shape>,
+    shapes: Vec<Option<Shape>>,
 }
 
 /// Drawings at rest, outlined once per text and kept while they are shown, and the pictures on
@@ -124,7 +133,7 @@ pub struct Inks {
     retired: RefCell<Vec<Arc<RenderImage>>>,
 }
 
-/// The decoded pictures of a drawing, in the order of its `pictures`, and the one selected.
+/// The decoded pictures of a drawing, one per item (none for strokes), and the item selected.
 #[derive(Default)]
 struct Pictures {
     images: Vec<Option<Arc<RenderImage>>>,
@@ -134,11 +143,11 @@ struct Pictures {
     selecting: bool,
 }
 
-/// A picture being moved or resized: where the press was and the picture then.
+/// An item being moved, or a picture being resized: where the press was and the item then.
 struct Moving {
     index: usize,
     start: Sample,
-    original: Picture,
+    original: Item,
     resize: bool,
     moved: bool,
 }
@@ -152,7 +161,7 @@ pub struct Sketch {
     stroke: Option<Stroke>,
     erased: bool,
 
-    /// The picture chosen with the select tool, as an index into the drawing's pictures.
+    /// The item chosen with the select tool, as an index into the drawing's items.
     pub selected: Option<usize>,
     moving: Option<Moving>,
 
@@ -204,7 +213,7 @@ pub enum Brush {
 
 impl Inked {
     fn new(drawing: Drawing) -> Self {
-        let shapes = drawing.strokes.iter().map(shape).collect();
+        let shapes = drawing.items.iter().map(item_shape).collect();
         Self { drawing, shapes }
     }
 }
@@ -375,7 +384,7 @@ impl Outliner {
             Some(body) => {
                 if let Some(sketch) = &mut self.sketch {
                     sketch.inked = Rc::new(Inked::new(Drawing::parse(&body)));
-                    sketch.selected = sketch.selected.filter(|&index| index < sketch.inked.drawing.pictures.len());
+                    sketch.selected = sketch.selected.filter(|&index| index < sketch.inked.drawing.items.len());
                     sketch.moving = None;
                     sketch.stroke = None;
                     sketch.erased = false;
@@ -401,21 +410,21 @@ impl Outliner {
             Brush::Hand => {}
             Brush::Select => {
                 let drawing = &sketch.inked.drawing;
-                let reach = HANDLE_REACH / sketch.scale.get().max(0.01);
+                let scale = sketch.scale.get().max(0.01);
+                let reach = HANDLE_REACH / scale;
                 let corner = sketch.selected.filter(|&index| {
-                    drawing.pictures.get(index).is_some_and(|picture| {
-                        (at.x - (picture.x + picture.width)).abs() <= reach && (at.y - (picture.y + picture.height)).abs() <= reach
-                    })
+                    matches!(drawing.items.get(index), Some(Item::Picture(picture))
+                        if (at.x - (picture.x + picture.width)).abs() <= reach && (at.y - (picture.y + picture.height)).abs() <= reach)
                 });
                 let (index, resize) = match corner {
                     Some(index) => (Some(index), true),
-                    None => (drawing.picture_at(at.x, at.y), false),
+                    None => (drawing.item_at(at.x, at.y, STROKE_REACH / scale), false),
                 };
                 sketch.selected = index;
                 sketch.moving = index.map(|index| Moving {
                     index,
                     start: at,
-                    original: drawing.pictures[index].clone(),
+                    original: drawing.items[index].clone(),
                     resize,
                     moved: false,
                 });
@@ -450,23 +459,22 @@ impl Outliner {
         }
         if let Some(moving) = &mut sketch.moving {
             let (dx, dy) = (at.x - moving.start.x, at.y - moving.start.y);
-            let mut picture = moving.original.clone();
-            if moving.resize {
+            let mut item = moving.original.clone();
+            match &mut item {
                 // Resizing From the Corner Keeps the Picture's Shape.
-                let width = (picture.width + dx.max(dy * picture.width / picture.height)).max(PICTURE_MIN);
-                picture.height *= width / picture.width;
-                picture.width = width;
-            } else {
-                picture.x += dx;
-                picture.y += dy;
+                Item::Picture(picture) if moving.resize => {
+                    let width = (picture.width + dx.max(dy * picture.width / picture.height)).max(PICTURE_MIN);
+                    picture.height *= width / picture.width;
+                    picture.width = width;
+                }
+                item => item.translate(dx, dy),
             }
             moving.moved = true;
             let mut drawing = sketch.inked.drawing.clone();
-            drawing.pictures[moving.index] = picture;
-            sketch.inked = Rc::new(Inked {
-                drawing,
-                shapes: sketch.inked.shapes.clone(),
-            });
+            let mut shapes = sketch.inked.shapes.clone();
+            shapes[moving.index] = item_shape(&item);
+            drawing.items[moving.index] = item;
+            sketch.inked = Rc::new(Inked { drawing, shapes });
             cx.notify();
             return;
         }
@@ -497,7 +505,7 @@ impl Outliner {
         let mut changed = std::mem::take(&mut sketch.erased) || sketch.resize.take().is_some() || moved;
         let mut drawing = sketch.inked.drawing.clone();
         if let Some(stroke) = sketch.stroke.take() {
-            drawing.strokes.push(stroke);
+            drawing.items.push(Item::Stroke(stroke));
             changed = true;
         }
         if changed {
@@ -553,15 +561,15 @@ impl Outliner {
         let fit = (room / width.max(height)).min(1.);
         let (width, height) = (width * fit, height * fit);
         let mut drawing = drawing.clone();
-        drawing.pictures.push(Picture {
+        drawing.items.push(Item::Picture(Picture {
             hash,
             x: (centre.0 - width / 2.).round(),
             y: (centre.1 - height / 2.).round(),
             width: width.round().max(1.),
             height: height.round().max(1.),
-        });
+        }));
         if let Some(sketch) = &mut self.sketch {
-            sketch.selected = Some(drawing.pictures.len() - 1);
+            sketch.selected = Some(drawing.items.len() - 1);
             sketch.brush = Brush::Select;
         }
         self.store_sketch(drawing, cx);
@@ -604,18 +612,41 @@ impl Outliner {
         .detach();
     }
 
-    /// Removes the selected picture from the open drawing; false when none is selected.
-    pub(crate) fn delete_picture(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Removes the selected picture or stroke from the open drawing; false when none is selected.
+    pub(crate) fn delete_selected(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(sketch) = &mut self.sketch else { return false };
-        let Some(index) = sketch.selected.take().filter(|&index| index < sketch.inked.drawing.pictures.len()) else { return false };
+        let Some(index) = sketch.selected.take().filter(|&index| index < sketch.inked.drawing.items.len()) else { return false };
         let mut drawing = sketch.inked.drawing.clone();
-        drawing.pictures.remove(index);
+        drawing.items.remove(index);
         self.store_sketch(drawing, cx);
         true
     }
 
+    /// Moves the selected picture or stroke along the open drawing's stacking order, as one edit
+    /// when it moves; false when none is selected.
+    pub(crate) fn arrange_selected(&mut self, arrange: Arrange, cx: &mut Context<Self>) -> bool {
+        let Some(sketch) = &mut self.sketch else { return false };
+        let Some(index) = sketch.selected.filter(|&index| index < sketch.inked.drawing.items.len()) else { return false };
+        let mut drawing = sketch.inked.drawing.clone();
+        if let Some(to) = drawing.arrange(index, arrange) {
+            sketch.selected = Some(to);
+            self.store_sketch(drawing, cx);
+        }
+        true
+    }
+
+    /// Selects the picture or stroke under `at` in the open drawing, or nothing, as a right-click
+    /// does before its menu opens.
+    pub(crate) fn sketch_select_at(&mut self, at: Sample, cx: &mut Context<Self>) {
+        let Some(sketch) = &mut self.sketch else { return };
+        let reach = STROKE_REACH / sketch.scale.get().max(0.01);
+        sketch.selected = sketch.inked.drawing.item_at(at.x, at.y, reach);
+        cx.notify();
+    }
+
     /// Keys for the open drawing: the secondary key with V pastes an image, Delete or Backspace
-    /// removes the selected picture, and Enter closes the drawing and starts a new block below it.
+    /// removes the selected item, Page Up, Page Down, Home and End restack it, and Enter closes the
+    /// drawing and starts a new block below it.
     pub(crate) fn sketch_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.sketch.is_none() || self.editing.is_some() {
             return;
@@ -625,7 +656,11 @@ impl Outliner {
         let handled = if keystroke.key == "v" && modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
             self.paste_picture(cx)
         } else if matches!(keystroke.key.as_str(), "delete" | "backspace") && !modifiers.modified() {
-            self.delete_picture(cx)
+            self.delete_selected(cx)
+        } else if let Some(arrange) =
+            Arrange::ALL.into_iter().find(|arrange| arrange.key() == keystroke.key).filter(|_| !modifiers.modified())
+        {
+            self.arrange_selected(arrange, cx)
         } else if keystroke.key == "enter" && !modifiers.modified() {
             let block = self.sketch.take().map(|sketch| sketch.block);
             block.inspect(|&block| self.insert_after(block, window, cx)).is_some()
@@ -641,7 +676,14 @@ impl Outliner {
     fn pictures(&self, drawing: &Drawing, sketch: Option<&Sketch>) -> Rc<Pictures> {
         let blobs = self.workspace.blobs();
         Rc::new(Pictures {
-            images: drawing.pictures.iter().map(|picture| self.inks.picture(&picture.hash, blobs)).collect(),
+            images: drawing
+                .items
+                .iter()
+                .map(|item| match item {
+                    Item::Picture(picture) => self.inks.picture(&picture.hash, blobs),
+                    Item::Stroke(_) => None,
+                })
+                .collect(),
             selected: sketch.and_then(|sketch| sketch.selected),
             selecting: sketch.is_some_and(|sketch| sketch.brush == Brush::Select),
         })
@@ -686,7 +728,7 @@ impl Outliner {
     fn render_drawing_at_rest(&self, id: NodeId, body: String, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let inked = self.inks.get(&body);
-        let empty = inked.drawing.strokes.is_empty();
+        let empty = inked.drawing.items.is_empty();
         let (copied, menu_body, outliner) = (body.clone(), body, cx.entity().downgrade());
         let content = div()
             .id(("drawing", key(id)))
@@ -749,7 +791,7 @@ impl Outliner {
         let palette = self.palette;
         let current = sketch.stroke.iter().map(shape).collect();
         let hand = sketch.brush == Brush::Hand;
-        let surface = div().relative().flex_1().overflow_hidden().child(paint(
+        let surface = div().id("whiteboard-surface").relative().flex_1().overflow_hidden().child(paint(
             self.pictures(&sketch.inked.drawing, Some(sketch)),
             sketch.inked.clone(),
             Some(cx.entity().downgrade()),
@@ -758,6 +800,7 @@ impl Outliner {
             Some(sketch.scale.clone()),
             Some((board, hand)),
         ));
+        let surface = arrange_menu(surface, cx.entity().downgrade());
         let toolbar =
             h_stack().w_full().justify_center().p_2().border_b_1().border_color(palette.rule).child(self.sketch_toolbar(sketch, cx));
         Some(
@@ -844,8 +887,8 @@ impl Outliner {
             .child(separator())
             .child(ToolButton::new("image", "image-plus").on_click(cx.listener(|this, _, window, cx| this.insert_pictures(window, cx))))
             .when(sketch.selected.is_some(), |toolbar| {
-                toolbar.child(ToolButton::new("delete-image", "trash").on_click(cx.listener(|this, _, _, cx| {
-                    this.delete_picture(cx);
+                toolbar.child(ToolButton::new("delete-selected", "trash").on_click(cx.listener(|this, _, _, cx| {
+                    this.delete_selected(cx);
                 })))
             })
             .child(ToolButton::new("undo", "undo-2").on_click(cx.listener(|this, _, window, cx| this.history(true, window, cx))))
@@ -896,19 +939,25 @@ impl Outliner {
             .py_1()
             .gap_1()
             .child(toolbar)
-            .child(
-                frame(&sketch.inked.drawing, cx).rounded_md().border_1().border_color(palette.rule).bg(palette.plate.opacity(0.35)).child(
-                    paint(
-                        self.pictures(&sketch.inked.drawing, Some(sketch)),
-                        sketch.inked.clone(),
-                        Some(cx.entity().downgrade()),
-                        current,
-                        palette,
-                        Some(sketch.scale.clone()),
-                        None,
-                    ),
+            .child(arrange_menu(
+                div().id(("drawing-canvas", key(id))).w_full().child(
+                    frame(&sketch.inked.drawing, cx)
+                        .rounded_md()
+                        .border_1()
+                        .border_color(palette.rule)
+                        .bg(palette.plate.opacity(0.35))
+                        .child(paint(
+                            self.pictures(&sketch.inked.drawing, Some(sketch)),
+                            sketch.inked.clone(),
+                            Some(cx.entity().downgrade()),
+                            current,
+                            palette,
+                            Some(sketch.scale.clone()),
+                            None,
+                        )),
                 ),
-            )
+                cx.entity().downgrade(),
+            ))
             .child(grip)
             .into_any_element()
     }
@@ -935,12 +984,42 @@ fn shape(stroke: &Stroke) -> Shape {
     (outline(stroke), stroke.colour, stroke.tool.alpha())
 }
 
+fn item_shape(item: &Item) -> Option<Shape> {
+    match item {
+        Item::Stroke(stroke) => Some(shape(stroke)),
+        Item::Picture(_) => None,
+    }
+}
+
+/// Gives the open drawing's canvas a right-click menu for the item the click selects: the four
+/// stacking moves and Delete. With nothing under the pointer there is no menu.
+fn arrange_menu(canvas: Stateful<Div>, outliner: WeakEntity<Outliner>) -> impl IntoElement {
+    canvas.context_menu(move |popup, _, cx| {
+        let selected =
+            outliner.upgrade().is_some_and(|outliner| outliner.read(cx).sketch.as_ref().is_some_and(|sketch| sketch.selected.is_some()));
+        if !selected {
+            return popup;
+        }
+        let popup = Arrange::ALL.into_iter().fold(popup, |popup, arrange| {
+            let outliner = outliner.clone();
+            popup.item(PopupMenuItem::new(arrange.title()).on_click(move |_, _, cx| {
+                outliner.update(cx, |this, cx| this.arrange_selected(arrange, cx)).ok();
+            }))
+        });
+        let outliner = outliner.clone();
+        popup.separator().item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
+            outliner.update(cx, |this, cx| this.delete_selected(cx)).ok();
+        }))
+    })
+}
+
 /// Removes the strokes the eraser touches at `at`.
 fn erase(sketch: &mut Sketch, at: Sample) {
     let mut drawing = sketch.inked.drawing.clone();
     if drawing.erase(at, ERASER_RADIUS) {
         sketch.inked = Rc::new(Inked::new(drawing));
         sketch.erased = true;
+        sketch.selected = None;
     }
 }
 
@@ -999,18 +1078,10 @@ fn paint(
                 let rect = |picture: &Picture| {
                     Bounds::from_corners(to_window(picture.x, picture.y), to_window(picture.x + picture.width, picture.y + picture.height))
                 };
-                for (picture, image) in inked.drawing.pictures.iter().zip(&pictures.images) {
-                    match image {
-                        Some(image) => {
-                            window.paint_image(bounds, rect(picture), Corners::default(), image.clone(), 0, false).ok();
-                        }
-                        None => window.paint_quad(fill(rect(picture), palette.plate)),
-                    }
-                }
-                for (points, colour, alpha) in inked.shapes.iter().chain(current.iter()) {
+                let paint_shape = |window: &mut Window, (points, colour, alpha): &Shape| {
                     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
                     let mut corners = points.iter().map(|&(x, y)| to_window(x, y));
-                    let Some(first) = corners.next() else { continue };
+                    let Some(first) = corners.next() else { return };
                     path.move_to(first);
                     for corner in corners {
                         path.line_to(corner);
@@ -1019,14 +1090,38 @@ fn paint(
                     if let Ok(path) = path.build() {
                         window.paint_path(path, colour_of(*colour, &palette).opacity(*alpha));
                     }
+                };
+                // Items Paint Bottom First, So Each Covers the Ones Below It.
+                for (index, (item, shape)) in inked.drawing.items.iter().zip(&inked.shapes).enumerate() {
+                    match (item, shape) {
+                        (Item::Picture(picture), _) => match pictures.images.get(index).cloned().flatten() {
+                            Some(image) => {
+                                window.paint_image(bounds, rect(picture), Corners::default(), image, 0, false).ok();
+                            }
+                            None => window.paint_quad(fill(rect(picture), palette.plate)),
+                        },
+                        (Item::Stroke(_), Some(shape)) => paint_shape(window, shape),
+                        (Item::Stroke(_), None) => {}
+                    }
                 }
-                if let Some(picture) = pictures.selected.and_then(|index| inked.drawing.pictures.get(index)) {
-                    let frame = rect(picture);
+                for shape in &current {
+                    paint_shape(window, shape);
+                }
+                if let Some(item) = pictures.selected.and_then(|index| inked.drawing.items.get(index)) {
+                    let (left, top, right, bottom) = item.bounds();
+                    let mut frame = Bounds::from_corners(to_window(left, top), to_window(right, bottom));
+                    // A Stroke's Frame Stands Off the Line, So It Shows Beside It.
+                    if matches!(item, Item::Stroke(_)) {
+                        frame = frame.dilate(px(STROKE_FRAME));
+                    }
                     window.paint_quad(gpui_kit::outline(frame, palette.accent, BorderStyle::Solid));
-                    let handle = px(10.);
-                    let corner = frame.bottom_right();
-                    let grip = Bounds::new(point(corner.x - handle / 2., corner.y - handle / 2.), size(handle, handle));
-                    window.paint_quad(fill(grip, palette.accent).corner_radii(px(2.)));
+                    // Only a Picture Resizes, From Its Corner.
+                    if matches!(item, Item::Picture(_)) {
+                        let handle = px(10.);
+                        let corner = frame.bottom_right();
+                        let grip = Bounds::new(point(corner.x - handle / 2., corner.y - handle / 2.), size(handle, handle));
+                        window.paint_quad(fill(grip, palette.accent).corner_radii(px(2.)));
+                    }
                 }
             });
             let Some(outliner) = outliner else { return };
@@ -1071,6 +1166,9 @@ fn paint(
                 } else if event.button == MouseButton::Left {
                     cx.stop_propagation();
                     press.update(cx, |this, cx| this.sketch_press(at(event.position), cx)).ok();
+                } else if event.button == MouseButton::Right {
+                    // The Click Selects What It Is On, Then Bubbles On to Open Its Menu.
+                    press.update(cx, |this, cx| this.sketch_select_at(at(event.position), cx)).ok();
                 }
             });
             let drag = outliner.clone();
@@ -1134,9 +1232,7 @@ fn paint(
 /// The left, top, right and bottom of the strokes and pictures of `inked`, or of its canvas when it
 /// has none.
 fn extent(inked: &Inked) -> (f32, f32, f32, f32) {
-    let corners =
-        inked.drawing.pictures.iter().flat_map(|picture| [(picture.x, picture.y), (picture.x + picture.width, picture.y + picture.height)]);
-    let mut points = inked.shapes.iter().flat_map(|(points, _, _)| points.iter().copied()).chain(corners);
+    let mut points = inked.drawing.items.iter().map(Item::bounds).flat_map(|(left, top, right, bottom)| [(left, top), (right, bottom)]);
     let Some((x, y)) = points.next() else { return (0., 0., inked.drawing.width, inked.drawing.height) };
     points.fold((x, y, x, y), |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)))
 }

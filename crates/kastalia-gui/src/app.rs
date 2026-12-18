@@ -1895,8 +1895,8 @@ mod tests {
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.clone())));
         act(window, cx, |window, cx| window.press(&secondary("v"), cx));
         let drawing = drawn(&outliner, cx);
-        assert_eq!(drawing.pictures.len(), 1);
-        let picture = drawing.pictures[0].clone();
+        assert_eq!(drawing.pictures().count(), 1);
+        let picture = drawing.pictures().next().unwrap().clone();
         assert_eq!((picture.width, picture.height), (100., 50.), "a small image keeps its size");
         assert_eq!((picture.x + 50., picture.y + 25.), (drawing.width / 2., drawing.height / 2.));
         outliner.read_with(cx, |this, _| {
@@ -1912,21 +1912,61 @@ mod tests {
             this.sketch_drag(at(picture.x + 40., picture.y + 30.), px(0.), cx);
             this.sketch_release(cx);
         });
-        let moved = drawn(&outliner, cx).pictures[0].clone();
+        let moved = drawn(&outliner, cx).pictures().next().unwrap().clone();
         assert_eq!((moved.x, moved.y), (picture.x + 30., picture.y + 20.));
         outliner.update(cx, |this, cx| {
             this.sketch_press(at(moved.x + moved.width, moved.y + moved.height), cx);
             this.sketch_drag(at(moved.x + moved.width + 100., moved.y + moved.height), px(0.), cx);
             this.sketch_release(cx);
         });
-        let resized = drawn(&outliner, cx).pictures[0].clone();
+        let resized = drawn(&outliner, cx).pictures().next().unwrap().clone();
         assert_eq!((resized.width, resized.height), (200., 100.));
 
         // Delete Removes the Selected Picture, and Undo Brings It Back
         act(window, cx, |window, cx| window.press("delete", cx));
-        assert!(drawn(&outliner, cx).pictures.is_empty());
+        assert!(drawn(&outliner, cx).pictures().next().is_none());
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
-        assert_eq!(drawn(&outliner, cx).pictures, vec![resized.clone()]);
+        assert_eq!(drawn(&outliner, cx).pictures().cloned().collect::<Vec<_>>(), vec![resized.clone()]);
+
+        // A Stroke Over the Picture Is Selected by a Click on It, and Page Down, Home, End and Page Up Restack It
+        outliner.update(cx, |this, cx| {
+            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
+            this.sketch_press(at(resized.x - 20., resized.y + 30.), cx);
+            this.sketch_drag(at(resized.x + 60., resized.y + 30.), px(0.), cx);
+            this.sketch_release(cx);
+            this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Select;
+            this.sketch_press(at(resized.x - 20., resized.y + 30.), cx);
+            this.sketch_release(cx);
+        });
+        let order = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            drawn(outliner, cx).items.iter().map(|item| matches!(item, kastalia_ink::Item::Picture(_))).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&outliner, cx), [true, false], "a new stroke goes on top");
+        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().selected, Some(1), "the click picks the stroke"));
+        act(window, cx, |window, cx| window.press("pagedown", cx));
+        assert_eq!(order(&outliner, cx), [false, true], "Page Down sends the stroke under the picture it overlaps");
+        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().selected, Some(0), "the selection follows it"));
+        act(window, cx, |window, cx| window.press("home", cx));
+        assert_eq!(order(&outliner, cx), [true, false]);
+        act(window, cx, |window, cx| window.press("end", cx));
+        assert_eq!(order(&outliner, cx), [false, true]);
+        act(window, cx, |window, cx| window.press("pageup", cx));
+        assert_eq!(order(&outliner, cx), [true, false]);
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(order(&outliner, cx), [false, true], "each restack is one edit that undo takes back");
+
+        // A Right-Click Selects What It Is On, and the Menu's Items Restack It
+        outliner.update(cx, |this, cx| {
+            this.sketch_select_at(at(resized.x + 150., resized.y + 80.), cx);
+            assert_eq!(this.sketch.as_ref().unwrap().selected, Some(1), "the picture is on top here");
+            this.arrange_selected(kastalia_ink::Arrange::Back, cx);
+        });
+        assert_eq!(order(&outliner, cx), [true, false]);
+        outliner.update(cx, |this, cx| {
+            this.sketch_select_at(at(resized.x - 20., resized.y + 30.), cx);
+            this.delete_selected(cx);
+        });
+        assert_eq!(order(&outliner, cx), [true], "Delete removes the selected stroke");
 
         // Enter Closes the Drawing and Edits a New Block Below It
         act(window, cx, |window, cx| window.press("enter", cx));
@@ -1937,7 +1977,7 @@ mod tests {
                 .read(|graph| graph.position(first).and_then(|(parent, index)| graph.node(parent)?.children.get(index + 1).copied()));
             assert!(next.is_some() && this.editing == next, "the block after the drawing is edited");
         });
-        assert_eq!(drawn(&outliner, cx).pictures, vec![resized], "the drawing keeps its pictures");
+        assert_eq!(drawn(&outliner, cx).pictures().cloned().collect::<Vec<_>>(), vec![resized], "the drawing keeps its pictures");
     }
 
     #[gpui_kit::test]
@@ -1995,9 +2035,9 @@ mod tests {
             this.sketch_release(cx);
         });
         let drawn = Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
-        assert_eq!(drawn.strokes.len(), 1);
-        assert_eq!(drawn.strokes[0].points.len(), 21);
-        assert!(drawn.strokes[0].points[20].pressure < 0.75, "movement thins the line");
+        assert_eq!(drawn.strokes().count(), 1);
+        assert_eq!(drawn.strokes().next().unwrap().points.len(), 21);
+        assert!(drawn.strokes().next().unwrap().points[20].pressure < 0.75, "movement thins the line");
 
         // The Eraser Removes It as One More Edit, and Undo Brings It Back Into the Open Drawing
         outliner.update(cx, |this, cx| {
@@ -2007,7 +2047,7 @@ mod tests {
         });
         assert_eq!(content(&outliner, cx), Drawing::new().fence());
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
-        assert_eq!(Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes.len(), 1);
+        assert_eq!(Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body).strokes().count(), 1);
         outliner.read_with(cx, |this, _| assert!(this.sketch.is_some(), "undo keeps the drawing open"));
 
         // Expand Opens the Whiteboard, Where a Stroke Past the Canvas Grows It and the View Keeps Still
@@ -2022,9 +2062,9 @@ mod tests {
             this.sketch_release(cx);
         });
         let grown = Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
-        assert_eq!(grown.strokes.len(), 2);
+        assert_eq!(grown.strokes().count(), 2);
         assert!(grown.width > Drawing::new().width + 200., "the canvas grows to hold the stroke");
-        assert!(grown.strokes.iter().flat_map(|stroke| &stroke.points).all(|point| point.x > 0.));
+        assert!(grown.strokes().flat_map(|stroke| &stroke.points).all(|point| point.x > 0.));
         let moved = outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
         assert!(moved.offset.0 < view.offset.0, "the view follows the strokes it shifted");
         outliner.update(cx, |this, cx| this.zoom_board(Some(2.), cx));

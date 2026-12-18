@@ -20,9 +20,12 @@
 //     image blob:9f86d081… 40 30 320 180
 //
 // An `image` line places a picture from the graph's blob store, named by the SHA-256 of its bytes,
-// with its left, top, width and height. Pictures sit under the strokes, so a pen can annotate them.
-// The `blob:` prefix is the graph's generic way for block text to reference a blob, so garbage
+// with its left, top, width and height. The `blob:` prefix is the graph's generic way for block text to reference a blob, so garbage
 // collection keeps what a drawing shows.
+//
+// The lines after `size` are the drawing's stacking order, bottom first: each picture and stroke
+// paints over the ones before it. `arrange` moves one up or down that order. Pictures used to be
+// written before every stroke, so drawings from before stacking order look as they always did.
 //
 // Colours are names, not values, so a drawing follows the light, dark and custom themes: the app
 // maps each name to its palette, and exports use the light theme's colours.
@@ -78,13 +81,12 @@ const CAP_SEGMENTS: usize = 8;
 
 /* === Structs === */
 
-/// A drawing: its canvas size and its strokes, oldest first.
+/// A drawing: its canvas size and what is drawn on it, in stacking order from the bottom up.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing {
     pub width: f32,
     pub height: f32,
-    pub pictures: Vec<Picture>,
-    pub strokes: Vec<Stroke>,
+    pub items: Vec<Item>,
 }
 
 /// A picture placed on a canvas: a blob's hash and the rectangle it fills, in logical pixels.
@@ -118,6 +120,29 @@ pub struct Point {
 
 /* === Enums === */
 
+/// One thing drawn on a canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Picture(Picture),
+    Stroke(Stroke),
+}
+
+/// A move along a drawing's stacking order, with the keys Inkscape gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arrange {
+    /// Above everything (Home).
+    Front,
+
+    /// Above the next item above it that it overlaps (Page Up).
+    Forward,
+
+    /// Below the next item below it that it overlaps (Page Down).
+    Backward,
+
+    /// Below everything (End).
+    Back,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
     /// An opaque line whose width follows the pressure.
@@ -147,8 +172,7 @@ impl Drawing {
         Self {
             width: WIDTH,
             height: HEIGHT,
-            pictures: Vec::new(),
-            strokes: Vec::new(),
+            items: Vec::new(),
         }
     }
 
@@ -168,12 +192,12 @@ impl Drawing {
                 }
                 Some("image") => {
                     if let Some(picture) = Picture::parse(words) {
-                        drawing.pictures.push(picture);
+                        drawing.items.push(Item::Picture(picture));
                     }
                 }
                 Some(tool) => {
                     if let Some(stroke) = Stroke::parse(tool, words) {
-                        drawing.strokes.push(stroke);
+                        drawing.items.push(Item::Stroke(stroke));
                     }
                 }
                 None => {}
@@ -185,20 +209,12 @@ impl Drawing {
     /// The fence body that reads back as this drawing.
     pub fn body(&self) -> String {
         let mut body = format!("size {} {}", number(self.width), number(self.height));
-        for picture in &self.pictures {
-            let _ = write!(
-                body,
-                "\nimage {BLOB_PREFIX}{} {} {} {} {}",
-                picture.hash,
-                number(picture.x),
-                number(picture.y),
-                number(picture.width),
-                number(picture.height)
-            );
-        }
-        for stroke in &self.strokes {
+        for item in &self.items {
             body.push('\n');
-            stroke.write(&mut body);
+            match item {
+                Item::Picture(picture) => picture.write(&mut body),
+                Item::Stroke(stroke) => stroke.write(&mut body),
+            }
         }
         body
     }
@@ -208,49 +224,101 @@ impl Drawing {
         format!("```{LANGUAGE}\n{}\n```", self.body())
     }
 
+    /// The pictures, bottom first.
+    pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Picture(picture) => Some(picture),
+            Item::Stroke(_) => None,
+        })
+    }
+
+    /// The strokes, bottom first.
+    pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
+        self.items.iter().filter_map(|item| match item {
+            Item::Stroke(stroke) => Some(stroke),
+            Item::Picture(_) => None,
+        })
+    }
+
+    /// The drawing as layers to paint bottom first: each picture alone, and each run of strokes
+    /// between pictures together, so an export can draw a run as one vector image.
+    pub fn layers(&self) -> Vec<Layer<'_>> {
+        let mut layers = Vec::new();
+        for item in &self.items {
+            match (item, layers.last_mut()) {
+                (Item::Picture(picture), _) => layers.push(Layer::Picture(picture)),
+                (Item::Stroke(stroke), Some(Layer::Strokes(run))) => run.push(stroke),
+                (Item::Stroke(stroke), _) => layers.push(Layer::Strokes(vec![stroke])),
+            }
+        }
+        layers
+    }
+
     /// Removes the strokes that pass within `radius` of `at`; true when any was removed.
     pub fn erase(&mut self, at: Point, radius: f32) -> bool {
-        let before = self.strokes.len();
-        self.strokes.retain(|stroke| !stroke.touches(at, radius));
-        self.strokes.len() != before
+        let before = self.items.len();
+        self.items.retain(|item| !matches!(item, Item::Stroke(stroke) if stroke.touches(at, radius)));
+        self.items.len() != before
+    }
+
+    /// The topmost item at `(x, y)`, as an index into `items`: a picture under the point, or a
+    /// stroke that passes within `reach` of it.
+    pub fn item_at(&self, x: f32, y: f32, reach: f32) -> Option<usize> {
+        let at = Point { x, y, pressure: 0.5 };
+        self.items.iter().rposition(|item| match item {
+            Item::Picture(picture) => x >= picture.x && x <= picture.x + picture.width && y >= picture.y && y <= picture.y + picture.height,
+            Item::Stroke(stroke) => stroke.touches(at, reach),
+        })
+    }
+
+    /// Moves the item at `index` along the stacking order. Forward and Backward step past the
+    /// nearest item that overlaps it, since passing one it does not overlap changes nothing on
+    /// the canvas. Returns where the item now is, or `None` when nothing moved.
+    pub fn arrange(&mut self, index: usize, arrange: Arrange) -> Option<usize> {
+        let count = self.items.len();
+        if index >= count {
+            return None;
+        }
+        let bounds = self.items[index].bounds();
+        let overlaps = |item: &Item| {
+            let (l, t, r, b) = item.bounds();
+            l <= bounds.2 && r >= bounds.0 && t <= bounds.3 && b >= bounds.1
+        };
+        let to = match arrange {
+            Arrange::Front => count - 1,
+            Arrange::Back => 0,
+            Arrange::Forward => index + 1 + self.items[index + 1..].iter().position(overlaps)?,
+            Arrange::Backward => self.items[..index].iter().rposition(overlaps)?,
+        };
+        if to == index {
+            return None;
+        }
+        let item = self.items.remove(index);
+        self.items.insert(to, item);
+        Some(to)
     }
 
     /// Grows the canvas so every stroke and picture lies inside it with `margin` to spare, moving
     /// them right and down when some reach past the top or left edge. Returns how far they moved, so
     /// a view can follow them. The canvas never shrinks.
     pub fn grow_to_fit(&mut self, margin: f32) -> (f32, f32) {
-        let strokes = self.strokes.iter().flat_map(|stroke| {
-            let radius = stroke.max_radius();
-            stroke.points.iter().map(move |point| (point.x - radius, point.y - radius, point.x + radius, point.y + radius))
-        });
-        let pictures = self.pictures.iter().map(|picture| (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height));
-        let Some((left, top, right, bottom)) = strokes
-            .chain(pictures)
+        let Some((left, top, right, bottom)) = self
+            .items
+            .iter()
+            .map(Item::bounds)
             .reduce(|(left, top, right, bottom), (l, t, r, b)| (left.min(l), top.min(t), right.max(r), bottom.max(b)))
         else {
             return (0., 0.);
         };
         let shift = ((margin - left).max(0.).ceil(), (margin - top).max(0.).ceil());
         if shift != (0., 0.) {
-            for point in self.strokes.iter_mut().flat_map(|stroke| stroke.points.iter_mut()) {
-                point.x += shift.0;
-                point.y += shift.1;
-            }
-            for picture in &mut self.pictures {
-                picture.x += shift.0;
-                picture.y += shift.1;
+            for item in &mut self.items {
+                item.translate(shift.0, shift.1);
             }
         }
         self.width = (self.width + shift.0).max((right + shift.0 + margin).ceil()).min(100_000.);
         self.height = (self.height + shift.1).max((bottom + shift.1 + margin).ceil()).min(MAX_HEIGHT);
         shift
-    }
-
-    /// The topmost picture under `(x, y)`, as an index into `pictures`.
-    pub fn picture_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.pictures
-            .iter()
-            .rposition(|picture| x >= picture.x && x <= picture.x + picture.width && y >= picture.y && y <= picture.y + picture.height)
     }
 
     /// Sets the canvas height, kept within `MIN_HEIGHT` and `MAX_HEIGHT`.
@@ -265,7 +333,75 @@ impl Default for Drawing {
     }
 }
 
+impl Item {
+    /// The left, top, right and bottom of what the item paints.
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Picture(picture) => (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height),
+            Self::Stroke(stroke) => {
+                let radius = stroke.max_radius();
+                stroke.points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(left, top, right, bottom), point| {
+                    (left.min(point.x - radius), top.min(point.y - radius), right.max(point.x + radius), bottom.max(point.y + radius))
+                })
+            }
+        }
+    }
+
+    /// Moves the item by `dx` and `dy`.
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Self::Picture(picture) => {
+                picture.x += dx;
+                picture.y += dy;
+            }
+            Self::Stroke(stroke) => {
+                for point in &mut stroke.points {
+                    point.x += dx;
+                    point.y += dy;
+                }
+            }
+        }
+    }
+}
+
+impl Arrange {
+    /// Every move, in the order a menu lists them.
+    pub const ALL: [Self; 4] = [Self::Front, Self::Forward, Self::Backward, Self::Back];
+
+    /// The move's label in the interface, in Title Case.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Front => "Bring to Front",
+            Self::Forward => "Bring Forward",
+            Self::Backward => "Send Backward",
+            Self::Back => "Send to Back",
+        }
+    }
+
+    /// The key that makes the move, as GPUI names it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Front => "home",
+            Self::Forward => "pageup",
+            Self::Backward => "pagedown",
+            Self::Back => "end",
+        }
+    }
+}
+
 impl Picture {
+    fn write(&self, out: &mut String) {
+        let _ = write!(
+            out,
+            "image {BLOB_PREFIX}{} {} {} {} {}",
+            self.hash,
+            number(self.x),
+            number(self.y),
+            number(self.width),
+            number(self.height)
+        );
+    }
+
     fn parse<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
         let hash = words.next()?.strip_prefix(BLOB_PREFIX)?;
         if !is_hash(hash) {
@@ -397,6 +533,14 @@ impl Colour {
     }
 }
 
+/// A layer of a drawing for an export to paint: one picture, or strokes that lie on top of each
+/// other with no picture between them.
+#[derive(Debug, PartialEq)]
+pub enum Layer<'a> {
+    Picture(&'a Picture),
+    Strokes(Vec<&'a Stroke>),
+}
+
 /* === Public Functions === */
 
 /// The closed shape that draws `stroke`, as points to join in order: the smoothed path offset to
@@ -442,8 +586,9 @@ pub fn outline(stroke: &Stroke) -> Vec<(f32, f32)> {
     shape
 }
 
-/// The drawing as a PNG at `scale` times its size: pictures with the bytes `picture` finds for their
-/// hash, then strokes in the colours `colour` gives, on `background` or on a transparent canvas.
+/// The drawing as a PNG at `scale` times its size, in stacking order: pictures with the bytes
+/// `picture` finds for their hash and strokes in the colours `colour` gives, on `background` or on
+/// a transparent canvas.
 pub fn png(
     drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>,
     picture: impl Fn(&str) -> Option<Vec<u8>>,
@@ -455,43 +600,47 @@ pub fn png(
         pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
     }
     let transform = Transform::from_scale(scale, scale);
-    for placed in &drawing.pictures {
-        let Some(image) = picture(&placed.hash).and_then(|bytes| decode(&bytes)) else { continue };
-        let (sx, sy) = (placed.width / image.width() as f32, placed.height / image.height() as f32);
-        let paint = PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..PixmapPaint::default()
-        };
-        let at = transform.pre_translate(placed.x, placed.y).pre_scale(sx, sy);
-        pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, None);
-    }
-    for stroke in &drawing.strokes {
-        let shape = outline(stroke);
-        let mut path = PathBuilder::new();
-        let mut points = shape.iter();
-        let Some(&(x, y)) = points.next() else { continue };
-        path.move_to(x, y);
-        for &(x, y) in points {
-            path.line_to(x, y);
+    for item in &drawing.items {
+        match item {
+            Item::Picture(placed) => {
+                let Some(image) = picture(&placed.hash).and_then(|bytes| decode(&bytes)) else { continue };
+                let (sx, sy) = (placed.width / image.width() as f32, placed.height / image.height() as f32);
+                let paint = PixmapPaint {
+                    quality: FilterQuality::Bicubic,
+                    ..PixmapPaint::default()
+                };
+                let at = transform.pre_translate(placed.x, placed.y).pre_scale(sx, sy);
+                pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, None);
+            }
+            Item::Stroke(stroke) => {
+                let shape = outline(stroke);
+                let mut path = PathBuilder::new();
+                let mut points = shape.iter();
+                let Some(&(x, y)) = points.next() else { continue };
+                path.move_to(x, y);
+                for &(x, y) in points {
+                    path.line_to(x, y);
+                }
+                path.close();
+                let Some(path) = path.finish() else { continue };
+                let [r, g, b] = colour(stroke.colour);
+                let mut paint = Paint::default();
+                paint.set_color_rgba8(r, g, b, (stroke.tool.alpha() * 255.).round() as u8);
+                paint.anti_alias = true;
+                pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+            }
         }
-        path.close();
-        let Some(path) = path.finish() else { continue };
-        let [r, g, b] = colour(stroke.colour);
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(r, g, b, (stroke.tool.alpha() * 255.).round() as u8);
-        paint.anti_alias = true;
-        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
     pixmap.encode_png().ok()
 }
 
-/// The strokes of the drawing as an SVG document in the light theme's colours, for exports, which
-/// place the pictures under it themselves.
-pub fn svg(drawing: &Drawing) -> String {
+/// `strokes` as an SVG document the size of `drawing`'s canvas, in the light theme's colours, for
+/// exports, which paint each of the drawing's `layers` in turn and place its pictures themselves.
+pub fn svg(drawing: &Drawing, strokes: &[&Stroke]) -> String {
     let (width, height) = (number(drawing.width), number(drawing.height));
     let mut out =
         format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">");
-    for stroke in &drawing.strokes {
+    for stroke in strokes {
         let shape = outline(stroke);
         if shape.is_empty() {
             continue;
@@ -612,20 +761,20 @@ mod tests {
     fn drawings_read_back_as_written() {
         let mut drawing = Drawing::new();
         drawing.set_height(300.);
-        drawing.strokes.push(line(Tool::Pen, (10., 10.), (100., 40.)));
-        drawing.strokes.push(Stroke {
+        drawing.items.push(Item::Stroke(line(Tool::Pen, (10., 10.), (100., 40.))));
+        drawing.items.push(Item::Stroke(Stroke {
             tool: Tool::Highlighter,
             colour: Colour::Amber,
             width: 14.,
             points: vec![Point { x: 5.25, y: 6.5, pressure: 0.75 }],
-        });
+        }));
         let body = drawing.body();
         assert!(body.starts_with("size 720 300\npen blue 4 10.0,10.0,0.50 "));
         assert!(body.ends_with("\nhighlighter amber 14 5.2,6.5,0.75") || body.ends_with("\nhighlighter amber 14 5.3,6.5,0.75"));
         let read = Drawing::parse(&body);
         assert_eq!(read.height, 300.);
-        assert_eq!(read.strokes.len(), 2);
-        assert_eq!(read.strokes[0].points.len(), 11);
+        assert_eq!(read.strokes().count(), 2);
+        assert_eq!(read.strokes().next().unwrap().points.len(), 11);
         assert_eq!(read.body(), body);
         assert!(drawing.fence().starts_with("```drawing\nsize 720 300\n"));
     }
@@ -635,8 +784,8 @@ mod tests {
         let read =
             Drawing::parse("size 400 5\nbrush ink 2 1,1\npen purple 2 1,1\npen ink nan 1,1\npen ink 2 x,y\npen red 3 1,2 3,4,0.9 5,6,7\n");
         assert_eq!((read.width, read.height), (400., MIN_HEIGHT));
-        assert_eq!(read.strokes.len(), 1);
-        assert_eq!(read.strokes[0].points[2].pressure, 1.);
+        assert_eq!(read.strokes().count(), 1);
+        assert_eq!(read.strokes().next().unwrap().points[2].pressure, 1.);
         assert_eq!(Drawing::parse(""), Drawing::new());
     }
 
@@ -644,27 +793,27 @@ mod tests {
     fn canvases_grow_to_hold_their_strokes() {
         let mut drawing = Drawing::new();
         assert_eq!(drawing.grow_to_fit(20.), (0., 0.));
-        drawing.strokes.push(line(Tool::Pen, (100., 100.), (200., 120.)));
+        drawing.items.push(Item::Stroke(line(Tool::Pen, (100., 100.), (200., 120.))));
         assert_eq!(drawing.grow_to_fit(20.), (0., 0.));
         assert_eq!((drawing.width, drawing.height), (WIDTH, HEIGHT), "strokes inside leave the size alone");
-        drawing.strokes.push(line(Tool::Pen, (-50., 200.), (900., 400.)));
+        drawing.items.push(Item::Stroke(line(Tool::Pen, (-50., 200.), (900., 400.))));
         let shift = drawing.grow_to_fit(20.);
         assert!(shift.0 >= 72. && shift.1 == 0., "{shift:?}");
         assert!(drawing.width >= 900. + shift.0 + 20.);
         assert!(drawing.height >= 420.);
-        assert!(drawing.strokes.iter().flat_map(|stroke| &stroke.points).all(|point| point.x >= 20.));
-        assert_eq!(drawing.strokes[0].points[0].x, 100. + shift.0, "every stroke moves together");
+        assert!(drawing.strokes().flat_map(|stroke| &stroke.points).all(|point| point.x >= 20.));
+        assert_eq!(drawing.strokes().next().unwrap().points[0].x, 100. + shift.0, "every stroke moves together");
     }
 
     #[::core::prelude::v1::test]
     fn the_eraser_removes_only_strokes_it_touches() {
         let mut drawing = Drawing::new();
-        drawing.strokes.push(line(Tool::Pen, (0., 0.), (100., 0.)));
-        drawing.strokes.push(line(Tool::Pen, (0., 50.), (100., 50.)));
+        drawing.items.push(Item::Stroke(line(Tool::Pen, (0., 0.), (100., 0.))));
+        drawing.items.push(Item::Stroke(line(Tool::Pen, (0., 50.), (100., 50.))));
         assert!(!drawing.erase(point(50., 25.), 5.));
         assert!(drawing.erase(point(50., 47.), 2.));
-        assert_eq!(drawing.strokes.len(), 1);
-        assert_eq!(drawing.strokes[0].points[0].y, 0.);
+        assert_eq!(drawing.strokes().count(), 1);
+        assert_eq!(drawing.strokes().next().unwrap().points[0].y, 0.);
     }
 
     #[::core::prelude::v1::test]
@@ -695,13 +844,13 @@ mod tests {
         let hash = "a".repeat(64);
         let body = format!("size 300 100\nimage blob:{hash} -20 10 100 50\nimage blob:nothex 0 0 10 10\nimage blob:{hash} 0 0 0 10");
         let mut drawing = Drawing::parse(&body);
-        assert_eq!(drawing.pictures.len(), 1, "bad hashes and empty sizes are skipped");
+        assert_eq!(drawing.pictures().count(), 1, "bad hashes and empty sizes are skipped");
         assert_eq!(Drawing::parse(&drawing.body()), drawing);
         assert!(drawing.body().contains(&format!("image blob:{hash} -20 10 100 50")));
-        assert_eq!(drawing.picture_at(0., 30.), Some(0));
-        assert_eq!(drawing.picture_at(200., 30.), None);
+        assert_eq!(drawing.item_at(0., 30., 0.), Some(0));
+        assert_eq!(drawing.item_at(200., 30., 0.), None);
         assert_eq!(drawing.grow_to_fit(10.), (30., 0.));
-        assert_eq!(drawing.pictures[0].x, 10.);
+        assert_eq!(drawing.pictures().next().unwrap().x, 10.);
 
         // A Red Picture Shows Where It Is Placed.
         let mut red = Vec::new();
@@ -717,13 +866,81 @@ mod tests {
     #[::core::prelude::v1::test]
     fn drawings_rasterize_and_write_svg() {
         let mut drawing = Drawing::new();
-        drawing.strokes.push(line(Tool::Pen, (10., 10.), (200., 100.)));
-        drawing.strokes.push(line(Tool::Highlighter, (10., 100.), (200., 10.)));
+        drawing.items.push(Item::Stroke(line(Tool::Pen, (10., 10.), (200., 100.))));
+        drawing.items.push(Item::Stroke(line(Tool::Highlighter, (10., 100.), (200., 10.))));
         let png = png(&drawing, 2., Colour::light, Some([255, 255, 255]), |_| None).expect("rasterizes");
         assert_eq!(&png[1..4], b"PNG");
-        let svg = svg(&drawing);
+        let strokes: Vec<&Stroke> = drawing.strokes().collect();
+        let svg = svg(&drawing, &strokes);
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"240\""));
         assert_eq!(svg.matches("<path").count(), 2);
         assert!(svg.contains("fill=\"#2f5fa8\" fill-rule=\"nonzero\" fill-opacity=\"0.35\""));
+    }
+
+    #[::core::prelude::v1::test]
+    fn old_drawings_keep_pictures_under_strokes_and_new_ones_keep_their_order() {
+        let hash = "b".repeat(64);
+        let old = format!("size 300 100\nimage blob:{hash} 0 0 100 50\npen ink 2 10.0,10.0,0.50 90.0,40.0,0.50");
+        let drawing = Drawing::parse(&old);
+        assert!(matches!(drawing.items[..], [Item::Picture(_), Item::Stroke(_)]));
+        assert_eq!(drawing.body(), old, "an old drawing writes back unchanged");
+        let stacked = format!("size 300 100\npen ink 2 10.0,10.0,0.50 90.0,40.0,0.50\nimage blob:{hash} 0 0 100 50");
+        let drawing = Drawing::parse(&stacked);
+        assert!(matches!(drawing.items[..], [Item::Stroke(_), Item::Picture(_)]));
+        assert_eq!(drawing.body(), stacked);
+        assert_eq!(drawing.item_at(50., 25., 2.), Some(1), "the picture on top is hit first");
+        assert_eq!(drawing.item_at(250., 90., 2.), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn arranging_moves_past_overlapping_items_only() {
+        let mut drawing = Drawing::new();
+        let picture = |x: f32| {
+            Item::Picture(Picture {
+                hash: "c".repeat(64),
+                x,
+                y: 0.,
+                width: 50.,
+                height: 50.,
+            })
+        };
+        // 0 and 2 Overlap; 1 Is Far Away.
+        drawing.items = vec![picture(0.), picture(500.), picture(20.), Item::Stroke(line(Tool::Pen, (10., 10.), (40., 40.)))];
+        let x = |drawing: &Drawing| drawing.items.iter().map(|item| item.bounds().0.round()).collect::<Vec<_>>();
+        assert_eq!(drawing.arrange(0, Arrange::Forward), Some(2), "Forward skips the picture it does not overlap");
+        assert_eq!(x(&drawing), [500., 20., 0., 8.]);
+        assert_eq!(drawing.arrange(0, Arrange::Forward), None, "nothing above overlaps the far picture");
+        assert_eq!(drawing.arrange(2, Arrange::Backward), Some(1));
+        assert_eq!(x(&drawing), [500., 0., 20., 8.]);
+        assert_eq!(drawing.arrange(3, Arrange::Back), Some(0));
+        assert_eq!(x(&drawing), [8., 500., 0., 20.]);
+        assert_eq!(drawing.arrange(0, Arrange::Back), None);
+        assert_eq!(drawing.arrange(0, Arrange::Front), Some(3));
+        assert_eq!(drawing.arrange(3, Arrange::Front), None);
+        assert_eq!(drawing.arrange(9, Arrange::Front), None);
+        assert_eq!(Drawing::parse(&drawing.body()), drawing, "the order is stored");
+    }
+
+    #[::core::prelude::v1::test]
+    fn exports_paint_in_stacking_order() {
+        let hash = "d".repeat(64);
+        let body = format!("size 100 100\npen ink 2 0,0 10,10\npen red 2 0,0 10,10\nimage blob:{hash} 0 0 100 100\npen blue 2 0,0 10,10");
+        let drawing = Drawing::parse(&body);
+        let layers = drawing.layers();
+        assert!(matches!(&layers[..], [Layer::Strokes(two), Layer::Picture(_), Layer::Strokes(one)] if two.len() == 2 && one.len() == 1));
+
+        // A Picture Brought Over a Stroke Covers It, and a Stroke Over a Picture Shows.
+        let mut red = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut red), image::ImageFormat::Png)
+            .unwrap();
+        let covered = Drawing::parse(&format!("size 100 100\npen ink 6 10,50 90,50\nimage blob:{hash} 0 0 100 100"));
+        let shown = Drawing::parse(&format!("size 100 100\nimage blob:{hash} 0 0 100 100\npen ink 6 10,50 90,50"));
+        let pixel = |drawing: &Drawing| {
+            let png = png(drawing, 1., Colour::light, None, |_| Some(red.clone())).unwrap();
+            image::load_from_memory(&png).unwrap().into_rgba8().get_pixel(50, 50).0
+        };
+        assert_eq!(pixel(&covered), [255, 0, 0, 255]);
+        assert_eq!(pixel(&shown), [0x16, 0x16, 0x16, 255]);
     }
 }
