@@ -101,7 +101,7 @@ impl Outliner {
     }
 
     /// Follows the editor's text: the slash palette filters, a D2 block's preview draws it once
-    /// typing pauses, and Enter writes a new line inside any fence instead of starting a new block.
+    /// typing pauses.
     pub(crate) fn editor_changed(&mut self, cx: &mut Context<Self>) {
         let (value, cursor) = {
             let editor = self.editor.read(cx);
@@ -110,7 +110,6 @@ impl Outliner {
         let fenced = fence(&value);
         let in_fence = fenced.is_some();
         self.follow_slash(&value, cursor.min(value.len()), in_fence);
-        self.editor.update(cx, |editor, cx| editor.set_submit_on_enter(!in_fence, cx));
         let Some(body) = fenced.filter(|fence| fence.language == D2).map(|fence| fence.body.to_owned()) else {
             self.preview = None;
             self.preview_task = None;

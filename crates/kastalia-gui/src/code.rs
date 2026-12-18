@@ -14,7 +14,8 @@
 // change is mirrored into the block editor as the whole fence text, so committing, undo, the D2
 // preview and leaving the block work exactly as for any other block. Tab indents inside the box;
 // Escape stops editing; Up on the first line and Down on the last line move to the neighbouring
-// blocks; Ctrl+Enter ends the block and starts a new one below.
+// blocks; Enter ends the block and starts a new one below, and Ctrl+Enter or Shift+Enter writes a
+// new line.
 
 /* === Modules === */
 
@@ -26,7 +27,7 @@
 
 // Third Party Imports
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::input::{Editor, EditorState, Enter, Input, InputEvent, InputState};
 use gpui_kit::*;
 
 // Local Imports
@@ -110,28 +111,30 @@ impl Outliner {
         true
     }
 
-    /// Follows the code box: its text is mirrored into the block editor, Ctrl+Enter leaves the
-    /// block, and leaving the box stops editing.
+    /// Follows the code box: its text is mirrored into the block editor, and leaving the box stops
+    /// editing.
     pub(crate) fn on_code(&mut self, _: &Entity<EditorState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.coding.is_none() {
             return;
         }
         match event {
             InputEvent::Change => self.mirror_code(window, cx),
-            InputEvent::PressEnter { secondary: true, .. } => self.leave_code(None, window, cx),
-            // Enter on an Empty Last Line Leaves the Box, Dropping That Line, as in Other Notes Apps.
-            InputEvent::PressEnter { secondary: false, shift: false } => {
-                let (value, cursor) = {
-                    let code = self.code.read(cx);
-                    (code.value().to_string(), code.cursor())
-                };
-                let before = value[..cursor.min(value.len())].trim_end_matches([' ', '\t']);
-                if before.ends_with("\n\n") && value[cursor.min(value.len())..].trim().is_empty() {
-                    self.leave_code(Some(before.trim_end_matches('\n').len()), window, cx);
-                }
-            }
             InputEvent::Blur => self.left_code_box(window, cx),
             _ => {}
+        }
+    }
+
+    /// Enter in the code box, before the code editor sees it: Enter ends the block and starts a new
+    /// one below, as in every block; Ctrl+Enter writes a new line, as Shift+Enter does.
+    fn code_enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.coding.is_none() || action.shift || !self.code.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        cx.stop_propagation();
+        if action.secondary {
+            new_line(window, cx);
+        } else {
+            self.leave_code(window, cx);
         }
     }
 
@@ -173,12 +176,8 @@ impl Outliner {
         });
     }
 
-    /// Ends the block, its code cut at `keep` bytes when given, and starts a new block below.
-    fn leave_code(&mut self, keep: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(keep) = keep {
-            let body = self.code.read(cx).value()[..keep].to_owned();
-            self.code.update(cx, |code, cx| code.set_value(body, window, cx));
-        }
+    /// Ends the block and starts a new block below.
+    fn leave_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mirror_code(window, cx);
         self.coding = None;
         self.leave_fence(window, cx);
@@ -249,6 +248,7 @@ impl Outliner {
             .rounded_md()
             .bg(palette.plate)
             .capture_key_down(cx.listener(Self::code_key))
+            .capture_action(cx.listener(Self::code_enter))
             .child(
                 div()
                     .id("code-language")
@@ -274,6 +274,12 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// Writes a new line at the caret of the focused text field, as Shift+Enter does, keeping the code
+/// editor's indentation.
+pub(crate) fn new_line(window: &mut Window, cx: &mut App) {
+    window.dispatch_action(Box::new(Enter { secondary: false, shift: true }), cx);
+}
 
 /* === Private Functions === */
 

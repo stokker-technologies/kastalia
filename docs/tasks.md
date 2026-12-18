@@ -54,7 +54,8 @@ deterministic, as undo, redo and sync require.
 - Typing a marker at the start of a block (`TODO `, `DOING `, `DONE `, `LATER `, `NOW `,
   `CANCELED `) makes it a task and removes the marker, as in Logseq.
 - Ctrl+Enter (Cmd+Enter on macOS) while editing cycles: plain, Todo, Doing, Done, plain. Inside a
-  fence it still leaves the fence. The binding is `CycleTask` in `keybindings/default.toml`.
+  fence it writes a new line instead, since Enter always starts the next block. The binding is
+  `CycleTask` in `keybindings/default.toml`.
 - The slash commands `/todo`, `/doing`, `/done` and `/canceled` set a status.
 - The marker before a task's text moves it Todo, Doing, Done and back to Todo on a click. A
   right-click offers every status, the priorities, scheduling and deadlines for today or tomorrow,

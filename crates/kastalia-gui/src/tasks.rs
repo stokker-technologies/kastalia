@@ -223,11 +223,11 @@ impl Outliner {
     }
 
     /// The cycle shortcut on the edited block: a plain block becomes a Todo, then Doing, then Done, then
-    /// a plain block again. Inside a fence it leaves the fence, as it did before tasks.
+    /// a plain block again. Inside a fence it writes a new line, as Ctrl+Enter does in every fence.
     pub(crate) fn cycle_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.editing else { return };
         if self.in_fence(cx) {
-            self.leave_fence(window, cx);
+            crate::code::new_line(window, cx);
             return;
         }
         let status = self.workspace.read(|graph| graph.node(block).and_then(Task::of).map(|task| task.status));
