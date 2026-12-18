@@ -53,10 +53,12 @@ runs:
       key: target-${{ runner.os }}-${{ inputs.build-cache }}-${{ hashFiles('Cargo.lock', 'mise.lock') }}
       restore-keys: target-${{ runner.os }}-${{ inputs.build-cache }}-
   # Only the Default Branch Saves the Tool Cache; Reviews and Releases Restore dev's Copy.
+  # The Key Already Hashes the Tool List; the Purpose in the Prefix Keeps Each Job's Tool Cache Its Own Family, So Pruning Keeps One per Job.
   - name: Install Tools
     uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
     with:
       install: true
       install_args: ${{ inputs.tools }}
+      cache_key_prefix: mise-v1-${{ inputs.build-cache || 'all' }}
       cache: true
       cache_save: ${{ github.ref == 'refs/heads/dev' && github.event_name != 'pull_request' }}

@@ -15,21 +15,14 @@
 //! (`agent:sdk` unless [`Connect::principal`] names another): they enter the graph's history and
 //! change log under that name, show in the app at once, and [`Client::undo`] takes back only them.
 //!
-//! ```no_run
-//! use kastalia::{Client, Outline, Position};
-//!
-//! # async fn tour() -> kastalia::Result<()> {
-//! let mut graph = Client::builder().principal("agent:reader").connect_to_graph("graphs/default").await?;
-//! let page = graph.create_page("Reading List", &[Outline::new("Books").child(Outline::new("The Odyssey"))]).await?;
-//! graph.insert_block(&page, Position::Last, "Articles #todo").await?;
-//! for hit in graph.search("odyssey", 10).await? {
-//!     println!("{}: {}", hit.page, hit.text);
-//! }
-//! # Ok(())
-//! # }
-//! ```
+//! The README's quick start is compiled as a doctest, so it stays true.
 
 /* === Modules === */
+
+/// The README's quick start, compiled by `cargo test --doc`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeQuickStart;
 
 mod client;
 mod error;
