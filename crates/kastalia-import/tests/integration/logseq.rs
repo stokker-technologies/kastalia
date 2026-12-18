@@ -119,6 +119,12 @@ fn graph(folder: &Path) {
     insert(1, format!(r#"[[[13,"~:block/title","first, edited",{}]]]"#, TX + 7));
 }
 
+/// Whether the graph the workspace serves is the one SQLite holds, read back from its rows.
+fn stored(workspace: &Workspace) -> bool {
+    let store = kastalia_storage::Store::open_read_only(workspace.path().unwrap()).unwrap();
+    workspace.read(|graph| graph == store.graph())
+}
+
 /* === Tests === */
 
 #[test]
@@ -147,7 +153,7 @@ fn imports_pages_outlines_and_properties_once() {
     assert!(graph.find_page("$$$favorites").is_none(), "hidden pages stay out");
     let day = graph.find_page("Dec 12th, 2026").unwrap();
     assert_eq!(day, NodeId::derive(workspace.store().graph_id(), "journal/20261212"), "a journal day has the id Kastalia gives it");
-    assert!(workspace.is_consistent().unwrap());
+    assert!(stored(&workspace));
 
     let again = import_logseq(&mut workspace, directory.path()).unwrap();
     assert_eq!((again.created, again.blocks, again.unchanged), (0, 0, 4), "importing again adds nothing");

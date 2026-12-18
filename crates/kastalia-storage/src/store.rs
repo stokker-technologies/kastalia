@@ -43,11 +43,14 @@ use kastalia_protocol::model::v1 as proto;
 
 /* === Structs === */
 
-/// The SQLite graph store. It mirrors the graph it last stored, children included, so a sync writes
-/// only the difference and the mirror can stand for the graph before the next change.
+/// The SQLite graph store. It writes the rows of the nodes a change names, with the change's
+/// operations, and keeps no copy of the graph: the graph it loads goes to its owner, such as a
+/// workspace, through [`Store::take_graph`], or stays here for a read-only store.
 pub struct Store {
     pub(crate) connection: Connection,
-    mirror: Graph,
+
+    /// The graph as loaded, until an owner takes it.
+    graph: Graph,
     pub(crate) graph_id: NodeId,
     pub(crate) device: NodeId,
     counter: i64,
@@ -82,6 +85,11 @@ pub struct Context<'a> {
     /// Operations that came from another replica, logged with their own ids and clocks in place of
     /// `ops`. Some may not be in `ops`, because a pending local write to the same field wins.
     pub remote: Option<&'a [Envelope]>,
+
+    /// Rewrite every row of each node, because `ops` do not say which changed, as for a rebase or a
+    /// catch-up after a failed write. Otherwise a node's property and file rows are rewritten only
+    /// when an operation sets them, and its blocks' pages only when it moves.
+    pub whole: bool,
 }
 
 /// One row of the change log, decoded.
@@ -170,7 +178,7 @@ impl Store {
         let head = connection.query_row("SELECT COALESCE(MAX(server_seq), 0) FROM changes", [], |row| row.get(0))?;
         let mut store = Self {
             connection,
-            mirror: Graph::default(),
+            graph: Graph::default(),
             graph_id,
             device,
             counter,
@@ -180,7 +188,7 @@ impl Store {
             outcome,
             stamps: HashMap::new(),
         };
-        store.mirror = store.read()?;
+        store.graph = store.read()?;
         store.stamps = store.read_stamps()?;
         Ok(store)
     }
@@ -200,9 +208,20 @@ impl Store {
     /// Reads the graph again from the database, for a store that only reads while another
     /// connection writes. Returns the graph as now stored.
     pub fn reload(&mut self) -> Result<&Graph> {
-        self.mirror = self.read()?;
+        self.graph = self.read()?;
         self.stamps = self.read_stamps()?;
-        Ok(&self.mirror)
+        Ok(&self.graph)
+    }
+
+    /// Hands the graph as loaded to its owner, such as a workspace, which keeps it from then on; the
+    /// store keeps none.
+    pub fn take_graph(&mut self) -> Graph {
+        std::mem::take(&mut self.graph)
+    }
+
+    /// Reads the whole graph from the database again, for an owner that lost its own copy.
+    pub fn read_graph(&self) -> Result<Graph> {
+        self.read()
     }
 
     /// The sequence number of the latest change-log row, or 0 when the log is empty.
@@ -210,9 +229,9 @@ impl Store {
         Ok(self.connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes", [], |row| row.get(0))?)
     }
 
-    /// The graph as last stored.
+    /// The graph as loaded or last reloaded; empty once [`Store::take_graph`] gave it away.
     pub fn graph(&self) -> &Graph {
-        &self.mirror
+        &self.graph
     }
 
     /// When `id` was created and last changed, in Unix milliseconds. A page counts as changed when
@@ -231,69 +250,54 @@ impl Store {
         self.device
     }
 
-    /// Writes every node that differs from the stored graph, and the context's operations to the
-    /// change log, in one SQLite transaction; returns how many nodes changed.
+    /// Writes every node of `graph`, live and deleted, with all their rows, and the context's
+    /// operations to the change log, in one SQLite transaction, as when filling a new database.
+    /// Returns how many nodes it wrote.
     pub fn sync(&mut self, graph: &Graph, context: Context<'_>) -> Result<usize> {
-        let ids: BTreeSet<NodeId> =
-            [&self.mirror, graph].iter().flat_map(|graph| graph.nodes.keys().chain(graph.tombstones.keys())).copied().collect();
-        self.sync_nodes(graph, ids, context)
+        let ids: Vec<NodeId> = graph.nodes.keys().chain(graph.tombstones.keys()).copied().collect();
+        self.sync_nodes(graph, ids, Context { whole: true, ..context })
     }
 
-    /// Like [`Self::sync`], but compares only `ids`, so an edit costs what it touched rather than the
-    /// whole graph. `ids` must name every node the change created, changed, deleted or undeleted.
+    /// Writes the rows of `ids` as `graph` holds them, and the context's operations to the change
+    /// log, in one SQLite transaction; a node `graph` no longer holds loses its rows. `ids` must name
+    /// every node the change created, changed, deleted or undeleted, so an edit costs what it
+    /// touched rather than the whole graph. Returns how many nodes it wrote.
     pub fn sync_nodes(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>, context: Context<'_>) -> Result<usize> {
         let at = now();
         let ids: BTreeSet<NodeId> = ids.into_iter().collect();
-        // A Block That Moved to Another Page Takes Its Descendants Along.
-        let moved: Vec<NodeId> = ids
-            .iter()
-            .copied()
-            .filter(|id| graph.node(*id).is_some_and(|node| node.kind == Kind::Block) && graph.page_of(*id) != self.mirror.page_of(*id))
-            .collect();
+        let named = |wanted: fn(&Op) -> bool| -> BTreeSet<NodeId> { context.ops.iter().filter(|op| wanted(op)).map(Op::node).collect() };
+        let (valued, filed, placed) =
+            (named(|op| matches!(op, Op::Value(_))), named(|op| matches!(op, Op::File(_))), named(|op| matches!(op, Op::Place(_))));
         let transaction = self.connection.transaction()?;
-        let mut changed = 0;
         let mut written = Vec::new();
         for id in ids {
             let current = graph.node(id).map(|node| (node, false)).or_else(|| graph.tombstone(id).map(|node| (node, true)));
-            let stored = self.mirror.node(id).map(|node| (node, false)).or_else(|| self.mirror.tombstone(id).map(|node| (node, true)));
-            match current {
-                None if stored.is_some() => {
-                    transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.to_string()])?;
-                    written.push((id, self.mirror.page_of(id)));
-                    self.mirror.nodes.remove(&id);
-                    self.mirror.tombstones.remove(&id);
-                    changed += 1;
+            let Some((node, deleted)) = current else {
+                // A Node Gone From the Graph, Such as an Undone Create, Loses Its Rows; Its Page Is Read First, for Its Stamp.
+                let page = stored_page(&transaction, id)?;
+                if transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.to_string()])? > 0 {
+                    written.push((id, page));
                 }
-                None => {}
-                Some((node, deleted)) => {
-                    let unchanged = stored.is_some_and(|stored| same_row(stored, (node, deleted)));
-                    if unchanged && stored.is_some_and(|(stored, _)| stored.children == node.children) {
-                        continue;
-                    }
-                    // Children Are No Column, but the Mirror Keeps Them, So It Stays a Faithful Graph.
-                    if !unchanged {
-                        let root = deleted.then(|| deleted_with(graph, id));
-                        // Most Writes Leave a Node's Files Alone; Their Rows Are Rewritten Only When They Changed.
-                        let files = stored.is_none_or(|(stored, _)| stored.files != node.files);
-                        write(&transaction, graph, id, node, root, files, at)?;
-                        written.push((id, graph.page_of(id).or_else(|| self.mirror.page_of(id))));
-                        changed += 1;
-                    }
-                    let (insert, remove) = if deleted {
-                        (&mut self.mirror.tombstones, &mut self.mirror.nodes)
-                    } else {
-                        (&mut self.mirror.nodes, &mut self.mirror.tombstones)
-                    };
-                    remove.remove(&id);
-                    insert.insert(id, node.clone());
+                continue;
+            };
+            // A Block That Moved to Another Page Takes Its Descendants Along.
+            let page = graph.page_of(id);
+            if node.kind == Kind::Block
+                && (context.whole || placed.contains(&id))
+                && stored_page(&transaction, id)?.is_some_and(|stored| Some(stored) != page)
+            {
+                let page = page.map(|page| page.to_string());
+                for descendant in graph.subtree(id).into_iter().skip(1) {
+                    transaction.execute("UPDATE blocks SET page = ?2 WHERE id = ?1", params![descendant.to_string(), page])?;
                 }
             }
-        }
-        for block in moved {
-            let page = graph.page_of(block).map(|page| page.to_string());
-            for descendant in graph.subtree(block).into_iter().skip(1) {
-                transaction.execute("UPDATE blocks SET page = ?2 WHERE id = ?1", params![descendant.to_string(), page])?;
-            }
+            let root = deleted.then(|| deleted_with(graph, id));
+            let rows = Rows {
+                properties: context.whole || valued.contains(&id),
+                files: context.whole || filed.contains(&id),
+            };
+            write(&transaction, graph, id, node, root, rows, at)?;
+            written.push((id, page));
         }
         let mut clock = Clock {
             counter: self.counter,
@@ -304,6 +308,7 @@ impl Store {
         log(&transaction, self.device, &mut clock, context, at)?;
         transaction.commit()?;
         (self.counter, self.hlc, self.head) = (clock.counter, clock.hlc, clock.head);
+        let changed = written.len();
         for (id, page) in written {
             if graph.node(id).is_none() {
                 self.stamps.remove(&id);
@@ -724,20 +729,21 @@ fn save_clock(transaction: &Transaction<'_>, clock: &Clock) -> Result<()> {
     Ok(())
 }
 
-/// Whether two versions of a node store the same rows; children are not stored, order keys are.
-fn same_row(stored: (&Node, bool), current: (&Node, bool)) -> bool {
-    let (left, left_deleted) = stored;
-    let (right, right_deleted) = current;
-    left_deleted == right_deleted
-        && left.kind == right.kind
-        && left.title == right.title
-        && left.content == right.content
-        && left.parent == right.parent
-        && left.order == right.order
-        && left.collapsed == right.collapsed
-        && left.journal == right.journal
-        && left.properties == right.properties
-        && left.files == right.files
+/// Which of a node's side rows a write rewrites besides its node and page or block row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rows {
+    pub(crate) properties: bool,
+    pub(crate) files: bool,
+}
+
+/// The page a stored block row belongs to, or the page itself for a page row; `None` when the node
+/// has no row.
+fn stored_page(transaction: &Transaction<'_>, id: NodeId) -> Result<Option<NodeId>> {
+    let key = id.to_string();
+    let page: Option<Option<String>> = transaction
+        .query_row("SELECT page FROM blocks WHERE id = ?1 UNION ALL SELECT id FROM pages WHERE id = ?1 LIMIT 1", [&key], |row| row.get(0))
+        .optional()?;
+    Ok(page.flatten().and_then(|page| NodeId::parse(&page)))
 }
 
 /// The root of the deletion a tombstone belongs to: the highest tombstoned ancestor that still
@@ -755,7 +761,7 @@ fn deleted_with(graph: &Graph, id: NodeId) -> NodeId {
 /// Writes one node's rows: the node, its page or block row, its properties and its references. A
 /// tombstone keeps its rows, marked deleted with the root of its deletion, and loses its references.
 pub(crate) fn write(
-    transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, deleted: Option<NodeId>, files: bool, at: i64,
+    transaction: &Transaction<'_>, graph: &Graph, id: NodeId, node: &Node, deleted: Option<NodeId>, rows: Rows, at: i64,
 ) -> Result<()> {
     let key = id.to_string();
     let created = match id.created_ms() {
@@ -799,8 +805,10 @@ pub(crate) fn write(
             )?;
         }
     }
-    write_properties(transaction, &key, node)?;
-    if files {
+    if rows.properties {
+        write_properties(transaction, &key, node)?;
+    }
+    if rows.files {
         write_files(transaction, &key, node, at)?;
     }
     transaction.execute("DELETE FROM refs WHERE source = ?1", [&key])?;
@@ -909,6 +917,11 @@ mod tests {
         edit.ops()
     }
 
+    /// The nodes `ops` wrote, read from the graph they left.
+    fn touched(graph: &Graph, ops: &[Op]) -> Vec<NodeId> {
+        ops.iter().flat_map(|op| op.touched(graph)).collect()
+    }
+
     fn context(ops: &[Op]) -> Context<'_> {
         Context {
             actor: "local",
@@ -916,6 +929,7 @@ mod tests {
             edit: "test",
             ops,
             remote: None,
+            whole: false,
         }
     }
 
@@ -1010,10 +1024,10 @@ mod tests {
                 content: "lifetimes".into(),
             },
         );
-        assert_eq!(store.sync(&graph, context(&ops)).unwrap(), 1);
+        assert_eq!(store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap(), 1);
 
         let ops = apply(&mut graph, DeleteBlock { block: ownership });
-        store.sync(&graph, context(&ops)).unwrap();
+        store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap();
         let ops = apply(
             &mut graph,
             SetProperty {
@@ -1022,7 +1036,7 @@ mod tests {
                 value: None,
             },
         );
-        store.sync(&graph, context(&ops)).unwrap();
+        store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap();
         assert_eq!(store.read().unwrap(), graph);
         assert!(graph.tombstone(borrowing).is_some());
 
@@ -1056,7 +1070,7 @@ mod tests {
             node: NodeId::generate(),
             text: String::new(),
         })];
-        store.sync(&graph, context(&ops)).unwrap();
+        store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap();
         assert_eq!(store.counter, 1);
         assert_ne!(store.graph_id(), store.device_id());
     }
@@ -1124,7 +1138,7 @@ mod tests {
                 value: Some(status),
             },
         );
-        store.sync(&graph, context(&ops)).unwrap();
+        store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap();
         assert_eq!(stored_value(&store, rust, "future"), Some(unknown_variant.clone()), "the unknown variant is kept");
         assert_eq!(stored_value(&store, rust, "rating"), Some(unknown_field), "an unchanged value keeps its unknown fields");
         assert!(stored_value(&store, rust, "status").is_some());
@@ -1137,7 +1151,7 @@ mod tests {
                 value: None,
             },
         );
-        store.sync(&graph, context(&ops)).unwrap();
+        store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap();
         assert_eq!(stored_value(&store, rust, "status"), None, "a removed property becomes a tombstone");
         assert_eq!(stored_value(&store, rust, "future"), Some(unknown_variant), "removing another property keeps it");
 
@@ -1153,7 +1167,7 @@ mod tests {
                 value: Some(replacement.clone()),
             },
         );
-        store.sync(&graph, context(&ops)).unwrap();
+        store.sync_nodes(&graph, touched(&graph, &ops), context(&ops)).unwrap();
         let value = stored_value(&store, rust, "future").unwrap();
         let decoded = decode_property(&kastalia_protocol::decode(&value).unwrap());
         assert_eq!(decoded, Some(replacement), "setting the key replaces the unknown value");

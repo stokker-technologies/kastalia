@@ -68,6 +68,7 @@ rusqlite = { workspace = true }
 
 [dev-dependencies]
 # Local
+kastalia-storage = { workspace = true }
 
 # Git
 
