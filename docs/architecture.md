@@ -298,7 +298,7 @@ unchanged.
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
 | `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
-| `export` | The Export PDF dialog (page, format, template), drawing diagrams for print and writing the PDF or PDF/A |
+| `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
 | `pack` | The theme pack: finding the installed `theme/` folder, its name, logos and themes, and the compiled-in fallback |

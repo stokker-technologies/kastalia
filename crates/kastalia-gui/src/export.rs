@@ -11,8 +11,8 @@
 // to print, so File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
 // dialog. It lists the pages as their tree, then the journals, with the open page and the pages
 // filed under it ticked; ticking a page ticks its branch. The ticked pages export as one PDF in
-// tree order, each page's children after it. The dialog also picks the format and the template,
-// then asks where to save. D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
+// tree order, each page's children after it. The dialog also picks the format, then asks where
+// to save; the template is the one chosen in Settings. D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
 // outlined, because D2 must never run in the app's process. Templates are `.typ` files or folders
 // in the config directory's `templates` folder.
 
@@ -141,8 +141,6 @@ impl Outliner {
         let rows = listed(&pages, &hierarchy, &query);
         let more = rows.len() > LISTED;
         let ticked: Vec<&PageRow> = pages.iter().filter(|row| self.export.pages.contains(&row.id)).collect();
-        let template = self.settings.export_template.clone();
-        let templates = self.export_templates();
         let (standard, busy) = (self.export.standard, self.export.busy);
         let section = |title: &'static str| div().pt_1().child(label(title, &palette));
         let list = v_stack()
@@ -216,7 +214,7 @@ impl Outliner {
                 outliner
                     .update(cx, |this, cx| {
                         this.export.pages = match all {
-                            true => this.derived.pages(&this.workspace).iter().filter(|row| !row.journal).map(|row| row.id).collect(),
+                            true => this.derived.pages(&this.workspace).iter().map(|row| row.id).collect(),
                             false => HashSet::new(),
                         };
                         cx.notify();
@@ -252,7 +250,7 @@ impl Outliner {
         v_stack()
             .gap_2()
             .text_size(ui(14.))
-            .child(h_stack().child(div().flex_1().child(section("Pages"))).child(bulk("export-all", "Select All Pages", true)).child(bulk(
+            .child(h_stack().child(div().flex_1().child(section("Pages"))).child(bulk("export-all", "Select All", true)).child(bulk(
                 "export-none",
                 "Clear",
                 false,
@@ -270,23 +268,6 @@ impl Outliner {
                         Standard::Pdf => "For reading and printing.",
                         Standard::PdfA => "For archiving: fonts embedded, colours fixed.",
                     })),
-            )
-            .child(section("Template"))
-            .child(
-                h_stack().flex_wrap().gap_2().children(
-                    std::iter::once(("Default".to_owned(), None))
-                        .chain(templates.iter().map(|name| (name.clone(), Some(name.clone()))))
-                        .enumerate()
-                        .map(|(index, (name, choice))| {
-                            let (outliner, chosen) = (outliner.clone(), choice == template);
-                            Button::new(("export-dialog-template", index)).label(name).small().outline().selected(chosen).on_click(
-                                move |_, _, cx| {
-                                    let choice = choice.clone();
-                                    outliner.update(cx, |this, cx| this.set_export_template(choice, cx)).ok();
-                                },
-                            )
-                        }),
-                ),
             )
             .when_some(self.export.error.clone(), |form, error| {
                 form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))

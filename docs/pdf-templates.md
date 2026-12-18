@@ -3,7 +3,7 @@
 File > Export > Page as PDF… (or Export as PDF… in a page's menu) writes a page, chosen in the Export PDF dialog, as a PDF or PDF/A-2b through Typst (`kastalia-export`). Blocks are
 a way of writing, not part of the text, so the export shows no bullets or guides: each block is a
 paragraph, and a child block is indented under its parent. How the page looks is set by a template,
-chosen in the Export PDF dialog or in Settings > PDF Export. Settings stores the choice in `settings.toml` as `export_template`.
+chosen in Settings > PDF Export. Settings stores the choice in `settings.toml` as `export_template`.
 
 ## Where Templates Live
 
