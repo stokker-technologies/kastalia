@@ -850,14 +850,41 @@ impl Outliner {
     /// Opens a file with the system's default app, under its own name. With no app registered for its
     /// type, it is saved to the Downloads folder instead.
     pub(crate) fn open_file(&mut self, file: &File, cx: &mut Context<Self>) {
-        let opened = self.workspace.open_copy(file).map(|path| system::open(&path));
-        match opened {
-            Ok(Opening::Done) => self.status = None,
-            Ok(Opening::NoApp) => return self.download_file(file, cx),
-            Ok(Opening::Failed) => self.status = Some(format!("The system could not open {}.", file.name).into()),
-            Err(error) => self.status = Some(format!("Cannot open {}: {error}", file.name).into()),
-        }
-        cx.notify();
+        self.open_file_with(file, system::open, cx);
+    }
+
+    fn open_file_with(&mut self, file: &File, opener: impl FnOnce(&std::path::Path) -> Opening + Send + 'static, cx: &mut Context<Self>) {
+        let path = match self.workspace.open_copy(file) {
+            Ok(path) => path,
+            Err(error) => {
+                self.status = Some(format!("Cannot open {}: {error}", file.name).into());
+                return cx.notify();
+            }
+        };
+        let file = file.clone();
+        Self::open_path(path, opener, cx, move |this, opened, cx| {
+            match opened {
+                Opening::Done => this.status = None,
+                Opening::NoApp => return this.download_file(&file, cx),
+                Opening::Failed => this.status = Some(format!("The system could not open {}.", file.name).into()),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Runs `opener` on `path` away from the main thread, then hands what it did to `then`. Windows
+    /// dispatches window messages while it opens a file, so on the main thread, where a click holds the
+    /// app, any timer that fires meanwhile would borrow the app twice and panic.
+    pub(crate) fn open_path(
+        path: PathBuf, opener: impl FnOnce(&std::path::Path) -> Opening + Send + 'static, cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Opening, &mut Context<Self>) + 'static,
+    ) {
+        let opening = cx.background_spawn(async move { opener(&path) });
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, cx| then(this, opened, cx)).ok();
+        })
+        .detach();
     }
 
     /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
@@ -2394,6 +2421,43 @@ mod tests {
             assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().files.clone()), vec![file], "undo brings the file back");
         });
     }
+
+    #[gpui_kit::test]
+    fn opening_a_file_waits_until_the_app_is_free(cx: &mut TestAppContext) {
+        use crate::system::Opening;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (window, outliner) = open(cx);
+        let path = std::env::temp_dir().join(format!("kastalia-open-{}.txt", std::process::id()));
+        std::fs::write(&path, b"opened bytes").unwrap();
+        let block = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.attach_paths(block, std::slice::from_ref(&path), window, cx));
+        });
+        std::fs::remove_file(&path).ok();
+        let file = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().files[0].clone()));
+        let name = file.name.clone();
+        for (result, status) in [(Opening::Failed, Some(format!("The system could not open {name}."))), (Opening::Done, None)] {
+            let asked = Arc::new(AtomicBool::new(false));
+            outliner.update(cx, |this, cx| {
+                let (seen, name) = (asked.clone(), name.clone());
+                let opener = move |path: &std::path::Path| {
+                    assert_eq!(path.file_name().unwrap().to_str(), Some(name.as_str()), "the copy has the file's own name");
+                    seen.store(true, Ordering::SeqCst);
+                    result
+                };
+                this.open_file_with(&file, opener, cx);
+                assert!(!asked.load(Ordering::SeqCst), "the system is not called while the app is borrowed");
+            });
+            cx.run_until_parked();
+            assert!(asked.load(Ordering::SeqCst));
+            outliner.read_with(cx, |this, _| assert_eq!(this.status.as_deref(), status.as_deref()));
+        }
+    }
+
     #[gpui_kit::test]
     fn typed_markers_and_ctrl_enter_make_tasks_that_log_time(cx: &mut TestAppContext) {
         use kastalia_domain::task::{Status, Task};

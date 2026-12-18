@@ -78,10 +78,12 @@ impl Outliner {
             self.status = Some(format!("Cannot open {}: {error}", folder.display()).into());
             return cx.notify();
         }
-        if !matches!(system::open(&folder), Opening::Done) {
-            self.status = Some(format!("Backups are in {}.", folder.display()).into());
-        }
-        cx.notify();
+        Self::open_path(folder.clone(), system::open, cx, move |this, opened, cx| {
+            if !matches!(opened, Opening::Done) {
+                this.status = Some(format!("Backups are in {}.", folder.display()).into());
+                cx.notify();
+            }
+        });
     }
 
     /// Asks for a backup file and restores it as a new graph beside the others, then opens it. The
