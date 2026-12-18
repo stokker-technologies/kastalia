@@ -436,53 +436,63 @@ impl Outliner {
         };
         // The Join's Own Failure Comes Back as a Value, So the Graph Leaves `joining` Either Way.
         let joining = async move { Ok(join_server(&server, graph, &folder).await.map_err(|error| error.to_string())) };
-        let finish = move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
-            this.server.joining.remove(&id);
-            this.join_queued(window, cx);
-            let joined = match joined {
-                Ok(joined) => joined,
-                Err(error) if open => return this.server_fail(error, cx),
-                Err(error) => {
-                    tracing::warn!(%error, "cannot copy a server graph here");
-                    this.status = Some(format!("Cannot sync {name}: {error}").into());
-                    return cx.notify();
+        let finish =
+            move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
+                this.server.joining.remove(&id);
+                this.join_queued(window, cx);
+                let joined = match joined {
+                    Ok(joined) => joined,
+                    Err(error) => return this.join_failed(open, &name, error, cx),
+                };
+                // Another Join May Have Taken the Name Meanwhile, So It Is Chosen Again.
+                let local = if this.registry.get(&local).is_some() { this.registry.free_name(&name) } else { local };
+                let remote = Remote {
+                    url: session.url.clone(),
+                    account: session.account.clone(),
+                    auth: Auth::Token,
+                    name: session.name.clone(),
+                    graph: joined.graph.to_string(),
+                };
+                let registered = match this.registry.add(&local, &joined.database) {
+                    Ok(_) => this.registry.set_remote(&local, Some(remote.clone())),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = registered {
+                    return this.join_failed(open, &name, error.to_string(), cx);
                 }
-            };
-            // Another Join May Have Taken the Name Meanwhile, So It Is Chosen Again.
-            let local = if this.registry.get(&local).is_some() { this.registry.free_name(&name) } else { local };
-            let remote = Remote {
-                url: session.url.clone(),
-                account: session.account.clone(),
-                auth: Auth::Token,
-                name: session.name.clone(),
-                graph: joined.graph.to_string(),
-            };
-            if let Err(error) = this.registry.add(&local, &joined.database).and_then(|_| this.registry.set_remote(&local, Some(remote.clone())))
-            {
-                return this.server_fail(error.to_string(), cx);
-            }
-            let saved = this.secrets.set(&remote.secret_key(&local), &session.token);
-            this.save_registry();
-            let verb = if open { "Opened" } else { "Synced" };
-            if open {
-                window.close_dialog(cx);
-                this.switch_graph(&local, window, cx);
-            }
-            match saved {
-                Ok(Saved::Keychain) => this.inform(format!("{verb} {} from {}.", joined.graph_name, session.server)),
-                Ok(Saved::Session) => this.inform(format!(
-                    "{verb} {}. No keychain is available, so you sign in again after {} quits.",
-                    joined.graph_name,
-                    crate::product!()
-                )),
-                Err(error) => {
-                    tracing::warn!(%error, "a synced graph's sign-in was not saved");
-                    this.status = Some(format!("{verb} {}, but its sign-in was not saved: {error}", joined.graph_name).into());
+                let saved = this.secrets.set(&remote.secret_key(&local), &session.token);
+                this.save_registry();
+                let verb = if open { "Opened" } else { "Synced" };
+                if open {
+                    window.close_dialog(cx);
+                    this.switch_graph(&local, window, cx);
                 }
-            }
-            cx.notify();
-        };
+                match saved {
+                    Ok(Saved::Keychain) => this.inform(format!("{verb} {} from {}.", joined.graph_name, session.server)),
+                    Ok(Saved::Session) => this.inform(format!(
+                        "{verb} {}. No keychain is available, so you sign in again after {} quits.",
+                        joined.graph_name,
+                        crate::product!()
+                    )),
+                    Err(error) => {
+                        tracing::warn!(%error, "a synced graph's sign-in was not saved");
+                        this.status = Some(format!("{verb} {}, but its sign-in was not saved: {error}", joined.graph_name).into());
+                    }
+                }
+                cx.notify();
+            };
         self.server_call(!open, joining, window, cx, finish);
+    }
+
+    /// Shows why a server graph was not copied here: in the dialog that opens it, or in the status
+    /// line for a copy in the background.
+    fn join_failed(&mut self, open: bool, name: &str, error: String, cx: &mut Context<Self>) {
+        if open {
+            return self.server_fail(error, cx);
+        }
+        tracing::warn!(%error, "cannot copy a server graph here");
+        self.status = Some(format!("Cannot sync {name}: {error}").into());
+        cx.notify();
     }
 
     /// Removes a server graph from this device only: stops syncing it here and moves its local
