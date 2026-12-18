@@ -690,6 +690,32 @@ fn address_hint(typed: &str) -> String {
     }
 }
 
+/// Every graph of the signed-in account, page by page.
+pub(crate) async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Graph>, String> {
+    let (mut graphs, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+        graphs.extend(page.graphs);
+        if page.next_page_token.is_empty() {
+            return Ok(graphs);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
+/// Every device signed in to the account, page by page.
+pub(crate) async fn all_devices(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Device>, String> {
+    let (mut devices, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client.list_devices(pb::ListDevicesRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+        devices.extend(page.devices);
+        if page.next_page_token.is_empty() {
+            return Ok(devices);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
 pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
     let (transport, origin) = server_transport(&ServerAddress {
         url: url.to_owned(),
