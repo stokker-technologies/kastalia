@@ -55,12 +55,14 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(future)
 }
 
-/// A database written from the version 1 fixture's SQL, in a folder that lives as long as it does.
-fn version_one() -> (tempfile::TempDir, PathBuf) {
+/// A version 3 database, the released version 4 fixture without its file rows, in a folder that
+/// lives as long as it does.
+fn version_three() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
+    std::fs::copy(crate_root().join("tests/fixtures/v4.db"), &path).unwrap();
     let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch(&std::fs::read_to_string(crate_root().join("tests/fixtures/v1.sql")).unwrap()).unwrap();
+    connection.execute_batch("DROP TABLE files; PRAGMA user_version = 3;").unwrap();
     (directory, path)
 }
 
@@ -76,7 +78,7 @@ fn refusal(error: Error) -> IncompatibleReason {
 #[test]
 fn released_layouts_match_the_storage_lock() {
     let fresh = Store::open_in_memory().unwrap().layout().unwrap();
-    let (_directory, path) = version_one();
+    let (_directory, path) = version_three();
     let upgraded = Store::open(&path).unwrap().layout().unwrap();
     let conformance = StorageConformance {
         lock: crate_root().join("storage.lock"),
@@ -95,10 +97,10 @@ fn released_layouts_match_the_storage_lock() {
 fn opening_reports_current_and_upgraded_roots() {
     let fresh = Store::open_in_memory().unwrap().layout().unwrap();
     assert_eq!(fresh.open_outcome(), OpenOutcome::Current);
-    let (_directory, path) = version_one();
+    let (_directory, path) = version_three();
     let upgraded = Store::open(&path).unwrap().layout().unwrap();
     let to = u32::try_from(VERSION).unwrap();
-    assert!(matches!(upgraded.open_outcome(), OpenOutcome::Upgraded { from, to: reached } if from.get() == 1 && reached.get() == to));
+    assert!(matches!(upgraded.open_outcome(), OpenOutcome::Upgraded { from, to: reached } if from.get() == 3 && reached.get() == to));
     let reopened = Store::open(&path).unwrap().layout().unwrap();
     assert_eq!(reopened.open_outcome(), OpenOutcome::Current, "an upgraded root opens as current");
     assert_eq!(reopened.fingerprint(), fresh.fingerprint());

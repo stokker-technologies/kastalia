@@ -41,10 +41,8 @@ thiserror = { workspace = true, default-features = true }
 # Utilities
 
 # Serialization
-serde = { workspace = true }
 
 # Configuration
-toml = { workspace = true }
 
 # Filesystem
 

@@ -1618,7 +1618,8 @@ mod tests {
     fn an_import_creates_a_page_with_its_outline_and_undoes_in_one_step() {
         let mut graph = page();
         let before = graph.clone();
-        let keys = order::spread(2);
+        let first = order::between(None, None);
+        let keys = [first.clone(), order::between(Some(&first), None)];
         let block = |id: u128, parent: u128, order: &str, content: &str| ImportedBlock {
             id: NodeId(id),
             parent: NodeId(parent),
