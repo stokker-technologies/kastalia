@@ -15,7 +15,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
@@ -34,6 +34,11 @@ use kastalia_transport::web::{Transport, server_transport};
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::{MONO, ui};
+
+/* === Constants === */
+
+/// How many server graphs are copied here at once.
+const JOINS: usize = 4;
 
 /* === Structs === */
 
@@ -55,6 +60,10 @@ pub(crate) struct ServerForm {
 
     /// The ids of the server graphs being copied here, so a graph is joined once at a time.
     joining: BTreeSet<String>,
+
+    /// Server graphs waiting to be copied here, at most `JOINS` at a time: an account can hold
+    /// hundreds.
+    queued: VecDeque<(ServerSession, pb::Graph)>,
 }
 
 /// A signed-in device on a server.
@@ -82,6 +91,7 @@ impl ServerForm {
             error: None,
             waiting: 0,
             joining: BTreeSet::new(),
+            queued: VecDeque::new(),
         }
     }
 }
@@ -357,10 +367,22 @@ impl Outliner {
                 .filter(|graph| this.registry.synced(&session.url, &session.account, &graph.id, &graph.name).is_none())
                 .collect();
             for graph in missing {
-                this.server_join(session.clone(), graph.id, graph.name, false, window, cx);
+                if !this.server.joining.contains(&graph.id) && !this.server.queued.iter().any(|(_, queued)| queued.id == graph.id) {
+                    this.server.queued.push_back((session.clone(), graph));
+                }
             }
+            this.join_queued(window, cx);
             cx.notify();
         });
+    }
+
+    /// Starts copying queued graphs here while fewer than `JOINS` copies run.
+    fn join_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while self.server.joining.len() < JOINS
+            && let Some((session, graph)) = self.server.queued.pop_front()
+        {
+            self.server_join(session, graph.id, graph.name, false, window, cx);
+        }
     }
 
     fn server_create_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,6 +438,7 @@ impl Outliner {
         let joining = async move { Ok(join_server(&server, graph, &folder).await.map_err(|error| error.to_string())) };
         let finish = move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
             this.server.joining.remove(&id);
+            this.join_queued(window, cx);
             let joined = match joined {
                 Ok(joined) => joined,
                 Err(error) if open => return this.server_fail(error, cx),
@@ -552,6 +575,8 @@ impl Outliner {
         if let Some(session) = self.server.session.take()
             && let Some(server) = self.registry.sign_out(&session.url, &session.account)
         {
+            // Graphs Not Yet Copied Here No Longer Come.
+            self.server.queued.retain(|(queued, _)| queued.url != session.url || queued.account != session.account);
             if let Err(error) = self.secrets.delete(&server.secret_key()) {
                 tracing::warn!(%error, "cannot delete a server account's token");
             }
