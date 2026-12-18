@@ -314,5 +314,16 @@ fn deleted_files_free_their_blobs_only_when_the_graph_opens_again() {
     assert!(!reopened.blobs().has(&gone_hash).unwrap());
     assert!(reopened.blobs().has(&kept_hash).unwrap(), "a file still attached keeps its blob");
     assert!(reopened.blobs().has(&drawn).unwrap(), "a blob the text references is kept");
+    assert_eq!(reopened.blobs().get(&gone_hash).unwrap(), b"gone bytes", "a collected blob waits in the trash");
     assert_eq!(reopened.collect_blobs().unwrap(), 0);
+    let mut reopened = reopened;
+    // A Graph That Names the Blob Again, as an Older Build's Rows Might, Brings It Back From the Trash.
+    reopened
+        .apply(EditBlock {
+            block,
+            content: format!("see blob:{gone_hash}"),
+        })
+        .unwrap();
+    assert_eq!(reopened.collect_blobs().unwrap(), 1, "only the drawing's picture goes now");
+    assert!(reopened.blobs().has(&gone_hash).unwrap());
 }

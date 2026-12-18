@@ -77,9 +77,22 @@ pub trait BlobStore: StorageLayout {
         Ok(Vec::new())
     }
 
-    /// Deletes the blob stored under `hash`; a missing blob is not an error.
+    /// Removes the blob stored under `hash`; a missing blob is not an error. A store that can keep
+    /// removed blobs for a while, as a folder does in its trash, does so until [`BlobStore::purge`].
     fn remove(&self, hash: &str) -> Result<()> {
         check(hash)
+    }
+
+    /// Brings a removed blob back from the trash, returning whether it was there.
+    fn restore(&self, hash: &str) -> Result<bool> {
+        check(hash)?;
+        Ok(false)
+    }
+
+    /// Deletes for good the removed blobs that have waited at least `kept`, returning how many went.
+    fn purge(&self, kept: std::time::Duration) -> Result<usize> {
+        let _ = kept;
+        Ok(0)
     }
 }
 
