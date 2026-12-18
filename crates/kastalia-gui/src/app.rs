@@ -489,8 +489,8 @@ impl Outliner {
                     {
                         tracing::warn!(%error, "cannot delete a deleted graph's secret");
                     }
-                    self.save_registry();
                     self.inform(format!("Deleted {}; its data is in the trash.", graph.name));
+                    self.save_registry();
                 }
                 Err(error) => self.status = Some(format!("Cannot delete {name}: {error}").into()),
             }
@@ -504,9 +504,12 @@ impl Outliner {
         self.notice = Some(text.into());
     }
 
-    pub(crate) fn save_registry(&self) {
-        if let Some(dir) = &self.config_dir {
-            crate::registry::save(&self.registry, dir);
+    /// Writes the graph list, and says so in the status line when it cannot: the change then lasts
+    /// only until the app quits.
+    pub(crate) fn save_registry(&mut self) {
+        let Some(dir) = &self.config_dir else { return };
+        if let Err(error) = crate::registry::save(&self.registry, dir) {
+            self.status = Some(format!("Cannot save the graph list; this change is lost when {} quits: {error}", crate::product!()).into());
         }
     }
 
@@ -520,8 +523,8 @@ impl Outliner {
             {
                 tracing::warn!(%error, "cannot delete a removed graph's secret");
             }
-            self.save_registry();
             self.inform(format!("Removed {} from the list; its files are still in {}.", graph.name, graph.path.display()));
+            self.save_registry();
         }
         cx.notify();
     }
@@ -542,11 +545,11 @@ impl Outliner {
             self.status = Some(error.to_string().into());
             return cx.notify();
         }
-        self.save_registry();
         if graph.name.eq_ignore_ascii_case(&self.graph_name) {
             self.connect_peers(window, cx);
         }
         self.inform(format!("{} no longer syncs with {}. Its copy on this device stays.", graph.name, remote.host()));
+        self.save_registry();
         cx.notify();
     }
 
@@ -1626,6 +1629,20 @@ mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.graph_name, "Research", "a graph folder opens its graph.db: {:?}", this.add_error);
             assert_eq!(crate::graphs::count(1, "graph", "graphs"), "1 graph");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_graph_list_that_cannot_be_saved_says_so(cx: &mut TestAppContext) {
+        let (_, outliner) = open(cx);
+        let blocked = tempfile::NamedTempFile::new().unwrap();
+        outliner.update(cx, |this, cx| {
+            // A File Where the Config Folder Should Be, So Nothing Can Be Written Under It.
+            this.config_dir = Some(blocked.path().to_owned());
+            this.registry.add("Work", std::path::Path::new("/graphs/work/graph.db")).unwrap();
+            this.set_default_graph("Work", cx);
+            let status = this.status.clone().unwrap_or_default();
+            assert!(status.starts_with("Cannot save the graph list"), "{status}");
         });
     }
 

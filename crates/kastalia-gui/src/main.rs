@@ -242,7 +242,7 @@ fn database() -> (PathBuf, String) {
         Ok(graph) => {
             let graph = graph.clone();
             registry.default = Some(graph.name.clone());
-            registry::save(&registry, &config);
+            let _ = registry::save(&registry, &config);
             (graph.path, graph.name)
         }
         Err(error) => {
