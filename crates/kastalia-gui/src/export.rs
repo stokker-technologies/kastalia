@@ -59,11 +59,11 @@ const LISTED: usize = 200;
 /* === Structs === */
 
 /// One row of the dialog's page list: the page, how deep it sits in the tree, and the title shown.
-#[derive(Clone, Debug)]
-struct Listed {
-    row: PageRow,
+#[derive(Clone, Copy, Debug)]
+struct Listed<'a> {
+    row: &'a PageRow,
     depth: usize,
-    shown: String,
+    shown: &'a str,
 }
 
 /// The Export PDF dialog's fields, kept by the outliner between frames.
@@ -206,7 +206,7 @@ impl Outliner {
                         if chosen { palette.accent } else { palette.muted },
                         15.,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().child(listed.shown))
+                    .child(div().flex_1().min_w_0().truncate().child(listed.shown.to_owned()))
                     .child(div().text_size(ui(12.)).text_color(palette.faint).child(blocks(listed.row.blocks)))
                     .on_click(move |_, _, cx| {
                         outliner
@@ -434,30 +434,22 @@ fn paper() -> Palette {
 
 /// The dialog's page list. Without a query: the named pages as their tree, every branch open, then
 /// the journals. With one: every page whose full title holds it, ignoring case, flat.
-fn listed(pages: &[PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed> {
+fn listed<'a>(pages: &'a [PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed<'a>> {
     let query = query.trim().to_lowercase();
     if !query.is_empty() {
         return pages
             .iter()
             .filter(|row| row.title.to_lowercase().contains(&query))
-            .map(|row| Listed {
-                row: row.clone(),
-                depth: 0,
-                shown: row.title.clone(),
-            })
+            .map(|row| Listed { row, depth: 0, shown: &row.title })
             .collect();
     }
     let by_id: std::collections::HashMap<NodeId, &PageRow> = pages.iter().map(|row| (row.id, row)).collect();
     let tree = hierarchy.rows(|_| true).into_iter().filter_map(|(page, depth)| {
-        let row = by_id.get(&page)?;
-        let shown = if depth == 0 { row.title.clone() } else { row.short.clone() };
-        Some(Listed { row: (*row).clone(), depth, shown })
+        let row = *by_id.get(&page)?;
+        let shown = if depth == 0 { &row.title } else { &row.short };
+        Some(Listed { row, depth, shown })
     });
-    let journals = pages.iter().filter(|row| row.journal).map(|row| Listed {
-        row: row.clone(),
-        depth: 0,
-        shown: row.title.clone(),
-    });
+    let journals = pages.iter().filter(|row| row.journal).map(|row| Listed { row, depth: 0, shown: &row.title });
     tree.chain(journals).collect()
 }
 
@@ -595,10 +587,10 @@ mod tests {
         let (graph, rows, _) = tree();
         let hierarchy = graph.hierarchy();
         let all = listed(&rows, &hierarchy, "");
-        let shown: Vec<(&str, usize)> = all.iter().map(|listed| (listed.shown.as_str(), listed.depth)).collect();
+        let shown: Vec<(&str, usize)> = all.iter().map(|listed| (listed.shown, listed.depth)).collect();
         assert_eq!(shown, [("Projects", 0), ("Acme", 1), ("Q1", 2), ("Beta", 1), ("Rust", 0), ("Dec 13th, 2026", 0)]);
         let found = listed(&rows, &hierarchy, " acme ");
-        assert_eq!(found.iter().map(|listed| listed.shown.as_str()).collect::<Vec<_>>(), ["Projects/Acme", "Projects/Acme/Q1"]);
+        assert_eq!(found.iter().map(|listed| listed.shown).collect::<Vec<_>>(), ["Projects/Acme", "Projects/Acme/Q1"]);
         assert!(listed(&rows, &hierarchy, "nothing").is_empty());
     }
 
