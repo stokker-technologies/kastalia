@@ -145,6 +145,8 @@ pub struct Outliner {
     editing_start: String,
     /// The pending save of the edited block's text, restarted by every change.
     autosave: Option<Task<()>>,
+    /// Set once leaving was refused because edits could not be saved, so a second try goes ahead.
+    unsaved_warned: bool,
     pub(crate) editor: Entity<TextareaState>,
 
     /// The code box fence blocks are edited in, and the fence it holds while one is edited.
@@ -288,12 +290,7 @@ impl Outliner {
         let focus = cx.focus_handle();
         window.on_window_should_close(cx, {
             let this = cx.entity().downgrade();
-            move |window, cx| {
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |this, cx| this.commit_text(window, cx));
-                }
-                true
-            }
+            move |window, cx| this.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.ready_to_leave(window, cx)))
         });
         // Diagrams Are Cached on Disk Only When Settings Are, So Tests Leave No Files Behind.
         let config_dir_cache = config_dir.is_some();
@@ -326,6 +323,7 @@ impl Outliner {
             editing_from: String::new(),
             editing_start: String::new(),
             autosave: None,
+            unsaved_warned: false,
             editor,
             code,
             coding: None,
@@ -880,17 +878,51 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Shows how an edit went. While a failed write leaves edits only in memory, the status says so
+    /// and stays until they are written, whatever later edits report.
     pub(crate) fn report<T>(&mut self, result: Result<T>) -> Option<T> {
+        let saved = self.workspace.is_saved();
+        if saved {
+            self.unsaved_warned = false;
+        }
         match result {
             Ok(value) => {
-                self.status = None;
+                if saved {
+                    self.status = None;
+                }
                 Some(value)
             }
             Err(error) => {
-                self.status = Some(error.to_string().into());
+                self.status = Some(
+                    match saved {
+                        true => error.to_string(),
+                        false => format!("Not saved: {error}. Recent edits are kept in memory and saved with your next change."),
+                    }
+                    .into(),
+                );
                 None
             }
         }
+    }
+
+    /// Commits the edited block and writes any edits a failed write left in memory, before the
+    /// window closes, the app quits or the graph changes. While they still cannot be written, the
+    /// first attempt is refused with a warning; a second one goes ahead and drops them.
+    pub(crate) fn ready_to_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let committed = self.commit_text(window, cx);
+        let written = self.workspace.save_pending();
+        if committed && written.is_ok() && self.workspace.is_saved() {
+            return true;
+        }
+        if self.unsaved_warned {
+            tracing::error!("leaving with edits that could not be saved");
+            return true;
+        }
+        self.unsaved_warned = true;
+        let reason = written.err().map_or_else(|| "the edited block could not be saved".to_owned(), |error| error.to_string());
+        self.status = Some(format!("Not saved: {reason}. Fix the problem and try again, or try again to discard recent edits.").into());
+        cx.notify();
+        false
     }
 
     /// Whether the person typed since the edit began or was last committed.
@@ -1158,7 +1190,9 @@ impl Outliner {
 
     /// Opens the registered graph named `name`, or registers a new one in its own folder.
     pub(crate) fn switch_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_text(window, cx);
+        if !self.ready_to_leave(window, cx) {
+            return;
+        }
         let registered = match self.registry.get(name) {
             Some(graph) => Ok(graph.clone()),
             None => self.registry.create_in(name, &self.library()).cloned(),
@@ -1440,8 +1474,9 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| this.open_add_graph(AddMode::Connect, window, cx)))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
-                this.commit_text(window, cx);
-                cx.quit();
+                if this.ready_to_leave(window, cx) {
+                    cx.quit();
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right(cx)))
             .on_action(cx.listener(|this, _: &ShowPagesPanel, _, cx| this.show_panel(Panel::Pages, cx)))
