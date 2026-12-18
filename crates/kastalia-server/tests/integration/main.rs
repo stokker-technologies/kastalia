@@ -474,3 +474,31 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
     assert!(sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
     running.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_server_answers_through_an_iroh_tunnel_with_the_same_sign_in() {
+    use kastalia_transport::{Options, Peer, SecretKey, web};
+    let data = tempfile::tempdir().unwrap();
+    let config = Config::local(data.path());
+    let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
+    let setup = server.setup_code().unwrap().unwrap();
+    let host = Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap();
+    let _serving = host.serve(tonic::service::Routes::from(server.router()));
+    let guest = std::sync::Arc::new(Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap());
+    let client = |token: &str| {
+        let guest = std::sync::Arc::clone(&guest);
+        let transport = web::tunnel(move || std::future::ready(Ok(std::sync::Arc::clone(&guest))), host.addr(), token).unwrap();
+        AccountServiceClient::new(transport)
+    };
+    let info = client("").get_server_info(pb::GetServerInfoRequest {}).await.unwrap().into_inner();
+    assert_eq!(info.name, "Test Server");
+    let request = pb::RedeemCodeRequest {
+        code: setup,
+        device_name: "Far Away".into(),
+        name: String::new(),
+    };
+    let signed_in = client("").redeem_code(request).await.unwrap().into_inner().signed_in.unwrap();
+    let me = client(&signed_in.token).who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner();
+    assert_eq!(me.device, signed_in.device);
+    assert_eq!(client("nope").who_am_i(pb::WhoAmIRequest {}).await.unwrap_err().code(), tonic::Code::Unauthenticated);
+}
