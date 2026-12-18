@@ -1120,19 +1120,13 @@ impl Outliner {
             self.navigate(Route::Journals, window, cx);
             return;
         }
-        if let Some(folder) = path.parent()
-            && let Err(error) = std::fs::create_dir_all(folder)
-        {
-            self.status = Some(format!("Cannot create {}: {error}", folder.display()).into());
-            cx.notify();
-            return;
-        }
-        let Some(mut workspace) = self.report(Workspace::open(&path)) else {
-            cx.notify();
-            return;
+        let mut workspace = match crate::open(path) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                self.status = Some(error.to_string().into());
+                return cx.notify();
+            }
         };
-        crate::collect(&workspace);
-        crate::arrange(&mut workspace);
         if let Err(error) = workspace.today() {
             self.status = Some(error.to_string().into());
         }
@@ -1143,15 +1137,16 @@ impl Outliner {
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
         }
-        self.serve(window, cx);
+        // The Name Comes First: the Service Reads the Graph's Agent Approvals by It.
         self.graph_name = name.to_owned();
-        self.connect_peers(window, cx);
         self.settings.graph = Some(name.to_owned());
         self.save_settings();
+        self.serve(window, cx);
+        self.connect_peers(window, cx);
         self.right.clear();
         self.layout = None;
         self.derived = Derived::default();
-        self.editing = None;
+        self.stop_editing();
         self.navigate(Route::Journals, window, cx);
     }
 
@@ -1542,6 +1537,30 @@ mod tests {
             assert!(!crate::connect::has_server_remote(this), "so the graph stays local");
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn switching_graphs_serves_the_new_graph_with_its_own_agent_approvals(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| {
+            this.data_dir = data.path().to_owned();
+            this.settings.agents.insert("Home".into(), ["agent:home".to_owned()].into());
+            this.settings.agents.insert("Work".into(), ["agent:work".to_owned()].into());
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Home", window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Work", window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.graph_name, "Work");
+            assert_eq!(this.agents.approved(), &["agent:work".to_owned()].into(), "Work's approvals, not Home's");
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Home", window, cx)));
+        outliner.update(cx, |this, cx| {
+            assert_eq!(this.agents.approved(), &["agent:home".to_owned()].into());
+            this.revoke_agent("agent:home", cx);
+            assert_eq!(this.settings.agents.get("Work"), Some(&["agent:work".to_owned()].into()), "Work keeps its own");
+            assert_eq!(this.settings.agents.get("Home"), None);
         });
     }
 
