@@ -170,7 +170,7 @@ impl Source for Account {
             let now = now();
             match kind {
                 Kind::Graphs => {
-                    let graphs = client.list_graphs(pb::ListGraphsRequest {}).await.map_err(crate::connect::status)?.into_inner().graphs;
+                    let graphs = crate::connect::all_graphs(&mut client).await?;
                     Ok(graphs
                         .into_iter()
                         .map(|graph| Entry {
@@ -183,8 +183,7 @@ impl Source for Account {
                         .collect())
                 }
                 Kind::Devices => {
-                    let devices =
-                        client.list_devices(pb::ListDevicesRequest {}).await.map_err(crate::connect::status)?.into_inner().devices;
+                    let devices = crate::connect::all_devices(&mut client).await?;
                     Ok(devices
                         .into_iter()
                         .map(|device| Entry {
