@@ -311,6 +311,15 @@ pub(crate) fn embedded(data_dir: &Path, library: &Path) -> Result<&'static Embed
     EMBEDDED.get_or_init(|| start_embedded(data_dir, library)).as_ref().map_err(Clone::clone)
 }
 
+/// The app's server for screens that show it, unless the app runs without one: in tests, or with
+/// `KASTALIA_NO_SERVICE` set.
+pub(crate) fn embedded_shown(data_dir: &Path, library: &Path) -> Option<&'static Embedded> {
+    if cfg!(test) || std::env::var_os(DISABLE).is_some() {
+        return None;
+    }
+    embedded(data_dir, library).ok()
+}
+
 /// The app's Tokio runtime, built the first time it is needed.
 pub(crate) fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
     if let Some(runtime) = RUNTIME.get() {

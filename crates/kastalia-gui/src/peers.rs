@@ -95,6 +95,11 @@ impl Peers {
         self.tunnel.as_ref().map(|tunnel| tunnel.url.as_str())
     }
 
+    /// Whether the tunnel is being opened, before its address is known.
+    pub(crate) fn tunnel_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
     /// Whether the open graph has company: shared from here, or followed on a server.
     pub(crate) fn is_shared(&self) -> bool {
         self.hosting.is_some() || self.replica.is_some()

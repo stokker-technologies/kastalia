@@ -32,7 +32,7 @@ use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
 use kastalia_engine::{Graph, Host};
 use kastalia_runtime::files_folder;
 use kastalia_storage::Role;
-use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member};
+use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member, Person, Share};
 
 /* === Constants === */
 
@@ -354,6 +354,56 @@ impl Server {
         }
         control.audit(Some(owner), None, "graph.unshare", &format!("{graph} from {account}"))?;
         Ok(())
+    }
+
+    /// Everyone `owner` shares a graph with, across all of their graphs.
+    pub fn people(&self, owner: &str) -> Result<Vec<Person>> {
+        Ok(self.control().people(owner)?)
+    }
+
+    /// Stops sharing every one of `owner`'s graphs with `account`.
+    pub fn remove_person(&self, owner: &str, account: &str) -> Result<()> {
+        let mut control = self.control();
+        if control.remove_person(owner, account)? == 0 {
+            return Err(Error::NotFound);
+        }
+        control.audit(Some(owner), None, "graph.unshare", &format!("all graphs from {account}"))?;
+        Ok(())
+    }
+
+    /// The share codes for `owner`'s graphs that can still be redeemed, newest first.
+    pub fn shares(&self, owner: &str) -> Result<Vec<Share>> {
+        Ok(self.control().shares(owner)?)
+    }
+
+    /// Withdraws one of `owner`'s share codes, named by its hash.
+    pub fn revoke_share(&self, owner: &str, hash: &str) -> Result<()> {
+        let mut control = self.control();
+        if !control.remove_share(owner, hash)? {
+            return Err(Error::NotFound);
+        }
+        control.audit(Some(owner), None, "code.share.revoke", hash)?;
+        Ok(())
+    }
+
+    /// `account`'s signed-in devices, newest first.
+    pub fn devices(&self, account: &str) -> Result<Vec<Device>> {
+        Ok(self.control().devices(account, None, usize::MAX)?)
+    }
+
+    /// Signs out `account`'s device `id`.
+    pub fn revoke_device(&self, account: &str, id: &str) -> Result<()> {
+        let mut control = self.control();
+        if !control.revoke_device(account, id)? {
+            return Err(Error::NotFound);
+        }
+        control.audit(Some(account), None, "device.revoke", id)?;
+        Ok(())
+    }
+
+    /// The live graphs `account` owns or can open, with its role on each, by name.
+    pub fn graphs(&self, account: &str) -> Result<Vec<(GraphRecord, Role)>> {
+        Ok(self.control().graphs(Some(account), None, usize::MAX)?)
     }
 
     /// Stops hosting `owner`'s graph `id`; its folder moves aside once its owner thread lets go of
