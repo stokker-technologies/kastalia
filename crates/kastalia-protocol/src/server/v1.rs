@@ -150,8 +150,15 @@ pub struct CreateInviteResponse {
 }
 /// Asks for the caller's devices.
 #[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListDevicesRequest {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListDevicesRequest {
+    /// The most devices to return; 0 asks for the server's default, and the server caps it.
+    #[prost(uint32, tag = "1")]
+    pub page_size: u32,
+    /// The next_page_token of the previous page; empty for the first page.
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+}
 /// The caller's devices.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -159,6 +166,9 @@ pub struct ListDevicesResponse {
     /// The signed-in devices, newest first.
     #[prost(message, repeated, tag = "1")]
     pub devices: ::prost::alloc::vec::Vec<Device>,
+    /// Asks for the next page; empty on the last page.
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
 }
 /// Signs a device out.
 #[allow(clippy::all)]
@@ -174,8 +184,15 @@ pub struct RevokeDeviceRequest {
 pub struct RevokeDeviceResponse {}
 /// Asks for the caller's graphs.
 #[allow(clippy::all)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ListGraphsRequest {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListGraphsRequest {
+    /// The most graphs to return; 0 asks for the server's default, and the server caps it.
+    #[prost(uint32, tag = "1")]
+    pub page_size: u32,
+    /// The next_page_token of the previous page; empty for the first page.
+    #[prost(string, tag = "2")]
+    pub page_token: ::prost::alloc::string::String,
+}
 /// The caller's graphs.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -183,6 +200,9 @@ pub struct ListGraphsResponse {
     /// The graphs, by name.
     #[prost(message, repeated, tag = "1")]
     pub graphs: ::prost::alloc::vec::Vec<Graph>,
+    /// Asks for the next page; empty on the last page.
+    #[prost(string, tag = "2")]
+    pub next_page_token: ::prost::alloc::string::String,
 }
 /// Creates a graph.
 #[allow(clippy::all)]

@@ -13,6 +13,7 @@
 
 /* === Modules === */
 
+pub mod endpoint;
 mod error;
 pub mod graph;
 pub mod model;
@@ -21,6 +22,7 @@ pub mod sync;
 
 /* === Re-Exports === */
 
+pub use endpoint::Endpoint;
 pub use error::{Error, Result};
 pub use prost::Message;
 

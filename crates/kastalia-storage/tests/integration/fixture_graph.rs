@@ -94,6 +94,7 @@ pub fn write(path: &Path) {
             edit: edit.name(),
             ops: &ops,
             remote: None,
+            whole: false,
         };
         store.sync(&graph, context).unwrap();
     }

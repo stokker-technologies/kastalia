@@ -63,7 +63,7 @@ pub fn prepare(config: &Path, data: &Path) -> Registry {
         }
         let adopted = registry.adopt(data);
         tracing::info!(?adopted, "registered existing graphs in place");
-        save(&registry, config);
+        let _ = save(&registry, config);
     }
     registry
 }
@@ -103,15 +103,17 @@ pub fn migrate(registry: &mut Registry, config: &Path, data: &Path, library: &Pa
         }
     }
     if changed {
-        save(registry, config);
+        let _ = save(registry, config);
     }
 }
 
-/// Writes the graph list, logging a failure: the list in memory stays usable.
-pub fn save(registry: &Registry, config: &Path) {
-    if let Err(error) = registry.save(&config.join(FILE)) {
+/// Writes the graph list. A failure is logged and returned; the list in memory stays usable.
+pub fn save(registry: &Registry, config: &Path) -> kastalia_registry::Result<()> {
+    let saved = registry.save(&config.join(FILE));
+    if let Err(error) = &saved {
         tracing::warn!(%error, "cannot save the graph list");
     }
+    saved
 }
 
 /* === Private Functions === */
@@ -141,7 +143,7 @@ mod tests {
 
         let mut registry = registry;
         registry.remove("graph").unwrap();
-        save(&registry, root);
+        save(&registry, root).unwrap();
         assert!(prepare(root, root).graphs.is_empty(), "a removed graph is not adopted again");
     }
 }

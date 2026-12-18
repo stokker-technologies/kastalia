@@ -18,7 +18,6 @@
 
 // Standard Library Imports
 use std::pin::Pin;
-use std::time::Duration;
 
 // Third Party Imports
 use kastalia_protocol::graph::v1 as pb;
@@ -40,8 +39,8 @@ use crate::model::File;
 /// The request header that names the caller's principal.
 pub const PRINCIPAL_HEADER: &str = "x-kastalia-principal";
 
-/// How often a change watch looks for new changes.
-const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// The most changes one watch message carries.
+const WATCH_PAGE: usize = 1_000;
 
 /// The longest principal a caller may name.
 const PRINCIPAL_LIMIT: usize = 128;
@@ -319,38 +318,39 @@ impl GraphService for GraphServer {
         let principal = principal(&request)?;
         let mut after = request.get_ref().after;
         let host = self.host.clone();
+        let mut changed = host.subscribe();
         let (sender, receiver) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(WATCH_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                interval.tick().await;
-                if sender.is_closed() {
-                    return;
-                }
                 let found = host
                     .run(principal.clone(), Access::Read, move |graph| {
                         graph.refresh()?;
-                        match graph.last_change()? > after {
-                            true => graph.changes_since(after),
-                            false => Ok(Vec::new()),
-                        }
+                        graph.changes_since(after)
                     })
                     .await;
-                let message = match found {
+                let changes = match found {
                     None | Some(Outcome::Declined) => Err(Status::unavailable("the graph is closed")),
-                    Some(Outcome::Ran(Err(error))) => Err(status(error)),
-                    Some(Outcome::Ran(Ok(changes))) if changes.is_empty() => continue,
-                    Some(Outcome::Ran(Ok(changes))) => {
-                        after = changes.last().map_or(after, |change| change.seq);
-                        Ok(pb::WatchChangesResponse {
-                            changes: changes.iter().map(convert::change).collect(),
-                        })
+                    Some(Outcome::Ran(result)) => result.map_err(status),
+                };
+                let changes = match changes {
+                    Ok(changes) => changes,
+                    Err(error) => {
+                        let _ = sender.send(Err(error)).await;
+                        return;
                     }
                 };
-                let failed = message.is_err();
-                if sender.send(message).await.is_err() || failed {
-                    return;
+                after = changes.last().map_or(after, |change| change.seq);
+                for page in changes.chunks(WATCH_PAGE) {
+                    let message = pb::WatchChangesResponse {
+                        changes: page.iter().map(convert::change).collect(),
+                    };
+                    if sender.send(Ok(message)).await.is_err() {
+                        return;
+                    }
+                }
+                tokio::select! {
+                    woke = changed.changed() => if woke.is_err() { return },
+                    () = sender.closed() => return,
                 }
             }
         });

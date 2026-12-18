@@ -29,9 +29,6 @@ use crate::Result;
 /// The keychain service every Kastalia credential is filed under.
 pub const SERVICE: &str = "kastalia";
 
-/// The service credentials were filed under before Syllogos became Kastalia; read once and copied.
-const LEGACY_SERVICE: &str = "syllogos";
-
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -76,12 +73,7 @@ pub trait Secrets: Send + Sync {
 
 impl Secrets for Keychain {
     fn get(&self, key: &str) -> Option<String> {
-        self.session.get(key).or_else(|| keyring::Entry::new(SERVICE, key).and_then(|entry| entry.get_password()).ok()).or_else(|| {
-            let secret = keyring::Entry::new(LEGACY_SERVICE, key).and_then(|entry| entry.get_password()).ok()?;
-            // Copy Forward; the Old Entry Stays Until the User Removes the Graph or Credential.
-            let _ = keyring::Entry::new(SERVICE, key).and_then(|entry| entry.set_password(&secret));
-            Some(secret)
-        })
+        self.session.get(key).or_else(|| keyring::Entry::new(SERVICE, key).and_then(|entry| entry.get_password()).ok())
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<Saved> {
@@ -99,8 +91,6 @@ impl Secrets for Keychain {
 
     fn delete(&self, key: &str) -> Result<()> {
         self.session.delete(key)?;
-        // Or the Legacy Copy Would Bring the Secret Back on the Next Read.
-        let _ = keyring::Entry::new(LEGACY_SERVICE, key).and_then(|entry| entry.delete_credential());
         match keyring::Entry::new(SERVICE, key).and_then(|entry| entry.delete_credential()) {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(crate::Error::Keychain(error.to_string())),
