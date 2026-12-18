@@ -195,13 +195,11 @@ def bumped_version() -> str:
 
 
 def set_version(current: str, planned: str) -> None:
-    """Move the workspace version, the exact local dependency pins and the other carriers."""
+    """Move the workspace version and the other carriers."""
     if current == planned:
         return
-    path = Path("Cargo.toml")
-    text = substitute(path, path.read_text(encoding="utf-8"), r'(?m)^(version = ")' + re.escape(current) + '(")', planned)
-    path.write_text(text.replace(f'version = "={current}" }}', f'version = "={planned}" }}'), encoding="utf-8")
-    for carrier, pattern in CARRIERS.items():
+    carriers = {"Cargo.toml": r'(?m)^(version = ")' + re.escape(current) + '(")', **CARRIERS}
+    for carrier, pattern in carriers.items():
         file = Path(carrier)
         file.write_text(substitute(file, file.read_text(encoding="utf-8"), pattern, planned), encoding="utf-8")
 
