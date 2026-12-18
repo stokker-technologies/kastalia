@@ -52,6 +52,31 @@ pub struct Registry {
 
     #[serde(default, rename = "graph")]
     pub graphs: Vec<Graph>,
+
+    /// The servers this device is signed in to. Each one's graphs sync here automatically, except
+    /// those stopped on this device.
+    #[serde(default, rename = "server", skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<Server>,
+}
+
+/// A server account this device is signed in to. Its token lives in the keychain, never here.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Server {
+    pub url: String,
+    pub account: String,
+
+    /// The account's display name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+
+    /// The server's own name, as it introduces itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+
+    /// Ids of the account's graphs this device does not sync: removed from this device, still on
+    /// the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped: Vec<String>,
 }
 
 /// One graph: its name, its SQLite database and the server it syncs with, if any. A graph lives in a
@@ -66,7 +91,7 @@ pub struct Graph {
 }
 
 /// A server a graph syncs with. The secret is never stored here, only in the keychain.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Remote {
     pub url: String,
     pub account: String,
@@ -75,6 +100,10 @@ pub struct Remote {
     /// The account's display name, shown instead of its id; empty when the server gave none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+
+    /// The graph's id on a server; empty for peers and for graphs joined before ids were kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graph: String,
 }
 
 /// What a registry load found.
@@ -334,6 +363,50 @@ impl Registry {
         Ok(())
     }
 
+    /// The server account `url` and `account` name, if this device is signed in to it.
+    pub fn server(&self, url: &str, account: &str) -> Option<&Server> {
+        self.servers.iter().find(|server| server.url == url && server.account == account)
+    }
+
+    /// Records a sign-in to a server account, keeping the graphs already stopped on this device.
+    pub fn sign_in(&mut self, server: Server) {
+        match self.servers.iter_mut().find(|known| known.url == server.url && known.account == server.account) {
+            Some(known) => {
+                known.name = server.name;
+                known.title = server.title;
+            }
+            None => self.servers.push(server),
+        }
+    }
+
+    /// Forgets a server account, and with it which of its graphs were stopped here.
+    pub fn sign_out(&mut self, url: &str, account: &str) -> Option<Server> {
+        let index = self.servers.iter().position(|server| server.url == url && server.account == account)?;
+        Some(self.servers.remove(index))
+    }
+
+    /// Stops or resumes syncing the server graph `graph` on this device.
+    pub fn set_stopped(&mut self, url: &str, account: &str, graph: &str, stopped: bool) {
+        let Some(server) = self.servers.iter_mut().find(|server| server.url == url && server.account == account) else { return };
+        server.stopped.retain(|id| id != graph);
+        if stopped {
+            server.stopped.push(graph.to_owned());
+        }
+    }
+
+    /// The registered graph that is the server graph `graph`, named `name` there. Graphs joined
+    /// before ids were kept are matched by name.
+    pub fn synced(&self, url: &str, account: &str, graph: &str, name: &str) -> Option<&Graph> {
+        let remotes = || {
+            self.graphs.iter().filter(move |known| {
+                known.remote.as_ref().is_some_and(|remote| remote.auth == Auth::Token && remote.url == url && remote.account == account)
+            })
+        };
+        remotes()
+            .find(|known| known.remote.as_ref().is_some_and(|remote| remote.graph == graph))
+            .or_else(|| remotes().find(|known| known.remote.as_ref().is_some_and(|remote| remote.graph.is_empty()) && known.name == name))
+    }
+
     /// Registers, in place, every `*.db` directly in `folder` that is not registered yet: the graphs
     /// that predate the registry. Returns the names added.
     pub fn adopt(&mut self, folder: &Path) -> Vec<String> {
@@ -380,9 +453,26 @@ impl Remote {
         self.url.split_once("://").map_or(self.url.as_str(), |(_, rest)| rest).trim_end_matches('/')
     }
 
+    /// Whether this graph syncs with a server account, as opposed to a peer.
+    pub fn is_server(&self) -> bool {
+        self.auth == Auth::Token
+    }
+
     /// The keychain entry that holds this remote's secret for `graph`.
     pub fn secret_key(&self, graph: &str) -> String {
         format!("{graph}|{}|{}", self.url, self.account)
+    }
+}
+
+impl Server {
+    /// The keychain entry that holds this account's device token.
+    pub fn secret_key(&self) -> String {
+        format!("server|{}|{}", self.url, self.account)
+    }
+
+    /// The server's name for people: its own, else its address.
+    pub fn label(&self) -> &str {
+        if self.title.is_empty() { self.url.split_once("://").map_or(self.url.as_str(), |(_, rest)| rest) } else { &self.title }
     }
 }
 

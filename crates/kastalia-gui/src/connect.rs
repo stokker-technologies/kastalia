@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kastalia_engine::sync::{ServerAddress, join_server};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
-use kastalia_registry::{Auth, Remote, Saved};
+use kastalia_registry::{Auth, Remote, Saved, Server};
 use kastalia_transport::web::{Transport, server_transport};
 
 // Local Imports
@@ -128,21 +128,33 @@ impl Outliner {
                 let graphs = form.graphs.iter().map(|graph| {
                     let (id, name) = (graph.id.clone(), graph.name.clone());
                     let outliner = outliner.clone();
-                    h_stack().gap_2().child(div().flex_1().min_w_0().truncate().child(graph.name.clone())).child(
-                        Button::new(SharedString::from(format!("server-open-{id}")))
-                            .label("Open")
-                            .small()
-                            .outline()
-                            .disabled(form.busy)
-                            .on_click(move |_, window, cx| {
-                                let (id, name) = (id.clone(), name.clone());
-                                outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
-                            }),
-                    )
+                    let here = self.registry.synced(&session.url, &session.account, &id, &name).is_some();
+                    h_stack()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().truncate().child(graph.name.clone()))
+                        .child(div().text_size(ui(12.)).text_color(palette.faint).child(if here {
+                            "On This Device"
+                        } else {
+                            "Not Synced Here"
+                        }))
+                        .child(
+                            Button::new(SharedString::from(format!("server-open-{id}")))
+                                .label(if here { "Open" } else { "Sync Here" })
+                                .small()
+                                .outline()
+                                .disabled(form.busy)
+                                .on_click(move |_, window, cx| {
+                                    let (id, name) = (id.clone(), name.clone());
+                                    outliner.update(cx, |this, cx| this.server_open_graph(id, name, window, cx)).ok();
+                                }),
+                        )
                 });
                 v_stack()
                     .gap_1()
-                    .child(note(format!("Signed in to {} as {}.", session.server, session.name)))
+                    .child(note(format!(
+                        "Signed in to {} as {}. Every graph of this account syncs to this device unless you remove it here.",
+                        session.server, session.name
+                    )))
                     .child(field("Graphs on the Server"))
                     .when(form.graphs.is_empty(), |list| list.child(note("No graphs yet.".into())))
                     .children(graphs)
@@ -161,12 +173,7 @@ impl Outliner {
                             .child(button("server-approve", "Approve", false, Self::server_approve_device))
                             .child(button("server-pair", "Pairing Code", false, Self::server_pairing_code)),
                     )
-                    .child(h_stack().pt_2().justify_end().child(button(
-                        "server-sign-out",
-                        "Use Another Server",
-                        false,
-                        Self::server_forget,
-                    )))
+                    .child(h_stack().pt_2().justify_end().child(button("server-sign-out", "Sign Out", false, Self::server_forget)))
             }
         };
         v_stack()
@@ -279,22 +286,88 @@ impl Outliner {
         if named {
             self.save_registry();
         }
-        self.server.session = Some(session);
+        // The Account Is Remembered, So Its Graphs Keep Arriving on Later Starts Without Signing In Again.
+        let server = Server {
+            url: session.url.clone(),
+            account: session.account.clone(),
+            name: session.name.clone(),
+            title: session.server.clone(),
+            stopped: Vec::new(),
+        };
+        if let Err(error) = self.secrets.set(&server.secret_key(), &session.token) {
+            tracing::warn!(%error, "cannot keep a server account's token");
+        }
+        self.registry.sign_in(server);
+        self.save_registry();
+        self.server.session = Some(session.clone());
         self.server.shown = None;
-        self.server_refresh(window, cx);
+        self.sync_account(session, window, cx);
     }
 
-    /// Lists the account's graphs on the server.
-    fn server_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.server.session.clone() else { return };
+    /// Signs in again, from the keychain, to every server account this device remembers, and syncs
+    /// their graphs here. Runs on start.
+    pub(crate) fn sync_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let servers = self.registry.servers.clone();
+        for server in servers {
+            let Some(token) = self.secrets.get(&server.secret_key()) else { continue };
+            let session = ServerSession {
+                url: server.url.clone(),
+                token,
+                account: server.account.clone(),
+                name: server.name.clone(),
+                server: server.label().to_owned(),
+            };
+            self.sync_account(session, window, cx);
+        }
+    }
+
+    /// Lists the account's graphs and copies each one this device lacks into the library, except
+    /// the graphs stopped here: like spaces in Anytype, every graph of the account shows up.
+    pub(crate) fn sync_account(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = session.clone();
         let listing = async move {
-            let mut client = accounts(&session.url, &session.token)?;
+            let mut client = accounts(&listed.url, &listed.token)?;
             Ok(client.list_graphs(pb::ListGraphsRequest {}).await.map_err(status)?.into_inner().graphs)
         };
-        self.server_run(listing, window, cx, |this, graphs, _, cx| {
-            this.server.graphs = graphs;
+        self.server_background(listing, window, cx, move |this, graphs, window, cx| {
+            if this.server.session.as_ref().is_some_and(|shown| shown.url == session.url && shown.account == session.account) {
+                this.server.graphs.clone_from(&graphs);
+            }
+            let stopped = this.registry.server(&session.url, &session.account).map(|server| server.stopped.clone()).unwrap_or_default();
+            let missing: Vec<pb::Graph> = graphs
+                .into_iter()
+                .filter(|graph| !stopped.contains(&graph.id))
+                .filter(|graph| this.registry.synced(&session.url, &session.account, &graph.id, &graph.name).is_none())
+                .collect();
+            for graph in missing {
+                this.server_join(session.clone(), graph.id, graph.name, false, window, cx);
+            }
             cx.notify();
         });
+    }
+
+    /// Runs a server call that no dialog waits for: a failure is logged and shown quietly.
+    fn server_background<T: Send + 'static>(
+        &mut self, call: impl Future<Output = Result<T, String>> + Send + 'static, window: &mut Window, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let running = match self.peers.runtime() {
+            Ok(runtime) => runtime.spawn(call),
+            Err(error) => return tracing::warn!(%error, "no sync runtime for a server call"),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome);
+            this.update_in(cx, |this, window, cx| match outcome {
+                Ok(value) => done(this, value, window, cx),
+                Err(error) => {
+                    tracing::warn!(%error, "a server sync failed");
+                    this.status = Some(format!("Server sync: {error}").into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn server_create_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,13 +383,27 @@ impl Outliner {
         };
         self.server_run(creating, window, cx, |this, graph, window, cx| {
             this.add_name.update(cx, |input, cx| input.set_value("", window, cx));
+            this.server.graphs.push(graph.clone());
             this.server_open_graph(graph.id, graph.name, window, cx);
         });
     }
 
-    /// Copies a server graph into a new folder in the library, registers it and opens it.
+    /// Opens a server graph: its copy on this device, or a new copy, which also resumes syncing it
+    /// here if it had been stopped.
     fn server_open_graph(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.server.session.clone() else { return };
+        if let Some(local) = self.registry.synced(&session.url, &session.account, &id, &name).map(|graph| graph.name.clone()) {
+            window.close_dialog(cx);
+            return self.switch_graph(&local, window, cx);
+        }
+        self.registry.set_stopped(&session.url, &session.account, &id, false);
+        self.save_registry();
+        self.server_join(session, id, name, true, window, cx);
+    }
+
+    /// Copies a server graph into a new folder in the library and registers it, opening it when
+    /// `open` holds.
+    fn server_join(&mut self, session: ServerSession, id: String, name: String, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = kastalia_domain::NodeId::parse(&id) else {
             return self.server_fail("The server sent a bad graph id.".into(), cx);
         };
@@ -327,7 +414,9 @@ impl Outliner {
             token: session.token.clone(),
         };
         let joining = async move { join_server(&server, graph, &folder).await.map_err(|error| error.to_string()) };
-        self.server_run(joining, window, cx, move |this, joined, window, cx| {
+        let finish = move |this: &mut Self, joined: kastalia_engine::sync::Joined, window: &mut Window, cx: &mut Context<Self>| {
+            // Another Join May Have Taken the Name Meanwhile, So It Is Chosen Again.
+            let local = if this.registry.get(&local).is_some() { this.registry.free_name(&name) } else { local };
             if let Err(error) = this.registry.add(&local, &joined.database) {
                 return this.server_fail(error.to_string(), cx);
             }
@@ -336,10 +425,18 @@ impl Outliner {
                 account: session.account.clone(),
                 auth: Auth::Token,
                 name: session.name.clone(),
+                graph: joined.graph.to_string(),
             };
             let saved = this.secrets.set(&remote.secret_key(&local), &session.token);
             let _ = this.registry.set_remote(&local, Some(remote));
             this.save_registry();
+            if !open {
+                if let Err(error) = saved {
+                    tracing::warn!(%error, "a synced graph's sign-in was not saved");
+                }
+                this.inform(format!("Synced {} from {}.", joined.graph_name, session.server));
+                return cx.notify();
+            }
             window.close_dialog(cx);
             this.switch_graph(&local, window, cx);
             match saved {
@@ -350,6 +447,55 @@ impl Outliner {
                     crate::product!()
                 )),
                 Err(error) => this.status = Some(format!("Opened {}, but its sign-in was not saved: {error}", joined.graph_name).into()),
+            }
+        };
+        if open { self.server_run(joining, window, cx, finish) } else { self.server_background(joining, window, cx, finish) }
+    }
+
+    /// Removes a server graph from this device only: stops syncing it here and moves its local
+    /// copy to the trash. The server keeps it, and Connect to Server can bring it back.
+    pub(crate) fn leave_server_graph(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(remote) = self.registry.get(name).and_then(|graph| graph.remote.clone()) else { return };
+        if name.eq_ignore_ascii_case(&self.graph_name) {
+            self.status = Some("Open another graph before removing this one.".into());
+            return cx.notify();
+        }
+        if !remote.graph.is_empty() {
+            self.registry.set_stopped(&remote.url, &remote.account, &remote.graph, true);
+        }
+        self.delete_graph(name, cx);
+        if self.registry.get(name).is_none() {
+            self.inform(format!("Removed {name} from this device; it stays on {}.", remote.host()));
+        }
+    }
+
+    /// Deletes a server graph on the server, for every device, and then its copy here.
+    pub(crate) fn delete_server_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(graph) = self.registry.get(name).cloned() else { return };
+        let Some(remote) = graph.remote.clone().filter(|remote| remote.is_server()) else { return };
+        if name.eq_ignore_ascii_case(&self.graph_name) {
+            self.status = Some("Open another graph before deleting this one.".into());
+            return cx.notify();
+        }
+        let Some(token) = self.secrets.get(&remote.secret_key(&graph.name)) else {
+            self.status = Some(format!("Not signed in to {}; use File > Connect to Server first.", remote.host()).into());
+            return cx.notify();
+        };
+        if remote.graph.is_empty() {
+            self.status = Some(format!("{name} was joined before graph ids were kept; open it once from Connect to Server.").into());
+            return cx.notify();
+        }
+        let id = remote.graph.clone();
+        let deleting = async move {
+            let mut client = accounts(&remote.url, &token)?;
+            client.delete_graph(pb::DeleteGraphRequest { id }).await.map_err(status)?;
+            Ok(())
+        };
+        let name = name.to_owned();
+        self.server_background(deleting, window, cx, move |this, (), _, cx| {
+            this.delete_graph(&name, cx);
+            if this.registry.get(&name).is_none() {
+                this.inform(format!("Deleted {name} everywhere."));
             }
         });
     }
@@ -390,8 +536,17 @@ impl Outliner {
         });
     }
 
+    /// Signs this device out of the account: no more of its graphs arrive here. Graphs already
+    /// here stay and keep their own sign-ins until removed.
     fn server_forget(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.server.session = None;
+        if let Some(session) = self.server.session.take()
+            && let Some(server) = self.registry.sign_out(&session.url, &session.account)
+        {
+            if let Err(error) = self.secrets.delete(&server.secret_key()) {
+                tracing::warn!(%error, "cannot delete a server account's token");
+            }
+            self.save_registry();
+        }
         self.server.graphs.clear();
         self.server.shown = None;
         self.server.error = None;

@@ -19,7 +19,7 @@
 use std::path::Path;
 
 // Third Party Imports
-use kastalia_registry::{Auth, Registry, Remote, Secrets, Session, name_for};
+use kastalia_registry::{Auth, Registry, Remote, Secrets, Server, Session, name_for};
 
 // Local Imports
 
@@ -77,6 +77,7 @@ fn the_registry_round_trips_and_an_unreadable_file_is_kept() {
                 account: "me".into(),
                 auth: Auth::Token,
                 name: "Me".into(),
+                graph: "g1".into(),
             }),
         )
         .unwrap();
@@ -90,6 +91,43 @@ fn the_registry_round_trips_and_an_unreadable_file_is_kept() {
     assert!(loaded.registry.graphs.is_empty());
     let aside = loaded.set_aside.expect("the broken file is set aside");
     assert_eq!(std::fs::read_to_string(aside).unwrap(), "[[graph]\nbroken");
+}
+
+#[test]
+fn server_graphs_are_matched_by_id_and_can_be_stopped_per_device() {
+    let mut registry = Registry::default();
+    registry.sign_in(Server {
+        url: "https://s".into(),
+        account: "a".into(),
+        ..Server::default()
+    });
+    registry.add("old", Path::new("old.db")).unwrap();
+    registry.add("new", Path::new("new.db")).unwrap();
+    let remote = |graph: &str| Remote {
+        url: "https://s".into(),
+        account: "a".into(),
+        auth: Auth::Token,
+        graph: graph.into(),
+        ..Remote::default()
+    };
+    registry.set_remote("old", Some(remote(""))).unwrap();
+    registry.set_remote("new", Some(remote("g2"))).unwrap();
+    assert_eq!(registry.synced("https://s", "a", "g2", "renamed").map(|graph| graph.name.as_str()), Some("new"));
+    assert_eq!(registry.synced("https://s", "a", "g1", "old").map(|graph| graph.name.as_str()), Some("old"), "older joins match by name");
+    assert!(registry.synced("https://other", "a", "g2", "new").is_none());
+
+    registry.set_stopped("https://s", "a", "g2", true);
+    registry.set_stopped("https://s", "a", "g2", true);
+    registry.sign_in(Server {
+        url: "https://s".into(),
+        account: "a".into(),
+        name: "Dana".into(),
+        ..Server::default()
+    });
+    let server = registry.server("https://s", "a").unwrap();
+    assert_eq!((server.name.as_str(), server.stopped.clone()), ("Dana", vec!["g2".to_owned()]), "signing in again keeps stops");
+    registry.set_stopped("https://s", "a", "g2", false);
+    assert!(registry.server("https://s", "a").unwrap().stopped.is_empty());
 }
 
 #[test]
