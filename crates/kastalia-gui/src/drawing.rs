@@ -615,8 +615,8 @@ impl Outliner {
     }
 
     /// Keys for the open drawing: the secondary key with V pastes an image, Delete or Backspace
-    /// removes the selected picture.
-    pub(crate) fn sketch_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// removes the selected picture, and Enter closes the drawing and starts a new block below it.
+    pub(crate) fn sketch_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.sketch.is_none() || self.editing.is_some() {
             return;
         }
@@ -626,6 +626,9 @@ impl Outliner {
             self.paste_picture(cx)
         } else if matches!(keystroke.key.as_str(), "delete" | "backspace") && !modifiers.modified() {
             self.delete_picture(cx)
+        } else if keystroke.key == "enter" && !modifiers.modified() {
+            let block = self.sketch.take().map(|sketch| sketch.block);
+            block.inspect(|&block| self.insert_after(block, window, cx)).is_some()
         } else {
             false
         };

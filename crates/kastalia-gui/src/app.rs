@@ -30,6 +30,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::add_graph::AddMode;
+use crate::code::new_line;
 use crate::derived::Derived;
 use crate::diagram::{Diagrams, Shown};
 use crate::math::Math;
@@ -580,17 +581,15 @@ impl Outliner {
 
     fn on_editor(&mut self, _: &Entity<TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            // Inside a Fence Enter Has Already Written a New Line, So the Block Stays Whole.
-            InputEvent::PressEnter { shift: false, secondary: false } if !self.in_fence(cx) => {
+            // Enter Always Moves On to the Next Block; in a Fence It Keeps the Fence Whole.
+            InputEvent::PressEnter { shift: false, secondary: false } if self.in_fence(cx) => self.enter_from_fence(window, cx),
+            InputEvent::PressEnter { shift: false, secondary: false } => {
                 if !self.run_slash(None, window, cx) {
                     self.split(window, cx);
                 }
             }
-            // Enter After a Fence's Closing Line, or Ctrl+Enter Anywhere in It, Starts a New Block Below.
-            InputEvent::PressEnter { shift: false, secondary } if self.in_fence(cx) && (*secondary || self.after_fence(cx)) => {
-                self.leave_fence(window, cx)
-            }
-            // Ctrl+Enter Outside a Fence Cycles the Block's Task Status, as in Logseq.
+            // Ctrl+Enter Writes a New Line in a Fence, and Cycles a Text Block's Task Status, as in Logseq.
+            InputEvent::PressEnter { shift: false, secondary: true } if self.in_fence(cx) => new_line(window, cx),
             InputEvent::PressEnter { shift: false, secondary: true } => self.cycle_task(window, cx),
             InputEvent::Change => {
                 self.editor_changed(cx);
@@ -928,17 +927,21 @@ impl Outliner {
         self.slash_dismissed = None;
     }
 
-    /// Whether Enter just wrote a new line after the closing line of the edited fence, with only
-    /// blank space after it.
-    fn after_fence(&self, cx: &App) -> bool {
-        let editor = self.editor.read(cx);
-        let value = editor.value();
-        let cursor = editor.cursor().min(value.len());
-        let Some(before) = cursor.checked_sub(1).and_then(|end| value.get(..end)) else { return false };
-        value[..cursor].ends_with('\n')
-            && value[cursor..].trim().is_empty()
-            && before.trim_end_matches([' ', '\t']).ends_with("\n```")
-            && kastalia_domain::markup::fence(before).is_some_and(|fence| fence.closed)
+    /// Enter in a fence edited as text: a fence that is only its opening line, as typed, becomes an
+    /// empty closed fence edited in the code box; any other fence stays whole and a new block starts
+    /// below it.
+    fn enter_from_fence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.editor.read(cx).value().to_string();
+        let opener = value.trim_end();
+        let only_opener = !opener.contains('\n') && kastalia_domain::markup::fence(opener).is_some_and(|fence| !fence.closed);
+        if let (true, Some(block)) = (only_opener, self.editing) {
+            let header = opener.len() + 1;
+            self.editor.update(cx, |editor, cx| editor.set_value(format!("{opener}\n\n```"), window, cx));
+            self.commit_text(window, cx);
+            self.edit(block, Caret::At(header), window, cx);
+            return;
+        }
+        self.leave_fence(window, cx);
     }
 
     /// Ends the edited fence block where its text ends and starts a new block below it.
@@ -1286,6 +1289,25 @@ impl Outliner {
         let result = self.workspace.apply(SetCollapsed { block, collapsed: !collapsed });
         self.report(result);
         cx.notify();
+    }
+
+    /// Adds an empty block after `block`, as its first child when its children are open, and edits it.
+    pub(crate) fn insert_after(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        let Some((parent, index)) = self.workspace.read(|graph| graph.position(block)) else { return };
+        let open_children = self.workspace.read(|graph| graph.node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed));
+        let (parent, index) = if open_children { (block, 0) } else { (parent, index + 1) };
+        let next = self.workspace.allocate();
+        let order = self.workspace.read(|graph| graph.order_at(parent, index, None));
+        let result = self.workspace.apply(InsertBlock {
+            block: next,
+            parent,
+            order,
+            content: String::new(),
+        });
+        if self.report(result).is_some() {
+            self.edit(next, Caret::Start, window, cx);
+        }
     }
 
     /// Adds an empty block at the end of `page` and edits it.
@@ -1759,7 +1781,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn slash_commands_write_fences_that_keep_enter_inside(cx: &mut TestAppContext) {
+    fn slash_commands_write_fences_that_enter_leaves(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let first = outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
@@ -1786,7 +1808,7 @@ mod tests {
             assert_eq!(this.editor.read(cx).value().as_ref(), "/d2");
         });
 
-        // Picking D2 Diagram Writes a Fence With the Caret Inside, Where Enter Writes New Lines
+        // Picking D2 Diagram Writes a Fence With the Caret Inside, Where Ctrl+Enter Writes New Lines
         act(window, cx, |window, cx| {
             for _ in 0..3 {
                 window.press("backspace", cx);
@@ -1795,10 +1817,10 @@ mod tests {
         act(window, cx, |window, cx| window.input("/diag", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         act(window, cx, |window, cx| window.input("a -> b", cx));
-        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.press("secondary-enter", cx));
         act(window, cx, |window, cx| window.input("b -> c", cx));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.editing, Some(first), "enter stays in the fence");
+            assert_eq!(this.editing, Some(first), "ctrl+enter stays in the fence");
             assert_eq!(this.editor.read(cx).value().as_ref(), "```d2\na -> b\nb -> c\n```");
             assert!(this.preview.is_some(), "a D2 block previews its diagram while edited");
         });
@@ -1811,7 +1833,7 @@ mod tests {
         // The Diagram Block Draws Without Waiting: a Placeholder or Its Error Shows First.
         cx.run_until_parked();
 
-        // Enter After the Closing Line Leaves the Fence for a New Block Below; Ctrl+Enter Does Anywhere
+        // Enter Anywhere in the Fence Leaves It Whole for a New Block Below
         let next_block = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
             outliner.read_with(cx, |this, _| {
                 this.workspace
@@ -1825,7 +1847,6 @@ mod tests {
         });
         outliner.read_with(cx, |this, _| assert!(this.coding.is_some(), "fences are edited in the code box"));
         act(window, cx, |window, cx| window.press("enter", cx));
-        act(window, cx, |window, cx| window.press("enter", cx));
         let created = next_block(&outliner, cx);
         assert_ne!(created, blocks_before, "a new block follows the fence");
         outliner.read_with(cx, |this, _| {
@@ -1836,9 +1857,9 @@ mod tests {
             let outliner = outliner.clone();
             move |window, cx| outliner.update(cx, |this, cx| this.edit(first, super::Caret::At(8), window, cx))
         });
-        act(window, cx, |window, cx| window.press("secondary-enter", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
-            assert_ne!(this.editing, Some(first), "ctrl+enter leaves the fence");
+            assert_ne!(this.editing, Some(first), "enter in the middle of the fence leaves it whole");
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
         });
         act(window, cx, |window, cx| window.press("escape", cx));
@@ -1905,7 +1926,41 @@ mod tests {
         act(window, cx, |window, cx| window.press("delete", cx));
         assert!(drawn(&outliner, cx).pictures.is_empty());
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
-        assert_eq!(drawn(&outliner, cx).pictures, vec![resized]);
+        assert_eq!(drawn(&outliner, cx).pictures, vec![resized.clone()]);
+
+        // Enter Closes the Drawing and Edits a New Block Below It
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.sketch.is_none(), "enter closes the drawing");
+            let next = this
+                .workspace
+                .read(|graph| graph.position(first).and_then(|(parent, index)| graph.node(parent)?.children.get(index + 1).copied()));
+            assert!(next.is_some() && this.editing == next, "the block after the drawing is edited");
+        });
+        assert_eq!(drawn(&outliner, cx).pictures, vec![resized], "the drawing keeps its pictures");
+    }
+
+    #[gpui_kit::test]
+    fn enter_after_a_typed_fence_opener_moves_into_the_code_box(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("```rust", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.input("fn main() {}", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(first));
+            assert!(this.coding.is_some(), "the fence is edited in the code box");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```rust\nfn main() {}\n```");
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_ne!(this.editing, Some(first), "enter in the code box starts the next block");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```rust\nfn main() {}\n```");
+        });
     }
 
     #[gpui_kit::test]

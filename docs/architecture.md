@@ -336,8 +336,10 @@ twice its size, code as text. Right-click adds Copy Source or Copy Code, and Del
 the block as an undoable edit. Clicking it, or a slash command that writes a fence, edits it in the
 code box (`code`): gpui-kit's code editor holding only the body, highlighted for its language, under
 a field naming the language. Each change is mirrored into the block editor as the whole fence, so
-commits, undo and the preview work as for any block. Enter writes a new line and Tab indents;
-Enter on an empty last line, or Ctrl+Enter anywhere, ends the block and starts a new one below;
+commits, undo and the preview work as for any block. As in every block, Enter ends the block and
+starts a new one below; Ctrl+Enter (Cmd+Enter on macOS) or Shift+Enter writes a new line, and Tab
+indents. A fence typed into a text block moves into the code box when Enter follows its opening
+line. Enter on an open drawing closes it and starts a new block below.
 Up on the first line and Down on the last move to the neighbouring blocks; Escape stops editing.
 While a D2 block is edited, its diagram follows the text a quarter second after typing pauses,
 below the code box; the last good diagram stays, dimmed, under an error until the source draws
