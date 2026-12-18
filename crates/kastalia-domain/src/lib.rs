@@ -34,7 +34,7 @@ pub use edits::{
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};
-pub use index::Index;
+pub use index::{Hit, Index};
 pub use metadata::{Bounds, Condition, Metadata, Query, Sort, Stamp};
 pub use namespace::Hierarchy;
 

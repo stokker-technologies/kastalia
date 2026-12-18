@@ -128,7 +128,7 @@ impl Menus {
                 ])),
             ]),
             Menu::new("Go").items([
-                MenuItem::action("Search Pages", FocusSearch),
+                MenuItem::action("Search…", FocusSearch),
                 MenuItem::separator(),
                 MenuItem::action("Journals", GoJournals),
                 MenuItem::action("Pages", GoPages),

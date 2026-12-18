@@ -32,7 +32,6 @@ use crate::model::{
 };
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
-use kastalia_domain::markup::{normalize, plain};
 use kastalia_domain::{
     DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
     SetCollapsed, SetProperty,
@@ -372,47 +371,22 @@ impl<'w> Graph<'w> {
 
     // --- Search, Tags and References ---
 
-    /// Pages whose title and blocks whose visible text contain `query`, ignoring case: matching pages
-    /// first, in page order, then blocks. Returns at most `limit` hits.
+    /// Pages whose titles and blocks whose visible text hold every word of `query`, ignoring case:
+    /// pages first, best title match first, then blocks. Returns at most `limit` hits.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        let query = normalize(query);
-        if query.is_empty() || limit == 0 {
-            return Vec::new();
-        }
-        self.view(|graph| {
-            let mut hits = Vec::new();
-            for id in graph.pages() {
-                let Some(node) = graph.node(id) else { continue };
-                if normalize(&node.title).contains(&query) {
-                    hits.push(Hit {
-                        id,
-                        page: id,
-                        kind: NodeKind::Page,
-                        text: node.title.clone(),
-                    });
-                    if hits.len() == limit {
-                        return hits;
-                    }
-                }
-            }
-            for (id, node) in &graph.nodes {
-                if node.kind != Kind::Block
-                    || !node.content.to_lowercase().contains(&query) && !normalize(&plain(&node.content)).contains(&query)
-                {
-                    continue;
-                }
-                let Some(page) = graph.page_of(*id) else { continue };
-                hits.push(Hit {
-                    id: *id,
-                    page,
-                    kind: NodeKind::Block,
-                    text: node.content.clone(),
-                });
-                if hits.len() == limit {
-                    break;
-                }
-            }
-            hits
+        self.view(|view| {
+            view.index
+                .search(view.graph, query, limit)
+                .into_iter()
+                .filter_map(|hit| {
+                    let node = view.graph.node(hit.node)?;
+                    let (kind, text) = match hit.kind {
+                        Kind::Page => (NodeKind::Page, node.title.clone()),
+                        Kind::Block => (NodeKind::Block, node.content.clone()),
+                    };
+                    Some(Hit { id: hit.node, page: hit.page, kind, text })
+                })
+                .collect()
         })
     }
 

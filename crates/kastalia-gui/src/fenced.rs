@@ -110,6 +110,7 @@ impl Outliner {
         let fenced = fence(&value);
         let in_fence = fenced.is_some();
         self.follow_slash(&value, cursor.min(value.len()), in_fence);
+        self.follow_completion(&value, cursor.min(value.len()), in_fence);
         let Some(body) = fenced.filter(|fence| fence.language == D2).map(|fence| fence.body.to_owned()) else {
             self.preview = None;
             self.preview_task = None;

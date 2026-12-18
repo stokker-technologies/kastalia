@@ -1,0 +1,378 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Completing links and tags as they are typed. `[[` opens a list of page titles under the block, and
+// so does `#` at the start of a word; the letters typed after it filter the list. Up and Down move,
+// Enter or Tab write the picked title as `[[Title]]` or `#Tag` (`#[[Two Words]]` when the title needs
+// brackets), and Escape closes the list and leaves the text as typed. A title no page has yet is
+// offered as a new page, which the link creates when it is followed. The list reads the graph's
+// index, so it costs a pass over page titles per keystroke, not a parse of every block.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+// Local Imports
+use crate::app::Outliner;
+use crate::components::{h_stack, icon, v_stack};
+use crate::theme::{MONO, ui};
+use kastalia_domain::NodeId;
+use kastalia_domain::markup::normalize;
+
+/* === Constants === */
+
+/// The most titles the list shows.
+const LIMIT: usize = 12;
+
+/// The longest query the list follows; past it the text is ordinary.
+const QUERY_LIMIT: usize = 80;
+
+/// The list's width.
+const WIDTH: f32 = 340.;
+
+/// Characters that end a bare `#tag`, as the markup reads it.
+const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// An open list: what is being completed, where it starts and the title picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    pub trigger: Trigger,
+    pub items: Vec<Item>,
+    pub selected: usize,
+}
+
+/// A link or tag being typed: where its marker starts, the text typed after it and its kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trigger {
+    /// The byte offset of `[[`, `#` or `#[[`.
+    pub start: usize,
+
+    /// The text typed after the marker, up to the caret.
+    pub query: String,
+    pub kind: Marker,
+}
+
+/* === Enums === */
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// `[[` opened a page link.
+    Link,
+
+    /// `#` opened a tag.
+    Tag,
+
+    /// `#[[` opened a tag of several words.
+    BracketTag,
+}
+
+/// One row of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A page with this title.
+    Page(NodeId, String),
+
+    /// A tag in use that names no page.
+    Tag(String),
+
+    /// A title no page has yet.
+    New(String),
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Item {
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Page(_, title) | Self::Tag(title) | Self::New(title) => title,
+        }
+    }
+}
+
+impl Outliner {
+    /// Opens, filters or closes the list after the editor's text or caret moved.
+    pub(crate) fn follow_completion(&mut self, value: &str, cursor: usize, in_fence: bool) {
+        let found = (!in_fence).then(|| detect(value, cursor)).flatten();
+        let Some(trigger) = found else {
+            self.completion = None;
+            self.completion_dismissed = None;
+            return;
+        };
+        if self.completion_dismissed == Some(trigger.start) {
+            self.completion = None;
+            return;
+        }
+        let items = self.completion_items(&trigger);
+        let selected = match &self.completion {
+            Some(open) if open.trigger.start == trigger.start && open.trigger.query == trigger.query => open.selected,
+            _ => 0,
+        };
+        self.completion = (!items.is_empty()).then(|| Completion {
+            selected: selected.min(items.len().saturating_sub(1)),
+            trigger,
+            items,
+        });
+    }
+
+    /// The titles that complete `trigger`: pages, and for a tag also the tags in use, then for a
+    /// link a new page with the typed title. A list whose only title is the one already typed
+    /// offers nothing, so Tab and Enter keep their usual meaning.
+    fn completion_items(&self, trigger: &Trigger) -> Vec<Item> {
+        let workspace = &self.workspace;
+        let mut items: Vec<Item> = workspace.read(|graph| {
+            workspace
+                .index()
+                .complete(graph, &trigger.query, LIMIT)
+                .into_iter()
+                .filter_map(|page| graph.node(page).map(|node| Item::Page(page, node.title.clone())))
+                .collect()
+        });
+        let query = trigger.query.trim();
+        if trigger.kind != Marker::Link && items.len() < LIMIT {
+            let key = normalize(query);
+            let mut tags: Vec<String> = workspace
+                .index()
+                .tags()
+                .into_iter()
+                .map(|(tag, _)| tag)
+                .filter(|tag| normalize(tag).starts_with(&key))
+                .filter(|tag| !items.iter().any(|item| normalize(item.title()) == normalize(tag)))
+                .collect();
+            tags.sort_by_key(|tag| tag.chars().count());
+            items.extend(tags.into_iter().take(LIMIT - items.len()).map(Item::Tag));
+        }
+        if trigger.kind == Marker::Link && !query.is_empty() && workspace.index().find_page(query).is_none() {
+            items.push(Item::New(query.to_owned()));
+        }
+        if let [only] = items.as_slice()
+            && normalize(only.title()) == normalize(query)
+        {
+            items.clear();
+        }
+        items
+    }
+
+    /// Moves the list's pick by `delta`, wrapping around; false when no list is open.
+    pub(crate) fn move_completion(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &mut self.completion else { return false };
+        let count = open.items.len() as isize;
+        if count > 0 {
+            open.selected = (open.selected as isize + delta).rem_euclid(count) as usize;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Closes the list and keeps the text as typed; false when no list is open.
+    pub(crate) fn dismiss_completion(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.completion.take() else { return false };
+        self.completion_dismissed = Some(open.trigger.start);
+        cx.notify();
+        true
+    }
+
+    /// Writes the picked title, or the one at `index`; false when no list is open.
+    pub(crate) fn run_completion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.completion.take() else { return false };
+        let Some(item) = open.items.get(index.unwrap_or(open.selected)) else { return true };
+        let (value, cursor) = {
+            let editor = self.editor.read(cx);
+            (editor.value().to_string(), editor.cursor().min(editor.value().len()))
+        };
+        let (range, text) = replacement(&value, cursor, &open.trigger, item.title());
+        let caret = range.start + text.len();
+        self.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(range, cx);
+            editor.replace(text, window, cx);
+            editor.set_selected_range(caret..caret, cx);
+        });
+        // The Written Reference Still Ends at the Caret, So the List Stays Closed for It.
+        self.completion_dismissed = Some(open.trigger.start);
+        self.editor_changed(cx);
+        self.completion = None;
+        cx.notify();
+        true
+    }
+
+    /// The open list, placed under the edited block.
+    pub(crate) fn render_completion(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let open = self.completion.as_ref()?;
+        let palette = self.palette;
+        let tag = open.trigger.kind != Marker::Link;
+        let rows = open.items.iter().enumerate().map(|(index, item)| {
+            let selected = index == open.selected;
+            let (glyph, hint) = match item {
+                Item::Page(..) if tag => ("hash", None),
+                Item::Page(..) => ("file-text", None),
+                Item::Tag(_) => ("hash", None),
+                Item::New(_) => ("plus", Some("New Page")),
+            };
+            h_stack()
+                .id(("complete", index))
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(selected, |row| row.bg(palette.plate))
+                .hover(move |row| row.bg(palette.plate))
+                .child(icon(glyph, palette.muted, 13.))
+                .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(item.title().to_owned()))
+                .children(hint.map(|hint| div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(hint)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run_completion(Some(index), window, cx);
+                    }),
+                )
+        });
+        Some(
+            v_stack()
+                .id("completion")
+                .w(ui(WIDTH))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .p_1()
+                .rounded_md()
+                .bg(palette.ground)
+                .border_1()
+                .border_color(palette.rule)
+                .shadow_lg()
+                .children(rows)
+                .child(
+                    div()
+                        .px_2()
+                        .pt_1p5()
+                        .pb_0p5()
+                        .mt_1()
+                        .border_t_1()
+                        .border_color(palette.rule)
+                        .text_size(ui(11.))
+                        .text_color(palette.faint)
+                        .child("↑↓ Move · Enter Insert · Esc Close"),
+                ),
+        )
+    }
+}
+
+/* === Public Functions === */
+
+/// The link or tag the caret at `cursor` is typing: an unclosed `[[` on the caret's line, or a `#`
+/// at the start of the text or after whitespace followed by tag characters.
+pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
+    let before = text.get(..cursor)?;
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    let line = &before[line_start..];
+    if let Some(open) = line.rfind("[[") {
+        let query = &line[open + 2..];
+        if !query.contains("]]") && query.chars().count() <= QUERY_LIMIT && !inside_raw(&line[..open]) {
+            let start = line_start + open;
+            let (start, kind) = match start.checked_sub(1).filter(|hash| text.as_bytes()[*hash] == b'#') {
+                Some(hash) => (hash, Marker::BracketTag),
+                None => (start, Marker::Link),
+            };
+            return Some(Trigger { start, query: query.to_owned(), kind });
+        }
+    }
+    let hash = line.rfind('#')?;
+    let query = &line[hash + 1..];
+    let opens = line[..hash].chars().next_back().is_none_or(char::is_whitespace);
+    let word = !query.contains(char::is_whitespace) && !query.contains(TAG_END) && query.chars().count() <= QUERY_LIMIT;
+    (opens && word && !inside_raw(&line[..hash])).then(|| Trigger {
+        start: line_start + hash,
+        query: query.to_owned(),
+        kind: Marker::Tag,
+    })
+}
+
+/// The range of `value` to replace and the text that completes `trigger` with `title`, taking in a
+/// closing `]]` already typed after the caret.
+pub fn replacement(value: &str, cursor: usize, trigger: &Trigger, title: &str) -> (std::ops::Range<usize>, String) {
+    let after = &value[cursor..];
+    let bracketed = matches!(trigger.kind, Marker::Link | Marker::BracketTag);
+    let end = cursor + if bracketed && after.starts_with("]]") { 2 } else { 0 };
+    let text = match trigger.kind {
+        Marker::Link => format!("[[{title}]]"),
+        Marker::Tag if title.contains(char::is_whitespace) || title.contains(TAG_END) => format!("#[[{title}]]"),
+        Marker::Tag => format!("#{title}"),
+        Marker::BracketTag => format!("#[[{title}]]"),
+    };
+    (trigger.start..end, text)
+}
+
+/* === Private Functions === */
+
+/// Whether text ending here is inside an open raw or math span, where nothing is a reference.
+fn inside_raw(before: &str) -> bool {
+    let mut escaped = false;
+    let (mut raw, mut math) = (false, false);
+    for letter in before.chars() {
+        match letter {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '`' if !math => raw = !raw,
+            '$' if !raw => math = !math,
+            _ => {}
+        }
+    }
+    raw || math
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(text: &str) -> Option<(usize, String, Marker)> {
+        detect(text, text.len()).map(|trigger| (trigger.start, trigger.query, trigger.kind))
+    }
+
+    #[::core::prelude::v1::test]
+    fn links_open_at_double_brackets_and_tags_at_word_starts() {
+        assert_eq!(found("see [[Pro"), Some((4, "Pro".into(), Marker::Link)));
+        assert_eq!(found("see [[Two Wor"), Some((4, "Two Wor".into(), Marker::Link)));
+        assert_eq!(found("see [[Done]] now"), None);
+        assert_eq!(found("#[[Two W"), Some((0, "Two W".into(), Marker::BracketTag)));
+        assert_eq!(found("filed #proj"), Some((6, "proj".into(), Marker::Tag)));
+        assert_eq!(found("#"), Some((0, "".into(), Marker::Tag)));
+        assert_eq!(found("issue#12"), None, "a hash inside a word is text");
+        assert_eq!(found("#done. next"), None);
+        assert_eq!(found("`code [[x"), None, "raw text holds no references");
+        assert_eq!(found("first line [[a\nsecond"), None, "a link stays on its line");
+    }
+
+    #[::core::prelude::v1::test]
+    fn picks_write_the_reference_and_swallow_a_typed_close() {
+        let link = detect("see [[Pro]] later", 9).unwrap();
+        assert_eq!(replacement("see [[Pro]] later", 9, &link, "Projects"), (4..11, "[[Projects]]".into()));
+        let tag = detect("filed #proj", 11).unwrap();
+        assert_eq!(replacement("filed #proj", 11, &tag, "Projects"), (6..11, "#Projects".into()));
+        assert_eq!(replacement("filed #proj", 11, &tag, "Big Project"), (6..11, "#[[Big Project]]".into()));
+        let bracket = detect("#[[Big", 6).unwrap();
+        assert_eq!(replacement("#[[Big", 6, &bracket, "Big Project"), (0..6, "#[[Big Project]]".into()));
+    }
+}

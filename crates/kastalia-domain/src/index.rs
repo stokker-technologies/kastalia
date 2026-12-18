@@ -62,6 +62,22 @@ pub struct Index {
     owners: HashMap<String, BTreeSet<NodeId>>,
 }
 
+/// One page or block that a search found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The page or block that matched.
+    pub node: NodeId,
+
+    /// The page it is on, or itself for a page.
+    pub page: NodeId,
+
+    pub kind: Kind,
+
+    /// The byte range of the first matched word in the node's own text, title or content, so a view
+    /// can place the caret there or highlight it; `None` when the match is only in the plain text.
+    pub at: Option<std::ops::Range<usize>>,
+}
+
 /* === Enums === */
 
 /* === Traits === */
@@ -69,6 +85,72 @@ pub struct Index {
 /* === Implementations === */
 
 impl Index {
+    /// Pages whose titles and blocks whose text hold every word of `query`, ignoring case, at most
+    /// `limit` of them. Pages come first, the exact title, then titles starting with the query, then
+    /// titles with a word starting with it, then titles merely containing its words. Blocks follow,
+    /// the ones holding the query as one phrase first, newest first within a rank.
+    pub fn search(&self, graph: &Graph, query: &str, limit: usize) -> Vec<Hit> {
+        let query = normalize(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        if words.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut pages: Vec<(u8, &str, NodeId)> =
+            self.keys.iter().filter_map(|(id, key)| title_rank(key, &query, &words).map(|rank| (rank, key.as_str(), *id))).collect();
+        pages.sort_unstable();
+        let mut hits: Vec<Hit> = pages
+            .into_iter()
+            .take(limit)
+            .filter_map(|(_, _, id)| {
+                let title = &graph.node(id)?.title;
+                Some(Hit {
+                    node: id,
+                    page: id,
+                    kind: Kind::Page,
+                    at: find(title, words[0]),
+                })
+            })
+            .collect();
+        if hits.len() == limit {
+            return hits;
+        }
+        let mut blocks: Vec<(u8, std::cmp::Reverse<NodeId>)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| words.iter().all(|word| entry.plain.contains(word)))
+            .map(|(id, entry)| (u8::from(!entry.plain.contains(&query)), std::cmp::Reverse(*id)))
+            .collect();
+        blocks.sort_unstable();
+        for (_, std::cmp::Reverse(id)) in blocks {
+            let Some(page) = graph.page_of(id) else { continue };
+            let at = graph.node(id).and_then(|node| find(&node.content, words[0]));
+            hits.push(Hit { node: id, page, kind: Kind::Block, at });
+            if hits.len() == limit {
+                break;
+            }
+        }
+        hits
+    }
+
+    /// Page titles for completing a link or tag as it is typed: titles starting with `prefix` first,
+    /// then titles with a word starting with it, then titles holding its words, shortest first within
+    /// a rank, at most `limit`. An empty prefix lists the shortest titles.
+    pub fn complete(&self, graph: &Graph, prefix: &str, limit: usize) -> Vec<NodeId> {
+        let query = normalize(prefix);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut found: Vec<(u8, usize, &str, NodeId)> = self
+            .keys
+            .iter()
+            .filter(|(id, key)| !key.is_empty() && graph.node(**id).is_some_and(|node| node.journal.is_none() || !query.is_empty()))
+            .filter_map(|(id, key)| {
+                let rank = if words.is_empty() { Some(1) } else { title_rank(key, &query, &words) };
+                rank.map(|rank| (rank, key.chars().count(), key.as_str(), *id))
+            })
+            .collect();
+        found.sort_unstable();
+        found.into_iter().take(limit).map(|(_, _, _, id)| id).collect()
+    }
+
     /// Indexes every node of `graph`.
     pub fn build(graph: &Graph) -> Self {
         let mut index = Self::default();
@@ -235,6 +317,31 @@ impl Index {
 
 /* === Private Functions === */
 
+/// How well a normalized title matches a query, lower being better: 0 equal, 1 starting with it, 2 a
+/// word starting with it, 3 holding all its words; `None` when it misses a word.
+fn title_rank(key: &str, query: &str, words: &[&str]) -> Option<u8> {
+    if key == query {
+        Some(0)
+    } else if key.starts_with(query) {
+        Some(1)
+    } else if key.split(|letter: char| !letter.is_alphanumeric()).any(|word| word.starts_with(query)) {
+        Some(2)
+    } else {
+        words.iter().all(|word| key.contains(word)).then_some(3)
+    }
+}
+
+/// The byte range of `word`, in lowercase, within `text`, ignoring case.
+fn find(text: &str, word: &str) -> Option<std::ops::Range<usize>> {
+    let lower = text.to_lowercase();
+    // Lowercasing Can Change Byte Lengths Outside ASCII; Only Use the Offset When It Maps Back.
+    if lower.len() != text.len() {
+        return None;
+    }
+    let start = lower.find(word)?;
+    text.is_char_boundary(start + word.len()).then_some(start..start + word.len())
+}
+
 /// Groups `blocks` by their page, leaving out `page` itself; pages in page order, blocks in outline order.
 fn group(graph: &Graph, page: NodeId, blocks: impl Iterator<Item = NodeId>) -> Vec<(NodeId, Vec<NodeId>)> {
     let mut grouped: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
@@ -285,5 +392,59 @@ mod tests {
         index.update(&fixture.graph, [block]);
         assert_eq!(index.backlinks(&fixture.graph, fixture.popular), fixture.graph.backlinks(fixture.popular));
         assert_eq!(index.tags(), fixture.graph.tags());
+    }
+
+    #[test]
+    fn search_ranks_titles_then_blocks_and_completion_ranks_prefixes() {
+        use crate::{CreatePage, InsertBlock};
+        let mut graph = Graph::default();
+        let page = |graph: &mut Graph, title: &str| {
+            let (page, block) = (NodeId::generate(), NodeId::generate());
+            Edit::from(CreatePage {
+                page,
+                block,
+                title: title.into(),
+                journal: None,
+            })
+            .commit_to(graph)
+            .unwrap();
+            (page, block)
+        };
+        let (odyssey, _) = page(&mut graph, "Odyssey");
+        let (reading, first) = page(&mut graph, "Reading List");
+        let (homer, _) = page(&mut graph, "Homer's Odyssey Notes");
+        Edit::from(EditBlock {
+            block: first,
+            content: "*The* odyssey begins at [[Homer's Odyssey Notes]]".into(),
+        })
+        .commit_to(&mut graph)
+        .unwrap();
+        let later = NodeId::generate();
+        let order = graph.order_at(reading, 1, None);
+        Edit::from(InsertBlock {
+            block: later,
+            parent: reading,
+            order,
+            content: "begins the odyssey again".into(),
+        })
+        .commit_to(&mut graph)
+        .unwrap();
+        let index = Index::build(&graph);
+
+        let hits = index.search(&graph, "ODYSSEY", 10);
+        let nodes: Vec<NodeId> = hits.iter().map(|hit| hit.node).collect();
+        assert_eq!(nodes[..2], [odyssey, homer], "the exact title, then a title with the word");
+        assert_eq!(hits[2].page, reading);
+        assert_eq!(hits.iter().filter(|hit| hit.kind == Kind::Block).count(), 2);
+        assert_eq!(hits[0].at, Some(0..7));
+
+        let phrase: Vec<NodeId> = index.search(&graph, "odyssey begins", 10).into_iter().map(|hit| hit.node).collect();
+        assert_eq!(phrase, [first, later], "the phrase before the words in another order");
+        assert!(index.search(&graph, "  ", 10).is_empty());
+        assert_eq!(index.search(&graph, "odyssey", 1).len(), 1);
+
+        assert_eq!(index.complete(&graph, "od", 10), [odyssey, homer]);
+        assert_eq!(index.complete(&graph, "read", 10), [reading]);
+        assert_eq!(index.complete(&graph, "", 2), [odyssey, reading], "shortest titles first");
     }
 }

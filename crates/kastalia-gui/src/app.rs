@@ -159,7 +159,8 @@ pub struct Outliner {
     pub(crate) code: Entity<gpui_kit::component::input::EditorState>,
     pub(crate) coding: Option<crate::code::Coding>,
     pub(crate) code_language: Entity<InputState>,
-    pub(crate) finder: Entity<InputState>,
+    /// The search palette, opened with Ctrl+K.
+    pub(crate) search: crate::search::Search,
     pub(crate) new_property: Entity<InputState>,
     pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
@@ -200,6 +201,9 @@ pub struct Outliner {
     /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
     pub(crate) slash: Option<crate::slash::Slash>,
     pub(crate) slash_dismissed: Option<usize>,
+    /// The link or tag completion list, when open, and the marker Escape closed it at.
+    pub(crate) completion: Option<crate::complete::Completion>,
+    pub(crate) completion_dismissed: Option<usize>,
     pub(crate) commands: crate::slash::Commands,
     /// The commands with the graph's templates, read as the palette opened.
     pub(crate) slash_commands: crate::slash::Commands,
@@ -260,7 +264,7 @@ impl Outliner {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let code = Self::code_editor(window, cx);
         let code_language = Self::language_field(window, cx);
-        let finder = cx.new(|cx| InputState::new(window, cx).placeholder("Search or create a page"));
+        let search = crate::search::Search::new(window, cx);
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
         let template_name = cx.new(|cx| InputState::new(window, cx).placeholder("Template name"));
@@ -281,7 +285,7 @@ impl Outliner {
             cx.subscribe_in(&editor, window, Self::on_editor),
             cx.subscribe_in(&code, window, Self::on_code),
             cx.subscribe_in(&code_language, window, Self::on_code_language),
-            cx.subscribe_in(&finder, window, Self::on_finder),
+            cx.subscribe_in(&search.input, window, Self::on_search),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -342,7 +346,7 @@ impl Outliner {
             code,
             coding: None,
             code_language,
-            finder,
+            search,
             new_property,
             page_list,
             focus,
@@ -367,6 +371,8 @@ impl Outliner {
             last_preview: RefCell::default(),
             slash: None,
             slash_dismissed: None,
+            completion: None,
+            completion_dismissed: None,
             commands: crate::slash::Commands::default(),
             slash_commands: crate::slash::Commands::default(),
             inks: crate::drawing::Inks::default(),
@@ -667,7 +673,7 @@ impl Outliner {
             // Enter Always Moves On to the Next Block; in a Fence It Keeps the Fence Whole.
             InputEvent::PressEnter { shift: false, secondary: false } if self.in_fence(cx) => self.enter_from_fence(window, cx),
             InputEvent::PressEnter { shift: false, secondary: false } => {
-                if !self.run_slash(None, window, cx) {
+                if !self.run_completion(None, window, cx) && !self.run_slash(None, window, cx) {
                     self.split(window, cx);
                 }
             }
@@ -688,17 +694,6 @@ impl Outliner {
                 cx.notify();
             }
             _ => {}
-        }
-    }
-
-    fn on_finder(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let InputEvent::PressEnter { .. } = event {
-            let title = self.finder.read(cx).value().trim().to_owned();
-            if title.is_empty() {
-                return;
-            }
-            self.finder.update(cx, |finder, cx| finder.set_value("", window, cx));
-            self.open_title(&title, false, window, cx);
         }
     }
 
@@ -745,7 +740,7 @@ impl Outliner {
     }
 
     fn on_indent(&mut self, _: &IndentBlock, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_slash(None, window, cx) {
+        if self.run_completion(None, window, cx) || self.run_slash(None, window, cx) {
             return;
         }
         if let Some(block) = self.editing {
@@ -773,7 +768,7 @@ impl Outliner {
 
     /// Up moves within a multi-line block first, then to the block above.
     fn on_previous(&mut self, _: &PreviousBlock, window: &mut Window, cx: &mut Context<Self>) {
-        if self.move_slash(-1, cx) {
+        if self.move_completion(-1, cx) || self.move_slash(-1, cx) {
             return;
         }
         let first_line = {
@@ -789,7 +784,7 @@ impl Outliner {
 
     /// Down moves within a multi-line block first, then to the block below.
     fn on_next(&mut self, _: &NextBlock, window: &mut Window, cx: &mut Context<Self>) {
-        if self.move_slash(1, cx) {
+        if self.move_completion(1, cx) || self.move_slash(1, cx) {
             return;
         }
         let last_line = {
@@ -819,7 +814,7 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_slash(cx) || self.stop_sketch(cx) {
+        if self.dismiss_completion(cx) || self.dismiss_slash(cx) || self.stop_sketch(cx) {
             return;
         }
         if !self.commit_text(window, cx) {
@@ -1110,6 +1105,8 @@ impl Outliner {
         self.last_preview.replace(None);
         self.slash = None;
         self.slash_dismissed = None;
+        self.completion = None;
+        self.completion_dismissed = None;
     }
 
     /// Enter in a fence edited as text: a fence that is only its opening line, as typed, becomes an
@@ -1473,6 +1470,27 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Unfolds every folded block above `block`, so it shows on its page, as one undoable edit each.
+    pub(crate) fn reveal(&mut self, block: NodeId, cx: &mut Context<Self>) {
+        let folded: Vec<NodeId> = self.workspace.read(|graph| {
+            let mut out = Vec::new();
+            let mut current = graph.node(block).and_then(|node| node.parent);
+            while let Some(id) = current {
+                let Some(node) = graph.node(id) else { break };
+                if node.kind == Kind::Block && node.collapsed {
+                    out.push(id);
+                }
+                current = node.parent;
+            }
+            out
+        });
+        for ancestor in folded {
+            let result = self.workspace.apply(SetCollapsed { block: ancestor, collapsed: false });
+            self.report(result);
+        }
+        cx.notify();
+    }
+
     /// Adds an empty block after `block`, as its first child when its children are open, and edits it.
     pub(crate) fn insert_after(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
@@ -1574,7 +1592,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.set_zoom(theme::zoom(cx) + theme::ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.set_zoom(theme::zoom(cx) - theme::ZOOM_STEP, window, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.set_zoom(1., window, cx)))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.finder.update(cx, |input, cx| input.focus(window, cx))))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
             .on_action(cx.listener(|this, _: &GoJournals, window, cx| this.navigate(Route::Journals, window, cx)))
             .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
             .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
@@ -1603,6 +1621,7 @@ impl Render for Outliner {
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
             .children(self.render_whiteboard(cx))
+            .children(self.render_search(cx))
     }
 }
 
@@ -2066,6 +2085,89 @@ mod tests {
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "", "one undo takes the template back");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn typed_links_and_tags_complete_from_page_titles(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            this.workspace.page("Odyssey").unwrap();
+            this.workspace.page("Big Project").unwrap();
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("read [[ody", cx));
+        outliner.read_with(cx, |this, _| {
+            let open = this.completion.as_ref().expect("[[ opens the list");
+            assert_eq!(open.items[0].title(), "Odyssey");
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(this.completion.is_none());
+            assert_eq!(this.editing, Some(first), "Enter picks the title rather than splitting the block");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]]");
+        });
+
+        // A Tag of Two Words Is Written in Brackets; Escape Leaves the Text as Typed
+        act(window, cx, |window, cx| window.input(" #big", cx));
+        act(window, cx, |window, cx| window.press("tab", cx));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]]"));
+        act(window, cx, |window, cx| window.input(" #od", cx));
+        outliner.read_with(cx, |this, _| assert!(this.completion.is_some(), "a tag lists page titles too"));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(this.completion.is_none());
+            assert_eq!(this.editing, Some(first), "Escape closes the list before it stops editing");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn search_opens_pages_blocks_and_new_pages(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (odyssey, notes, block) = outliner.update(cx, |this, _| {
+            let odyssey = this.workspace.page("Odyssey").unwrap();
+            let notes = this.workspace.page("Notes").unwrap();
+            let block = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block,
+                    content: "Reading the odyssey again".into(),
+                })
+                .unwrap();
+            (odyssey, notes, block)
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::FocusSearch), cx));
+        outliner.read_with(cx, |this, _| assert!(this.search.open, "Ctrl+K opens the palette"));
+        act(window, cx, |window, cx| window.input("odyssey", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(!this.search.open);
+            assert_eq!(this.route, Route::Page(odyssey), "the title match comes first");
+        });
+
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::FocusSearch), cx));
+        act(window, cx, |window, cx| window.input("odyssey again", cx));
+        act(window, cx, |window, cx| window.press("down", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.route, Route::Page(notes));
+            assert_eq!(this.editing, Some(block), "a block opens on its page, edited at the match");
+            assert_eq!(this.editor.read(cx).cursor(), 12);
+        });
+
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::FocusSearch), cx));
+        act(window, cx, |window, cx| window.input("Iliad", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(!this.search.open, "Escape closes it"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::FocusSearch), cx));
+        act(window, cx, |window, cx| window.input("Iliad", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            let iliad = this.workspace.index().find_page("Iliad").expect("Enter on the Create row makes the page");
+            assert_eq!(this.route, Route::Page(iliad));
         });
     }
 
