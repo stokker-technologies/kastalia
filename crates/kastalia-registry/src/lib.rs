@@ -71,6 +71,10 @@ pub struct Remote {
     pub url: String,
     pub account: String,
     pub auth: Auth,
+
+    /// The account's display name, shown instead of its id; empty when the server gave none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 /// What a registry load found.
@@ -366,6 +370,16 @@ impl Registry {
 }
 
 impl Remote {
+    /// Who this graph syncs as, for people: the account's name, else its id.
+    pub fn who(&self) -> &str {
+        if self.name.is_empty() { &self.account } else { &self.name }
+    }
+
+    /// The server's address without its scheme, such as `notes.example.com`.
+    pub fn host(&self) -> &str {
+        self.url.split_once("://").map_or(self.url.as_str(), |(_, rest)| rest).trim_end_matches('/')
+    }
+
     /// The keychain entry that holds this remote's secret for `graph`.
     pub fn secret_key(&self, graph: &str) -> String {
         format!("{graph}|{}|{}", self.url, self.account)

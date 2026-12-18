@@ -145,6 +145,10 @@ impl Outliner {
         if store.is_hosting() {
             self.host_open_graph(window, cx);
         } else if let Some(url) = replica::server_url(store) {
+            // A server graph whose remote was disconnected stays local, with its changes kept.
+            if !crate::connect::has_server_remote(self) {
+                return;
+            }
             match crate::connect::server_token(self) {
                 Some((_, token)) => self.follow(Upstream::Server(ServerAddress { url, token }), window, cx),
                 None => self.status = Some("Sign in to this graph's server again: open Add Graph, then Connect to Server.".into()),
@@ -244,6 +248,7 @@ impl Outliner {
             url: format!("peer://{}", invite.host.id),
             account: self.settings.name.clone().unwrap_or_default(),
             auth: Auth::Invite,
+            name: joined.host_name.clone(),
         };
         let _ = self.registry.set_remote(&name, Some(remote));
         self.save_registry();
