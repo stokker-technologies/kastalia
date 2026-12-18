@@ -346,8 +346,7 @@ impl GraphTools {
 
     /// The journal page of `date`, if that day has one.
     async fn journal_page(&self, date: &Date) -> Result<Option<String>, String> {
-        let journals = self.client().journals().await.map_err(fail)?;
-        Ok(journals.into_iter().find(|page| page.journal.as_ref() == Some(date)).map(|page| page.id))
+        Ok(self.client().journal_page(*date).await.map_err(fail)?.map(|page| page.id))
     }
 
     async fn page_view(&self, id: &str) -> Result<PageView, String> {
@@ -533,11 +532,10 @@ impl GraphTools {
             return Err("give content, collapsed or both".into());
         }
         let mut client = self.client();
-        if let Some(content) = &args.content {
-            client.set_content(&args.id, content).await.map_err(fail)?;
-        }
-        if let Some(collapsed) = args.collapsed {
-            client.set_collapsed(&args.id, collapsed).await.map_err(fail)?;
+        match &args.content {
+            // Text and fold change together, as one edit and one undo step.
+            Some(content) => client.edit_block(&args.id, content, args.collapsed).await.map_err(fail)?,
+            None => client.set_collapsed(&args.id, args.collapsed.unwrap_or_default()).await.map_err(fail)?,
         }
         Ok(Json(Changed { id: args.id }))
     }

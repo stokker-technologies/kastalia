@@ -192,7 +192,8 @@ const SHARING: &str = r"
 pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
     let found = classify(connection)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    // FULL Syncs the Log on Every Commit, So a Power Cut Keeps the Last Edit; Commits Are Per Edit, Not Per Keystroke.
+    connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     if found > 0 && found < VERSION {

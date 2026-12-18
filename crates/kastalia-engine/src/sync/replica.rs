@@ -43,9 +43,6 @@ use kastalia_storage::{Envelope, Log};
 
 /* === Constants === */
 
-/// How often the replica looks for local edits to push.
-const POLL: Duration = Duration::from_millis(40);
-
 /// The most operations one push carries.
 const BATCH: usize = 500;
 
@@ -446,6 +443,9 @@ async fn session(
     hello.host_name.clone_into(host_name);
     let files = Folder::open(files_folder(&options.database))?;
     let log = Log::open(&options.database)?;
+    // Local Edits Wake the Replica Through the Host's Change Signal, Which Also Sees Commits From the App's Own Connection.
+    host.follow(&options.database)?;
+    let mut changes = host.subscribe();
 
     // Push What Waited Offline First, So the Stream Brings It Back Acknowledged.
     push(&mut client, host, &graph, &files, role).await?;
@@ -458,8 +458,6 @@ async fn session(
         role,
         unsent,
     });
-    let mut version = log.data_version()?;
-    let mut ticker = tokio::time::interval(POLL);
     loop {
         tokio::select! {
             event = stream.next() => {
@@ -489,12 +487,11 @@ async fn session(
                 };
                 client.present(request).await.map_err(status_error)?;
             }
-            _ = ticker.tick() => {
-                let now = log.data_version()?;
-                if now == version {
-                    continue;
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return Ok(());
                 }
-                version = now;
+                changes.mark_unchanged();
                 if log.has_unsent()? {
                     status.send_replace(Status::Online { host_name: host_name.clone(), role, unsent: true });
                     push(&mut client, host, &graph, &files, role).await?;

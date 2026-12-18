@@ -51,6 +51,9 @@ pub const SYNC: &str = "sync";
 /// How many times closing asks Harmos to stop before reporting its error.
 const STOP_ATTEMPTS: usize = 3;
 
+/// How long a blob no graph row names waits in the blob store's trash before it is deleted for good.
+pub const BLOB_TRASH_KEPT: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -757,8 +760,10 @@ impl Workspace {
         self.apply(DetachFile { node, file })
     }
 
-    /// Deletes the blobs no file or `blob:` reference in block text names, live or on a deleted node,
-    /// and returns how many went.
+    /// Moves the blobs no file or `blob:` reference in block text names, live or on a deleted node, to
+    /// the store's trash, and returns how many went. Blobs named again are brought back from the trash,
+    /// and blobs that have waited there for [`BLOB_TRASH_KEPT`] are deleted for good. Only names this
+    /// build can read count, so the trash is what keeps a newer build's files safe from an older one.
     /// Call it only when no undo history could bring a detached file back, such as on opening.
     pub fn collect_blobs(&self) -> Result<usize> {
         let referenced: std::collections::HashSet<String> = self.read(|graph| {
@@ -772,13 +777,19 @@ impl Workspace {
                 })
                 .collect()
         });
-        let mut removed = 0;
-        for hash in self.blobs.list()? {
-            if !referenced.contains(&hash) {
-                self.blobs.remove(&hash)?;
-                removed += 1;
+        let held: std::collections::HashSet<String> = self.blobs.list()?.into_iter().collect();
+        // A Blob Moved to the Trash That Something Names Again, Such as an Older Build's Graph, Comes Back.
+        for hash in referenced.difference(&held) {
+            if kastalia_blobs::check(hash).is_ok() {
+                self.blobs.restore(hash)?;
             }
         }
+        let mut removed = 0;
+        for hash in held.difference(&referenced) {
+            self.blobs.remove(hash)?;
+            removed += 1;
+        }
+        self.blobs.purge(BLOB_TRASH_KEPT)?;
         Ok(removed)
     }
 

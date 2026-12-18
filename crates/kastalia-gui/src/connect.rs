@@ -350,15 +350,7 @@ impl Outliner {
         let listed = session.clone();
         let listing = async move {
             let mut client = accounts(&listed.url, &listed.token)?;
-            let (mut graphs, mut page_token) = (Vec::new(), String::new());
-            loop {
-                let page = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
-                graphs.extend(page.graphs);
-                if page.next_page_token.is_empty() {
-                    break Ok(graphs);
-                }
-                page_token = page.next_page_token;
-            }
+            all_graphs(&mut client).await
         };
         self.server_call(true, listing, window, cx, move |this, graphs, window, cx| {
             // Signed Out Meanwhile: the Account's Graphs No Longer Come Here.
@@ -716,6 +708,32 @@ fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<Serve
         name: account.name,
         server,
     })
+}
+
+/// Every graph of the signed-in account, following the server's pages.
+pub(crate) async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Graph>, String> {
+    let (mut graphs, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+        graphs.extend(page.graphs);
+        if page.next_page_token.is_empty() {
+            return Ok(graphs);
+        }
+        page_token = page.next_page_token;
+    }
+}
+
+/// Every signed-in device of the account, following the server's pages.
+pub(crate) async fn all_devices(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Device>, String> {
+    let (mut devices, mut page_token) = (Vec::new(), String::new());
+    loop {
+        let page = client.list_devices(pb::ListDevicesRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
+        devices.extend(page.devices);
+        if page.next_page_token.is_empty() {
+            return Ok(devices);
+        }
+        page_token = page.next_page_token;
+    }
 }
 
 pub(crate) fn status(status: tonic::Status) -> String {

@@ -122,14 +122,16 @@ class ListPagesResponse(_message.Message):
     def __init__(self, pages: _Optional[_Iterable[_Union[PageInfo, _Mapping]]] = ...) -> None: ...
 
 class GetPageRequest(_message.Message):
-    __slots__ = ("title", "id", "identifier")
+    __slots__ = ("title", "id", "identifier", "journal")
     TITLE_FIELD_NUMBER: _ClassVar[int]
     ID_FIELD_NUMBER: _ClassVar[int]
     IDENTIFIER_FIELD_NUMBER: _ClassVar[int]
+    JOURNAL_FIELD_NUMBER: _ClassVar[int]
     title: str
     id: str
     identifier: str
-    def __init__(self, title: _Optional[str] = ..., id: _Optional[str] = ..., identifier: _Optional[str] = ...) -> None: ...
+    journal: _property_pb2.Date
+    def __init__(self, title: _Optional[str] = ..., id: _Optional[str] = ..., identifier: _Optional[str] = ..., journal: _Optional[_Union[_property_pb2.Date, _Mapping]] = ...) -> None: ...
 
 class GetPageResponse(_message.Message):
     __slots__ = ("page",)
@@ -384,12 +386,14 @@ class InsertBlockResponse(_message.Message):
     def __init__(self, block: _Optional[str] = ...) -> None: ...
 
 class SetContentRequest(_message.Message):
-    __slots__ = ("block", "content")
+    __slots__ = ("block", "content", "collapsed")
     BLOCK_FIELD_NUMBER: _ClassVar[int]
     CONTENT_FIELD_NUMBER: _ClassVar[int]
+    COLLAPSED_FIELD_NUMBER: _ClassVar[int]
     block: str
     content: str
-    def __init__(self, block: _Optional[str] = ..., content: _Optional[str] = ...) -> None: ...
+    collapsed: bool
+    def __init__(self, block: _Optional[str] = ..., content: _Optional[str] = ..., collapsed: _Optional[bool] = ...) -> None: ...
 
 class SetContentResponse(_message.Message):
     __slots__ = ()

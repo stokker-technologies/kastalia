@@ -196,3 +196,16 @@ fn metadata_sorts_and_filters_pages() {
     assert_eq!(block.len(), 1);
     assert_eq!(block[0].metadata.label, None);
 }
+
+#[test]
+fn text_and_fold_change_in_one_undo_step() {
+    let mut graph = Graph::in_memory().unwrap();
+    let page = graph.create_page("Fold", &[Outline::new("parent").child(Outline::new("child"))]).unwrap();
+    let block = graph.children(page).unwrap()[0].id;
+    graph.set_content_and_collapsed(block, "folded parent", true).unwrap();
+    let tree = graph.tree(page).unwrap();
+    assert_eq!((tree.blocks[0].content.as_str(), tree.blocks[0].collapsed), ("folded parent", true));
+    assert!(graph.undo().unwrap());
+    let tree = graph.tree(page).unwrap();
+    assert_eq!((tree.blocks[0].content.as_str(), tree.blocks[0].collapsed), ("parent", false), "one undo reverts both");
+}

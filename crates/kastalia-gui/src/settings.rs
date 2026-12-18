@@ -151,9 +151,20 @@ impl Panel {
 }
 
 impl Settings {
-    /// Reads the settings, falling back to defaults when the file is missing or unreadable.
+    /// Reads the settings, falling back to defaults when the file is missing or unreadable. A file
+    /// that exists but does not parse, such as one with a typo from a hand edit, is first copied aside
+    /// as `settings.toml.broken`, so the next save cannot overwrite the only copy of it.
     pub fn load(path: &Path) -> Self {
-        let mut settings: Self = std::fs::read_to_string(path).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default();
+        let text = std::fs::read_to_string(path).ok();
+        let parsed = text.as_deref().map(toml::from_str::<Self>);
+        if let Some(Err(error)) = &parsed {
+            let aside = path.with_extension("toml.broken");
+            tracing::warn!(%error, path = %path.display(), aside = %aside.display(), "cannot read settings; kept a copy and using defaults");
+            if let Err(error) = std::fs::copy(path, &aside) {
+                tracing::warn!(%error, "cannot keep a copy of the unreadable settings");
+            }
+        }
+        let mut settings: Self = parsed.and_then(Result::ok).unwrap_or_default();
         // The Built-In Themes Were Once Named Stokker Light and Stokker Dark.
         if let Choice::Named(name) = &mut settings.theme
             && let Some(plain) = name.strip_prefix("Stokker ").filter(|plain| matches!(*plain, "Light" | "Dark"))
@@ -163,10 +174,13 @@ impl Settings {
         settings
     }
 
+    /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
+    /// disk mid-write leaves the previous settings whole.
     pub fn save(&self, path: &Path) {
-        let result = toml::to_string_pretty(self)
-            .map_err(|error| error.to_string())
-            .and_then(|text| std::fs::write(path, text).map_err(|error| error.to_string()));
+        let result = toml::to_string_pretty(self).map_err(|error| error.to_string()).and_then(|text| {
+            let temporary = path.with_extension("toml.tmp");
+            write_synced(&temporary, &text).and_then(|()| std::fs::rename(&temporary, path)).map_err(|error| error.to_string())
+        });
         if let Err(error) = result {
             tracing::warn!(%error, path = %path.display(), "cannot save settings");
         }
@@ -254,6 +268,15 @@ pub fn cache_dir() -> PathBuf {
 
 /* === Private Functions === */
 
+/// Writes `text` to `path` and flushes it to disk before returning, so a rename over the old file
+/// never exposes a file whose bytes are still in the cache.
+fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
 /* === Tests === */
 
 #[cfg(test)]
@@ -275,5 +298,22 @@ mod tests {
         assert_eq!(loaded, settings);
         assert_eq!(loaded.recent["graph"].len(), RECENT);
         assert_eq!(loaded.recent["graph"][0], "page 3");
+    }
+
+    #[::core::prelude::v1::test]
+    fn saving_replaces_the_file_whole_and_a_broken_file_is_kept_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.toml");
+        let settings = Settings {
+            theme: Choice::Named("Dark".into()),
+            ..Settings::default()
+        };
+        settings.save(&path);
+        assert_eq!(Settings::load(&path), settings);
+        assert!(!root.path().join("settings.toml.tmp").exists());
+
+        std::fs::write(&path, "theme = [unclosed").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        assert_eq!(std::fs::read_to_string(root.path().join("settings.toml.broken")).unwrap(), "theme = [unclosed");
     }
 }
