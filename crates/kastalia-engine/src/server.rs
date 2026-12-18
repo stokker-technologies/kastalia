@@ -29,10 +29,10 @@ use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Status};
 
 // Local Imports
-use crate::endpoint::Endpoint;
 use crate::error::Result;
 use crate::host::Host;
 use crate::service::GraphServer;
+use kastalia_protocol::Endpoint;
 
 /* === Constants === */
 

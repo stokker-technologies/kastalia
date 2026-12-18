@@ -32,19 +32,19 @@
 /* === Modules === */
 
 mod client;
-mod endpoint;
 mod error;
 mod values;
 
 /* === Re-Exports === */
 
 pub use client::{Client, Connect, DEFAULT_PRINCIPAL, Watch};
-pub use endpoint::Endpoint;
 pub use error::{Error, Result};
 /// The gRPC status code an [`Error::Status`] carries.
 pub use tonic::Code;
 pub use values::{Outline, Position, Value, properties};
 
+/// The endpoint file a server writes beside a graph's database.
+pub use kastalia_protocol::Endpoint;
 /// The service's messages, as generated from `proto/kastalia/graph/v1/graph.proto`.
 pub use kastalia_protocol::graph::v1 as proto;
 pub use kastalia_protocol::graph::v1::{
