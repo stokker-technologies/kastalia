@@ -31,13 +31,22 @@ use kastalia_domain::NodeId;
 use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
 use kastalia_engine::{Graph, Host};
 use kastalia_runtime::files_folder;
-use kastalia_storage::Log;
-use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord};
+use kastalia_storage::Role;
+use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member};
 
 /* === Constants === */
 
 /// The account database in the data folder.
 const CONTROL: &str = "control.db";
+
+/// The account of the person whose PC runs the server the app embeds.
+const LOCAL_OWNER: &str = "local";
+
+/// How long a share code works unless its maker asks otherwise.
+pub(crate) const SHARE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The longest a share code can work, in days.
+const MAX_SHARE_DAYS: u32 = 365;
 
 /// The name prefix of a graph folder still being made.
 const STAGING: &str = ".new-";
@@ -86,6 +95,13 @@ struct Members {
     control: Arc<Mutex<Control>>,
 }
 
+/// A graph shared from the process that has it open; dropping it stops sharing it, which ends the
+/// streams of the devices that follow it.
+pub struct SharedGraph {
+    sync: HostService,
+    id: NodeId,
+}
+
 /* === Enums === */
 
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +120,9 @@ pub enum Error {
 
     #[error("{0}")]
     Invalid(String),
+
+    #[error("no such graph of yours")]
+    NotFound,
 }
 
 /* === Implementations === */
@@ -269,6 +288,74 @@ impl Server {
         Ok(graph.id().to_string())
     }
 
+    /// The account of the person whose PC runs this server, made on first use. It owns the graphs
+    /// they share from the app.
+    pub fn local_owner(&self, name: &str) -> Result<Account> {
+        let mut control = self.control();
+        if let Some(account) = control.account(LOCAL_OWNER)? {
+            return Ok(account);
+        }
+        Ok(control.create_account(LOCAL_OWNER, &clean_name(name, "Owner"), "", true)?)
+    }
+
+    /// Shares the graph `id` that this process has open, behind `host`, as `owner`'s: records it
+    /// where it lives, at `database`, and serves it to the accounts it is shared with. The graph
+    /// must already sequence its log; see `Workspace::start_hosting`.
+    pub fn share_graph(&self, owner: &Account, id: NodeId, name: &str, database: &Path, host: Host) -> Result<SharedGraph> {
+        let folder = database.parent().map(std::path::absolute).transpose()?.unwrap_or_default();
+        let record = self.control().graph(&id.to_string())?;
+        match record {
+            Some(record) if record.owner != owner.id => return Err(Error::Invalid("another account owns this graph here".into())),
+            Some(_) => {}
+            None => drop(self.control().add_graph(&id.to_string(), &owner.id, &clean_name(name, "Untitled"), &folder.to_string_lossy())?),
+        }
+        self.shared.sync.share(Hosted {
+            id,
+            name: name.to_owned(),
+            files: files_folder(database),
+            database: database.to_owned(),
+            host,
+        })?;
+        Ok(SharedGraph { sync: self.shared.sync.clone(), id })
+    }
+
+    /// Mints a code that shares `owner`'s graph `graph` with `role` for `uses` people (any number
+    /// when `None`) for `days` days (the default when `None`). Returns the code and when it expires.
+    pub fn share_code(&self, owner: &str, graph: &str, role: Role, uses: Option<u32>, days: Option<u32>) -> Result<(String, i64)> {
+        if role == Role::Owner {
+            return Err(Error::Invalid("a share code grants editor or viewer".into()));
+        }
+        let mut control = self.control();
+        if control.graph(graph)?.is_none_or(|record| record.owner != owner) {
+            return Err(Error::NotFound);
+        }
+        let life = days.map_or(SHARE_LIFE, |days| Duration::from_secs(u64::from(days.clamp(1, MAX_SHARE_DAYS)) * 24 * 60 * 60));
+        let code = secret::code(3);
+        let expires_at = now() + millis(life);
+        control.add_share(&secret::hash_code(&code), graph, role, owner, expires_at, uses.map(i64::from))?;
+        control.audit(Some(owner), None, "code.share", &format!("{graph} as {role}"))?;
+        Ok((code, expires_at))
+    }
+
+    /// The people `owner`'s graph `graph` is shared with.
+    pub fn members(&self, owner: &str, graph: &str) -> Result<Vec<Member>> {
+        let control = self.control();
+        if control.graph(graph)?.is_none_or(|record| record.owner != owner) {
+            return Err(Error::NotFound);
+        }
+        Ok(control.members(graph)?)
+    }
+
+    /// Stops sharing `owner`'s graph `graph` with `account`.
+    pub fn remove_member(&self, owner: &str, graph: &str, account: &str) -> Result<()> {
+        let mut control = self.control();
+        if control.graph(graph)?.is_none_or(|record| record.owner != owner) || !control.remove_member(graph, account)? {
+            return Err(Error::NotFound);
+        }
+        control.audit(Some(owner), None, "graph.unshare", &format!("{graph} from {account}"))?;
+        Ok(())
+    }
+
     /// Stops hosting `owner`'s graph `id`; its folder moves aside once its owner thread lets go of
     /// it, or at the next start. `false` when they own no such graph.
     pub fn delete_graph(&self, owner: &str, id: &str) -> Result<bool> {
@@ -403,7 +490,7 @@ impl Server {
 }
 
 impl Gate for Members {
-    fn admit(&self, request: &tonic::Extensions, graph: NodeId, _: &Log) -> Result<Option<Caller>, Status> {
+    fn admit(&self, request: &tonic::Extensions, graph: NodeId) -> Result<Option<Caller>, Status> {
         let session = request.get::<Session>().ok_or_else(|| Status::unauthenticated("sign in first"))?;
         let role = self.control.lock().expect("control lock").role(&graph.to_string(), &session.account.id);
         let role = role.map_err(|error| Status::unavailable(format!("the server cannot check access right now: {error}")))?;
@@ -412,6 +499,12 @@ impl Gate for Members {
             name: session.account.name.clone(),
             role,
         }))
+    }
+}
+
+impl Drop for SharedGraph {
+    fn drop(&mut self) {
+        self.sync.unshare(self.id);
     }
 }
 

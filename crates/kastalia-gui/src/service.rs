@@ -49,6 +49,9 @@ const DEVICE_IDLE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// The app's one server, started on first use and kept for the life of the process.
 static EMBEDDED: OnceLock<Result<Embedded, String>> = OnceLock::new();
 
+/// The app's one Tokio runtime, for its server and for every network call it makes.
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
 /* === Structs === */
 
 /// The open graph's place on the embedded server; dropping it detaches the graph and stops its
@@ -58,9 +61,8 @@ pub(crate) struct Hosted {
     _jobs: Task<()>,
 }
 
-/// The server the app embeds: its runtime, its state and the loopback address it listens on.
+/// The server the app embeds and the loopback address it listens on.
 pub(crate) struct Embedded {
-    _runtime: tokio::runtime::Runtime,
     pub(crate) server: Server,
     pub(crate) url: String,
 }
@@ -124,26 +126,32 @@ impl Outliner {
     }
 
     fn run_job(&mut self, job: Job, cx: &mut Context<Self>) {
+        self.run_outside(job, DEFAULT_PRINCIPAL, cx);
+    }
+
+    /// Runs a job from outside the window, an agent's call or a sync step, on the open workspace,
+    /// and shows what it changed.
+    pub(crate) fn run_outside(&mut self, job: Job, principal: &str, cx: &mut Context<Self>) {
         let writes = job.access() == Access::Write;
         let before = self.workspace.revision();
         let seen = match writes {
-            true => Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).last_change().ok(),
+            true => Graph::borrowed(&mut self.workspace, principal).last_change().ok(),
             false => None,
         };
-        job.run(&mut Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL));
+        job.run(&mut Graph::borrowed(&mut self.workspace, principal));
         if self.workspace.revision() == before {
             return;
         }
         if let Some(seen) = seen {
-            self.record_agent_changes(seen, cx);
+            self.record_outside_changes(seen, cx);
         }
         self.after_outside_edit();
         cx.notify();
     }
 
-    /// Notes what an agent's call changed, so its cursor and flashes show, and draws again once
-    /// they have faded.
-    fn record_agent_changes(&mut self, seen: i64, cx: &mut Context<Self>) {
+    /// Notes what an outside edit changed, so its author's cursor and flashes show, and draws again
+    /// once they have faded: one scheduled redraw at a time, however many edits arrive.
+    fn record_outside_changes(&mut self, seen: i64, cx: &mut Context<Self>) {
         let Ok(changes) = Graph::borrowed(&mut self.workspace, DEFAULT_PRINCIPAL).changes_since(seen) else { return };
         let workspace = &self.workspace;
         let describe = |node| {
@@ -155,16 +163,16 @@ impl Outliner {
         };
         let first = self.agents.is_empty();
         self.agents.record(&changes, describe, Instant::now());
-        if first && !self.agents.is_empty() && !(self.settings.right_sidebar && self.settings.panel == crate::settings::Panel::AgentEdits) {
+        let agent = changes.iter().any(|change| change.actor.starts_with("agent:"));
+        if first && agent && !(self.settings.right_sidebar && self.settings.panel == crate::settings::Panel::AgentEdits) {
             self.notice = Some("An agent is editing this graph. View > Panels > Agent Edits shows its changes.".into());
         }
-        for delay in [FLASH, PRESENCE] {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(delay).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
-        }
+        self.outside_redraw = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+            cx.background_executor().timer(PRESENCE.saturating_sub(FLASH)).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
     }
 
     /// Asks whether `principal` may edit this graph; its writes wait until the person answers.
@@ -274,7 +282,7 @@ impl Outliner {
         match self.workspace.undo_as(principal) {
             Ok(true) => {
                 if let Some(seen) = seen {
-                    self.record_agent_changes(seen, cx);
+                    self.record_outside_changes(seen, cx);
                 }
                 self.after_outside_edit();
                 self.notice = Some(format!("Undid {}'s last edit.", Identity::of(principal).name).into());
@@ -290,7 +298,7 @@ impl Outliner {
         if let Some(block) = self.editing
             && self.workspace.read(|graph| graph.node(block).is_none())
         {
-            self.editing = None;
+            self.stop_editing();
         }
     }
 }
@@ -303,15 +311,19 @@ pub(crate) fn embedded(data_dir: &Path, library: &Path) -> Result<&'static Embed
     EMBEDDED.get_or_init(|| start_embedded(data_dir, library)).as_ref().map_err(Clone::clone)
 }
 
+/// The app's Tokio runtime, built the first time it is needed.
+pub(crate) fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
+    if let Some(runtime) = RUNTIME.get() {
+        return Ok(runtime);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-net").enable_all().build()?;
+    Ok(RUNTIME.get_or_init(|| runtime))
+}
+
 /* === Private Functions === */
 
 fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("kastalia-server")
-        .enable_all()
-        .build()
-        .map_err(|error| error.to_string())?;
+    let runtime = runtime().map_err(|error| error.to_string())?;
     let config = Config {
         data: data_dir.to_owned(),
         library: library.to_owned(),
@@ -330,5 +342,5 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
             tracing::error!(%error, "the app's server stopped");
         }
     });
-    Ok(Embedded { _runtime: runtime, server, url })
+    Ok(Embedded { server, url })
 }

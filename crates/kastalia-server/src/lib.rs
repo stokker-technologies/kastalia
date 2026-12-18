@@ -28,4 +28,4 @@ mod server;
 
 pub use config::Config;
 pub use graphs::{Attached, GraphOptions, Serving, serve_graph};
-pub use server::{Error, Result, Server, Session, now};
+pub use server::{Error, Result, Server, Session, SharedGraph, now};

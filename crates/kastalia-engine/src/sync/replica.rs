@@ -7,9 +7,8 @@
  * ***
  */
 
-// A joined graph's side of sync. [`join`] redeems an invite and builds the local replica from the
-// host's snapshot; [`join_server`] does the same for a graph a `kastalia-server` hosts for the
-// signed-in account. A [`Replica`] then keeps it in step while the app runs: it follows the host's
+// A joined graph's side of sync. [`join_server`] builds the local replica of a graph a
+// `kastalia-server` hosts for the signed-in account from the server's snapshot. A [`Replica`] then keeps it in step while the app runs: it follows the host's
 // live stream, applies what the host sequences through the graph's owner, pushes the outbox when
 // the local log changes, moves attached files both ways, and reconnects with backoff, saying what
 // it is doing in its [`Status`]. Edits made offline wait in the outbox.
@@ -19,13 +18,12 @@
 // Standard Library Imports
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_client::SyncServiceClient};
-use kastalia_transport::web::{ServerAddress, Transport, peer_transport, server_transport};
-use kastalia_transport::{EndpointAddr, MAX_MESSAGE, Peer};
+use kastalia_transport::MAX_MESSAGE;
+use kastalia_transport::web::{ServerAddress, Transport, server_transport};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
@@ -35,7 +33,7 @@ use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
 use crate::sync::convert::{attached_hash, envelope_from_pb, envelope_to_pb, role_from_pb, snapshot_envelopes};
 use crate::sync::service::{Presence, presence_from_pb};
-use crate::sync::{Invite, PRINCIPAL, Role};
+use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::NodeId;
 use kastalia_runtime::{Workspace, files_folder};
@@ -55,14 +53,11 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The database file in a joined graph's folder.
 const DATABASE: &str = "graph.db";
 
-/// The sync state keys that record a replica's host: its key, its relay and direct addresses, its
-/// name, and the role it granted.
-pub const REMOTE_KEY: &str = "remote";
-pub const ADDRESSES_KEY: &str = "remote_addresses";
+/// The sync state keys that record a replica's server: its name and the role it granted.
 pub const HOST_NAME_KEY: &str = "remote_host_name";
 pub const ROLE_KEY: &str = "remote_role";
 
-/// The sync state key that records the URL of the server a replica follows, instead of a peer.
+/// The sync state key that records the URL of the server a replica follows.
 pub const SERVER_KEY: &str = "remote_server";
 
 /* === Type Aliases === */
@@ -75,13 +70,13 @@ type Client = SyncServiceClient<Transport>;
 #[derive(Clone, Debug)]
 pub struct ReplicaOptions {
     pub graph: NodeId,
-    pub upstream: Upstream,
+    pub server: ServerAddress,
 
     /// The replica's database, whose log is watched for local edits.
     pub database: PathBuf,
 }
 
-/// The outcome of [`join`].
+/// The outcome of [`join_server`].
 #[derive(Clone, Debug)]
 pub struct Joined {
     pub graph: NodeId,
@@ -105,13 +100,6 @@ pub struct Replica {
 type Place = (Option<NodeId>, Option<NodeId>);
 
 /* === Enums === */
-
-/// Who sequences a replica's graph: a peer hosting it from their PC, or a server.
-#[derive(Clone)]
-pub enum Upstream {
-    Peer { peer: Arc<Peer>, host: EndpointAddr },
-    Server(ServerAddress),
-}
 
 /// What a replica is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,24 +159,6 @@ impl Drop for Replica {
     }
 }
 
-impl Upstream {
-    async fn client(&self) -> Result<Client> {
-        match self {
-            Self::Peer { peer, host } => peer_client(peer, host.clone()).await,
-            Self::Server(server) => server_client(server),
-        }
-    }
-}
-
-impl std::fmt::Debug for Upstream {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Peer { host, .. } => formatter.debug_struct("Peer").field("host", &host.id).finish(),
-            Self::Server(server) => formatter.debug_struct("Server").field("url", &server.url).finish(),
-        }
-    }
-}
-
 impl Status {
     /// A short line for the window, such as "Waiting for Dana's PC".
     pub fn describe(&self) -> String {
@@ -204,43 +174,6 @@ impl Status {
 }
 
 /* === Public Functions === */
-
-/// Redeems `invite` as `name` and builds the replica in `folder` (as `graph.db` and `files`) from
-/// the host's snapshot, with the attached files it references. The folder must not hold a graph.
-pub async fn join(peer: &Peer, invite: &Invite, name: &str, folder: &Path) -> Result<Joined> {
-    let database = folder.join(DATABASE);
-    if database.exists() {
-        return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
-    }
-    let mut client = peer_client(peer, invite.host.clone()).await?;
-    let graph = invite.graph.to_string();
-    let joined = client
-        .join(pb::JoinRequest {
-            graph: graph.clone(),
-            invite: invite.id.clone(),
-            secret: invite.secret.clone(),
-            name: name.to_owned(),
-        })
-        .await
-        .map_err(status)?
-        .into_inner();
-    let role = role_from_pb(joined.role).ok_or_else(|| Error::Sync("the host granted no role".into()))?;
-    let values = vec![
-        (REMOTE_KEY, invite.host.id.to_string()),
-        (ADDRESSES_KEY, addresses(&invite.host)),
-        (HOST_NAME_KEY, joined.host_name.clone()),
-        (ROLE_KEY, role.as_str().to_owned()),
-    ];
-    let id = invite.graph;
-    build(&mut client, id, &database, values).await?;
-    Ok(Joined {
-        graph: id,
-        graph_name: joined.graph_name,
-        host_name: joined.host_name,
-        role,
-        database,
-    })
-}
 
 /// Builds the replica of `graph`, which a `kastalia-server` hosts for the signed-in account, in
 /// `folder` (as `graph.db` and `files`) from the server's snapshot. The folder must not hold a graph.
@@ -263,33 +196,10 @@ pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path) -
     })
 }
 
-/// The URL of the server a replica follows, from its sync state; `None` for one that follows a
-/// peer or nothing.
+/// The URL of the server a replica follows, from its sync state; `None` for a graph that follows
+/// none.
 pub fn server_url(store: &kastalia_storage::Store) -> Option<String> {
     store.sync_value(SERVER_KEY).ok().flatten().filter(|url| !url.is_empty())
-}
-
-/// Where a replica's host is, from its sync state; `None` for a graph that follows no host.
-pub fn host_address(store: &kastalia_storage::Store) -> Option<EndpointAddr> {
-    let host = store.sync_value(REMOTE_KEY).ok().flatten()?;
-    let addresses = store.sync_value(ADDRESSES_KEY).ok().flatten().unwrap_or_default();
-    parse_address(&host, &addresses)
-}
-
-/// The relay URLs and direct addresses of `addr`, space-separated.
-pub fn addresses(addr: &EndpointAddr) -> String {
-    addr.relay_urls().map(ToString::to_string).chain(addr.ip_addrs().map(ToString::to_string)).collect::<Vec<_>>().join(" ")
-}
-
-/// A host's address from its key and the addresses [`addresses`] wrote.
-pub fn parse_address(host: &str, addresses: &str) -> Option<EndpointAddr> {
-    use kastalia_transport::{RelayUrl, TransportAddr};
-    let id: kastalia_transport::EndpointId = host.parse().ok()?;
-    let addrs = addresses.split_whitespace().filter_map(|text| match text.parse() {
-        Ok(ip) => Some(TransportAddr::Ip(ip)),
-        Err(_) => text.parse::<RelayUrl>().ok().map(TransportAddr::Relay),
-    });
-    Some(EndpointAddr::from_parts(id, addrs))
 }
 
 /* === Private Functions === */
@@ -320,11 +230,6 @@ async fn build(client: &mut Client, graph: NodeId, database: &Path, values: Vec<
     })
     .await
     .map_err(|error| Error::Sync(error.to_string()))?
-}
-
-async fn peer_client(peer: &Peer, host: EndpointAddr) -> Result<Client> {
-    let channel = peer.channel(host).await.map_err(|error| Error::Sync(error.to_string()))?;
-    Ok(sized(SyncServiceClient::new(peer_transport(channel))))
 }
 
 fn server_client(server: &ServerAddress) -> Result<Client> {
@@ -437,7 +342,7 @@ async fn session(
     places: &mut watch::Receiver<Place>,
 ) -> Result<()> {
     let graph = options.graph.to_string();
-    let mut client = options.upstream.client().await?;
+    let mut client = server_client(&options.server)?;
     let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(hello_status)?.into_inner();
     let role = role_from_pb(hello.role).unwrap_or(Role::Viewer);
     hello.host_name.clone_into(host_name);
@@ -574,12 +479,5 @@ mod tests {
         assert!(!denied(status(tonic::Status::not_found("no such file"))), "a missing file is retried");
         assert!(!denied(status(tonic::Status::unavailable("restarting"))));
         assert!(denied(hello_status(tonic::Status::not_found("no such graph"))));
-    }
-
-    #[test]
-    fn host_addresses_round_trip() {
-        let key = kastalia_transport::SecretKey::generate();
-        let addr = EndpointAddr::new(key.public()).with_ip_addr("10.0.0.2:5000".parse().unwrap());
-        assert_eq!(parse_address(&key.public().to_string(), &addresses(&addr)), Some(addr));
     }
 }
