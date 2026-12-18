@@ -144,14 +144,10 @@ jobs:
       contents: read
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-    - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8
-      with:
-        install: true
-        install_args: python
-        cache_save: false
+    # The Runner's Python Runs the Standard-Library Script; mise Would Install Every Locked Tool First (About Three Minutes).
     - name: Prune Superseded Caches
       continue-on-error: true
-      run: mise run ci:prune-caches
+      run: python3 tools/scripts/cache_prune.py
       env:
         GITHUB_TOKEN: ${{ github.token }}
 concurrency:
