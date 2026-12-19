@@ -183,7 +183,7 @@ The desktop code is being written in the MVP thread, so these are its changes to
    all view state and holds an `Engine` handle. No behaviour changes, and the benchmarks must not
    move.
 2. Keep the [signing key](sync.md#identity-and-permissions) outside the graph file.
-3. Migrate the registry to a list of links per graph.
+3. Sync with every link in the registry's list, where today only the first one syncs.
 4. Instance settings move behind the engine as described under Settings: the `library` key leaves
    `settings.toml` for `config.toml`, the registry becomes engine state, and the Settings dialog
    gains a Sharing page (relays, whether this PC may host) backed by the engine.

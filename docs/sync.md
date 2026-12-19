@@ -44,7 +44,7 @@ retracts work from A nor resubmits it under its own name.
   jobs to the graph owner. `kastalia-transport` carries calls. [The server](server.md) already
   exists and hosts a workspace over the same `graph.db`, including when the desktop runs a
   server through an iroh tunnel. `kastalia-registry` lists signed-in accounts in `[[server]]`
-  but each graph still has one optional `remote`.
+  and each graph's links in `[[graph.remote]]`. A graph still syncs only with the first link.
 - `GetSnapshot` returns plain operations and a head. `snapshot_envelopes` invents a device
   from the graph and head, sets HLC and sequence to zero and numbers the snapshot operations.
   The replica advances to the head and follows `Subscribe`. This loses the original versions.
@@ -392,8 +392,9 @@ the schema upgrade from enabling the new merge rules so an offline replica can o
    keep the local graph recoverable and require explicit reconciliation before linking.
    Initialize the clock above or at all validated stamps. Retain legacy receipt mappings for
    the matching generation only. Bootstrap new servers from the same approved baseline.
-6. **Convert the registry.** Coordinate with the separate `graphs.toml` change. Read the old
-   optional remote as zero or one entry in the graph's list. Preserve `[[server]]` accounts,
+6. **Convert the registry.** `graphs.toml` already stores a list per graph and reads the older
+   single `[graph.remote]` table as one entry. Start syncing with every entry, replacing the
+   first-link accessors `remote` and `set_remote`. Preserve `[[server]]` accounts,
    stopped graphs and keychain references. Write atomically and make conversion repeatable
    across crashes between SQLite and TOML. Verify identities before starting each link.
    A graph can host and follow simultaneously. Replace single-remote checks such as namespace
