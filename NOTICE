@@ -13,3 +13,9 @@ The agent skills in .agents/skills and .claude/skills are vendored from
 GPUI Kit (https://github.com/longbridge/gpui-kit) under the Apache License 2.0.
 Third-party copyright and license notices for the Rust dependencies are
 generated at release time into THIRD-PARTY-NOTICES.txt.
+
+Kastalia bundles unmodified Symphonia 0.6.1 under the Mozilla Public
+License 2.0 (assets/licenses/symphonia-LICENSE.txt). Source is available
+at https://github.com/pdeljanov/Symphonia/tree/v0.6.1.
+The Opus decoder includes libopus from opusic-sys 0.7.9 under the
+BSD 3-Clause license (assets/licenses/libopus-LICENSE.txt).

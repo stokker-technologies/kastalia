@@ -106,7 +106,24 @@ typst-render = { version = "0.15.1" }
 prost-build = { version = "0.14.4", default-features = false }
 protoc-bin-vendored = { version = "3.3.0", default-features = false }
 
+# Audio
+# Symphonia Decodes the Open Formats (MPL-2.0). Its AAC and MP4 Features Stay Off: Those Codecs Come Only From the Operating System.
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+# Opus Through libopus (BSD-3-Clause), Compiled In.
+symphonia-adapter-libopus = { version = "0.3.0" }
+cpal = { version = "0.18.2", default-features = false }
+rubato = { version = "5.1.1", default-features = false }
+
 # Concurrency
+rtrb = { version = "0.3.6" }
+
+# Platform
+# GStreamer on Linux and Media Foundation on Windows Are Loaded When the System Has Them, Never Linked.
+libloading = { version = "0.8.9" }
+windows = { version = "0.62.2", default-features = false }
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
 
 # Async
 tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "sync"] }

@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is fifteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is nineteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -8,6 +8,7 @@ Kastalia is fifteen crates with dependencies pointing down the list, plus the cl
 | `kastalia-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
+| `kastalia-media` | Local audio decoding, mixing, resampling and device output |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
@@ -15,11 +16,38 @@ Kastalia is fifteen crates with dependencies pointing down the list, plus the cl
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
 | `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
+| `kastalia-transport` | Peer transport for graph sync over iroh |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
 | `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: the `kastalia-mcp` binary (stdio or streamable HTTP) and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
+| `kastalia-update-helper` | The separate executable that applies an update |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
+
+## Audio
+
+`kastalia-media` reads a local file incrementally. It knows nothing about graphs, storage,
+Harmos or GPUI. A blob has no extension, so the reader examines the bytes. Symphonia decodes
+WAV PCM, MP3, FLAC and Ogg Vorbis, with libopus for Ogg Opus. AAC and MP4 stay disabled
+in Symphonia. ADTS AAC and the audio track of M4A and MP4 use Media Foundation on Windows,
+AudioToolbox on macOS and the system GStreamer on Linux. Windows loads Media Foundation from the
+system directory at runtime. Linux loads GStreamer at runtime and waits up to five seconds
+for each sample. Missing libraries or decoders leave the bundled formats available. Errors
+name AAC for ADTS and MP4 audio for M4A and MP4, where the codec may vary.
+
+A recording yields interleaved floats with the position of the first frame. A seek decodes
+from the landing point and drops frames before the requested sample. An early end of file
+finishes playback after the available audio. An undecodable packet contributes silence for
+its valid frames so later timestamps stay aligned. A run of 64 failures ends decoding.
+
+Playback starts paused. A worker mixes to stereo and uses rubato’s windowed sinc filter
+when converting sample rates to prevent aliasing. The lock-free ring holds a third of a
+second at the device rate. With a full ring the worker waits for commands for up to 20 ms
+during playback or 250 ms while paused. Pause and stop silence the next CPAL callback
+directly. Dropping the handle signals the worker to close its stream and returns immediately,
+even during a slow open. Underruns, denied real-time scheduling and automatic device changes
+leave playback running. The worker reports the end after the callback has copied the last
+frame to the device buffer.
 
 ## Graph
 
