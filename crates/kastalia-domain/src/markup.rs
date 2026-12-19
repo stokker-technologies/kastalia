@@ -866,9 +866,14 @@ pub fn plain(text: &str) -> String {
     parse(text).into_iter().map(|inline| inline.text).collect()
 }
 
-/// The key two titles share when they name the same page.
+/// The key two titles share when they name the same page: the title's
+/// [canonical](crate::namespace::canonical) form, lowercased, so spacing around a namespace
+/// separator never makes two pages of one.
 pub fn normalize(title: &str) -> String {
-    title.trim().to_lowercase()
+    match title.contains(crate::namespace::SEPARATOR) {
+        true => crate::namespace::canonical(title).to_lowercase(),
+        false => title.trim().to_lowercase(),
+    }
 }
 
 /* === Private Functions === */

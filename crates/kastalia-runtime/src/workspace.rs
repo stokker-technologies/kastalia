@@ -18,7 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ use kastalia_domain::markup::normalize;
 use kastalia_domain::namespace;
 use kastalia_domain::{
     ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, Patch,
-    Query, Rebase, Settled, Slot, Stamp,
+    Query, Rebase, RenamePage, SetProperty, Settled, Slot, Stamp,
 };
 use kastalia_storage::{Cause, Context, Envelope, Store, decode_op};
 
@@ -553,6 +553,71 @@ impl Workspace {
         Ok(())
     }
 
+    /// Renames `page` to `title`, rewriting everything that names it or the pages under it, and files
+    /// it under the page its new title names, creating the pages missing above it first. A title
+    /// that leaves a namespace takes the page to the top level. Returns the rename it committed.
+    pub fn rename_page(&mut self, page: NodeId, title: &str) -> Result<RenamePage> {
+        self.rename_page_as(&self.actor.clone(), page, title)
+    }
+
+    /// [`Workspace::rename_page`] on behalf of `principal`.
+    pub fn rename_page_as(&mut self, principal: &str, page: NodeId, title: &str) -> Result<RenamePage> {
+        let mut rename = self.read(|graph| kastalia_domain::rename::rename(graph, page, title))?;
+        let title = rename.titles[0].title.clone();
+        let (old, linked) = self.read(|graph| {
+            let node = graph.node(page);
+            (node.map(|node| node.title.clone()).unwrap_or_default(), node.and_then(|node| node.properties.get(namespace::PARENT).cloned()))
+        });
+        // A Flat Title Renamed to Another Flat One Keeps Wherever the Page Was Filed.
+        if namespace::parts(&title).is_none() && namespace::parts(&old).is_none() {
+            self.apply_as(principal, rename.clone())?;
+            return Ok(rename);
+        }
+        // Checked Before Pages Are Created Above It, So a Refused Rename Leaves Nothing Behind.
+        let renamed: HashSet<NodeId> = rename.titles.iter().map(|entry| entry.page).collect();
+        if self.read(|graph| graph.find_page(&title)).is_some_and(|other| !renamed.contains(&other)) {
+            return Err(Error::Refused(kastalia_domain::Error::TitleTaken(title)));
+        }
+        for above in namespace::ancestor_titles(&title) {
+            if let Some(parent) = self.read(|graph| graph.find_page(&above)).filter(|above| renamed.contains(above)) {
+                return Err(Error::Refused(kastalia_domain::Error::PageCycle { page, parent }));
+            }
+        }
+        let parent = match namespace::parent_title(&title) {
+            None => None,
+            Some(above) => {
+                if self.read(|graph| graph.find_page(&above)).is_none() {
+                    let arrange = self.plan_namespaces(std::slice::from_ref(&above));
+                    self.apply_as(principal, arrange)?;
+                }
+                self.read(|graph| graph.find_page(&above).filter(|parent| graph.node(*parent).is_some_and(|node| node.journal.is_none())))
+            }
+        };
+        let value = parent.map(namespace::parent_property);
+        if value != linked {
+            rename.values.push(SetProperty {
+                node: page,
+                key: namespace::PARENT.to_owned(),
+                value,
+            });
+        }
+        self.apply_as(principal, rename.clone())?;
+        Ok(rename)
+    }
+
+    /// Files the page titled `title` under the page its title names, creating the pages missing
+    /// above it, when it is namespaced and not filed yet. Commits nothing otherwise.
+    pub fn file_page_as(&mut self, principal: &str, title: &str) -> Result<()> {
+        if namespace::parts(title).is_none() {
+            return Ok(());
+        }
+        let arrange = self.plan_namespaces(&[title.to_owned()]);
+        if !arrange.create.is_empty() || !arrange.parents.is_empty() {
+            self.apply_as(principal, arrange)?;
+        }
+        Ok(())
+    }
+
     /// Files every named page whose title is namespaced, such as `Projects/Acme`, and that has no
     /// parent yet under the page its title names, creating the missing pages above it. Graphs from
     /// before namespaces, and imports, are arranged this way; a page with a parent keeps it. Returns
@@ -602,8 +667,6 @@ impl Workspace {
             let mut parent: Option<NodeId> = None;
             for count in 1..=parts.len() {
                 let path = parts[..count].join(&namespace::SEPARATOR.to_string());
-                // The Page Itself Keeps the Title As Written; Pages Above It Take the Trimmed Parts.
-                let shown = if count == parts.len() { title.trim().to_owned() } else { path.clone() };
                 let name = normalize(&path);
                 let existing = planned.get(&name).copied().or_else(|| self.read(|graph| graph.find_page(&path)));
                 let page = match existing {
@@ -616,7 +679,12 @@ impl Workspace {
                                 NodeId::derive(graph_id, &format!("namespace/{name}/block")),
                             ),
                         };
-                        arrange.create.push(CreatePage { page, title: shown, journal: None, block });
+                        arrange.create.push(CreatePage {
+                            page,
+                            title: path.clone(),
+                            journal: None,
+                            block,
+                        });
                         page
                     }
                 };
@@ -655,7 +723,7 @@ impl Workspace {
             principal,
             CreatePage {
                 page,
-                title: title.trim().to_owned(),
+                title: namespace::canonical(title),
                 journal,
                 block,
             },

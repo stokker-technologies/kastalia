@@ -2557,6 +2557,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_toolbar_trail_steps_through_a_page_namespace(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (projects, acme, q1) = outliner.update(cx, |this, _| {
+            let q1 = this.workspace.page("Projects / Acme/Q1").unwrap();
+            let (projects, acme) =
+                this.workspace.read(|graph| (graph.find_page("Projects").unwrap(), graph.find_page("Projects/Acme").unwrap()));
+            (projects, acme, q1)
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(q1, window, cx)));
+        act(window, cx, |window, cx| window.click(("toolbar-path", key(acme)), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(acme), "each namespace level is its own crumb"));
+        act(window, cx, |window, cx| window.click(("toolbar-path", key(projects)), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(projects)));
+    }
+
+    #[gpui_kit::test]
     fn zooming_into_a_block_and_folding_many_blocks(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let (notes, plan, step) = outliner.update(cx, |this, _| {

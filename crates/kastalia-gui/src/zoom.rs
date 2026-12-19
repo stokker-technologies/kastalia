@@ -177,7 +177,7 @@ impl Outliner {
                         .child(text)
                         .on_click(cx.listener(move |this, _, window, cx| this.navigate(route, window, cx)))
                         .into_any_element();
-                    let separator = (position > 0).then(|| div().text_color(palette.faint).child("/").into_any_element());
+                    let separator = (position > 0).then(|| crate::components::crumb_separator(&palette).into_any_element());
                     separator.into_iter().chain(std::iter::once(step))
                 }),
             ))

@@ -207,3 +207,14 @@ fn text_and_fold_change_in_one_undo_step() {
     let tree = graph.tree(page).unwrap();
     assert_eq!((tree.blocks[0].content.as_str(), tree.blocks[0].collapsed), ("parent", false), "one undo reverts both");
 }
+
+#[test]
+fn a_namespaced_page_is_filed_under_its_parent() {
+    let mut graph = Graph::in_memory().unwrap();
+    let page = graph.create_page("Projects / Acme", &[Outline::new("plan")]).unwrap();
+    let info = graph.page_by_id(page).unwrap();
+    assert_eq!(info.title, "Projects/Acme", "titles are stored canonical");
+    let projects = graph.page("Projects").expect("the page above is created").id;
+    assert!(info.properties.contains_key("parent"), "filed under {projects}");
+    assert!(graph.create_page("projects/acme", &[]).is_err(), "the same page, however it is spaced or cased");
+}

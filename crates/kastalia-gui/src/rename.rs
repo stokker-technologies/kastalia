@@ -96,14 +96,7 @@ impl Outliner {
     /// Renames `page` to `title` and rewrites what references it, as one edit.
     pub(crate) fn rename_page(&mut self, page: NodeId, title: &str) {
         let taken = |error: &kastalia_domain::Error| matches!(error, kastalia_domain::Error::TitleTaken(_));
-        let edit = self.workspace.read(|graph| kastalia_domain::rename::rename(graph, page, title));
-        let result = match edit {
-            Ok(edit) => {
-                let (pages, blocks) = (edit.titles.len(), edit.blocks.len());
-                self.workspace.apply(edit).map(|()| (pages, blocks))
-            }
-            Err(error) => Err(error.into()),
-        };
+        let result = self.workspace.rename_page(page, title).map(|edit| (edit.titles.len(), edit.blocks.len()));
         if let Err(kastalia_runtime::Error::Refused(error)) = &result
             && taken(error)
         {

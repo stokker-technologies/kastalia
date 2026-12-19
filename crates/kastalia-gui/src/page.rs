@@ -36,7 +36,7 @@ use gpui_kit::*;
 use crate::agents::Identity;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{
-    BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, h_stack, icon, label, v_stack,
+    BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
 };
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
@@ -117,18 +117,24 @@ impl Outliner {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let (undoable, redoable) = self.derived.reversals(&self.workspace);
-        let where_ = match self.route {
-            Route::Journals => "Journals".to_owned(),
-            Route::Page(page) => self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default()),
+        // The Graph, Then the Page's Namespace Trail, Each Page a Link, or the View's Name.
+        let trail: Vec<(Option<NodeId>, String)> = match self.route {
+            Route::Page(page) => {
+                self.workspace.read(|graph| graph.page_path(page)).into_iter().map(|(id, title)| (Some(id), title)).collect()
+            }
             Route::Block(block) => self
                 .workspace
-                .read(|graph| graph.page_of(block).and_then(|page| graph.node(page)).map(|node| node.title.clone()).unwrap_or_default()),
-            Route::Pages => "All Pages".to_owned(),
-            Route::Tags => "Tags".to_owned(),
-            Route::Properties => "Properties".to_owned(),
-            Route::Tasks => "Tasks".to_owned(),
-            Route::Graph => "Graph View".to_owned(),
-            Route::Graphs => "Graphs".to_owned(),
+                .read(|graph| graph.page_of(block).map(|page| graph.page_path(page)).unwrap_or_default())
+                .into_iter()
+                .map(|(id, title)| (Some(id), title))
+                .collect(),
+            Route::Journals => vec![(None, "Journals".to_owned())],
+            Route::Pages => vec![(None, "All Pages".to_owned())],
+            Route::Tags => vec![(None, "Tags".to_owned())],
+            Route::Properties => vec![(None, "Properties".to_owned())],
+            Route::Tasks => vec![(None, "Tasks".to_owned())],
+            Route::Graph => vec![(None, "Graph View".to_owned())],
+            Route::Graphs => vec![(None, "Graphs".to_owned())],
         };
         h_stack()
             .h(px(40.))
@@ -145,7 +151,7 @@ impl Outliner {
                     .enabled(!self.forward.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx))),
             )
-            .child(div().flex_1().pl_1().truncate().child(label(&format!("{} / {where_}", self.graph_name), &palette)))
+            .child(self.render_trail(trail, cx))
             .child(
                 ToolButton::new("undo", "undo-2")
                     .enabled(undoable)
@@ -331,10 +337,43 @@ impl Outliner {
                     .on_click(self.opener(*above, cx))
                     .context_menu(self.page_menu(*above, cx))
                     .into_any_element();
-                let separator = (position > 0).then(|| div().text_color(palette.faint).child("/").into_any_element());
+                let separator = (position > 0).then(|| crumb_separator(&palette).into_any_element());
                 separator.into_iter().chain(std::iter::once(link))
             },
         ))
+    }
+
+    /// The toolbar's breadcrumb: the graph's name, then `trail`, each page in it a link.
+    fn render_trail(&self, trail: Vec<(Option<NodeId>, String)>, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let steps = trail.into_iter().flat_map(|(page, title)| {
+            let step = match page {
+                Some(page) => div()
+                    .id(("toolbar-path", key(page)))
+                    .test_support()
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|link| link.text_color(palette.link))
+                    .child(title)
+                    .on_click(self.opener(page, cx))
+                    .into_any_element(),
+                None => div().min_w_0().truncate().child(title).into_any_element(),
+            };
+            [crumb_separator(&palette).into_any_element(), step]
+        });
+        h_stack()
+            .id("toolbar-trail")
+            .flex_1()
+            .min_w_0()
+            .pl_1()
+            .gap_1()
+            .overflow_hidden()
+            .text_size(ui(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.faint)
+            .child(div().flex_shrink_0().child(self.graph_name.clone()))
+            .children(steps)
     }
 
     /// The pages filed under `page`, as a tree, when there are any.

@@ -146,6 +146,17 @@ impl Graph {
         }
     }
 
+    /// The namespace trail of `page`: the pages above it, outermost first, then the page itself,
+    /// each with the title it shows at that level, as `Projects` then `Acme` for `Projects/Acme`.
+    /// Every breadcrumb of a page is built from this.
+    pub fn page_path(&self, page: NodeId) -> Vec<(NodeId, String)> {
+        let mut path: Vec<(NodeId, String)> = self.page_ancestors(page).into_iter().map(|above| (above, self.short_title(above))).collect();
+        if self.nodes.contains_key(&page) {
+            path.push((page, self.short_title(page)));
+        }
+        path
+    }
+
     /// Whether `page` closes a cycle of parent links and has the lowest id on it.
     fn cycle_root(&self, page: NodeId) -> bool {
         let mut on_chain = BTreeSet::from([page]);
@@ -174,6 +185,21 @@ impl Graph {
 pub fn parts(title: &str) -> Option<Vec<&str>> {
     let parts: Vec<&str> = title.split(SEPARATOR).map(str::trim).collect();
     (parts.len() > 1 && parts.iter().all(|part| !part.is_empty())).then_some(parts)
+}
+
+/// A title as it is stored and compared: trimmed, and with a namespaced title's parts trimmed and
+/// joined by a bare separator, so `Projects / Acme` and `Projects/Acme` name the same page.
+pub fn canonical(title: &str) -> String {
+    match parts(title) {
+        Some(parts) => parts.join(&SEPARATOR.to_string()),
+        None => title.trim().to_owned(),
+    }
+}
+
+/// The title of the page a namespaced title sits under: `Projects/Acme` for `Projects/Acme/Q1`.
+/// `None` for a flat title.
+pub fn parent_title(title: &str) -> Option<String> {
+    ancestor_titles(title).pop()
 }
 
 /// The titles of the pages above a namespaced title, outermost first: `Projects` and
@@ -216,6 +242,10 @@ mod tests {
         assert_eq!(parts("a/"), None);
         assert_eq!(ancestor_titles("Projects / Acme/Q1"), vec!["Projects".to_owned(), "Projects/Acme".to_owned()]);
         assert!(ancestor_titles("Rust").is_empty());
+        assert_eq!(canonical(" Projects / Acme /Q1 "), "Projects/Acme/Q1");
+        assert_eq!(canonical(" https://example.com "), "https://example.com");
+        assert_eq!(parent_title("Projects / Acme/Q1").as_deref(), Some("Projects/Acme"));
+        assert_eq!(parent_title("Projects"), None);
     }
 
     #[test]
@@ -237,6 +267,8 @@ mod tests {
         assert_eq!(graph.page_children(NodeId(1)), vec![NodeId(3), NodeId(2)]);
         assert_eq!(graph.short_title(NodeId(4)), "Q1");
         assert_eq!(graph.short_title(NodeId(1)), "Projects");
+        assert_eq!(graph.page_path(NodeId(4)), vec![(NodeId(1), "Projects".into()), (NodeId(3), "Acme".into()), (NodeId(4), "Q1".into())]);
+        assert_eq!(graph.page_path(NodeId(5)), vec![(NodeId(5), "Areas".into())]);
     }
 
     #[test]
