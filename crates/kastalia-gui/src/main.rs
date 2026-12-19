@@ -146,6 +146,33 @@ pub(crate) fn open(path: PathBuf) -> Result<Workspace, Error> {
     Ok(workspace)
 }
 
+/// The flag that imports an outline folder into a graph and exits, so tools such as
+/// `tools/scripts/showcase.py` can seed the showcase graph with the app they then start.
+const IMPORT_FLAG: &str = "--import-outline";
+
+/// Imports the outline folder `source` into the graph at `target`, creating it when missing.
+fn import_outline(target: Option<PathBuf>, source: Option<PathBuf>) -> ExitCode {
+    let (Some(target), Some(source)) = (target, source) else {
+        eprintln!("usage: kastalia {IMPORT_FLAG} <graph.db> <outline folder>");
+        return ExitCode::FAILURE;
+    };
+    let result = open(target).map_err(|error| error.to_string()).and_then(|mut workspace| {
+        let report = kastalia_import::import_outline(&mut workspace, &source).map_err(|error| error.to_string())?;
+        workspace.close().map_err(|error| error.to_string())?;
+        Ok(report)
+    });
+    match result {
+        Ok(report) => {
+            println!("{}", report.summary());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("kastalia: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The system allocator, counting what a Typst worker holds so a snippet cannot exhaust memory.
 #[global_allocator]
 static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
@@ -157,6 +184,10 @@ fn main() -> ExitCode {
     }
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_math::snippet::WORKER_FLAG) {
         return kastalia_math::snippet::serve();
+    }
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == IMPORT_FLAG) {
+        let mut arguments = std::env::args_os().skip(2).map(PathBuf::from);
+        return import_outline(arguments.next(), arguments.next());
     }
     logging();
     // An Update Staged Before an Unclean Exit Goes In First; the New Version Then Starts Instead.

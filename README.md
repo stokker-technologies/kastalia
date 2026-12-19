@@ -20,17 +20,118 @@ The name comes from the Castalian spring at Delphi, where poets went for inspira
 the Castalia of Hesse's *The Glass Bead Game*, whose scholars link every field of knowledge into
 one game. The project was called Syllogos until December 2026.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/project-dark.png">
+  <img src="docs/images/project-light.png" alt="A project page in Kastalia with properties, a D2 diagram, goals and referenced decisions">
+</picture>
+
 ## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Journals**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/journals-dark.png">
+  <img src="docs/images/journals-light.png" alt="Today's journal with tasks, inline math, a live block reference and a block embed">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+**Math**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/math-dark.png">
+  <img src="docs/images/math-light.png" alt="Display formulas typeset with Typst">
+</picture>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Drawings**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/drawing-dark.png">
+  <img src="docs/images/drawing-light.png" alt="A drawing block, a numbered itinerary and tasks with dates">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+**Tasks**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tasks-dark.png">
+  <img src="docs/images/tasks-light.png" alt="Every open task in the graph, with priorities, dates, repeats and a running clock">
+</picture>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Typst Formatting**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/formatting-dark.png">
+  <img src="docs/images/formatting-light.png" alt="Inline styles, headings, numbered items, references and an embed">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+**Graph View**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
+  <img src="docs/images/graph-light.png" alt="The graph view of pages, journals and tags">
+</picture>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Code**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/telemetry-dark.png">
+  <img src="docs/images/telemetry-light.png" alt="A namespaced page with highlighted Rust and a block reference">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+**Tags**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tag-dark.png">
+  <img src="docs/images/tag-light.png" alt="A tag's page listing everything tagged with it">
+</picture>
+
+</td>
+</tr>
+</table>
+
+The screenshots show the [showcase graph](assets/showcase), which `mise run dev` opens, and
+`mise run screenshots` takes them again in both themes.
 
 - **Outliner**: Create, edit, split, merge, indent, outdent, reorder and collapse blocks.
 - **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
-- **Inline Markup**: `*strong*`, `_emph_`, `` `raw` `` and `$math$`, rendered in place and unchanged while you edit.
+- **Typst Markup**: `*strong*`, `_emph_`, `` `raw` ``, `$math$`, `= ` headings, `+ ` numbered items and Typst calls such as `#highlight[…]`, `#text(fill: teal)[…]` and `#link("…")[…]`, rendered in place and shown as source while you edit; other Typst calls are typeset in a sandbox.
 - **Diagrams and Code**: ```` ```d2 ```` blocks draw [D2](https://d2lang.com) diagrams in your theme, with a live preview while you edit; other fences show code, highlighted for its language (D2, Rust, Python, JavaScript, TypeScript, Go, SQL and more) in your theme's colours. Fences edit in a code box; both have a Copy button.
 - **Drawings**: `/drawing` adds a canvas for handwriting and sketches with a pen, highlighter and eraser in five colours; paste or insert images and move or resize them; Expand opens a full-screen whiteboard, an infinite canvas with pan and zoom; each stroke is one undo step, and drawings copy as images and export to PDF as vectors.
 - **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
 - **Math**: `$a^2$` inline and `$ sum_(i=1)^n i $` display formulas typeset with Typst, offline, shown as source while you edit.
 - **PDF Export**: File > Export > Page as PDF… opens a dialog to pick the page and writes it as PDF or PDF/A-2b through Typst, with blocks as paragraphs, D2 diagrams as vector art, the app's fonts and no network; Settings picks a Typst template (a `.typ` file or a folder with images and fonts).
-- **Links and Backlinks**: `[[Page]]`, `#tag` and `#[[Multi Word]]` link pages; each page lists its linked and unlinked references.
+- **Links, Tags and References**: `[[Page]]` links pages and each page lists its linked and unlinked references; `#tag` tags a block or page, and each tag has a page listing everything tagged with it; `((block))` shows another block's text live and `{{embed ((block))}}` embeds it, editable in place.
+- **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
+- **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with variables such as `<% today %>`.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
 - **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
   follow the system, plus your own TOML or JSON themes.
@@ -155,7 +256,12 @@ mise install
 mise run run
 ```
 
-`mise run dev` does the same and rebuilds and restarts the app whenever a source file changes.
+`mise run dev` runs the app on the [showcase graph](assets/showcase) instead, and rebuilds and
+restarts it whenever a source file changes. It keeps its own settings and graphs in
+`target/showcase/dev`, so your own graphs are never touched; `mise run dev --reset` rebuilds the
+showcase graph from its source. `mise run screenshots` photographs the showcase in the light and
+dark themes into `docs/images`, the pictures in this README (`--only journals,math` takes some).
+
 Graphs live in the graph library, `%APPDATA%\Kastalia\graphs` on Windows and
 `$XDG_DATA_HOME/kastalia/graphs` elsewhere, one folder per graph with its `graph.db` and
 attachments. Pass a database path to open another file without registering it:

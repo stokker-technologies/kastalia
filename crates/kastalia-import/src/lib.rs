@@ -63,6 +63,13 @@ pub fn import_markdown(workspace: &mut Workspace, path: &Path) -> Result<Report>
     apply(workspace, markdown::ORIGIN, &outline)
 }
 
+/// Imports the outline folder at `path`, laid out like a Markdown folder but with its block text in
+/// Kastalia's own markup, into `workspace`.
+pub fn import_outline(workspace: &mut Workspace, path: &Path) -> Result<Report> {
+    let outline = markdown::read_as(path, markdown::Dialect::Kastalia)?;
+    apply(workspace, markdown::OUTLINE_ORIGIN, &outline)
+}
+
 /* === Private Functions === */
 
 /* === Tests === */

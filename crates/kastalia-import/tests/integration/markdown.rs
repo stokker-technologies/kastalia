@@ -17,7 +17,7 @@ use std::path::Path;
 // Third Party Imports
 
 // Local Imports
-use kastalia_import::import_markdown;
+use kastalia_import::{import_markdown, import_outline};
 use kastalia_runtime::Workspace;
 
 /* === Private Functions === */
@@ -87,4 +87,42 @@ fn block_references_and_embeds_point_at_the_imported_blocks() {
     assert_eq!(content(2), "gone ((00000000-0000-4000-8000-000000000000))", "a reference to a block not imported stays");
     assert_eq!(graph.ref_text(decision).as_deref(), Some("Use SQLite"));
     assert_eq!(workspace.index().block_reference_count(decision), 2);
+}
+
+#[test]
+fn an_outline_folder_keeps_kastalia_markup_as_written() {
+    let source = tempfile::tempdir().unwrap();
+    write(
+        source.path(),
+        "pages/Notes.md",
+        b"- *strong* and _emph_ with #highlight[marks]\n- TODO [#A] Ship it\n  SCHEDULED: <2026-12-17 Thu>\n",
+    );
+    let target = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(target.path().join("graph.db")).unwrap();
+
+    let report = import_outline(&mut workspace, source.path()).unwrap();
+    assert_eq!((report.created, report.blocks), (1, 2), "{report:?}");
+
+    let graph = workspace.read(kastalia_domain::Graph::clone);
+    let notes = graph.node(graph.find_page("Notes").unwrap()).unwrap();
+    assert_eq!(graph.node(notes.children[0]).unwrap().content, "*strong* and _emph_ with #highlight[marks]");
+    let task = graph.node(notes.children[1]).unwrap();
+    assert_eq!(task.content, "Ship it");
+    assert_eq!((task.properties["status"].value.as_str(), task.properties["scheduled"].value.as_str()), ("todo", "2026-12-17"));
+}
+
+#[test]
+fn the_showcase_graph_imports_whole() {
+    let showcase = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/showcase");
+    let target = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(target.path().join("graph.db")).unwrap();
+
+    let report = import_outline(&mut workspace, &showcase).unwrap();
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let graph = workspace.read(kastalia_domain::Graph::clone);
+    let telemetry = graph.node(graph.find_page("Projects/Parnassus Stations/Telemetry").unwrap()).unwrap();
+    let first = graph.node(telemetry.children[0]).unwrap();
+    let decision = kastalia_domain::markup::block_refs(&first.content)[0].id;
+    assert!(!first.content.contains("6a2f8c10-"), "references point at the imported blocks: {}", first.content);
+    assert!(graph.ref_text(decision).is_some_and(|text| text.contains("24-byte frames")));
 }
