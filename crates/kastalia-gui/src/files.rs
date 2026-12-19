@@ -1,0 +1,402 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Files in the outline. Every file is a block of its own (see `kastalia_domain::file_block`),
+// shown as a tile: an image above its name, any other file as its name alone. File blocks that
+// sit side by side under one parent, with no children of their own, are drawn together as one
+// gallery: a masonry that fills across first. A click on a file's name opens it with the system's
+// default app, a right-click offers Open, Download and Delete, and the cross deletes the block.
+// A file block that cannot be shown, such as one whose bytes are not on this device, is drawn as
+// a block of its own with an error card under it. File rows a block holds without being a file
+// block, from before files were blocks or from the graph service, show as tiles under the block.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+// Third Party Imports
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+// Local Imports
+use crate::app::{Outliner, key};
+use crate::components::{HoverTools, INDENT, Masonry, TEXT_OFFSET, Tile, ToolButton, h_stack, icon, indent_guides, v_stack};
+use crate::problem::{Fix, Problem};
+use crate::theme::{MONO, ui, zoom};
+use kastalia_domain::{File, NodeId, file_block};
+
+/* === Constants === */
+
+/// The narrowest a file tile gets before the masonry drops a column.
+const TILE_MIN_WIDTH: f32 = 200.;
+/// The widest a file tile gets, so a lone image keeps a readable size.
+const TILE_MAX_WIDTH: f32 = 480.;
+/// The space between file tiles, across and down.
+const TILE_GAP: f32 = 12.;
+/// How tall an image is shown at most; taller ones are scaled to fit.
+const IMAGE_MAX_HEIGHT: f32 = 420.;
+/// The height of a file's name row: one line of 13 px text and its padding.
+const CAPTION_HEIGHT: f32 = 33.;
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/// Where files are shown: the embed they are drawn in, if any, and the block that leads them.
+type ShownAt = (Option<NodeId>, NodeId);
+
+/* === Structs === */
+
+/// The files of the blocks shown: the width each masonry had when last laid out, by where it is
+/// shown, and the pixel size of each image, read from its header once per blob.
+#[derive(Default)]
+pub struct Attachments {
+    widths: RefCell<HashMap<ShownAt, Rc<Cell<f32>>>>,
+    sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+}
+
+/* === Enums === */
+
+/// What holds a shown file, and so what removing it does.
+#[derive(Clone, Copy, Debug)]
+enum Holder {
+    /// A file block: removing the file deletes the block.
+    Block(NodeId),
+
+    /// A file row on a block that is not a file block: removing it detaches the row.
+    Row(NodeId),
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Attachments {
+    /// Where the masonry led by `block` and shown in the embed `host` keeps its laid-out width.
+    pub fn width(&self, host: Option<NodeId>, block: NodeId) -> Rc<Cell<f32>> {
+        self.widths.borrow_mut().entry((host, block)).or_default().clone()
+    }
+
+    /// The width and height in pixels of the image stored at `path`, read from its header once
+    /// per blob; `None` when it does not read.
+    pub fn image_size(&self, hash: &str, path: &Path) -> Option<(u32, u32)> {
+        if let Some(size) = self.sizes.borrow().get(hash) {
+            return *size;
+        }
+        // Blobs Are Stored Without an Extension, So the Format Is Read From the Header.
+        let size = image::ImageReader::open(path)
+            .and_then(|reader| reader.with_guessed_format())
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok());
+        self.sizes.borrow_mut().insert(hash.to_owned(), size);
+        size
+    }
+}
+
+impl Outliner {
+    /// The rows of an outline, each a block `depth` levels deep, as shown in the embeds `hosts`:
+    /// file blocks side by side with no children are drawn together as one gallery, the rest as
+    /// blocks.
+    pub(crate) fn render_rows(&self, rows: Vec<(NodeId, usize)>, hosts: &[NodeId], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let host = hosts.last().copied();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < rows.len() {
+            let (id, depth) = rows[at];
+            if self.gallery_file(id, host).is_none() {
+                out.push(self.render_block_in(id, depth, hosts, cx));
+                at += 1;
+                continue;
+            }
+            let mut run = Vec::new();
+            while let Some((block, file)) =
+                rows.get(at).filter(|(_, level)| *level == depth).and_then(|(block, _)| Some((*block, self.gallery_file(*block, host)?)))
+            {
+                run.push((block, file));
+                at += 1;
+            }
+            out.push(self.render_gallery(run, depth, host, cx));
+        }
+        out
+    }
+
+    /// The file a block shows in a gallery: a file block with no children, not being edited, whose
+    /// file can be shown. Any other block is drawn as a block.
+    fn gallery_file(&self, id: NodeId, host: Option<NodeId>) -> Option<File> {
+        if self.editing == Some(id) && self.edit_host == host {
+            return None;
+        }
+        let file = self.workspace.read(|graph| {
+            let node = graph.node(id).filter(|node| node.children.is_empty())?;
+            file_block::file_of(node).cloned()
+        })?;
+        self.file_problem(Some(&file)).is_none().then_some(file)
+    }
+
+    /// File blocks side by side, `depth` levels deep, as one masonry, indented like their text.
+    fn render_gallery(&self, run: Vec<(NodeId, File)>, depth: usize, host: Option<NodeId>, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let lead = run[0].0;
+        let tiles = run.into_iter().map(|(block, file)| self.file_tile(Holder::Block(block), file, cx)).collect();
+        div()
+            .id(("gallery", key(lead)))
+            .relative()
+            .w_full()
+            .pl(px(depth as f32 * INDENT + TEXT_OFFSET))
+            .children(indent_guides(depth, &palette))
+            .child(self.file_masonry(host, lead, tiles, cx))
+            .into_any_element()
+    }
+
+    /// A file block drawn as a block, such as one with children: its file as a lone tile.
+    pub(crate) fn render_file_block(&self, id: NodeId, host: Option<NodeId>, cx: &mut Context<Self>) -> AnyElement {
+        let file = self.workspace.read(|graph| graph.node(id).and_then(file_block::file_of).cloned());
+        match file.filter(|file| self.file_problem(Some(file)).is_none()) {
+            Some(file) => {
+                let tile = self.file_tile(Holder::Block(id), file, cx);
+                self.file_masonry(host, id, vec![tile], cx).into_any_element()
+            }
+            // The Error Card Under the Block Says What Is Wrong.
+            None => div()
+                .w_full()
+                .text_size(ui(13.))
+                .text_color(self.palette.faint)
+                .child(h_stack().gap_2().child(icon("paperclip", self.palette.faint, 14.)).child("File"))
+                .into_any_element(),
+        }
+    }
+
+    /// File rows a block holds without being a file block, as tiles under it.
+    pub(crate) fn render_files(&self, block: NodeId, host: Option<NodeId>, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
+        let tiles = files.into_iter().map(|file| self.file_tile(Holder::Row(block), file, cx)).collect();
+        self.file_masonry(host, block, tiles, cx)
+    }
+
+    /// What keeps a file from being shown, or `None` when it shows. `None` for the file means the
+    /// file block names no file it holds.
+    pub(crate) fn file_problem(&self, file: Option<&File>) -> Option<Problem> {
+        let Some(file) = file else {
+            return Some(
+                Problem::new("This File Block Names No File")
+                    .detail("Its text should be a file fence naming a blob it holds, as ```file, then source blob:<hash>.")
+                    .step("Choose Edit Source to check the text against the fence above, or undo the edit that changed it.")
+                    .step("Or delete the block and drop the file in again.")
+                    .fix(Fix::EditSource),
+            );
+        };
+        let Ok(path) = self.workspace.blobs().local_path(&file.hash) else {
+            return Some(
+                Problem::new("This File Is Not on This Device")
+                    .detail(file.name.clone())
+                    .step("If this graph syncs with a server, keep Kastalia open until the file downloads.")
+                    .step("If the file was added on a device that never synced, sync from that device first.")
+                    .step("Or delete the block and drop the file in again."),
+            );
+        };
+        if shows_as_image(file) && self.attachments.image_size(&file.hash, &path).is_none() {
+            return Some(
+                Problem::new("This Image Cannot Be Shown")
+                    .detail(format!("{} ({}) does not read as an image.", file.name, file.mime))
+                    .step("Choose Open File to check it in another app.")
+                    .step("If it opens there, save it as PNG, JPEG, GIF or WebP and drop that in instead.")
+                    .fix(Fix::OpenFile),
+            );
+        }
+        None
+    }
+
+    /// The tiles as a masonry led by `block`, with space above and below it.
+    fn file_masonry(&self, host: Option<NodeId>, block: NodeId, tiles: Vec<Tile>, cx: &App) -> Div {
+        let scale = zoom(cx);
+        div().w_full().pt_2().pb_3().child(
+            Masonry::new(
+                ("files", key(block)),
+                self.attachments.width(host, block),
+                TILE_MIN_WIDTH * scale,
+                TILE_MAX_WIDTH * scale,
+                TILE_GAP * scale,
+            )
+            .tiles(tiles),
+        )
+    }
+
+    /// One file as a tile: an image above its name, any other file as its name alone.
+    fn file_tile(&self, holder: Holder, file: File, cx: &mut Context<Self>) -> Tile {
+        let palette = self.palette;
+        let scale = zoom(cx);
+        let caption = CAPTION_HEIGHT * scale;
+        let path = self.workspace.blobs().local_path(&file.hash).ok();
+        let image = shows_as_image(&file);
+        let id = file.id;
+        let selected = matches!(holder, Holder::Block(block) if self.selected_now.contains(&block));
+        let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
+        let outliner = cx.entity().downgrade();
+        let image_outliner = outliner.clone();
+        let name = h_stack()
+            .id(SharedString::from(format!("file-{id}")))
+            .w_full()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .text_size(ui(13.))
+            .cursor_pointer()
+            .hover(move |name| name.bg(palette.rule.opacity(0.5)))
+            .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if path.is_some() { palette.ink } else { palette.faint })
+                    .child(file.name.clone()),
+            )
+            .child(div().flex_shrink_0().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
+            .child(
+                div()
+                    .id("remove")
+                    .flex_shrink_0()
+                    .opacity(0.)
+                    .group_hover("file", |cross| cross.opacity(1.))
+                    .child(icon("x", palette.muted, 12.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.remove_file(holder, id, window, cx);
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
+            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu));
+        // An Image Fills Its Column Without Growing Past Its Own Width or a Screen's Height.
+        let pixels = path.as_ref().filter(|_| image).and_then(|path| self.attachments.image_size(&file.hash, path));
+        let fitted = move |column: f32| -> (f32, f32) {
+            match pixels {
+                Some((width, height)) => {
+                    let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+                    let shown = column.min(width * scale);
+                    let tall = shown * height / width;
+                    // A Tall Image Is Narrowed With Its Height, So It Keeps Its Shape.
+                    let most = IMAGE_MAX_HEIGHT * scale;
+                    if tall > most { (most * width / height, most) } else { (shown, tall) }
+                }
+                None => (column, column * 0.75),
+            }
+        };
+        let picture = path.filter(|_| image && pixels.is_some()).map(|path| {
+            let copy =
+                cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.copy_file(&copied, cx));
+            move |column: f32| {
+                let (width, height) = fitted(column);
+                div()
+                    .id(SharedString::from(format!("image-{id}")))
+                    .flex()
+                    .justify_center()
+                    .bg(palette.plate)
+                    .child(
+                        HoverTools::new(
+                            SharedString::from(format!("image-tools-{id}")),
+                            img(path).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain),
+                        )
+                        .tool(ToolButton::new("copy", "copy").on_click(copy)),
+                    )
+                    .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu))
+            }
+        });
+        let shows_picture = picture.is_some();
+        let tile = move |column: f32| {
+            v_stack()
+                .id(SharedString::from(format!("file-tile-{id}")))
+                .group("file")
+                .w_full()
+                .overflow_hidden()
+                .rounded_md()
+                .border_1()
+                .border_color(if selected { palette.accent } else { palette.rule })
+                .bg(if shows_picture { palette.ground } else { palette.plate })
+                .when(selected, |tile| tile.bg(palette.accent.opacity(0.14)))
+                .children(picture.map(|picture| picture(column)))
+                .child(name)
+                .into_any_element()
+        };
+        Tile::sized(tile, move |column| if shows_picture { fitted(column).1 + caption } else { caption })
+    }
+
+    /// Removes a shown file: deletes its file block, or detaches a file row from its block.
+    fn remove_file(&mut self, holder: Holder, file: kastalia_domain::FileId, window: &mut Window, cx: &mut Context<Self>) {
+        match holder {
+            Holder::Block(block) => self.delete_block(block, window, cx),
+            Holder::Row(block) => self.detach(block, file, cx),
+        }
+    }
+
+    /// Opens the file of the file block `block`, as the Open File fix on its error card does.
+    pub(crate) fn open_block_file(&mut self, block: NodeId, cx: &mut Context<Self>) {
+        let file = self.workspace.read(|graph| graph.node(block).and_then(file_block::file_of).cloned());
+        if let Some(file) = file {
+            self.open_file(&file, cx);
+        }
+    }
+}
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+/// Whether a file shows as a picture: any image the app decodes, which leaves out SVG.
+fn shows_as_image(file: &File) -> bool {
+    file.mime.starts_with("image/") && file.mime != "image/svg+xml"
+}
+
+/// A file's right-click menu: Open, Download, Copy Image for images, and Delete, which deletes a
+/// file block or detaches a file row.
+fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File) -> PopupMenu {
+    let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+    let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
+    popup
+        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
+            open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
+            download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
+        }))
+        .when(crate::clipboard::is_image(&file.mime), |popup| {
+            popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
+                copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
+            }))
+        })
+        .separator()
+        .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
+            delete.update(cx, |this, cx| this.remove_file(holder, id, window, cx)).ok();
+        }))
+}
+
+/// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.
+fn size_text(size: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    let mut value = size as f64 / 1024.;
+    let mut unit = 0;
+    while value >= 1024. && unit + 1 < UNITS.len() {
+        value /= 1024.;
+        unit += 1;
+    }
+    match value < 10. {
+        true => format!("{value:.1} {}", UNITS[unit]),
+        false => format!("{value:.0} {}", UNITS[unit]),
+    }
+}

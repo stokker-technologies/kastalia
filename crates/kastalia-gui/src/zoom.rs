@@ -181,12 +181,11 @@ impl Outliner {
                     separator.into_iter().chain(std::iter::once(step))
                 }),
             ))
-            .child(
-                v_stack()
-                    .id(("zoomed", key(block)))
-                    .child(self.render_block(block, 0, cx))
-                    .children(visible.into_iter().map(|(id, depth)| self.render_block(id, depth + 1, cx))),
-            )
+            .child(v_stack().id(("zoomed", key(block))).child(self.render_block(block, 0, cx)).children(self.render_rows(
+                visible.into_iter().map(|(id, depth)| (id, depth + 1)).collect(),
+                &[],
+                cx,
+            )))
             .into_any_element()
     }
 }

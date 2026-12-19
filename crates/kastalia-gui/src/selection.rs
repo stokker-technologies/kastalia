@@ -288,6 +288,10 @@ impl Outliner {
             window.dispatch_action(Box::new(input::Paste), cx);
             return;
         };
+        // An Image With No Text Beside It, Such as a Screenshot, Becomes a File Block Under the Block.
+        if text.is_none() && self.paste_image(block, window, cx) {
+            return;
+        }
         let blocks: Vec<TextBlock> = text.as_deref().map(outline::parse).unwrap_or_default();
         if !outline::is_outline(&blocks) {
             // Markdown Habits in Pasted Text, Such as `**bold**` or `[label](url)`, Arrive in Kastalia's Form.

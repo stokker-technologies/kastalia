@@ -80,6 +80,9 @@ pub enum Fix {
     /// Opens Help > Check for Updates, for content written by a newer Kastalia.
     CheckForUpdates,
 
+    /// Opens a file block's file with the system's default app.
+    OpenFile,
+
     /// Opens a page that explains the syntax, in the browser.
     Learn { label: SharedString, url: SharedString },
 }
@@ -207,6 +210,10 @@ impl Outliner {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(CheckForUpdates), cx);
             }),
+            Fix::OpenFile => button.label("Open File").on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_block_file(block, cx);
+            })),
             Fix::Learn { label, url } => button.label(label).on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.open_url(&url);

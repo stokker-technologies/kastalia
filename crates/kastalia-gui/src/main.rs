@@ -43,6 +43,7 @@ mod drawing;
 mod error;
 mod export;
 mod fenced;
+mod files;
 mod find;
 mod format;
 mod graphs;

@@ -877,8 +877,7 @@ impl RenderOnce for BlockRow {
         let parent = self.has_children;
         let collapsed = parent && self.collapsed;
         let toggle = self.on_toggle;
-        let guides = (0..self.depth)
-            .map(|level| div().absolute().top_0().bottom_0().left(px(level as f32 * INDENT + ARROW + BULLET / 2.)).w_px().bg(palette.rule));
+        let guides = indent_guides(self.depth, &palette);
         let arrow =
             div().id("arrow").w(px(ARROW)).h(line_px(cx) * self.line_scale).flex().items_center().justify_center().flex_shrink_0().when(
                 parent,
@@ -1269,6 +1268,14 @@ pub fn masonry_place(heights: &[f32], columns: usize) -> Vec<Vec<usize>> {
         tall[shortest] += height;
     }
     placed
+}
+
+/// The nesting guides of a row `depth` levels deep: a line under each ancestor's bullet. Rows
+/// that are not drawn by `BlockRow`, such as a gallery of file blocks, draw them to line up.
+pub fn indent_guides(depth: usize, palette: &Palette) -> Vec<Div> {
+    (0..depth)
+        .map(|level| div().absolute().top_0().bottom_0().left(px(level as f32 * INDENT + ARROW + BULLET / 2.)).w_px().bg(palette.rule))
+        .collect()
 }
 
 /// A Lucide icon from the bundled assets, tinted.

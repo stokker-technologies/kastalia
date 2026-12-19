@@ -264,17 +264,24 @@ fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page, sources: &Ha
     )
 }
 
-/// Attaches the files `block` and its descendants name, each once: a block that already holds a
-/// file of that name, from an earlier import, is left as it is.
+/// Adds the files `block` and its descendants name as file blocks under them, each once: a block
+/// that already has a file block of that name, from an earlier import, is left as it is.
 fn attach(workspace: &mut Workspace, graph_id: NodeId, origin: &str, block: &Block, report: &mut Report) -> Result<()> {
     let id = NodeId::derive(graph_id, &format!("{origin}/{}", block.source));
     for path in &block.files {
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let held = workspace.read(|graph| graph.node(id).map(|node| node.files.iter().any(|file| file.name == name)));
+        let held = workspace.read(|graph| {
+            graph.node(id).map(|node| {
+                node.children
+                    .iter()
+                    .filter_map(|child| graph.node(*child))
+                    .any(|child| kastalia_domain::file_block::file_of(child).is_some_and(|file| file.name == name))
+            })
+        });
         if held != Some(false) {
             continue;
         }
-        match workspace.attach_path(id, path) {
+        match workspace.add_file_paths(id, &[path]) {
             Ok(_) => report.files += 1,
             Err(kastalia_runtime::Error::Refused(error)) => {
                 tracing::warn!(path = %path.display(), %error, "import could not attach a file");
