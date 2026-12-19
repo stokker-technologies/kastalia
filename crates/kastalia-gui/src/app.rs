@@ -155,6 +155,8 @@ pub struct Outliner {
 
     /// The text run whose link the pointer is over, by block and run, so it shows the hand.
     pub(crate) link_hover: Option<(NodeId, u64)>,
+    /// The link the pointer rests on, whose page shows in a card once it has rested long enough.
+    pub(crate) link_preview: Option<crate::preview::Preview>,
     pub(crate) forward: Vec<Route>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
@@ -397,6 +399,7 @@ impl Outliner {
             find,
             palette_state,
             main_scroll: ScrollHandle::new(),
+            link_preview: None,
             renaming: None,
             title_input,
             new_property,
@@ -1863,6 +1866,7 @@ impl Render for Outliner {
             .children(self.render_whiteboard(cx))
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
+            .children(self.render_link_preview())
     }
 }
 
@@ -2595,6 +2599,35 @@ mod tests {
         act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::palette::OpenCommandPalette), cx));
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| assert!(!this.palette_state.open, "Escape closes it"));
+    }
+
+    #[gpui_kit::test]
+    fn resting_on_a_link_previews_its_page(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let block = outliner.update(cx, |this, _| {
+            let odyssey = this.workspace.page("Odyssey").unwrap();
+            let first = this.workspace.read(|graph| graph.node(odyssey).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "Sing, O Muse".into(),
+                })
+                .unwrap();
+            first
+        });
+        let run = (block, 7);
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.hover_link(run, Some("odyssey".into()), gpui_kit::point(px(40.), px(40.)), window, cx))
+        });
+        outliner.read_with(cx, |this, _| assert!(!this.link_preview.as_ref().unwrap().shown, "the card waits for the pointer to rest"));
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.as_ref().unwrap().shown));
+        outliner.read_with(cx, |this, _| assert!(this.render_link_preview().is_some(), "the card is drawn"));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.hover_link(run, None, gpui_kit::point(px(400.), px(400.)), window, cx))
+        });
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "leaving the link closes it"));
     }
 
     #[gpui_kit::test]

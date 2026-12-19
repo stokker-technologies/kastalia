@@ -650,11 +650,15 @@ impl Outliner {
         div()
             .child(styled)
             .when(self.link_hover == Some(run), |run| run.cursor_pointer())
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                let over = hover_layout
-                    .index_for_position(event.position)
-                    .ok()
-                    .is_some_and(|index| matches!(hover_rendered.hit(index), Hit::Reference(_) | Hit::Url(_)));
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                let hit = hover_layout.index_for_position(event.position).ok().map(|index| hover_rendered.hit(index));
+                let over = matches!(hit, Some(Hit::Reference(_) | Hit::Url(_)));
+                // Resting on a Page Link or Tag Previews Its Page.
+                let title = match hit {
+                    Some(Hit::Reference(title)) => Some(title),
+                    _ => None,
+                };
+                this.hover_link(run, title, event.position, window, cx);
                 let wanted = if over { Some(run) } else { this.link_hover.filter(|current| *current != run) };
                 if wanted != this.link_hover {
                     this.link_hover = wanted;
@@ -665,6 +669,7 @@ impl Outliner {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
+                    this.close_preview(cx);
                     let hit = match layout.index_for_position(event.position) {
                         Ok(index) => rendered.hit(index),
                         Err(index) => match rendered.hit(index) {
