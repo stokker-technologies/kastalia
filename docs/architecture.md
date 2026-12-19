@@ -17,7 +17,7 @@ Kastalia is fifteen crates with dependencies pointing down the list, plus the cl
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
-| `kastalia-mcp` | The `kastalia-mcp` binary: MCP tools and page resources for agents, as a client of the graph service over stdio or streamable HTTP |
+| `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: the `kastalia-mcp` binary (stdio or streamable HTTP) and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
 

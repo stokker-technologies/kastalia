@@ -18,6 +18,7 @@
 /* === Modules === */
 
 mod accounts;
+mod agents;
 pub mod config;
 mod graphs;
 mod http;

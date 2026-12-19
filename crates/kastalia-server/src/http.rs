@@ -25,12 +25,14 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::serve::ListenerExt as _;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use kastalia_mcp::AgentRoutes;
 use kastalia_protocol::server::v1::account_service_server::AccountServiceServer;
 use tokio::net::TcpListener;
 use tonic_web::GrpcWebLayer;
 
 // Local Imports
 use crate::accounts::Accounts;
+use crate::agents;
 use crate::graphs::PREFIX;
 use crate::server::{Result, Server};
 
@@ -58,6 +60,8 @@ impl Server {
             .layer(middleware::from_fn_with_state(self.clone(), authenticate))
             // The Graph Service Picks Its Graph by Its Own Token, So Device Sign-Ins Never Run for It.
             .route_service(&format!("{PREFIX}{{*method}}"), self.graph_routes().clone())
+            // So Does MCP: Each Agent's Token Names It, and It Reaches Only the Graph Offered to Agents.
+            .route_service(agents::PATH, AgentRoutes::new(self.agents().clone(), self.stopping().child_token()))
     }
 
     /// Serves on the configured address until `shutdown` resolves, then lets open calls finish.
@@ -70,6 +74,7 @@ impl Server {
     pub async fn serve_on(&self, listener: TcpListener, shutdown: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         let address: SocketAddr = listener.local_addr()?;
         tracing::info!(%address, "kastalia-server listening");
+        self.agents().listening(format!("http://{address}"));
         let server = self.clone();
         let signal = async move {
             shutdown.await;

@@ -192,6 +192,8 @@ pub struct Outliner {
     pub(crate) right: Vec<NodeId>,
     // Whether Agent Edits shows how to pair an agent once one has edited.
     pub(crate) pairing: bool,
+    // The agent paired last and its token, shown in Agent Edits until the app closes.
+    pub(crate) agent_token: Option<(String, String)>,
     pub(crate) linked_open: bool,
     pub(crate) unlinked_open: bool,
     pub(crate) tagged_open: bool,
@@ -389,6 +391,7 @@ impl Outliner {
             notice: None,
             right: Vec::new(),
             pairing: false,
+            agent_token: None,
             linked_open: true,
             tagged_open: true,
             unlinked_open: false,

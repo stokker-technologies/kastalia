@@ -9,7 +9,7 @@
 
 // The right sidebar and its panels, chosen with its tabs or under View > Panels: Pages, the pages
 // opened beside the main column, and Agent Edits, what agents changed in the open graph with
-// per-agent undo, together with how to pair an agent through `kastalia-mcp`.
+// per-agent undo, together with how to pair an agent with the app's MCP endpoint.
 
 /* === Modules === */
 
@@ -47,6 +47,9 @@ const MCP: &str = "kastalia-mcp";
 /// The principal a paired agent edits as unless the person names it; it shows as "Assistant".
 const PAIRED: &str = "agent:assistant";
 
+/// The principal Claude Code edits as.
+const CLAUDE_CODE: &str = "agent:claude-code";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -54,7 +57,8 @@ const PAIRED: &str = "agent:assistant";
 /* === Structs === */
 
 /// What to give an agent so it reaches the open graph: a Claude Code command and an `mcpServers`
-/// configuration that most other agents read.
+/// configuration that most other agents read, either for the app's MCP endpoint or for the
+/// `kastalia-mcp` command that agents start themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairing {
     pub claude_code: String,
@@ -68,8 +72,26 @@ pub struct Pairing {
 /* === Implementations === */
 
 impl Pairing {
-    /// The pairing for the graph in `folder`, starting the MCP server with `command`.
-    pub fn new(command: &str, folder: &Path) -> Self {
+    /// The pairing for the app's MCP endpoint at `url`, for the agent whose token is `token`.
+    pub fn http(url: &str, token: &str) -> Self {
+        let claude_code = format!("claude mcp add --scope user --transport http kastalia {url} --header \"Authorization: Bearer {token}\"");
+        let json = serde_json::json!({
+            "mcpServers": {
+                "kastalia": {
+                    "type": "http",
+                    "url": url,
+                    "headers": { "Authorization": format!("Bearer {token}") },
+                }
+            }
+        });
+        Self {
+            claude_code,
+            json: serde_json::to_string_pretty(&json).unwrap_or_default(),
+        }
+    }
+
+    /// The pairing for the graph in `folder`, for agents that start the MCP server with `command`.
+    pub fn stdio(command: &str, folder: &Path) -> Self {
         let folder = folder.display().to_string();
         let claude_code =
             format!("claude mcp add --scope user kastalia -- {} --graph {} --principal agent:claude-code", quote(command), quote(&folder));
@@ -214,12 +236,18 @@ impl Outliner {
             .when(open, |stack| stack.child(self.render_pairing(cx)))
     }
 
-    /// How to pair an agent with the open graph, with the configuration to copy.
+    /// How to pair an agent with the open graph, with the configuration to copy: a token for the
+    /// app's MCP endpoint, or the `kastalia-mcp` command for agents that only start commands.
     fn render_pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let folder = self.workspace.path().and_then(Path::parent).map(Path::to_path_buf);
-        let pairing = folder.as_deref().map(|folder| Pairing::new(&mcp_command(), folder));
+        let server = crate::service::embedded_shown(&self.data_dir, &self.library()).map(|embedded| &embedded.server);
+        let url = server.and_then(|server| server.mcp_url());
+        let paired = server.and_then(|server| server.paired_agents().ok()).unwrap_or_default();
+        let fresh = self.agent_token.clone().zip(url.clone()).map(|((principal, token), url)| (principal, Pairing::http(&url, &token)));
+        let stdio = folder.as_deref().map(|folder| Pairing::stdio(&mcp_command(), folder));
         let text = |content: &str| div().text_size(ui(13.)).text_color(palette.ink).child(content.to_owned());
+        let note = |content: &str| div().text_size(ui(12.)).text_color(palette.faint).child(content.to_owned());
         let step = |number: usize, content: &str| {
             h_stack()
                 .items_start()
@@ -227,15 +255,34 @@ impl Outliner {
                 .child(div().w(px(14.)).flex_shrink_0().text_size(ui(13.)).text_color(palette.faint).child(format!("{number}.")))
                 .child(div().flex_1().min_w_0().text_size(ui(13.)).text_color(palette.ink).child(content.to_owned()))
         };
+        let pair = |id: &'static str, title: &'static str, principal: &'static str| {
+            Button::new(id).label(title).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| this.pair_agent(principal, cx)))
+        };
+        let paired_rows = paired.into_iter().enumerate().map(|(index, agent)| {
+            let identity = crate::agents::Identity::of(&agent.principal);
+            let principal = agent.principal.clone();
+            h_stack()
+                .gap_2()
+                .child(agent_badge(&identity))
+                .child(div().flex_1().min_w_0().truncate().text_size(ui(13.)).text_color(palette.ink).child(identity.name.clone()))
+                .child(
+                    Button::new(("agent-unpair", index))
+                        .label("Unpair")
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| this.unpair_agent(&principal, cx))),
+                )
+        });
+        let paired_rows: Vec<_> = paired_rows.collect();
         Card::new("pairing", "Pair an Agent").child(
             v_stack()
                 .gap_2()
                 .pt_1()
                 .child(text(
-                    "Agents such as Claude Code, Claude Desktop or Cursor read and edit this graph through the Kastalia MCP server. They work \
-                     on the graph open here, so their changes show at once and each can be undone.",
+                    "Agents such as Claude Code, Claude Desktop or Cursor read and edit your notes through Kastalia's MCP endpoint. They \
+                     work on the graph open here, so their changes show at once and each can be undone.",
                 ))
-                .child(step(1, "Keep Kastalia open on this graph. The agent reaches it through the app."))
+                .child(step(1, "Keep Kastalia open. Agents reach whichever graph is open, and follow you when you switch."))
                 .when(self.service.is_none(), |stack| {
                     stack.child(
                         div()
@@ -244,27 +291,31 @@ impl Outliner {
                             .child("This graph is not served right now, so agents cannot reach it. Reopen it without KASTALIA_NO_SERVICE."),
                     )
                 })
-                .child(step(2, "Add Kastalia to your agent, with the command or the configuration below."))
-                .when_some(pairing, |stack, pairing| {
+                .child(step(2, "Create a token for the agent, then add Kastalia to it with the command or the configuration below."))
+                .when_some(url.clone(), |stack, _| stack.child(h_stack().gap_2().child(pair("pair-claude-code", "Token for Claude Code", CLAUDE_CODE)).child(pair("pair-other", "Token for Another Agent", PAIRED))))
+                .when_some(fresh, |stack, (principal, pairing)| {
+                    let name = crate::agents::Identity::of(&principal).name;
                     stack
-                        .child(snippet("pair-claude-code", "Claude Code (Run in a Terminal)", pairing.claude_code, &palette, cx))
-                        .child(snippet("pair-json", "Claude Desktop, Cursor and Most Other Agents", pairing.json, &palette, cx))
-                        .child(div().text_size(ui(12.)).text_color(palette.faint).child(
-                            "Claude Desktop: Settings > Developer > Edit Config. Cursor: ~/.cursor/mcp.json. Change agent:assistant to the \
-                             agent's name, such as agent:cursor, to tell agents apart here.",
-                        ))
+                        .child(snippet("pair-claude-code-http", "Claude Code (Run in a Terminal)", pairing.claude_code, &palette, cx))
+                        .child(snippet("pair-json-http", "Cursor and Other Agents That Take a URL", pairing.json, &palette, cx))
+                        .child(note(&format!(
+                            "This token is for {name} and is shown only now. Creating another replaces it, and Unpair stops it at once."
+                        )))
                 })
-                .when(folder.is_none(), |stack| {
-                    stack.child(div().text_size(ui(12.)).text_color(palette.faint).child("This graph is in memory only, so no agent can reach it."))
-                })
+                .when(url.is_none(), |stack| stack.child(note("The app's server is not running, so agents cannot pair with it right now.")))
                 .child(step(3, "Restart the agent and ask it about your notes. Reading never asks; its first edit asks you to allow it."))
                 .child(step(4, "Its edits then show here in its colour, with Undo Last taking back only that agent's changes."))
-                .child(
-                    div()
-                        .text_size(ui(12.))
-                        .text_color(palette.faint)
-                        .child("Add --read-only to let an agent read the graph but never change it. docs/mcp.md has every option."),
-                ),
+                .when(!paired_rows.is_empty(), |stack| stack.child(label("Paired Agents", &palette)).children(paired_rows))
+                .when_some(stdio, |stack, pairing| {
+                    stack
+                        .child(snippet("pair-json", "Claude Desktop and Agents That Start a Command", pairing.json, &palette, cx))
+                        .child(note(
+                            "Claude Desktop: Settings > Developer > Edit Config. This starts kastalia-mcp for this graph and needs no token. Change \
+                             agent:assistant to the agent's name, such as agent:desktop, to tell agents apart here. Add --read-only to let it read \
+                             but never change the graph. docs/mcp.md has every option.",
+                        ))
+                })
+                .when(folder.is_none(), |stack| stack.child(note("This graph is in memory only, so no agent can reach it."))),
         )
     }
 }
@@ -324,7 +375,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn pairing_names_the_graph_folder_and_quotes_spaces() {
-        let pairing = Pairing::new("/opt/Kastalia App/kastalia-mcp", Path::new("/home/me/graphs/default"));
+        let pairing = Pairing::stdio("/opt/Kastalia App/kastalia-mcp", Path::new("/home/me/graphs/default"));
         assert_eq!(
             pairing.claude_code,
             "claude mcp add --scope user kastalia -- \"/opt/Kastalia App/kastalia-mcp\" --graph /home/me/graphs/default --principal agent:claude-code"
@@ -337,8 +388,21 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn http_pairing_carries_the_url_and_the_agents_token() {
+        let pairing = Pairing::http("http://127.0.0.1:47630/mcp", "kst_abc");
+        assert_eq!(
+            pairing.claude_code,
+            "claude mcp add --scope user --transport http kastalia http://127.0.0.1:47630/mcp --header \"Authorization: Bearer kst_abc\""
+        );
+        let json: serde_json::Value = serde_json::from_str(&pairing.json).unwrap();
+        let server = &json["mcpServers"]["kastalia"];
+        assert_eq!((server["type"].as_str(), server["url"].as_str()), (Some("http"), Some("http://127.0.0.1:47630/mcp")));
+        assert_eq!(server["headers"]["Authorization"], "Bearer kst_abc");
+    }
+
+    #[::core::prelude::v1::test]
     fn windows_paths_stay_valid_json() {
-        let pairing = Pairing::new(r"C:\Program Files\Kastalia\kastalia-mcp.exe", Path::new(r"C:\Users\me\graphs\default"));
+        let pairing = Pairing::stdio(r"C:\Program Files\Kastalia\kastalia-mcp.exe", Path::new(r"C:\Users\me\graphs\default"));
         let json: serde_json::Value = serde_json::from_str(&pairing.json).unwrap();
         assert_eq!(json["mcpServers"]["kastalia"]["command"], r"C:\Program Files\Kastalia\kastalia-mcp.exe");
     }

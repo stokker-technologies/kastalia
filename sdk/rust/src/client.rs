@@ -122,6 +122,17 @@ impl Connect {
     /// Connects to a server's address, such as `http://127.0.0.1:50211`.
     pub async fn connect_to_url(self, url: impl Into<String>) -> Result<Client> {
         let channel = Channel::from_shared(url.into()).map_err(|error| Error::Invalid(error.to_string()))?.connect().await?;
+        self.over(channel)
+    }
+
+    /// A client for a server's address that connects on its first call, so it can be made outside
+    /// an async context.
+    pub fn connect_lazily_to_url(self, url: impl Into<String>) -> Result<Client> {
+        let channel = Channel::from_shared(url.into()).map_err(|error| Error::Invalid(error.to_string()))?.connect_lazy();
+        self.over(channel)
+    }
+
+    fn over(self, channel: Channel) -> Result<Client> {
         let header = |value: String| AsciiMetadataValue::try_from(value).map_err(|error| Error::Invalid(error.to_string()));
         let headers = Headers {
             authorization: self.token.map(|token| header(format!("Bearer {token}"))).transpose()?,

@@ -33,6 +33,7 @@ use kastalia_protocol::graph::v1::graph_service_server::GraphServiceServer;
 use tokio::sync::oneshot;
 
 // Local Imports
+use crate::agents::Agents;
 use crate::config::Config;
 use crate::secret;
 use crate::server::{Result, Server};
@@ -59,6 +60,7 @@ pub struct Attached {
     key: String,
     token: String,
     endpoint: Option<PathBuf>,
+    offered: Option<Arc<Agents>>,
 }
 
 /// Where and how [`serve_graph`] serves.
@@ -134,7 +136,13 @@ impl Server {
         let key = secret::hash(&token);
         let routes = self.graph_routes().clone();
         routes.insert(key.clone(), service);
-        let mut attached = Attached { routes, key, token, endpoint: None };
+        let mut attached = Attached {
+            routes,
+            key,
+            token,
+            endpoint: None,
+            offered: None,
+        };
         if let (true, Some(database)) = (endpoint_file, database) {
             let endpoint = Endpoint {
                 url: url.to_owned(),
@@ -152,10 +160,22 @@ impl Attached {
     pub fn token(&self) -> &str {
         &self.token
     }
+
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Notes that agents were offered this graph, so dropping it takes the offer back.
+    pub(crate) fn offered_to(&mut self, agents: Arc<Agents>) {
+        self.offered = Some(agents);
+    }
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
+        if let Some(agents) = self.offered.take() {
+            agents.withdraw(&self.key);
+        }
         self.routes.remove(&self.key);
         if let Some(endpoint) = self.endpoint.take() {
             let _ = std::fs::remove_file(endpoint);

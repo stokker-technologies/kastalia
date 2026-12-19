@@ -21,9 +21,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
+use tokio_util::sync::CancellationToken;
 use tonic::Status;
 
 // Local Imports
+use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
 use crate::secret;
@@ -84,6 +86,10 @@ struct Shared {
     control: Arc<Mutex<Control>>,
     sync: HostService,
     graphs: GraphRoutes,
+    agents: Arc<Agents>,
+
+    /// Cancelled when the server stops serving, which ends agents' open MCP sessions.
+    stop: CancellationToken,
 
     /// The job queue to each hosted graph's owner thread, and the thread, which ends and lets go of
     /// the graph once every queue to it is dropped.
@@ -139,12 +145,15 @@ impl Server {
                 Control::open(config.data.join(CONTROL))?
             }
         };
+        let agents = Arc::new(Agents::load(control.agent_tokens()?));
         let control = Arc::new(Mutex::new(control));
         let server = Self {
             shared: Arc::new(Shared {
                 sync: HostService::new(&config.name, Members { control: Arc::clone(&control) }),
                 control,
                 graphs: GraphRoutes::default(),
+                agents,
+                stop: CancellationToken::new(),
                 hosts: Mutex::new(HashMap::new()),
                 config,
             }),
@@ -172,6 +181,14 @@ impl Server {
     /// The sync service, which serves shared graphs to the devices that follow them.
     pub fn sync(&self) -> &HostService {
         &self.shared.sync
+    }
+
+    pub(crate) fn agents(&self) -> &Arc<Agents> {
+        &self.shared.agents
+    }
+
+    pub(crate) fn stopping(&self) -> &CancellationToken {
+        &self.shared.stop
     }
 
     pub(crate) fn graph_routes(&self) -> &GraphRoutes {
@@ -510,6 +527,7 @@ impl Server {
     /// Stops serving every graph, which ends their live streams, so a graceful shutdown is not held
     /// open by devices that follow along.
     pub(crate) fn stop_serving(&self) {
+        self.shared.stop.cancel();
         for id in self.shared.hosts.lock().expect("hosts lock").keys() {
             if let Some(graph) = NodeId::parse(id) {
                 self.shared.sync.unshare(graph);
