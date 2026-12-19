@@ -73,21 +73,31 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
 
+    /// Whether every graph of the account is copied to this device as it appears. Off by default:
+    /// graphs come here one at a time, from Add Graph.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_all: bool,
+
     /// Ids of the account's graphs this device does not sync: removed from this device, still on
     /// the server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped: Vec<String>,
 }
 
-/// One graph: its name, its SQLite database and the server it syncs with, if any. A graph lives in a
+/// One graph: its name, its SQLite database and the servers it syncs with. A graph lives in a
 /// folder of its own: `graph.db` with its journal files, `files` for attachments and its backups.
 /// Older graphs may still be a loose `<name>.db` with `<name>.files` beside it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Graph {
     pub name: String,
     pub path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote: Option<Remote>,
+
+    /// The servers this graph syncs with, as `[[graph.remote]]` tables. A graph syncs with one
+    /// server for now, since one server orders its changes; the list leaves room for more, such
+    /// as read-only mirrors, without changing the file. An older single `[graph.remote]` table
+    /// still reads.
+    #[serde(default, rename = "remote", deserialize_with = "one_or_many", skip_serializing_if = "Vec::is_empty")]
+    pub remotes: Vec<Remote>,
 }
 
 /// A server a graph syncs with. The secret is never stored here, only in the keychain.
@@ -200,7 +210,7 @@ impl Registry {
         self.graphs.push(Graph {
             name: name.to_owned(),
             path: absolute(path),
-            remote: None,
+            remotes: Vec::new(),
         });
         Ok(self.graphs.last().expect("just pushed"))
     }
@@ -291,9 +301,46 @@ impl Registry {
         trash::delete_all(&paths).map_err(|error| Error::Trash(error.to_string()))
     }
 
-    /// Sets or clears a graph's remote.
+    /// Renames the graph `name` to `to`; a change of case alone is allowed. With `move_folder`, a
+    /// graph in a folder of its own named after it moves to a folder named after `to` beside it,
+    /// unless that folder exists; the graph must then be closed. Returns the graph as renamed.
+    pub fn rename(&mut self, name: &str, to: &str, move_folder: bool) -> Result<&Graph> {
+        let to = to.trim();
+        if to.is_empty() {
+            return Err(Error::EmptyName);
+        }
+        let index = self
+            .graphs
+            .iter()
+            .position(|graph| graph.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| Error::UnknownGraph(name.to_owned()))?;
+        if self.graphs.iter().enumerate().any(|(other, graph)| other != index && graph.name.eq_ignore_ascii_case(to)) {
+            return Err(Error::NameTaken(to.to_owned()));
+        }
+        let old = self.graphs[index].name.clone();
+        let database = self.graphs[index].path.clone();
+        let folder = database.parent().filter(|folder| folder.file_name().is_some_and(|file| file.to_string_lossy() == folder_name(&old)));
+        if move_folder
+            && let Some(folder) = folder.filter(|_| is_graph_folder(&database))
+            && folder_name(&old) != folder_name(to)
+        {
+            let target = folder.with_file_name(folder_name(to));
+            // A Folder of That Name Holds Something Else, or a Change of Case on a Disk That Ignores It: the Graph Stays Put.
+            if !target.exists() {
+                std::fs::rename(folder, &target)?;
+                self.graphs[index].path = target.join(DATABASE);
+            }
+        }
+        self.graphs[index].name = to.to_owned();
+        if self.default.as_deref().is_some_and(|default| default.eq_ignore_ascii_case(&old)) {
+            self.default = Some(to.to_owned());
+        }
+        Ok(&self.graphs[index])
+    }
+
+    /// Sets or clears the server a graph syncs with.
     pub fn set_remote(&mut self, name: &str, remote: Option<Remote>) -> Result<()> {
-        self.get_mut(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.remote = remote;
+        self.get_mut(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.remotes = remote.into_iter().collect();
         Ok(())
     }
 
@@ -319,6 +366,13 @@ impl Registry {
         Some(self.servers.remove(index))
     }
 
+    /// Turns copying every graph of a server account here on or off.
+    pub fn set_sync_all(&mut self, url: &str, account: &str, sync_all: bool) {
+        if let Some(server) = self.servers.iter_mut().find(|server| server.url == url && server.account == account) {
+            server.sync_all = sync_all;
+        }
+    }
+
     /// Stops or resumes syncing the server graph `graph` on this device.
     pub fn set_stopped(&mut self, url: &str, account: &str, graph: &str, stopped: bool) {
         let Some(server) = self.servers.iter_mut().find(|server| server.url == url && server.account == account) else { return };
@@ -333,12 +387,12 @@ impl Registry {
     pub fn synced(&self, url: &str, account: &str, graph: &str, name: &str) -> Option<&Graph> {
         let remotes = || {
             self.graphs.iter().filter(move |known| {
-                known.remote.as_ref().is_some_and(|remote| remote.auth == Auth::Token && remote.url == url && remote.account == account)
+                known.remote().is_some_and(|remote| remote.auth == Auth::Token && remote.url == url && remote.account == account)
             })
         };
         remotes()
-            .find(|known| known.remote.as_ref().is_some_and(|remote| remote.graph == graph))
-            .or_else(|| remotes().find(|known| known.remote.as_ref().is_some_and(|remote| remote.graph.is_empty()) && known.name == name))
+            .find(|known| known.remote().is_some_and(|remote| remote.graph == graph))
+            .or_else(|| remotes().find(|known| known.remote().is_some_and(|remote| remote.graph.is_empty()) && known.name == name))
     }
 
     /// `name`, or `name 2`, `name 3` and so on when it is taken.
@@ -349,6 +403,13 @@ impl Registry {
             .map(|copy| if copy == 1 { name.to_owned() } else { format!("{name} {copy}") })
             .find(|candidate| self.get(candidate).is_none())
             .expect("some numbered name is free")
+    }
+}
+
+impl Graph {
+    /// The server this graph syncs with, if any.
+    pub fn remote(&self) -> Option<&Remote> {
+        self.remotes.first()
     }
 }
 
@@ -401,6 +462,20 @@ pub fn name_for(path: &Path) -> String {
 
 /* === Private Functions === */
 
+/// Reads a graph's remotes from a list of tables, or from the single table older files hold.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Vec<Remote>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(Remote),
+        Many(Vec<Remote>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(remote) => vec![remote],
+        OneOrMany::Many(remotes) => remotes,
+    })
+}
+
 /// Whether `database` is a `graph.db` alone in a folder of its own, holding nothing but its journal
 /// files, `files` and backups, so the whole folder is the graph.
 fn is_graph_folder(database: &Path) -> bool {
@@ -410,7 +485,8 @@ fn is_graph_folder(database: &Path) -> bool {
     let Some(Ok(entries)) = database.parent().map(std::fs::read_dir) else { return false };
     entries.filter_map(std::result::Result::ok).all(|entry| {
         let file = entry.file_name().to_string_lossy().into_owned();
-        matches!(file.as_str(), "graph.db" | "graph.db-wal" | "graph.db-shm" | "files") || is_backup_of(&file, "graph")
+        matches!(file.as_str(), "graph.db" | "graph.db-wal" | "graph.db-shm" | "graph.db.lock" | "files" | "backups")
+            || is_backup_of(&file, "graph")
     })
 }
 

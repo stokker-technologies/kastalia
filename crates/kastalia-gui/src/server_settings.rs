@@ -31,6 +31,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -40,7 +41,6 @@ use kastalia_protocol::server::v1 as pb;
 
 // Local Imports
 
-use crate::add_graph::AddMode;
 use crate::app::Outliner;
 use crate::components::{LIST_ROW, ListRow, LongList, h_stack, v_stack};
 use crate::settings_dialog::{Row, page};
@@ -471,15 +471,9 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     let Some(shown) = this.shown() else {
         let connect = {
             let outliner = entity.downgrade();
-            Row::new("No Server", move |_, _| {
-                let outliner = outliner.clone();
-                Button::new("server-connect").label("Connect to Server").small().outline().on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    outliner.update(cx, |this, cx| this.open_add_graph(AddMode::Connect, window, cx)).ok();
-                })
-            })
-            .description("Sign in to a server to see its graphs, people and devices here.")
-            .keywords(["server", "connect"])
+            Row::new("No Server", move |_, _| add_server_button(outliner.clone()))
+                .description("Sign in to a server to publish graphs to it and to see its graphs, people and devices here.")
+                .keywords(["server", "connect", "add server", "sign in"])
         };
         return page.group(SettingGroup::new().item(connect.item())).group(data());
     };
@@ -507,41 +501,37 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
                 .map(|shown| (label(&shown, this), shown))
                 .collect();
             let current = current.clone();
-            Button::new("server-choice")
-                .label(current.clone())
-                .small()
-                .outline()
-                .dropdown_caret(true)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    choices.iter().fold(menu, |menu, (name, choice)| {
-                        let (outliner, choice) = (entity.downgrade(), choice.clone());
-                        menu.item(PopupMenuItem::new(name.clone()).checked(*name == current).on_click(move |_, window, cx| {
-                            let choice = choice.clone();
-                            outliner
-                                .update(cx, |this, cx| {
-                                    this.server_settings.chosen = Some(choice);
-                                    this.load_server_list(window, cx);
-                                })
-                                .ok();
-                        }))
-                    })
-                })
-                .into_any_element()
+            let add = add_server_button(outliner.clone());
+            let choice =
+                Button::new("server-choice").label(current.clone()).small().outline().dropdown_caret(true).dropdown_menu_with_anchor(
+                    Anchor::TopRight,
+                    move |menu, _, _| {
+                        choices.iter().fold(menu, |menu, (name, choice)| {
+                            let (outliner, choice) = (entity.downgrade(), choice.clone());
+                            menu.item(PopupMenuItem::new(name.clone()).checked(*name == current).on_click(move |_, window, cx| {
+                                let choice = choice.clone();
+                                outliner
+                                    .update(cx, |this, cx| {
+                                        this.server_settings.chosen = Some(choice);
+                                        this.load_server_list(window, cx);
+                                    })
+                                    .ok();
+                            }))
+                        })
+                    },
+                );
+            h_stack().gap_2().child(choice).child(add).into_any_element()
         })
         .description(description)
-        .keywords(["account", "signed in", "this pc"])
+        .keywords(["account", "signed in", "this pc", "add server", "sign in"])
     };
     let page = page.group(SettingGroup::new().item(server.item()));
     let page = match shown {
         Shown::ThisPc => page.group(access(this)),
-        Shown::Account(_, account) => page.group(
-            SettingGroup::new().item(
-                Row::new("Your Account", copy_button("copy-account-id", account.clone()))
-                    .description(format!("Account ID {account}"))
-                    .keywords(["user id", "admin", "kastalia_admins"])
-                    .item(),
-            ),
-        ),
+        Shown::Account(url, account) => {
+            let code = this.server.shown.clone().map(|(text, code)| format!("{text} {code}"));
+            page.group(account_group(entity, &url, &account, code, this.server.error.clone()))
+        }
     };
     page.group(
         SettingGroup::new().title("Directory").description("Graphs, people, devices and invites on this server.").item(directory(entity)),
@@ -585,6 +575,79 @@ fn access(this: &Outliner) -> SettingGroup {
         .item(reachable.item())
         .item(local.item())
         .item(tunnel_row.item())
+}
+
+/// A button that opens Add Server over the closed Settings dialog.
+fn add_server_button(outliner: WeakEntity<Outliner>) -> Button {
+    Button::new("server-add").label("Add Server…").small().outline().on_click(move |_, window, cx| {
+        window.close_dialog(cx);
+        outliner.update(cx, |this, cx| this.open_add_server(window, cx)).ok();
+    })
+}
+
+/// The signed-in account shown: its id, whether all its graphs come here, signing in other
+/// devices, and signing out.
+fn account_group(entity: &Entity<Outliner>, url: &str, account: &str, code: Option<String>, error: Option<String>) -> SettingGroup {
+    let this_account = || (url.to_owned(), account.to_owned());
+    let id = Row::new("Your Account", copy_button("copy-account-id", account.to_owned()))
+        .description(format!("Account ID {account}"))
+        .keywords(["user id", "admin", "kastalia_admins"]);
+    let sync_all = {
+        let (outliner, (url, account)) = (entity.downgrade(), this_account());
+        Row::new("Sync All Graphs", move |_, cx| {
+            let checked = outliner
+                .upgrade()
+                .and_then(|entity| entity.read(cx).registry.server(&url, &account).map(|server| server.sync_all))
+                .unwrap_or_default();
+            let (outliner, url, account) = (outliner.clone(), url.clone(), account.clone());
+            Switch::new("server-sync-all").checked(checked).on_click(move |on: &bool, window, cx| {
+                let on = *on;
+                outliner.update(cx, |this, cx| this.set_sync_all(&url, &account, on, window, cx)).ok();
+            })
+        })
+        .description("Copy every graph of this account to this device as it appears. Off: add them one at a time from Add Graph.")
+        .keywords(["download", "auto", "graphs"])
+    };
+    let approve = {
+        let (outliner, (url, account)) = (entity.downgrade(), this_account());
+        Row::new("Approve a Device", move |_, cx| {
+            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+            let input = entity.read(cx).server.approve.clone();
+            let (outliner, url, account) = (outliner.clone(), url.clone(), account.clone());
+            h_stack()
+                .gap_2()
+                .child(div().w(ui(160.)).child(Input::new(&input).small()))
+                .child(Button::new("server-approve").label("Approve").small().outline().on_click(move |_, window, cx| {
+                    outliner.update(cx, |this, cx| this.server_approve_device(&url, &account, window, cx)).ok();
+                }))
+                .into_any_element()
+        })
+        .description(error.unwrap_or_else(|| "Type the code another device shows while it signs in to this account.".into()))
+        .keywords(["sign in", "device", "code"])
+    };
+    let pairing = {
+        let (outliner, (url, account)) = (entity.downgrade(), this_account());
+        Row::new("Pairing Code", move |_, _| {
+            let (outliner, url, account) = (outliner.clone(), url.clone(), account.clone());
+            Button::new("server-pair").label("New Code").small().outline().on_click(move |_, window, cx| {
+                outliner.update(cx, |this, cx| this.server_pairing_code(&url, &account, window, cx)).ok();
+            })
+        })
+        .description(code.unwrap_or_else(|| "A code another of your devices types in Add Server to sign in to this account.".into()))
+        .keywords(["sign in", "device", "code", "pair"])
+    };
+    let sign_out = {
+        let (outliner, (url, account)) = (entity.downgrade(), this_account());
+        Row::new("Sign Out", move |_, _| {
+            let (outliner, url, account) = (outliner.clone(), url.clone(), account.clone());
+            Button::new("server-sign-out").label("Sign Out").small().outline().on_click(move |_, _, cx| {
+                outliner.update(cx, |this, cx| this.server_forget(&url, &account, cx)).ok();
+            })
+        })
+        .description("No more of this account's graphs come here. Graphs already on this device keep syncing.")
+        .keywords(["sign out", "log out", "remove server"])
+    };
+    SettingGroup::new().item(id.item()).item(sync_all.item()).item(approve.item()).item(pairing.item()).item(sign_out.item())
 }
 
 /// What the server keeps: arrives with history settings, so it is shown but not yet editable.
