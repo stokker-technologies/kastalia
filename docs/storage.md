@@ -312,8 +312,12 @@ Block text uses Typst markup:
 | ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram and a `drawing` block as a handwritten drawing (one line per stroke; see the architecture notes); any other language is shown as code |
 
 **Tags and Typst calls.** In Typst, `#` enters code mode. Kastalia block text is notes, and tags are
-the main way an outliner files them, so the character after the name decides. A bare `#name`,
-followed by a space, punctuation or the end of the text, is a tag, and so is `#[[Multi Word]]`. A
+the main way an outliner files them, so the character after the name decides. A bare tag is
+letters and digits only, at least one of them a letter (`#rust`, `#café`, `#v2`): the first other
+character ends it, so `#to-do` is the tag `to` followed by `-do`. Any other title, with spaces,
+hyphens, slashes or only digits, is written `#[[Multi Word]]` or `#[[to-do]]`; completion and
+renames write that form for such titles, imports convert Logseq's and Obsidian's looser tags to it,
+and opening a graph converts tags written the looser way before (a backup is taken first). A
 name directly followed by `[` or `(` is a Typst function call, so `#strike[old]` is a call and
 `#rust [1]` a tag followed by text. A `#` inside a word (`issue#42`), inside raw or math, or escaped
 as `\#` is never a tag. Arguments are Typst code: strings, nested parentheses and content blocks

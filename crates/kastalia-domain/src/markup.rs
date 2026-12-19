@@ -348,6 +348,10 @@ struct Parser<'a> {
     out: Vec<Inline>,
     pending: String,
     pending_start: usize,
+
+    /// Reads bare tags as they were before tags were limited to letters and digits: up to a space
+    /// or punctuation, so `#to-do` is one tag. Only the migration to the bracket form reads so.
+    loose_tags: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -361,6 +365,7 @@ impl<'a> Parser<'a> {
             out: Vec::new(),
             pending: String::new(),
             pending_start: start,
+            loose_tags: false,
         }
     }
 
@@ -649,8 +654,13 @@ impl<'a> Parser<'a> {
             self.push(format!("#{title}"), self.style, kind, self.cursor + width + 1);
             return true;
         }
-        let end = rest[1..].find(|c: char| c.is_whitespace() || TAG_END.contains(&c)).unwrap_or(rest.len() - 1);
-        if end == 0 {
+        // A Bare Tag Is Letters and Digits; Anything Else Ends It, and Other Titles Take `#[[…]]`.
+        let end = match self.loose_tags {
+            true => rest[1..].find(|c: char| c.is_whitespace() || TAG_END.contains(&c)),
+            false => rest[1..].find(|c: char| !c.is_alphanumeric()),
+        }
+        .unwrap_or(rest.len() - 1);
+        if end == 0 || (!self.loose_tags && !bare_tag(&rest[1..=end])) {
             return false;
         }
         let title = &rest[1..=end];
@@ -678,6 +688,50 @@ pub fn parse(text: &str) -> Vec<Inline> {
     }
     let start = prefix(text).map_or(0, |prefix| prefix.len);
     Parser::new(text, start).run()
+}
+
+/// Whether `title` can be written as a bare `#tag`: letters and digits only, at least one a letter.
+/// Any other tag is written `#[[Title]]`.
+pub fn bare_tag(title: &str) -> bool {
+    title.chars().all(char::is_alphanumeric) && title.chars().any(char::is_alphabetic)
+}
+
+/// A tag as written: `#rust`, or `#[[Machine Learning]]` for a title that is not [`bare_tag`].
+pub fn tag_markup(title: &str) -> String {
+    if bare_tag(title) { format!("#{title}") } else { format!("#[[{title}]]") }
+}
+
+/// `text` with every bare tag that only the old, looser reading took as one, such as `#to-do` or
+/// `#Projects/Acme`, rewritten as `#[[to-do]]`, so it keeps naming the same tag now that bare tags
+/// are letters and digits only; `None` when there is none.
+pub fn bracket_loose_tags(text: &str) -> Option<String> {
+    if fence(text).is_some() || !text.contains('#') {
+        return None;
+    }
+    let start = prefix(text).map_or(0, |prefix| prefix.len);
+    let mut parser = Parser::new(text, start);
+    parser.loose_tags = true;
+    let loose: Vec<(Range<usize>, String)> = parser
+        .run()
+        .into_iter()
+        .filter_map(|inline| match inline.kind {
+            InlineKind::Reference { title, kind: ReferenceKind::Tag } => Some((inline.source, title)),
+            _ => None,
+        })
+        .filter(|(source, title)| !text[source.clone()].starts_with("#[[") && !bare_tag(title))
+        .collect();
+    if loose.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + loose.len() * 4);
+    let mut last = 0;
+    for (source, title) in loose {
+        out.push_str(&text[last..source.start]);
+        out.push_str(&format!("#[[{title}]]"));
+        last = source.end;
+    }
+    out.push_str(&text[last..]);
+    Some(out)
 }
 
 /// The block markup `text` opens with: `= ` to `====== ` for a heading, `+ ` for a numbered item.
@@ -1065,6 +1119,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loose_tags_are_bracketed_and_bare_ones_kept() {
+        assert_eq!(
+            bracket_loose_tags("plan #to-do and #Projects/Acme, see #rust. `#not-me` #[[as-is]]").as_deref(),
+            Some("plan #[[to-do]] and #[[Projects/Acme]], see #rust. `#not-me` #[[as-is]]")
+        );
+        assert_eq!(bracket_loose_tags("only #rust and #café"), None);
+        assert_eq!(bracket_loose_tags("```\n#to-do\n```"), None, "fences hold no tags");
+        assert_eq!(tag_markup("rust"), "#rust");
+        assert_eq!(tag_markup("Machine Learning"), "#[[Machine Learning]]");
+        assert_eq!(tag_markup("2026"), "#[[2026]]");
+    }
+
+    #[test]
     fn web_addresses_are_links_without_trailing_punctuation() {
         let urls = |text: &str| -> Vec<String> {
             parse(text)
@@ -1246,6 +1313,16 @@ mod tests {
             ]
         );
         assert!(titles("#strike[old] #text(fill: red)[warn] #rust[1]").is_empty());
+        assert_eq!(
+            titles("#to-do #Projects/Acme #café #42 #v2"),
+            vec![
+                ("to".to_owned(), ReferenceKind::Tag),
+                ("Projects".to_owned(), ReferenceKind::Tag),
+                ("café".to_owned(), ReferenceKind::Tag),
+                ("v2".to_owned(), ReferenceKind::Tag)
+            ],
+            "a bare tag is letters and digits, at least one a letter; anything else ends it"
+        );
         assert_eq!(titles("#rust [1]"), vec![("rust".to_owned(), ReferenceKind::Tag)]);
         // An Unclosed Call Is Still a Tag While It Is Being Typed.
         assert_eq!(titles("#strike[old"), vec![("strike".to_owned(), ReferenceKind::Tag)]);
