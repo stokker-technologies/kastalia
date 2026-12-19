@@ -239,6 +239,10 @@ pub struct Outliner {
     pub(crate) preview_task: Option<Task<()>>,
     pub(crate) last_preview: RefCell<Option<Shown>>,
 
+    /// The attachments of each block as last laid out, by the embed it is shown in and the block,
+    /// and the pixel size of each attached image, read once per blob.
+    pub(crate) attachments: crate::page::Attachments,
+
     /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
     pub(crate) slash: Option<crate::slash::Slash>,
     pub(crate) slash_dismissed: Option<usize>,
@@ -441,6 +445,7 @@ impl Outliner {
             preview: None,
             preview_task: None,
             last_preview: RefCell::default(),
+            attachments: crate::page::Attachments::default(),
             slash: None,
             slash_dismissed: None,
             completion: None,

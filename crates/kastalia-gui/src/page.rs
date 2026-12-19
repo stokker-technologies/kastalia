@@ -21,6 +21,9 @@
 // Standard Library Imports
 
 // Third Party Imports
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::Icon;
@@ -36,12 +39,14 @@ use gpui_kit::*;
 use crate::agents::Identity;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{
-    BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
+    BlockRow, Card, Disclosure, HoverTools, INDENT, Masonry, PropertyRow, TEXT_OFFSET, Tile, ToolButton, crumb_separator, h_stack, icon,
+    label, v_stack,
 };
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::page_list::tag_pill;
+use crate::problem::Problem;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
 use kastalia_domain::graph::FAVORITE;
@@ -52,6 +57,17 @@ use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
+
+/// The narrowest an attachment tile gets before the masonry drops a column.
+const TILE_MIN_WIDTH: f32 = 200.;
+/// The widest an attachment tile gets, so a lone image keeps a readable size.
+const TILE_MAX_WIDTH: f32 = 480.;
+/// The space between attachment tiles, across and down.
+const TILE_GAP: f32 = 12.;
+/// How tall an attached image is shown at most; taller ones are scaled to fit.
+const IMAGE_MAX_HEIGHT: f32 = 420.;
+/// The height of an attachment's name row: one line of 13 px text and its padding.
+const CAPTION_HEIGHT: f32 = 33.;
 
 /// The readable column width of a page.
 const COLUMN: f32 = 780.;
@@ -65,13 +81,47 @@ const EDITOR_INSET_Y: f32 = 8.;
 
 /* === Type Aliases === */
 
+/// Where a block is shown: the embed it is drawn in, if any, and the block.
+type ShownAt = (Option<NodeId>, NodeId);
+
 /* === Structs === */
+
+/// The attachments of the blocks shown: the width each block's masonry had when last laid out,
+/// by the embed it is shown in and the block, and the pixel size of each attached image, read
+/// from its header once per blob.
+#[derive(Default)]
+pub struct Attachments {
+    widths: RefCell<HashMap<ShownAt, Rc<Cell<f32>>>>,
+    sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+}
 
 /* === Enums === */
 
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Attachments {
+    /// Where the masonry of `block` shown in the embed `host` keeps its laid-out width.
+    pub fn width(&self, host: Option<NodeId>, block: NodeId) -> Rc<Cell<f32>> {
+        self.widths.borrow_mut().entry((host, block)).or_default().clone()
+    }
+
+    /// The width and height in pixels of the image stored at `path`, read from its header once
+    /// per blob; `None` when it does not read.
+    pub fn image_size(&self, hash: &str, path: &std::path::Path) -> Option<(u32, u32)> {
+        if let Some(size) = self.sizes.borrow().get(hash) {
+            return *size;
+        }
+        // Blobs Are Stored Without an Extension, So the Format Is Read From the Header.
+        let size = image::ImageReader::open(path)
+            .and_then(|reader| reader.with_guessed_format())
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok());
+        self.sizes.borrow_mut().insert(hash.to_owned(), size);
+        size
+    }
+}
 
 impl Outliner {
     pub(crate) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -534,6 +584,7 @@ impl Outliner {
         let marks = self.find_marks(id, cx);
         let rendered = rendered.map(|rendered| rendered.map(|(body, scale, heading)| (body.mark(&marks), scale, heading)));
         let reveals = self.find_reveals(id, cx);
+        let problems = self.block_problems(&rendered, cx);
         let text = match rendered {
             Some(Ok((rendered, scale, heading))) => self.render_text(id, rendered, scale, heading, cx).into_any_element(),
             Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
@@ -591,7 +642,8 @@ impl Outliner {
             .when_some(badge, |body, badge| body.child(badge))
             .when_some(chips, |body, chips| body.child(div().pl(px(22.)).child(chips)))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
-            .when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)))
+            .when(!files.is_empty(), |body| body.child(self.render_files(id, host, files, cx)))
+            .when(!problems.is_empty(), |body| body.child(self.render_problems(id, problems, cx)))
             .when_some(referrers, |body, referrers| body.child(referrers));
         let palette = self.palette;
         // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
@@ -642,71 +694,152 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// A block's attached files: images shown inline, each file as a chip that opens it with the
-    /// system's default app, offers Open and Download on right-click, and detaches from its cross.
-    fn render_files(&self, block: NodeId, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
+    /// What keeps a block at rest from showing as written, each shown as an error card under it.
+    /// A block being edited shows none: its editor and preview say what is wrong as it is typed.
+    fn block_problems(&self, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        match rendered {
+            Some(Ok((Body::Segments(segments), _, _))) => {
+                let messages: Vec<String> = segments
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        Segment::Failed { message, .. } => Some(message.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if !messages.is_empty() {
+                    problems.push(Problem::formulas(&messages));
+                }
+            }
+            Some(Err(AtRest::Fenced(Fenced::Diagram(source)))) => {
+                if let crate::diagram::State::Failed(message) = self.diagrams.state(source, cx) {
+                    problems.push(Problem::diagram(message));
+                }
+            }
+            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) => {
+                let inked = self.inks.get(body);
+                if !inked.unread.is_empty() {
+                    problems.push(Problem::drawing(&inked.unread));
+                }
+            }
+            _ => {}
+        }
+        problems
+    }
+
+    /// A block's attached files as tiles in a masonry that fills across first: an image shows
+    /// above its name, any other file as its name alone. A click on the name opens the file with
+    /// the system's default app, a right-click offers Open and Download, and the cross detaches it.
+    fn render_files(&self, block: NodeId, host: Option<NodeId>, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        v_stack().items_start().gap_1().pt_1().pb_1().children(files.into_iter().map(|file| {
-            let path = self.workspace.blobs().local_path(&file.hash).ok();
-            let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
-            let id = file.id;
-            let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
-            let outliner = cx.entity().downgrade();
-            let image_outliner = outliner.clone();
-            let chip = h_stack()
-                .id(SharedString::from(format!("file-{id}")))
-                .group("file")
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .bg(palette.plate)
-                .text_size(ui(13.))
-                .cursor_pointer()
-                .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
-                .child(
-                    div()
-                        .max_w(px(360.))
-                        .truncate()
-                        .text_color(if path.is_some() { palette.ink } else { palette.faint })
-                        .child(file.name.clone()),
-                )
-                .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
-                .child(
-                    div()
-                        .id("detach")
-                        .opacity(0.)
-                        .group_hover("file", |cross| cross.opacity(1.))
-                        .child(icon("x", palette.muted, 12.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.detach(block, id, cx);
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
-                .context_menu(move |popup, _, _| file_menu(popup, &outliner, block, &menu));
-            v_stack()
-                .items_start()
-                .gap_1()
-                .when_some(path.filter(|_| image), |stack, path| {
-                    stack.child(
+        let scale = zoom(cx);
+        let caption = CAPTION_HEIGHT * scale;
+        let tiles: Vec<Tile> = files
+            .into_iter()
+            .map(|file| {
+                let path = self.workspace.blobs().local_path(&file.hash).ok();
+                let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
+                let id = file.id;
+                let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
+                let outliner = cx.entity().downgrade();
+                let image_outliner = outliner.clone();
+                let name = h_stack()
+                    .id(SharedString::from(format!("file-{id}")))
+                    .w_full()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .text_size(ui(13.))
+                    .cursor_pointer()
+                    .hover(move |name| name.bg(palette.rule.opacity(0.5)))
+                    .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if path.is_some() { palette.ink } else { palette.faint })
+                            .child(file.name.clone()),
+                    )
+                    .child(div().flex_shrink_0().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
+                    .child(
+                        div()
+                            .id("detach")
+                            .flex_shrink_0()
+                            .opacity(0.)
+                            .group_hover("file", |cross| cross.opacity(1.))
+                            .child(icon("x", palette.muted, 12.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.detach(block, id, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
+                    .context_menu(move |popup, _, _| file_menu(popup, &outliner, block, &menu));
+                // An Image Fills Its Column Without Growing Past Its Own Width or a Screen's Height.
+                let pixels = path.as_ref().filter(|_| image).map(|path| self.attachments.image_size(&file.hash, path));
+                let fitted = move |column: f32| -> (f32, f32) {
+                    match pixels.flatten() {
+                        Some((width, height)) => {
+                            let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+                            let shown = column.min(width * scale);
+                            let tall = shown * height / width;
+                            // A Tall Image Is Narrowed With Its Height, So It Keeps Its Shape.
+                            let most = IMAGE_MAX_HEIGHT * scale;
+                            if tall > most { (most * width / height, most) } else { (shown, tall) }
+                        }
+                        None => (column, column * 0.75),
+                    }
+                };
+                let picture = path.filter(|_| image).map(|path| {
+                    let copy = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                        this.copy_file(&copied, cx)
+                    });
+                    move |column: f32| {
+                        let (width, height) = fitted(column);
                         div()
                             .id(SharedString::from(format!("image-{id}")))
+                            .flex()
+                            .justify_center()
+                            .bg(palette.plate)
                             .child(
                                 HoverTools::new(
                                     SharedString::from(format!("image-tools-{id}")),
-                                    img(path).max_w(px(480.)).max_h(px(360.)).rounded_md(),
+                                    img(path).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain),
                                 )
-                                .tool(
-                                    ToolButton::new("copy", "copy")
-                                        .on_click(cx.listener(move |this, _, _, cx| this.copy_file(&copied, cx))),
-                                ),
+                                .tool(ToolButton::new("copy", "copy").on_click(copy)),
                             )
-                            .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, block, &image_menu)),
-                    )
-                })
-                .child(chip)
-        }))
+                            .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, block, &image_menu))
+                    }
+                });
+                let shows_picture = picture.is_some();
+                let tile = move |column: f32| {
+                    v_stack()
+                        .id(SharedString::from(format!("file-tile-{id}")))
+                        .group("file")
+                        .w_full()
+                        .overflow_hidden()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(palette.rule)
+                        .bg(if shows_picture { palette.ground } else { palette.plate })
+                        .children(picture.map(|picture| picture(column)))
+                        .child(name)
+                        .into_any_element()
+                };
+                Tile::sized(tile, move |column| if shows_picture { fitted(column).1 + caption } else { caption })
+            })
+            .collect();
+        div().w_full().pt_2().pb_3().child(
+            Masonry::new(
+                ("attachments", key(block)),
+                self.attachments.width(host, block),
+                TILE_MIN_WIDTH * scale,
+                TILE_MAX_WIDTH * scale,
+                TILE_GAP * scale,
+            )
+            .tiles(tiles),
+        )
     }
 
     /// The block editor, its text placed exactly where the rendered text sits, at the size and weight

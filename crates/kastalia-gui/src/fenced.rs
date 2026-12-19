@@ -166,16 +166,11 @@ impl Outliner {
     }
 
     fn render_diagram(&self, id: NodeId, source: String, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.palette;
         let shown = match self.diagrams.state(&source, cx) {
             State::Ready(shown) => self.diagram_image(&shown, cx).into_any_element(),
             State::Pending => placeholder("Drawing the diagram…", cx).into_any_element(),
-            State::Failed(message) => v_stack()
-                .w_full()
-                .gap_1()
-                .child(code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx))
-                .child(div().text_size(ui(13.)).text_color(palette.danger).child(message))
-                .into_any_element(),
+            // The Error Card Under the Block Says What Failed and How to Fix It.
+            State::Failed(_) => code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(),
         };
         let (copied, menu_source, outliner) = (source.clone(), source.clone(), cx.entity().downgrade());
         let content = div()

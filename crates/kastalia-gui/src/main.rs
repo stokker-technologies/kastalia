@@ -57,6 +57,7 @@ mod palette;
 mod panels;
 mod peers;
 mod preview;
+mod problem;
 mod publish;
 mod registry;
 mod rename;
