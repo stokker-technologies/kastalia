@@ -29,12 +29,13 @@ use crate::theme::{MONO, Palette, ui};
 /* === Constants === */
 
 /// The context tables in the order the sheet shows them, with their headings.
-const SECTIONS: [(&str, &str); 7] = [
+const SECTIONS: [(&str, &str); 8] = [
     ("Global", "Everywhere"),
     ("Outliner", "Outliner"),
     ("Editor", "Editing a Block"),
     ("Selection", "Selected Blocks"),
     ("Search", "Search"),
+    ("Palette", "Command Palette"),
     ("Find", "Find and Replace"),
     ("Title", "Renaming a Page"),
 ];
@@ -113,7 +114,7 @@ fn command_label(command: &str) -> String {
 
 /// Keystrokes as the platform writes them: `secondary-shift-z` as `⌘⇧Z` on macOS and `Ctrl+Shift+Z`
 /// elsewhere. A chord's strokes are separated by spaces.
-fn keys_label(keys: &str, mac: bool) -> String {
+pub fn keys_label(keys: &str, mac: bool) -> String {
     keys.split_whitespace()
         .map(|stroke| {
             let mut parts: Vec<String> = Vec::new();

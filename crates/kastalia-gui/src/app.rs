@@ -180,6 +180,8 @@ pub struct Outliner {
     pub(crate) search: crate::search::Search,
     /// The find and replace bar, opened with Ctrl+F.
     pub(crate) find: crate::find::FindBar,
+    /// The command palette, opened with Ctrl+Shift+P.
+    pub(crate) palette_state: crate::palette::Palette,
     /// The main column's scroll, which the find bar moves to its current match.
     pub(crate) main_scroll: ScrollHandle,
     /// The page whose title is being edited, and its field.
@@ -298,6 +300,7 @@ impl Outliner {
         let code_language = Self::language_field(window, cx);
         let search = crate::search::Search::new(window, cx);
         let find = crate::find::FindBar::new(window, cx);
+        let palette_state = crate::palette::Palette::new(window, cx);
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page title"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
@@ -321,6 +324,7 @@ impl Outliner {
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&search.input, window, Self::on_search),
             cx.subscribe_in(&find.query, window, Self::on_find),
+            cx.subscribe_in(&palette_state.input, window, Self::on_palette),
             cx.subscribe_in(&find.replacement, window, Self::on_replacement),
             cx.subscribe_in(&title_input, window, Self::on_title_input),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
@@ -391,6 +395,7 @@ impl Outliner {
             code_language,
             search,
             find,
+            palette_state,
             main_scroll: ScrollHandle::new(),
             renaming: None,
             title_input,
@@ -1809,6 +1814,7 @@ impl Render for Outliner {
                 window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::palette::OpenCommandPalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
@@ -1856,6 +1862,7 @@ impl Render for Outliner {
             )
             .children(self.render_whiteboard(cx))
             .children(self.render_search(cx))
+            .children(self.render_palette(cx))
     }
 }
 
@@ -2562,6 +2569,32 @@ mod tests {
         assert!(!collapsed(cx));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
         assert!(collapsed(cx), "one Undo reverts Expand All");
+    }
+
+    #[gpui_kit::test]
+    fn command_palette_runs_menu_commands(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let before = outliner.read_with(cx, |this, _| this.settings.right_sidebar);
+        act(window, cx, |window, cx| window.press(&format!("{}-shift-p", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }), cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.palette_state.open, "Ctrl+Shift+P opens the palette");
+            assert!(this.palette_state.commands.iter().any(|command| command.title == "Find and Replace" && command.path == "Edit"));
+            let find = this.palette_state.commands.iter().find(|command| command.title == "Find").unwrap();
+            assert_eq!(
+                find.keys.as_deref(),
+                Some(if cfg!(target_os = "macos") { "⌘F" } else { "Ctrl+F" }),
+                "shortcuts show beside commands"
+            );
+        });
+        act(window, cx, |window, cx| window.input("right side", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(!this.palette_state.open);
+            assert_ne!(this.settings.right_sidebar, before, "Enter runs the picked command");
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::palette::OpenCommandPalette), cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(!this.palette_state.open, "Escape closes it"));
     }
 
     #[gpui_kit::test]
