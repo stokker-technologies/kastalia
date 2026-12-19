@@ -66,11 +66,14 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
 | `Ctrl+K` or `Ctrl+P` | Search pages |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Larger text / smaller text / normal size, also in View and Settings |
+| `Alt+←` / `Alt+→` (or `Ctrl+[` / `Ctrl+]`, mouse back/forward) | Back / forward through the views you opened |
+| `Ctrl+/` | Keyboard Shortcuts sheet, also in Help |
 
 Keybindings are editable: the config folder's `keybindings/default.toml` lists the shipped ones, a
 mix of Logseq and VS Code conventions, and a binding in `keybindings/user.toml` replaces the same
 keys (`""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart
-after editing; a binding that cannot be read is named in the status bar.
+after editing; a binding that cannot be read is named in the status bar. Web addresses written in a
+block (`https://…`) are links that open in the browser.
 
 Import a Logseq DB graph from File > Import > Logseq DB Graph, and a Logseq file graph, an Obsidian
 vault or any folder of Markdown notes from File > Import > Markdown Folder. File > Export writes pages

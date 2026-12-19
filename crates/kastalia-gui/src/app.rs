@@ -36,10 +36,10 @@ use crate::diagram::{Diagrams, Shown};
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, CheckForUpdates, ConnectToServer, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA, FocusSearch, GoGraph, GoJournals,
-    GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph,
-    OpenSettings, Quit, RestoreBackup, ShowAgentEdits, ShowBackups, ShowPagesPanel, ThemeDark, ThemeLight, ThemeSystem, ToggleRightSidebar,
-    ZoomIn, ZoomOut, ZoomReset,
+    About, CheckForUpdates, ConnectToServer, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA, FocusSearch, GoBack, GoForward,
+    GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown, ManageGraphs, Menus, NewGraph, NextTheme,
+    OpenGraph, OpenSettings, Quit, RestoreBackup, ShowAgentEdits, ShowBackups, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
+    ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -54,6 +54,9 @@ use kastalia_registry::{Graph, Keychain, Registry, Secrets, Session};
 use kastalia_runtime::{Result, Workspace};
 
 /* === Constants === */
+
+/// Views kept for going back.
+const HISTORY: usize = 100;
 
 /// A press answered later than this is logged as slow: three frames at 60 Hz, since the frame that
 /// answers a press waits for the display's refresh twice, before rendering and before showing.
@@ -145,6 +148,10 @@ pub struct Outliner {
     pub(crate) selected_now: std::collections::HashSet<NodeId>,
     /// Where dragged blocks would drop: the block under the pointer and the place beside it.
     pub(crate) drop_target: Option<(NodeId, crate::dragdrop::Place)>,
+
+    /// The views left by navigating, newest last, and the views left by going back.
+    pub(crate) back: Vec<Route>,
+    pub(crate) forward: Vec<Route>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
     /// overwritten by text nobody typed.
@@ -350,6 +357,8 @@ impl Outliner {
             selection: None,
             selected_now: std::collections::HashSet::new(),
             drop_target: None,
+            back: Vec::new(),
+            forward: Vec::new(),
             editing_from: String::new(),
             editing_start: String::new(),
             autosave: None,
@@ -1182,6 +1191,47 @@ impl Outliner {
     }
 
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if route != self.route {
+            self.back.push(self.route);
+            if self.back.len() > HISTORY {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.show(route, window, cx);
+    }
+
+    /// Goes to the view before this one, passing over pages deleted since.
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(route) = self.back.pop() {
+            if self.still_there(route) {
+                self.forward.push(self.route);
+                self.show(route, window, cx);
+                return;
+            }
+        }
+    }
+
+    /// Goes again to the view left by going back.
+    pub(crate) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(route) = self.forward.pop() {
+            if self.still_there(route) {
+                self.back.push(self.route);
+                self.show(route, window, cx);
+                return;
+            }
+        }
+    }
+
+    fn still_there(&self, route: Route) -> bool {
+        match route {
+            Route::Page(page) => self.workspace.read(|graph| graph.node(page).is_some()),
+            _ => true,
+        }
+    }
+
+    /// Shows `route` without touching the back and forward history.
+    fn show(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
         self.notice = None;
         self.stop_editing();
@@ -1386,7 +1436,10 @@ impl Outliner {
         self.right.clear();
         self.derived = Derived::default();
         self.stop_editing();
-        self.navigate(Route::Journals, window, cx);
+        // Pages of the Previous Graph Mean Nothing Here.
+        self.back.clear();
+        self.forward.clear();
+        self.show(Route::Journals, window, cx);
     }
 
     /// Enter: keeps the text before the caret and moves the rest into a new block below.
@@ -1680,6 +1733,14 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &CycleTask, window, cx| this.cycle_task(window, cx)))
             .on_action(cx.listener(|this, _: &GoGraph, window, cx| this.navigate(Route::Graph, window, cx)))
             .on_action(cx.listener(|_, _: &About, window, cx| crate::dialog::about(window, cx)))
+            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| crate::shortcuts::open(window, cx)))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go_back(window, cx)))
+            .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go_forward(window, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| this.go_forward(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| this.open_updates(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 let outliner = cx.entity().downgrade();
@@ -1972,6 +2033,34 @@ mod tests {
             this.set_default_graph("Work", cx);
             let status = this.status.clone().unwrap_or_default();
             assert!(status.starts_with("Cannot save the graph list"), "{status}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn back_and_forward_retrace_the_views_and_skip_deleted_pages(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        act(window, cx, |window, cx| window.press("alt-2", cx));
+        act(window, cx, |window, cx| window.press("alt-3", cx));
+        let page = outliner.update(cx, |this, _| this.workspace.page("Gone").unwrap());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| window.press("alt-6", cx));
+        act(window, cx, |window, cx| window.press("alt-left", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(page)));
+        act(window, cx, |window, cx| window.press("alt-left", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tags));
+        act(window, cx, |window, cx| window.press("alt-right", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(page), "forward retraces the step back"));
+        act(window, cx, |window, cx| window.press("alt-1", cx));
+        outliner.update(cx, |this, _| this.workspace.apply(kastalia_domain::DeletePage { page }).unwrap());
+        act(window, cx, |window, cx| window.press("alt-left", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.route, Route::Tags, "a deleted page is passed over");
+            assert!(this.forward.is_empty() || this.forward == [Route::Journals]);
+        });
+        act(window, cx, |window, cx| window.press(&secondary("/"), cx));
+        act(window, cx, |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(window.has_active_dialog(cx), "the shortcuts sheet opens");
         });
     }
 

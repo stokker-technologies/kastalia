@@ -614,12 +614,15 @@ impl Outliner {
                 let hit = match layout.index_for_position(event.position) {
                     Ok(index) => rendered.hit(index),
                     Err(index) => match rendered.hit(index) {
-                        Hit::Reference(_) => Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len()))),
+                        Hit::Reference(_) | Hit::Url(_) => {
+                            Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len())))
+                        }
                         caret => caret,
                     },
                 };
                 match hit {
                     Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
+                    Hit::Url(url) => cx.open_url(&url),
                     Hit::Caret(_) if event.modifiers.shift => this.select_to(id, window, cx),
                     Hit::Caret(offset) => this.edit(id, Caret::At(offset), window, cx),
                 }
