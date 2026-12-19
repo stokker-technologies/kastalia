@@ -69,7 +69,10 @@ property line takes `tags: a, b` and `description: …`.
 `kastalia_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,
 `_emph_`, `` `raw` `` and `$math$`, `[[Page]]` links, `#tag` / `#[[Multi Word]]` tags, and
 Typst function calls, a name directly followed by `[` or `(`. Strike, underline, highlight,
-coloured text, links, quotes and sub and superscripts are read into run styles; any other call
+coloured text, links, quotes and sub and superscripts are read into run styles. A valid
+`#time(12:34)` or `#time(12:34, ((uuid)))` becomes a timestamp with a millisecond position and
+an optional block id. The app and PDF show its compact label. Markdown keeps the call as written.
+The explicit id is a block reference for backlinks, import and export. Any other call
 is a `Typst` run of its source, which the app typesets in the sandbox (see [Math](#math)). A
 block opening with `= ` is a heading and with `+ ` a numbered item (`markup::prefix`). `\#`
 writes a literal hash. [Storage](storage.md#inline-markup) lists the forms and explains the choice.

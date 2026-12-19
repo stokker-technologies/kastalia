@@ -142,7 +142,11 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
         }
         // A `#` Inside a Word Is Literal in Kastalia, as in Logseq, Unless It Would Start a Typst Call.
         '#' => {
-            if kastalia_domain::markup::call(rest, 0).is_some() {
+            if let Some(call) = kastalia_domain::markup::call(rest, 0) {
+                if call.timestamp().is_some() {
+                    out.push_str(&rest[..call.end]);
+                    return call.end;
+                }
                 out.push('\\');
             }
             out.push('#');
@@ -344,6 +348,8 @@ mod tests {
         converts("# a heading", "= a heading");
         converts("a # not a tag", "a \\# not a tag");
         converts("issue#42", "issue#42");
+        converts("a#time(1:60)", "a\\#time(1:60)");
+        converts("a#time(1:00)", "a#time(1:00)");
         converts("a#b(c)", "a\\#b(c)");
         converts("= not a heading", "\\= not a heading");
         converts("#rust[1] here", "#rust\\[1] here");

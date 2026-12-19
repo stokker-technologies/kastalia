@@ -15,7 +15,7 @@
 // directly followed by a bracket or parenthesis, is a Typst function call, while a bare `#name` and
 // `#[[Multi Word]]` are tags. A few calls are read here and drawn as styled text: `strong`, `emph`,
 // `strike`, `underline`, `highlight`, `link`, `quote`, `sub`, `super` and `text(fill: …)`, with their
-// content read as markup again. Any other call, or one of those with arguments this does not read,
+// content read as markup again. A timestamp shows its time. Any call this does not read
 // is a [`InlineKind::Typst`] run of its source, which the app typesets with Typst in a sandbox.
 // A backslash escapes any marker, so `\#` writes a literal hash and `\*` a literal star. Raw and
 // math spans are atomic: nothing inside them is markup or a reference.
@@ -246,6 +246,11 @@ pub enum InlineKind {
     /// A reference to one block, shown as that block's text. The run's text is the id until a view
     /// replaces it.
     BlockRef(NodeId),
+    /// A position in a recording, shown as a compact time.
+    Timestamp {
+        millis: u64,
+        target: Option<NodeId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,6 +276,23 @@ pub enum Script {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Call<'_> {
+    /// Reads the position and optional recording of a timestamp call.
+    pub fn timestamp(&self) -> Option<(u64, Option<NodeId>)> {
+        if self.name != "time" || !self.bodies.is_empty() {
+            return None;
+        }
+        let mut args = self.args?.split(',').map(str::trim);
+        let millis = position(args.next()?)?;
+        let target = match args.next() {
+            None => None,
+            Some(text) if text.len() == ID_LEN + 4 => Some(block_id(text)?),
+            _ => return None,
+        };
+        args.next().is_none().then_some((millis, target))
+    }
+}
 
 impl Color {
     /// The colour a Typst expression names: a named colour such as `red`, `rgb("#f80")`,
@@ -524,6 +546,10 @@ impl<'a> Parser<'a> {
     fn call(&mut self) -> bool {
         let Some(call) = call(&self.text[..self.end], self.cursor) else { return false };
         let start = self.cursor;
+        if let Some((millis, target)) = call.timestamp() {
+            self.push(time_label(millis), self.style, InlineKind::Timestamp { millis, target }, call.end);
+            return true;
+        }
         if self.native(&call) {
             return true;
         }
@@ -868,7 +894,12 @@ pub fn references(text: &str) -> Vec<Reference> {
                 span: inline.source,
                 kind,
             }),
-            InlineKind::Plain | InlineKind::Url(_) | InlineKind::Link(_) | InlineKind::Typst | InlineKind::BlockRef(_) => None,
+            InlineKind::Plain
+            | InlineKind::Url(_)
+            | InlineKind::Link(_)
+            | InlineKind::Typst
+            | InlineKind::BlockRef(_)
+            | InlineKind::Timestamp { .. } => None,
         })
         .collect()
 }
@@ -877,6 +908,14 @@ pub fn block_refs(text: &str) -> Vec<BlockRef> {
     parse(text)
         .into_iter()
         .filter_map(|inline| match inline.kind {
+            InlineKind::Timestamp { target: Some(id), .. } => {
+                let start = inline.source.start + text[inline.source].find("((")?;
+                Some(BlockRef {
+                    id,
+                    span: start..start + ID_LEN + 4,
+                    embed: false,
+                })
+            }
             InlineKind::BlockRef(id) => Some(BlockRef {
                 id,
                 embed: text[..inline.source.start].ends_with(EMBED),
@@ -897,6 +936,15 @@ pub fn embed(text: &str) -> Option<Embed> {
     match block_id(inner) {
         Some(id) => Some(Embed::Block(id)),
         None => bracketed(inner).map(|(title, _)| Embed::Page(title.to_owned())),
+    }
+}
+
+/// Writes a timestamp, optionally naming the recording it plays.
+pub fn timestamp(millis: u64, target: Option<NodeId>) -> String {
+    let label = time_label(millis);
+    match target {
+        Some(id) => format!("#time({label}, {})", block_ref(id)),
+        None => format!("#time({label})"),
     }
 }
 
@@ -931,6 +979,43 @@ pub fn normalize(title: &str) -> String {
 }
 
 /* === Private Functions === */
+
+fn time_label(millis: u64) -> String {
+    let minutes = millis / 60_000;
+    let seconds = millis / 1000 % 60;
+    let mut label =
+        if minutes < 60 { format!("{minutes}:{seconds:02}") } else { format!("{}:{:02}:{seconds:02}", minutes / 60, minutes % 60) };
+    let fraction = millis % 1000;
+    if fraction != 0 {
+        label.push_str(&format!(".{fraction:03}"));
+    }
+    label
+}
+
+fn position(text: &str) -> Option<u64> {
+    fn digits(field: &str) -> Option<u64> {
+        if !field.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        field.parse().ok()
+    }
+
+    fn pair(field: &str) -> Option<u64> {
+        digits(field).filter(|value| field.len() == 2 && *value < 60)
+    }
+
+    let (whole, fraction) = match text.split_once('.') {
+        None => (text, 0),
+        Some((whole, part)) if (1..=3).contains(&part.len()) => (whole, digits(part)? * 10_u64.pow(3 - part.len() as u32)),
+        _ => return None,
+    };
+    let (prefix, seconds) = whole.rsplit_once(':')?;
+    let minutes = match prefix.split_once(':') {
+        Some((hours, minutes)) => digits(hours)?.checked_mul(60)?.checked_add(pair(minutes)?)?,
+        None => digits(prefix)?,
+    };
+    minutes.checked_mul(60_000)?.checked_add(pair(seconds)? * 1000 + fraction)
+}
 
 /// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
 /// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
@@ -1260,6 +1345,68 @@ mod tests {
         assert!(!fence("```\na\n```\nb").unwrap().closed);
         assert_eq!(fence("```a b```"), None);
         assert_eq!(fence("``not a fence``"), None);
+    }
+
+    #[test]
+    fn timestamps_keep_the_call_and_label_the_position() {
+        for (time, millis, label) in [
+            ("00:42.000", 42_000, "0:42"),
+            ("90:00", 5_400_000, "1:30:00"),
+            ("12:34.5", 754_500, "12:34.500"),
+            ("1:02:03.04", 3_723_040, "1:02:03.040"),
+            ("0:00.001", 1, "0:00.001"),
+        ] {
+            let source = format!("#time( {time} )");
+            let runs = parse(&source);
+            assert_eq!(runs[0].source, 0..source.len());
+            assert_eq!(runs[0].kind, InlineKind::Timestamp { millis, target: None });
+            assert_eq!(plain(&source), label);
+        }
+        let id = NodeId(17);
+        for millis in [0, 1, 59_999, 3_600_000, u64::MAX] {
+            for target in [None, Some(id)] {
+                assert_eq!(parse(&timestamp(millis, target))[0].kind, InlineKind::Timestamp { millis, target });
+            }
+        }
+        let text = format!("é #time( 12:34 , (({id})) ) now");
+        let found = block_refs(&text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, id);
+        assert!(!found[0].embed);
+        assert_eq!(&text[found[0].span.clone()], block_ref(id));
+        assert_eq!(plain(&text), "é 12:34 now");
+    }
+
+    #[test]
+    fn invalid_timestamps_stay_typst() {
+        for args in [
+            "",
+            "42",
+            "+1:00",
+            "1:1",
+            "1:60",
+            "1:2:03",
+            "1:60:00",
+            "1:00.",
+            "0:00.1234",
+            "0:00.a",
+            "1:00,",
+            "1:00, ((bad))",
+            "1:00, x, y",
+            "18446744073709551616:01",
+            "5124095576030:25:51.616",
+        ] {
+            let source = format!("#time({args})");
+            assert_eq!(parse(&source)[0].kind, InlineKind::Typst, "{source}");
+        }
+        let id = NodeId(17);
+        for text in ["#time(1:00)[body]".into(), format!("#time(1:00, (({id})), (({id})))"), format!("#time(1:00, (({id}))x)")] {
+            assert_eq!(parse(&text)[0].kind, InlineKind::Typst);
+            assert!(block_refs(&text).is_empty());
+        }
+        for text in ["12:34", r"\#time(12:34)", "`#time(12:34)`", "$#time(12:34)$", "```text\n#time(12:34)\n```"] {
+            assert!(!parse(text).iter().any(|run| matches!(run.kind, InlineKind::Timestamp { .. })));
+        }
     }
 
     #[test]

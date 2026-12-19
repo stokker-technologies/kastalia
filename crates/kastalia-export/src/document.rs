@@ -504,7 +504,7 @@ fn inline(inline: &Inline, snippets: &Snippets, out: &mut Document) {
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
             InlineKind::Url(url) | InlineKind::Link(url) => format!("link({}, {})", string(url), string(line)),
             InlineKind::BlockRef(_) => format!("reference({})", string(line)),
-            InlineKind::Plain | InlineKind::Typst => string(line),
+            InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } => string(line),
         };
         let style = inline.style;
         if let Some(script) = style.script {
@@ -615,7 +615,10 @@ mod tests {
         let embed = add(&mut graph, Node::block(page, markup::block_embed(target)));
         let looped = add(&mut graph, Node::block(page, String::new()));
         graph.nodes.get_mut(&looped).unwrap().content = markup::block_embed(looped);
+        add(&mut graph, Node::block(page, markup::timestamp(42_500, Some(target))));
+        assert!(snippet_sources_of(&graph, &[page]).is_empty());
         let source = write(&graph, page).unwrap().source;
+        assert!(source.contains("\"0:42.500\""), "{source}");
         assert!(source.contains("#reference(\"The decision\")"), "{source}");
         assert_eq!(source.matches("Its reason").count(), 2, "the embed writes the block's children too");
         assert!(!source.contains(&embed.to_string()));

@@ -207,7 +207,9 @@ pub fn to_markdown(text: &str) -> String {
             {
                 format!("{{{{embed {}}}}}", &text[inline.source.clone()])
             }
-            InlineKind::Reference { .. } | InlineKind::Url(_) | InlineKind::BlockRef(_) => text[inline.source.clone()].to_owned(),
+            InlineKind::Reference { .. } | InlineKind::Url(_) | InlineKind::BlockRef(_) | InlineKind::Timestamp { .. } => {
+                text[inline.source.clone()].to_owned()
+            }
             InlineKind::Typst => raw(&inline.text),
             InlineKind::Plain | InlineKind::Link(_) if inline.style.raw => raw(&inline.text),
             InlineKind::Plain | InlineKind::Link(_) if inline.style.math => format!("${}$", inline.text),
@@ -514,6 +516,19 @@ mod tests {
             "## Plan ~~old~~ **==key==** [see *it*](https://a.b) H<sub>2</sub>O `#box[x]`"
         );
         assert_eq!(to_markdown("+ first"), "1. first");
+    }
+
+    #[test]
+    fn timestamps_keep_the_call_and_mark_their_target() {
+        let mut graph = Graph::default();
+        let page = add(&mut graph, Node::page("Notes", None));
+        let target = add(&mut graph, Node::block(page, "Recording"));
+        let call = format!("#time( 00:42.5 , (({target})) )");
+        add(&mut graph, Node::block(page, call.clone()));
+        let bundle = self::page(&graph, page, "Notes.md").unwrap();
+        let text = &bundle.files[0].1;
+        assert!(text.contains(&format!("- Recording\n  id:: {target}\n")), "{text}");
+        assert!(text.contains(&format!("- {call}\n")), "{text}");
     }
 
     #[test]
