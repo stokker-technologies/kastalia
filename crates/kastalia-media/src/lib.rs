@@ -17,10 +17,11 @@ mod bundled;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
 mod player;
+mod stretch;
 
 /* === Re-Exports === */
 
-pub use player::{Event, Player};
+pub use player::{Clock, Event, Player, SPEEDS};
 
 /* === Imports === */
 
@@ -176,22 +177,48 @@ impl Recording {
 
     /// Decode the lead and retain the tail of the packet containing the target.
     pub fn seek(&mut self, position: Duration) -> Result<Duration> {
+        self.seek_until(position, || false)
+    }
+
+    /// Check for replacement requests between packets, including during a rewind.
+    fn seek_until(&mut self, position: Duration, cancelled: impl Fn() -> bool) -> Result<Duration> {
         let rate = self.format.rate;
         let position = self.format.duration.map_or(position, |end| position.min(end));
         let target = (position.as_secs_f64() * rate as f64).round() as u64;
         self.pending = None;
-        self.frame = guard(|| self.decoder.seek(target))?;
-        while self.frame < target {
-            let start = self.frame;
-            let Some(mut chunk) = self.read()? else { break };
-            if self.frame > target {
-                chunk.samples.drain(..(target - start) as usize * self.format.channels);
-                chunk.position = time(target, rate);
-                self.pending = Some(chunk);
-                return Ok(time(target, rate));
+        let mut request = target;
+        loop {
+            if cancelled() {
+                return Ok(time(self.frame, rate));
+            }
+            match guard(|| self.decoder.seek(request)) {
+                Ok(frame) => self.frame = frame,
+                Err(_) if request != 0 => {
+                    request = 0;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let landing = self.frame;
+            while !cancelled() {
+                let start = self.frame;
+                let Some(mut chunk) = self.read()? else {
+                    // Some Backends Echo The Requested Time Even Beyond EOF
+                    if request != 0 && start == landing && start != 0 {
+                        request = 0;
+                        break;
+                    }
+                    return Ok(time(start, rate));
+                };
+                if self.frame > target {
+                    let first = target.max(start);
+                    chunk.samples.drain(..(first - start) as usize * self.format.channels);
+                    chunk.position = time(first, rate);
+                    self.pending = Some(chunk);
+                    return Ok(time(first, rate));
+                }
             }
         }
-        Ok(time(self.frame, rate))
     }
 }
 
@@ -213,6 +240,63 @@ fn guard<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
 mod tests {
     // Local Imports
     use super::*;
+
+    struct Short {
+        cursor: u64,
+        rewind: bool,
+    }
+
+    impl Decoder for Short {
+        fn read(&mut self) -> Result<Option<Vec<f32>>> {
+            if self.cursor >= 8000 {
+                return Ok(None);
+            }
+            self.cursor += 800;
+            Ok(Some(vec![1.; 800]))
+        }
+
+        fn seek(&mut self, frame: u64) -> Result<u64> {
+            if frame != 0 || !self.rewind {
+                return Err(Error::Damaged);
+            }
+            self.cursor = 0;
+            Ok(0)
+        }
+    }
+
+    fn short(rewind: bool) -> Recording {
+        Recording {
+            format: Format::new(1, 8000, None).unwrap(),
+            decoder: Box::new(Short { cursor: 0, rewind }),
+            frame: 0,
+            pending: None,
+        }
+    }
+
+    #[test]
+    fn refused_seek_cancellation() {
+        let mut recording = short(true);
+        let checks = std::cell::Cell::new(0);
+        let position = recording
+            .seek_until(Duration::from_secs(3), || {
+                checks.set(checks.get() + 1);
+                checks.get() >= 5
+            })
+            .unwrap();
+        assert!(position > Duration::ZERO && position < Duration::from_secs(1));
+        assert_eq!(recording.seek(Duration::ZERO).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn refused_seek() {
+        let mut recording = short(true);
+        assert_eq!(recording.seek(Duration::from_secs(3)).unwrap(), Duration::from_secs(1));
+        assert!(recording.read().unwrap().is_none());
+        let target = Duration::from_millis(350);
+        assert_eq!(recording.seek(target).unwrap(), target);
+        assert_eq!(recording.read().unwrap().unwrap().position, target);
+        assert!(matches!(short(false).seek(target), Err(Error::Damaged)));
+    }
 
     #[test]
     fn codec_names_follow_the_container() {

@@ -36,18 +36,38 @@ for each sample. Missing libraries or decoders leave the bundled formats availab
 name AAC for ADTS and MP4 audio for M4A and MP4, where the codec may vary.
 
 A recording yields interleaved floats with the position of the first frame. A seek decodes
-from the landing point and drops frames before the requested sample. An early end of file
-finishes playback after the available audio. An undecodable packet contributes silence for
-its valid frames so later timestamps stay aligned. A run of 64 failures ends decoding.
+from the landing point and drops frames before the requested sample. If the decoder
+refuses a nonzero target or lands beyond the audio, the worker rewinds and decodes
+forward, checking for stop and newer seeks between packets. A seek past the available
+audio reports the actual end even when the declared duration is longer. An undecodable
+packet contributes silence for its valid frames so later timestamps stay aligned.
+A run of 64 failures ends decoding.
 
 Playback starts paused. A worker mixes to stereo and uses rubato’s windowed sinc filter
-when converting sample rates to prevent aliasing. The lock-free ring holds a third of a
-second at the device rate. With a full ring the worker waits for commands for up to 20 ms
-during playback or 250 ms while paused. Pause and stop silence the next CPAL callback
-directly. Dropping the handle signals the worker to close its stream and returns immediately,
-even during a slow open. Underruns, denied real-time scheduling and automatic device changes
-leave playback running. The worker reports the end after the callback has copied the last
-frame to the device buffer.
+when converting sample rates to prevent aliasing. At speeds from 0.5× to 3× it preserves
+pitch with Signalsmith Stretch, bypassing it at 1×. The worker keeps the lookahead for
+a speed change, primes the processor at the new cursor and flushes the tail at EOF.
+A short recording gets silent padding only inside the processor.
+
+The lock-free ring holds 125 ms of stereo frames. Each carries its media time at the end
+of the frame, speed and seek generation. The callback discards stale generations, squares
+the volume slider for finer control at low levels and ramps gain over five milliseconds.
+On a seek or underrun it fades out the last sample before fading in fresh audio.
+The held sample does not advance the clock. The callback publishes the delivered frame
+count and a deadline from CPAL’s playback timestamp.
+The clock uses up to half a second of frame history to subtract output latency across
+speed changes. A monotonic timer advances it between callbacks up to the delivered audio.
+Pause freezes the reading. After two seconds paused the worker asks the device to pause
+and blocks on its command channel. A device that refuses keeps running silently.
+The worker tries again only after playback resumes. During playback it waits up to 20 ms
+when the ring is full.
+
+Call `Player::take_events` once and wait on `recv` on a background thread. Forward
+`Ready`, `Ended` and `Failed` to the window. During playback read `Player::position`
+on animation frames or share a `Clock` from `Player::clock` across threads. The session
+survives the end for seeking or replay. After device failure use `Player::open_at` with
+the saved position, speed and volume. Dropping the handle signals the worker to close
+its stream and returns immediately, even during a slow open.
 
 ## Graph
 
