@@ -69,11 +69,15 @@ pub struct Property {
     pub value: String,
 }
 
-/// One node of the graph. Pages are roots with a title; blocks hang under a page or another block.
+/// One node of the graph. Pages are roots with a name; blocks hang under a page or another block.
 #[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Node {
     pub kind: Kind,
-    pub title: String,
+
+    /// A page's own name, as `Q1` for the page whose title is `Projects/Acme/Q1`: the path above it
+    /// comes from its `parent` links, so a page's title is always built, never stored; see
+    /// [`Graph::page_title`]. A journal's name is its date. Empty for a block.
+    pub name: String,
     pub content: String,
     pub parent: Option<NodeId>,
 
@@ -228,7 +232,7 @@ impl Node {
     pub fn page(title: impl Into<String>, journal: Option<u32>) -> Self {
         Self {
             kind: Kind::Page,
-            title: title.into(),
+            name: title.into(),
             journal,
             ..Self::default()
         }
@@ -320,19 +324,12 @@ impl Graph {
         }
     }
 
-    /// The page whose title matches `title`, ignoring case and surrounding space.
-    pub fn find_page(&self, title: &str) -> Option<NodeId> {
-        let key = normalize(title);
-        self.nodes.iter().find(|(_, node)| node.kind == Kind::Page && normalize(&node.title) == key).map(|(id, _)| *id)
-    }
-
     /// Every page, journals newest first, then named pages by title.
     pub fn pages(&self) -> Vec<NodeId> {
-        let mut pages: Vec<_> = self.nodes.iter().filter(|(_, node)| node.kind == Kind::Page).collect();
-        pages.sort_by(|(_, left), (_, right)| {
-            right.journal.cmp(&left.journal).then_with(|| normalize(&left.title).cmp(&normalize(&right.title)))
-        });
-        pages.into_iter().map(|(id, _)| *id).collect()
+        let mut pages: Vec<(NodeId, Option<u32>)> =
+            self.nodes.iter().filter(|(_, node)| node.kind == Kind::Page).map(|(id, node)| (*id, node.journal)).collect();
+        pages.sort_by_cached_key(|(id, journal)| (std::cmp::Reverse(*journal), normalize(&self.page_title(*id)), *id));
+        pages.into_iter().map(|(id, _)| id).collect()
     }
 
     /// The page a node belongs to: the root of its parent chain.
@@ -430,8 +427,10 @@ impl Graph {
 
     /// Blocks on other pages that reference `page`, grouped by their page in page order.
     pub fn backlinks(&self, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
-        let Some(target) = self.nodes.get(&page).filter(|node| node.kind == Kind::Page) else { return Vec::new() };
-        let key = normalize(&target.title);
+        if self.nodes.get(&page).is_none_or(|node| node.kind != Kind::Page) {
+            return Vec::new();
+        }
+        let key = normalize(&self.page_title(page));
         let mut grouped: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
         for (id, node) in &self.nodes {
             if node.kind != Kind::Block || !references(&node.content).iter().any(|reference| normalize(&reference.title) == key) {
@@ -455,8 +454,10 @@ impl Graph {
 impl Graph {
     /// Blocks on other pages that mention `page`'s title as plain words without referencing it.
     pub fn unlinked(&self, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
-        let Some(target) = self.nodes.get(&page).filter(|node| node.kind == Kind::Page) else { return Vec::new() };
-        let key = normalize(&target.title);
+        if self.nodes.get(&page).is_none_or(|node| node.kind != Kind::Page) {
+            return Vec::new();
+        }
+        let key = normalize(&self.page_title(page));
         if key.is_empty() {
             return Vec::new();
         }

@@ -88,12 +88,13 @@ pub fn adopt<'a>(graph: &Graph, index: &Index, titles: impl IntoIterator<Item = 
             edit.tags.push(mark(page));
             continue;
         }
-        let key = normalize(&node.title);
-        for block in index.tagged(&node.title) {
+        let title = graph.page_title(page);
+        let key = normalize(&title);
+        for block in index.tagged(&title) {
             let Some(content) = graph.node(block).filter(|node| node.kind == Kind::Block).map(|node| node.content.as_str()) else {
                 continue;
             };
-            let rewritten = as_links(content, &key, &node.title);
+            let rewritten = as_links(content, &key, &title);
             if rewritten != content && !edit.blocks.iter().any(|edit| edit.block == block) {
                 edit.blocks.push(EditBlock { block, content: rewritten });
             }

@@ -28,7 +28,7 @@ use kastalia_domain::NodeId;
 /* === Constants === */
 
 /// The schema version this build writes. Readers check `meta.schema_version` against it.
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 
 /// The oldest schema version this build upgrades. Raising it drops a migration path, so it moves
 /// only with a release note telling users of older graphs which build to open them with first.
@@ -156,6 +156,16 @@ const V5: &str = r"
     DELETE FROM sync_state WHERE key IN ('remote', 'remote_addresses');
 ";
 
+/// Version 6: a page's `title` column holds its own name, `Acme`, and its whole title,
+/// `Projects/Acme`, is built from its `parent` property; until now it held the whole title. Nothing
+/// in the tables changes shape, and `meta.page_names` says so. The workspace gives every page from
+/// before its own name when it opens the graph, as one recorded edit, so the change syncs like any
+/// other; an older build, which would read the names as whole titles, refuses the graph.
+const V6: &str = r"
+    INSERT INTO meta (key, value) VALUES ('page_names', 'own')
+    ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -186,7 +196,7 @@ pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
         back_up(connection, found)?;
     }
     // A Fresh Graph Starts at Version 3; Each Later Step Takes a Graph One Version Up.
-    let steps = [(3, V3), (4, V4), (5, V5)];
+    let steps = [(3, V3), (4, V4), (5, V5), (6, V6)];
     let transaction = connection.transaction()?;
     for (version, sql) in steps.into_iter().filter(|(version, _)| *version > found) {
         transaction.execute_batch(sql)?;

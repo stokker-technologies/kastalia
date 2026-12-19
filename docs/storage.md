@@ -91,11 +91,13 @@ deleted block are removed, since they are derived. Readers filter `deleted_at IS
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `id` | TEXT PK | The node |
-| `title` | TEXT | The title as written |
-| `name` | TEXT | The title trimmed and lowercased; references match on it |
+| `title` | TEXT | The page's own name as written, such as `Acme` for the page titled `Projects/Acme`; a journal's date |
+| `name` | TEXT | That name trimmed and lowercased |
 | `journal_day` | INTEGER NULL | `YYYYMMDD` for a daily journal page |
 
-Titles are unique by `name` within a graph.
+A page's title is its name after the names of the pages above it, joined by `/`, as the `parent`
+property files it ([Page Namespaces](#page-namespaces)); no column holds it. Names are unique among
+the pages under one parent, and among the pages at the top level, journals included.
 
 ### `blocks`
 
@@ -198,10 +200,11 @@ References are derived from block text on every write, so they never disagree wi
 | --- | --- | --- |
 | `source` | TEXT | The block whose text holds the reference |
 | `position` | INTEGER | Order within the block |
-| `target_name` | TEXT | The referenced title, normalized like `pages.name` |
+| `target_name` | TEXT | The referenced title, as written in the text (`Projects/Acme` for a namespaced page), trimmed, lowercased and with no spaces around `/` |
 | `kind` | TEXT | `link` for `[[Page]]`, `tag` for `#tag` or `#[[Multi Word]]` |
 
-A reference can name a page that does not exist yet. Join on `pages.name` to resolve it:
+A reference can name a page that does not exist yet. A top-level page resolves by joining on
+`pages.name`; a namespaced one resolves by walking its `parent` chain:
 
 ```sql
 SELECT p.title, b.content
@@ -263,8 +266,10 @@ stay empty for a graph that was never shared.
 ## Page Namespaces
 
 A named page can sit under another named page. The link is the child's `parent` page property, a
-real relation by ID, so renaming either page keeps the hierarchy. Journal pages have no parent and
-are no one's parent. Pages under a page are read with:
+real relation by ID, and the only record of where the page sits: the page stores just its own name,
+and its title, `Projects/Acme`, is built from the chain above it. Renaming or moving a page carries
+the pages under it along without touching them. Journal pages have no parent and are no one's
+parent. Pages under a page are read with:
 
 ```sql
 SELECT c.id, c.title
@@ -274,21 +279,27 @@ WHERE p.key = 'parent' AND p.member = '' AND p.value IS NOT NULL
 ```
 
 - **Slash titles create the path.** Opening `Projects/Acme/Q1` (by following a reference, typing it
-  in search, or through the graph service) creates whichever of `Projects`, `Projects/Acme` and the
-  page itself are missing, and links each to the one before, as one undoable edit. Parts are
-  trimmed, and a title with an empty part, such as `a//b` or a URL, stays flat. Pages created above
-  another take a UUIDv5 of the graph ID and `namespace/<name>`, so two devices that open the same
-  new path offline create the same pages. The page keeps its whole title, so `[[Projects/Acme]]`
-  references it as before.
-- **Older graphs are arranged on open.** When the app opens a graph, every named page with a slash
-  title and no `parent` is filed the same way, as one edit. A page that already has a `parent`
-  keeps it. A replica leaves this to the host.
+  in search, or through the graph service) creates whichever of `Projects`, `Acme` under it and
+  `Q1` under that are missing, each named by its part, as one undoable edit. Parts are trimmed, and
+  a title with an empty part, such as `a//b` or a URL, stays flat. Pages created above another take
+  a UUIDv5 of the graph ID and `namespace/<title>`, so two devices that open the same new path
+  offline create the same pages. References in block text keep naming the whole title,
+  `[[Projects/Acme]]`, and follow a rename or move of any page on the path.
+- **Renaming moves.** Renaming a page to `Areas/Notes` names it `Notes` and files it under `Areas`,
+  creating `Areas` when missing; a title without `/` takes it to the top level. A rename under the
+  page itself is refused.
+- **Older graphs are upgraded on open.** Before version 6 a page stored its whole title. Opening a
+  graph gives every page whose stored name is still a slash title its own name and files it under
+  the pages that title names, creating the missing ones, as one edit by the `upkeep` principal, so
+  no undo reverts it and it syncs like any edit. A page filed under a parent whose title its own
+  does not start with keeps its name under that parent. Two pages that would end up with one title
+  keep apart with a number, as `Acme (2)`. A replica leaves this to its server.
 - **Readers stay tolerant.** A `parent` that names a deleted page, a block, a journal or the page
   itself counts as none, so the page shows at the top level. Two devices that each move a page under
   the other can make a cycle; the app then shows the page with the lowest ID in the cycle at the
   top level. Deleting a page leaves its child pages in place, at the top level until an undo.
 - **Logseq imports.** A Logseq DB page under another page (its `block/parent`) comes over with its
-  whole path as its title, such as `Projects/Acme`, and is then filed like any slash title.
+  whole path as its title, such as `Projects/Acme`, and is then named and filed like an older page.
 
 The `parent` property needs no schema change: it is an ordinary property row, logged as a `value`
 operation, so version 4 graphs carry namespaces as they are.
@@ -423,6 +434,8 @@ released revision of `Edit` is kept as a `Superseded` shape registered with
 | 2 | UUIDv7 IDs; `pages`, `blocks`, typed protobuf properties, ordered `refs`, `changes` log, `meta`, WAL. Migrating re-keys every node with a fresh UUIDv7, in the old ID order. |
 | 3 | Ready for sync: graph and device IDs in `meta`; `blocks.order_key` replaces `position`; `nodes.deleted_at` and `deleted_with` tombstones; `properties.member` with nullable values as tombstones; an operation log with `(device, counter)`, `hlc`, `actor`, `batch`, `Op` payloads and `server_seq`; empty `sync_state`. Migrating spreads order keys over each parent's children in their old order, keeps the old log as `legacy_changes`, and mints the graph and device IDs. |
 | 4 | Attached files: the `files` table, a `file` operation (`SetFile`) in the log, and blobs in the `.files` folder beside the database. Migrating adds the empty table. |
+| 5 | The peer-to-peer sharing tables go; a graph's access list lives with the server that shares it. |
+| 6 | Pages store their own names: `pages.title` holds `Acme`, not `Projects/Acme`, and `meta.page_names` is `own`. The tables keep their shape; the workspace renames older pages when it opens the graph. |
 
 ## Sync Readiness
 

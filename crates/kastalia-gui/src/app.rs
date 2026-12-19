@@ -1348,7 +1348,7 @@ impl Outliner {
         self.sketch = None;
         self.selection = None;
         if let Route::Page(page) = route {
-            let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
+            let title = self.workspace.read(|graph| graph.node(page).map(|_| graph.page_title(page)));
             if let Some(title) = &title {
                 self.settings.visit(&self.graph_name, title);
                 self.save_settings();
@@ -2418,7 +2418,7 @@ mod tests {
         act(window, cx, |window, cx| window.input("/meet", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         let title = outliner.read_with(cx, |this, cx| {
-            let title = this.workspace.read(|graph| graph.node(today).unwrap().title.clone());
+            let title = this.workspace.read(|graph| graph.node(today).unwrap().name.clone());
             assert_eq!(this.editing, Some(first));
             assert_eq!(this.editor.read(cx).value().to_string(), format!("Notes for [[{title}]]"));
             title
@@ -2834,7 +2834,7 @@ mod tests {
         assert_eq!(text(&outliner, cx), "see [[Big Project]] #[[Big Project]]");
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.renaming, None);
-            assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().title.clone()), "Big Project");
+            assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().name.clone()), "Big Project");
         });
 
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
@@ -2848,7 +2848,7 @@ mod tests {
         act(window, cx, |window, cx| window.input("taken", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().title.clone()), "Project");
+            assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().name.clone()), "Project");
             assert_eq!(this.status.as_deref(), Some("A page named “taken” already exists."));
         });
     }

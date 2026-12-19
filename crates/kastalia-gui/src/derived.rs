@@ -118,10 +118,10 @@ impl Derived {
                     let unused: Vec<String> = workspace.read(|graph| {
                         graph
                             .nodes
-                            .values()
-                            .filter(|node| tag::is_tag(node))
-                            .filter(|node| !tags.iter().any(|(title, _)| normalize(title) == normalize(&node.title)))
-                            .map(|node| node.title.clone())
+                            .iter()
+                            .filter(|(_, node)| tag::is_tag(node))
+                            .map(|(id, _)| graph.page_title(*id))
+                            .filter(|title| !tags.iter().any(|(tag, _)| normalize(tag) == normalize(title)))
                             .collect()
                     });
                     tags.extend(unused.into_iter().map(|title| (title, 0)));
@@ -153,7 +153,7 @@ impl Derived {
                                 let stamp = workspace.stamp(id);
                                 Some(PageRow {
                                     id,
-                                    title: node.title.clone(),
+                                    title: graph.page_title(id),
                                     short: graph.short_title(id),
                                     journal: node.journal.is_some(),
                                     blocks: graph.block_count(id),
@@ -275,9 +275,10 @@ impl Derived {
 /// A property value as a cell shows it: a page link as the page's title, anything else as stored.
 fn attribute_text(graph: &Graph, property: &Property) -> String {
     match property.kind {
-        PropertyKind::Node => NodeId::parse(property.value.trim())
-            .and_then(|id| graph.node(id))
-            .map_or_else(|| property.value.clone(), |node| node.title.clone()),
+        PropertyKind::Node => NodeId::parse(property.value.trim()).and_then(|id| Some((id, graph.node(id)?))).map_or_else(
+            || property.value.clone(),
+            |(id, node)| if node.kind == kastalia_domain::Kind::Page { graph.page_title(id) } else { node.content.clone() },
+        ),
         _ => property.value.clone(),
     }
 }

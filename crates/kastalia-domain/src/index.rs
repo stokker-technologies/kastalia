@@ -107,14 +107,12 @@ impl Index {
         let mut hits: Vec<Hit> = pages
             .into_iter()
             .take(limit)
-            .filter_map(|(_, _, id)| {
-                let title = &graph.node(id)?.title;
-                Some(Hit {
-                    node: id,
-                    page: id,
-                    kind: Kind::Page,
-                    at: find(title, words[0]),
-                })
+            .filter(|(_, _, id)| graph.node(*id).is_some())
+            .map(|(_, _, id)| Hit {
+                node: id,
+                page: id,
+                kind: Kind::Page,
+                at: find(&graph.page_title(id), words[0]),
             })
             .collect();
         if hits.len() == limit {
@@ -187,12 +185,22 @@ impl Index {
     /// Indexes every node of `graph`.
     pub fn build(graph: &Graph) -> Self {
         let mut index = Self::default();
-        index.update(graph, graph.nodes.keys().copied());
+        index.index(graph, graph.nodes.keys().copied());
         index
     }
 
-    /// Re-indexes `ids` as they are now in `graph`; removed nodes leave the index.
+    /// Re-indexes `ids` as they are now in `graph`; removed nodes leave the index. A page's title
+    /// is built from the pages above it, so the pages under a re-indexed page are re-indexed too.
     pub fn update(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
+        let mut ids: Vec<NodeId> = ids.into_iter().collect();
+        let pages: Vec<NodeId> = ids.iter().copied().filter(|id| graph.node(*id).is_some_and(|node| node.kind == Kind::Page)).collect();
+        if !pages.is_empty() {
+            ids.extend(graph.pages_under(&pages));
+        }
+        self.index(graph, ids);
+    }
+
+    fn index(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
         for id in ids {
             self.forget(id);
             let Some(node) = graph.node(id) else { continue };
@@ -210,7 +218,7 @@ impl Index {
             }
             match node.kind {
                 Kind::Page => {
-                    let key = normalize(&node.title);
+                    let key = normalize(&graph.page_title(id));
                     self.pages.insert(key.clone(), id);
                     self.keys.insert(id, key);
                 }
@@ -305,7 +313,7 @@ impl Index {
     /// What `page` tags: the pages whose `tags` property holds it, and the blocks on other pages
     /// that tag it, grouped by page like [`Index::backlinks`].
     pub fn tagging(&self, graph: &Graph, page: NodeId) -> (Vec<NodeId>, Vec<(NodeId, Vec<NodeId>)>) {
-        let Some(title) = graph.node(page).map(|node| node.title.clone()) else { return Default::default() };
+        let Some(title) = graph.node(page).map(|_| graph.page_title(page)) else { return Default::default() };
         let (pages, blocks): (Vec<NodeId>, Vec<NodeId>) = self
             .tagged(&title)
             .into_iter()
@@ -454,7 +462,7 @@ mod tests {
         assert_eq!(index.find_page("reference 23"), fixture.graph.find_page("Reference 23"));
 
         let block = fixture.graph.node(page).unwrap().children[0];
-        let title = fixture.graph.node(fixture.popular).unwrap().title.clone();
+        let title = fixture.graph.page_title(fixture.popular);
         Edit::from(EditBlock {
             block,
             content: format!("now about [[{title}]]"),

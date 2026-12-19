@@ -8,6 +8,7 @@ graph and still takes edits. [docs/storage.md](../../../../docs/storage.md) desc
 | --- | --- | --- |
 | `v4.db` | 4 | Kastalia v0.1.2, from `tests/integration/fixture_graph.rs` |
 | `v5.db` | 5 | dev, recorded with the version 5 step, from `tests/integration/fixture_graph.rs` |
+| `v6.db` | 6 | dev, recorded with the version 6 step (pages store their own names), from `tests/integration/fixture_graph.rs` |
 
 Versions 1 to 3 only existed in development builds before v0.1.0, so no build is left to record
 them. Versions 1 and 2 are refused as too old; version 3 is tested as the version 4 fixture without

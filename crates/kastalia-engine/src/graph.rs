@@ -381,7 +381,7 @@ impl<'w> Graph<'w> {
                 .filter_map(|hit| {
                     let node = view.graph.node(hit.node)?;
                     let (kind, text) = match hit.kind {
-                        Kind::Page => (NodeKind::Page, node.title.clone()),
+                        Kind::Page => (NodeKind::Page, view.graph.page_title(hit.node)),
                         Kind::Block => (NodeKind::Block, node.content.clone()),
                     };
                     Some(Hit { id: hit.node, page: hit.page, kind, text })
@@ -486,6 +486,7 @@ impl<'w> Graph<'w> {
         let mut imported = Vec::new();
         flatten(page, blocks, None, &mut imported)?;
         let mut properties = Vec::new();
+        let name = namespace::parts(&title).and_then(|parts| parts.last().map(|last| (*last).to_owned())).unwrap_or_else(|| title.clone());
         if let Some(above) = namespace::parent_title(&title) {
             let (workspace, principal) = self.writer()?;
             let parent = workspace.page_as(principal, &above)?;
@@ -498,7 +499,7 @@ impl<'w> Graph<'w> {
         }
         self.commit(ImportPage {
             page,
-            create: Some(NewPage { title, journal: None }),
+            create: Some(NewPage { title: name, journal: None }),
             properties,
             blocks: imported,
         })?;
@@ -803,7 +804,7 @@ fn group(graph: &View<'_>, groups: Vec<(NodeId, Vec<NodeId>)>) -> Vec<Backlinks>
         .into_iter()
         .map(|(page, blocks)| Backlinks {
             page,
-            title: graph.node(page).map(|node| node.title.clone()).unwrap_or_default(),
+            title: graph.page_title(page),
             blocks: blocks.into_iter().filter_map(|id| model::block_info(graph, id)).collect(),
         })
         .collect()

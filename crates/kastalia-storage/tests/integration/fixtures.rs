@@ -89,9 +89,9 @@ fn assert_backed_up(directory: &Path, found: i64) {
 /// Asserts the store holds the graph `fixture_graph` records, by its fixed ids.
 fn assert_recorded(store: &Store) {
     let graph = store.graph();
-    assert_eq!(graph.node(RUST).unwrap().title, "Rust");
+    assert_eq!(graph.node(RUST).unwrap().name, "Rust");
     assert_eq!(graph.node(JOURNAL).unwrap().journal, Some(20_261_212));
-    assert_eq!(graph.node(TYPST).unwrap().title, "Typst");
+    assert_eq!(graph.node(TYPST).unwrap().name, "Typst");
     for (id, content) in CONTENTS {
         assert_eq!(graph.node(id).unwrap().content, content);
     }

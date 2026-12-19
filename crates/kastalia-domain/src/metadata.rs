@@ -161,15 +161,15 @@ impl Bounds {
 impl Index {
     /// The metadata of the live node `node`, whose id is `id`, in the graph this index follows, with
     /// its timestamps.
-    pub fn metadata(&self, id: NodeId, node: &Node, stamp: Stamp) -> Metadata {
+    pub fn metadata(&self, graph: &Graph, id: NodeId, node: &Node, stamp: Stamp) -> Metadata {
         let page = node.kind == Kind::Page;
         let attributes =
             node.properties.iter().filter(|(key, _)| !is_reserved(key)).map(|(key, value)| (key.clone(), value.clone())).collect();
         Metadata {
             id,
             kind: node.kind,
-            identifier: page.then(|| identifier(node, id)),
-            label: page.then(|| node.title.clone()),
+            identifier: page.then(|| identifier(&graph.page_title(id), node, id)),
+            label: page.then(|| graph.page_title(id)),
             description: page.then(|| description(node)).flatten(),
             tags: self.tags_of(id, node),
             attributes,
@@ -221,7 +221,7 @@ impl Index {
                 let order: BTreeMap<NodeId, usize> = graph.pages().into_iter().enumerate().map(|(index, id)| (id, index)).collect();
                 found.sort_by_key(|(id, node, _)| (node.kind == Kind::Block, order.get(id).copied().unwrap_or(usize::MAX), *id));
             }
-            Sort::Label => found.sort_by_cached_key(|(id, node, _)| (normalize(&label(node)), *id)),
+            Sort::Label => found.sort_by_cached_key(|(id, node, _)| (normalize(&label(graph, *id, node)), *id)),
             Sort::CreatedAt => found.sort_by_key(|(id, _, at)| (at.created_at, *id)),
             Sort::UpdatedAt => found.sort_by_key(|(id, _, at)| (at.updated_at, *id)),
             Sort::Attribute(key) => {
@@ -259,7 +259,9 @@ impl Graph {
     /// give the same one.
     pub fn find_identifier(&self, identifier: &str) -> Option<NodeId> {
         let wanted = identifier.trim().to_lowercase();
-        self.pages().into_iter().find(|id| self.nodes.get(id).is_some_and(|node| self::identifier(node, *id) == wanted))
+        self.pages()
+            .into_iter()
+            .find(|id| self.nodes.get(id).is_some_and(|node| self::identifier(&self.page_title(*id), node, *id) == wanted))
     }
 
     fn meets(&self, node: &Node, condition: &Condition) -> bool {
@@ -276,8 +278,8 @@ impl Graph {
             normalize(&property.value) == wanted
                 || (property.kind == PropertyKind::Node
                     && NodeId::parse(property.value.trim())
-                        .and_then(|id| self.node(id))
-                        .is_some_and(|page| normalize(&page.title) == wanted))
+                        .filter(|id| self.node(*id).is_some())
+                        .is_some_and(|page| normalize(&self.page_title(page)) == wanted))
         })
     }
 }
@@ -391,11 +393,11 @@ pub fn set_tags(graph: &Graph, node: NodeId, wanted: &[String]) -> Option<SetPro
 
 /* === Private Functions === */
 
-fn identifier(node: &Node, id: NodeId) -> String {
+fn identifier(title: &str, node: &Node, id: NodeId) -> String {
     if let Some(day) = node.journal {
         return format!("{:04}-{:02}-{:02}", day / 10_000, day / 100 % 100, day % 100);
     }
-    let slug = slug(&node.title);
+    let slug = slug(title);
     if slug.is_empty() { id.to_string() } else { slug }
 }
 
@@ -403,9 +405,9 @@ fn description(node: &Node) -> Option<String> {
     node.properties.get(DESCRIPTION).map(|property| property.value.trim().to_owned()).filter(|text| !text.is_empty())
 }
 
-fn label(node: &Node) -> String {
+fn label(graph: &Graph, id: NodeId, node: &Node) -> String {
     match node.kind {
-        Kind::Page => node.title.clone(),
+        Kind::Page => graph.page_title(id),
         Kind::Block => markup::plain(&node.content),
     }
 }
@@ -482,7 +484,7 @@ mod tests {
         crate::edits::Edit::from(tags).commit_to(&mut graph).unwrap();
         set(&mut graph, id, "rating", PropertyKind::Number, "4");
         let stamp = Stamp { created_at: 1, updated_at: 2 };
-        let metadata = Index::build(&graph).metadata(id, graph.node(id).unwrap(), stamp);
+        let metadata = Index::build(&graph).metadata(&graph, id, graph.node(id).unwrap(), stamp);
         assert_eq!(metadata.identifier.as_deref(), Some("reading-list"));
         assert_eq!(metadata.label.as_deref(), Some("Reading List"));
         assert_eq!(metadata.description.as_deref(), Some("Books to read"));
@@ -508,7 +510,7 @@ mod tests {
         .commit_to(&mut graph)
         .unwrap();
         set(&mut graph, block, "tags/rust", PropertyKind::Text, "Rust");
-        let metadata = Index::build(&graph).metadata(block, graph.node(block).unwrap(), Stamp::default());
+        let metadata = Index::build(&graph).metadata(&graph, block, graph.node(block).unwrap(), Stamp::default());
         assert_eq!(metadata.tags, ["Rust", "Type Theory"]);
         assert_eq!((metadata.identifier, metadata.label, metadata.description), (None, None, None));
     }
@@ -533,7 +535,7 @@ mod tests {
         let index = Index::build(&graph);
         let pages = |query: Query| index.query(&graph, &Query { kind: Some(Kind::Page), ..query }, stamp);
 
-        assert_eq!(pages(Query::default()), [alpha, beta, gamma]);
+        assert_eq!(pages(Query::default()), [alpha, gamma, beta], "by title, and Gamma's is Alpha/Gamma");
         assert_eq!(
             pages(Query {
                 tags: vec!["#BOOK".into()],

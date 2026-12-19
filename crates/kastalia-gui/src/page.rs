@@ -433,7 +433,7 @@ impl Outliner {
         let journals = self.derived.journals(&self.workspace);
         let days: Vec<(NodeId, String)> = self
             .workspace
-            .read(|graph| journals.iter().take(JOURNAL_DAYS).filter_map(|page| Some((*page, graph.node(*page)?.title.clone()))).collect());
+            .read(|graph| journals.iter().take(JOURNAL_DAYS).filter_map(|page| Some((*page, graph.node(*page)?.name.clone()))).collect());
         column().pt_10().children(days.into_iter().enumerate().map(|(index, (page, title))| {
             v_stack()
                 .id(("journal", key(page)))
@@ -849,10 +849,7 @@ impl Outliner {
             // What a Tag Tags Is Listed Apart From What Links to It.
             .when(tagged_count > 0, |sections| {
                 let pages = self.workspace.read(|graph| {
-                    tagged_pages
-                        .iter()
-                        .filter_map(|id| Some((*id, graph.node(*id).map(|node| kastalia_domain::namespace::display(&node.title))?)))
-                        .collect::<Vec<_>>()
+                    tagged_pages.iter().filter_map(|id| graph.node(*id).map(|_| (*id, graph.display_title(*id)))).collect::<Vec<_>>()
                 });
                 sections.child(
                     v_stack()

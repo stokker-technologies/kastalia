@@ -828,7 +828,7 @@ pub(crate) fn write(
             transaction.execute(
                 "INSERT INTO pages (id, title, name, journal_day) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (id) DO UPDATE SET title = excluded.title, name = excluded.name, journal_day = excluded.journal_day",
-                params![key, node.title, normalize(&node.title), node.journal],
+                params![key, node.name, normalize(&node.name), node.journal],
             )?;
         }
         Kind::Block => {

@@ -108,7 +108,7 @@ impl Outliner {
     pub(crate) fn insert_template(&mut self, template: NodeId, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value().to_string();
         let paste = self.workspace.read(|graph| {
-            let page = graph.page_of(block).and_then(|page| graph.node(page)).map(|page| page.title.clone()).unwrap_or_default();
+            let page = graph.page_of(block).map(|page| graph.page_title(page)).unwrap_or_default();
             instantiate(graph, template, block, &text, &journal::variables(&page), kastalia_domain::NodeId::generate).map_err(Into::into)
         });
         let Some(paste) = self.report(paste) else { return };

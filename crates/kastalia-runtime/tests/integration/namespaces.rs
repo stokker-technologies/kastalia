@@ -36,7 +36,8 @@ fn opening_a_namespaced_title_creates_its_parents_in_one_undoable_edit() {
     let leaf = workspace.page("Projects / Acme/Q1").unwrap();
     let (projects, acme) = workspace.read(|graph| (graph.find_page("Projects").unwrap(), graph.find_page("Projects/Acme").unwrap()));
     workspace.read(|graph| {
-        assert_eq!(graph.node(leaf).unwrap().title, "Projects/Acme/Q1", "titles are stored canonical");
+        assert_eq!(graph.node(leaf).unwrap().name, "Q1", "a page stores its own name");
+        assert_eq!(graph.page_title(leaf), "Projects/Acme/Q1");
         assert_eq!(graph.page_ancestors(leaf), vec![projects, acme]);
         assert_eq!(graph.short_title(leaf), "Q1");
         assert_eq!(graph.page_parent(projects), None);
@@ -80,11 +81,49 @@ fn arranging_files_flat_namespaced_pages_once() {
         let running = graph.find_page("Areas/Health/Running").unwrap();
         let health = graph.find_page("areas/health").unwrap();
         let areas = graph.find_page("Areas").unwrap();
-        assert_eq!(graph.node(areas).unwrap().title, "areas");
+        assert_eq!(graph.node(areas).unwrap().name, "areas");
+        assert_eq!(graph.node(health).unwrap().name, "Health");
+        assert_eq!(graph.node(running).unwrap().name, "Running");
         assert_eq!(graph.page_ancestors(running), vec![areas, health]);
         assert!(graph.node(running).unwrap().properties.contains_key(PARENT));
     });
     assert_eq!(workspace.arrange_namespaces().unwrap(), 0);
+}
+
+#[test]
+fn arranging_gives_filed_pages_from_before_page_names_their_own_names() {
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    // As Kastalia Stored Them Before: Whole Titles, Each Filed Under the Page Above.
+    let mut ids = Vec::new();
+    for (title, parent) in [("Projects", None), ("Projects/Acme", Some(0)), ("Projects/Acme/Q1", Some(1)), ("Reading List", Some(0))] {
+        let (page, block) = (workspace.allocate(), workspace.allocate());
+        workspace
+            .apply(CreatePage {
+                page,
+                title: title.into(),
+                journal: None,
+                block,
+            })
+            .unwrap();
+        if let Some(parent) = parent {
+            workspace
+                .apply(kastalia_domain::SetProperty {
+                    node: page,
+                    key: PARENT.into(),
+                    value: Some(kastalia_domain::namespace::parent_property(ids[parent])),
+                })
+                .unwrap();
+        }
+        ids.push(page);
+    }
+    assert_eq!(workspace.arrange_namespaces().unwrap(), 2);
+    workspace.read(|graph| {
+        assert_eq!(graph.page_title(ids[2]), "Projects/Acme/Q1");
+        assert_eq!(graph.node(ids[2]).unwrap().name, "Q1");
+        assert_eq!(graph.node(ids[1]).unwrap().name, "Acme");
+        assert_eq!(graph.page_title(ids[3]), "Projects/Reading List", "a moved page keeps its name and place");
+        assert_eq!(graph.nodes.len(), 8, "no page was created");
+    });
 }
 
 #[test]
@@ -113,14 +152,15 @@ fn renaming_files_a_page_where_its_new_title_says() {
     // Into an Existing Namespace: Filed Under It in the Same Edit, Its Child Pages Carried Along.
     workspace.rename_page(notes, "Projects / Notes").unwrap();
     workspace.read(|graph| {
-        assert_eq!(graph.node(notes).unwrap().title, "Projects/Notes");
+        assert_eq!(graph.node(notes).unwrap().name, "Notes");
         assert_eq!(graph.page_ancestors(child), vec![projects, notes]);
-        assert_eq!(graph.node(child).unwrap().title, "Projects/Notes/Week 1");
+        assert_eq!(graph.node(child).unwrap().name, "Week 1");
+        assert_eq!(graph.page_title(child), "Projects/Notes/Week 1");
     });
     assert!(workspace.undo().unwrap());
     workspace.read(|graph| {
         assert_eq!(graph.page_parent(notes), None);
-        assert_eq!(graph.node(notes).unwrap().title, "Notes");
+        assert_eq!(graph.page_title(notes), "Notes");
     });
     assert!(workspace.redo().unwrap());
 
@@ -134,8 +174,41 @@ fn renaming_files_a_page_where_its_new_title_says() {
     assert_eq!(workspace.read(|graph| graph.page_parent(notes)), None);
     assert_eq!(workspace.read(|graph| graph.page_ancestors(child)), vec![notes]);
 
+    // Names Repeat Under Different Parents, but Not Under One.
+    let other = workspace.page("Areas/Week 1").unwrap();
+    assert_ne!(other, child);
+    assert!(workspace.rename_page(other, "Notes/Week 1").is_err());
+
     // Under Itself: Refused, and Nothing Is Created.
     let before = workspace.read(|graph| graph.nodes.len());
     assert!(workspace.rename_page(notes, "Notes/Week 1/Notes").is_err());
     assert_eq!(workspace.read(|graph| graph.nodes.len()), before);
+}
+
+#[test]
+fn opening_a_graph_from_before_page_names_gives_its_pages_their_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let page = {
+        let mut workspace = Workspace::open(&path).unwrap();
+        let (page, block) = (workspace.allocate(), workspace.allocate());
+        workspace
+            .apply(CreatePage {
+                page,
+                title: "Projects/Acme".into(),
+                journal: None,
+                block,
+            })
+            .unwrap();
+        workspace.close().unwrap();
+        page
+    };
+    let workspace = Workspace::open(&path).unwrap();
+    workspace.read(|graph| {
+        assert_eq!(graph.node(page).unwrap().name, "Acme");
+        assert_eq!(graph.page_title(page), "Projects/Acme");
+        assert_eq!(graph.find_page("Projects/Acme"), Some(page));
+    });
+    assert!(!workspace.reversals().unwrap().undoable, "no undo takes the upgrade back");
+    workspace.close().unwrap();
 }

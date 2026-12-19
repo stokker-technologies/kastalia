@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::graph::{File, FileId, Graph, Kind, Node, NodeId, Property};
 use crate::markup::normalize;
-use crate::namespace::{PARENT, parent_property};
+use crate::namespace::{PARENT, check_names, parent_property};
 use crate::order;
 
 /* === Constants === */
@@ -233,10 +233,15 @@ pub struct DeletePage {
 /// empty block, then sets or, with no parent, clears each `parents` link. Opening `Projects/Acme/Q1`
 /// is one of these, creating whichever of `Projects`, `Projects/Acme` and the page itself are missing
 /// and linking each to the one before.
-#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(harmos_runtime::Described, Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ArrangePages {
     pub create: Vec<CreatePage>,
     pub parents: Vec<PageParent>,
+
+    /// Pages whose own name changes as they are filed, as a page still named by its whole
+    /// `Projects/Acme` title takes the name `Acme` under `Projects`.
+    #[serde(default)]
+    pub titles: Vec<PageTitle>,
 }
 
 /// Renames pages and rewrites what names them as one step, so references keep pointing at the page
@@ -533,9 +538,10 @@ impl Lower for CreatePage {
         if self.title.trim().is_empty() {
             return Err(Error::EmptyTitle);
         }
-        match graph.find_page(&self.title) {
-            Some(_) => Err(Error::TitleTaken(self.title.clone())),
-            None => Ok(()),
+        // A New Page Starts at the Top Level, Where No Page May Have Its Name Already.
+        match graph.name_taken(None, &self.title, &[]) {
+            true => Err(Error::TitleTaken(self.title.clone())),
+            false => Ok(()),
         }
     }
 
@@ -841,23 +847,38 @@ impl Lower for DetachFile {
 impl Lower for ArrangePages {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         let mut created: HashMap<NodeId, String> = HashMap::new();
-        let mut titles: Vec<String> = Vec::new();
         for page in &self.create {
             if page.journal.is_some() {
                 return Err(Error::NotNamespaced(page.page));
             }
-            page.check(graph)?;
-            let title = normalize(&page.title);
-            if titles.contains(&title) {
-                return Err(Error::TitleTaken(page.title.clone()));
+            graph.require_absent(page.page)?;
+            graph.require_absent(page.block)?;
+            if page.page == page.block {
+                return Err(Error::NodeTaken(page.block));
+            }
+            if page.title.trim().is_empty() {
+                return Err(Error::EmptyTitle);
             }
             for id in [page.page, page.block] {
                 if created.contains_key(&id) || self.create.iter().filter(|other| other.page == id || other.block == id).count() > 1 {
                     return Err(Error::NodeTaken(id));
                 }
             }
-            titles.push(title);
             created.insert(page.page, page.title.clone());
+        }
+        let mut names: HashMap<NodeId, String> = HashMap::new();
+        for entry in &self.titles {
+            let node = graph.require(entry.page)?;
+            if node.kind != Kind::Page {
+                return Err(Error::NotAPage(entry.page));
+            }
+            if node.journal.is_some() {
+                return Err(Error::JournalTitle(entry.page));
+            }
+            if entry.title.trim().is_empty() {
+                return Err(Error::EmptyTitle);
+            }
+            names.insert(entry.page, entry.title.clone());
         }
         // A Page Can Be Filed Only Among Named Pages, Live or Created Here.
         let named = |id: NodeId| match graph.node(id) {
@@ -897,11 +918,18 @@ impl Lower for ArrangePages {
                 current = parent_of(parent);
             }
         }
-        Ok(())
+        let created: Vec<(NodeId, &str)> = self.create.iter().map(|page| (page.page, page.title.as_str())).collect();
+        check_names(graph, &created, &names, &links)
     }
 
     fn ops(&self) -> Vec<Op> {
         let mut ops: Vec<Op> = self.create.iter().flat_map(Lower::ops).collect();
+        ops.extend(self.titles.iter().map(|entry| {
+            Op::Title(SetTitle {
+                node: entry.page,
+                title: entry.title.trim().to_owned(),
+            })
+        }));
         ops.extend(self.parents.iter().map(|link| {
             Op::Value(SetValue {
                 node: link.page,
@@ -931,20 +959,20 @@ impl Lower for RenamePage {
                 return Err(Error::NodeTaken(entry.page));
             }
         }
-        // Every Page's Title After the Edit Is Its Own: a Rename May Not Land on Another Page's Title.
-        let mut seen: HashMap<String, NodeId> = HashMap::new();
-        for (id, node) in &graph.nodes {
-            if node.kind != Kind::Page {
-                continue;
+        // No Two Pages Under One Parent Share a Name After the Edit, Moves Included.
+        let names: HashMap<NodeId, String> = self.titles.iter().map(|entry| (entry.page, entry.title.clone())).collect();
+        let mut parents: HashMap<NodeId, Option<NodeId>> = HashMap::new();
+        for value in self.values.iter().filter(|value| value.key == PARENT) {
+            let parent = value.value.as_ref().and_then(|property| NodeId::parse(&property.value));
+            if parent == Some(value.node) || parent.is_some_and(|parent| graph.is_page_within(parent, value.node)) {
+                return Err(Error::PageCycle {
+                    page: value.node,
+                    parent: parent.unwrap_or(value.node),
+                });
             }
-            let key = renamed.get(id).cloned().unwrap_or_else(|| normalize(&node.title));
-            if let Some(other) = seen.insert(key, *id)
-                && (renamed.contains_key(id) || renamed.contains_key(&other))
-            {
-                let taken = self.titles.iter().find(|entry| entry.page == *id || entry.page == other);
-                return Err(Error::TitleTaken(taken.map(|entry| entry.title.clone()).unwrap_or_default()));
-            }
+            parents.insert(value.node, parent);
         }
+        check_names(graph, &[], &names, &parents)?;
         for block in &self.blocks {
             block.check(graph)?;
         }
@@ -1020,7 +1048,14 @@ impl Lower for ImportPage {
                 if page.title.trim().is_empty() {
                     return Err(Error::EmptyTitle);
                 }
-                if graph.find_page(&page.title).is_some() {
+                // The Page Goes Where Its `parent` Entry Files It, or to the Top Level.
+                let parent = self
+                    .properties
+                    .iter()
+                    .find(|entry| entry.key == PARENT)
+                    .and_then(|entry| NodeId::parse(&entry.value.value))
+                    .filter(|parent| graph.node(*parent).is_some_and(|node| node.kind == Kind::Page && node.journal.is_none()));
+                if graph.name_taken(parent, &page.title, &[]) {
                     return Err(Error::TitleTaken(page.title.clone()));
                 }
             }
@@ -1179,7 +1214,7 @@ impl Op {
                 graph.tombstones.remove(&op.id);
                 let node = Node {
                     kind: op.kind,
-                    title: op.title.clone(),
+                    name: op.title.clone(),
                     content: op.content.clone(),
                     parent: op.parent,
                     order: op.order.clone(),
@@ -1209,7 +1244,7 @@ impl Op {
             }
             Self::Title(op) => {
                 if let Some(node) = graph.node_or_tombstone_mut(op.node) {
-                    node.title.clone_from(&op.title);
+                    node.name.clone_from(&op.title);
                 }
             }
             Self::Fold(op) => {
@@ -1292,7 +1327,7 @@ pub fn snapshot(graph: &Graph) -> Vec<Op> {
             kind: node.kind,
             parent: node.parent,
             order: node.order.clone(),
-            title: node.title.clone(),
+            title: node.name.clone(),
             content: node.content.clone(),
             journal: node.journal,
         }));
@@ -1375,7 +1410,7 @@ pub fn invert(ops: &[Op], before: &Graph) -> Vec<Op> {
                 node: op.node,
                 text: node.content.clone(),
             }),
-            (Op::Title(op), Some(node)) => Op::Title(SetTitle { node: op.node, title: node.title.clone() }),
+            (Op::Title(op), Some(node)) => Op::Title(SetTitle { node: op.node, title: node.name.clone() }),
             (Op::Fold(op), Some(node)) => Op::Fold(SetFold { node: op.node, collapsed: node.collapsed }),
             (Op::Value(op), Some(node)) => Op::Value(SetValue {
                 node: op.node,
@@ -1398,7 +1433,7 @@ pub fn invert(ops: &[Op], before: &Graph) -> Vec<Op> {
                 node.order.clone_from(&op.order);
             }
             Op::Text(op) => node.content.clone_from(&op.text),
-            Op::Title(op) => node.title.clone_from(&op.title),
+            Op::Title(op) => node.name.clone_from(&op.title),
             Op::Fold(op) => node.collapsed = op.collapsed,
             Op::Value(op) => match &op.value {
                 Some(value) => drop(node.properties.insert(op.key.clone(), value.clone())),
@@ -1505,8 +1540,9 @@ mod tests {
             block: NodeId(id + 100),
         };
         let arrange = ArrangePages {
-            create: vec![page(1, "Projects"), page(2, "Projects/Acme")],
+            create: vec![page(1, "Projects"), page(2, "Acme")],
             parents: vec![PageParent { page: NodeId(2), parent: Some(NodeId(1)) }],
+            titles: vec![],
         };
         let before = graph.clone();
         let undo = commit(&mut graph, arrange);
@@ -1530,21 +1566,25 @@ mod tests {
             ArrangePages {
                 create: vec![page(1, "A"), page(2, "B")],
                 parents: vec![PageParent { page: NodeId(2), parent: Some(NodeId(1)) }],
+                titles: vec![],
             },
         );
         let cycle = Edit::from(ArrangePages {
             create: vec![],
             parents: vec![PageParent { page: NodeId(1), parent: Some(NodeId(2)) }],
+            titles: vec![],
         });
         assert!(matches!(cycle.check(&graph), Err(Error::PageCycle { .. })));
         let itself = Edit::from(ArrangePages {
             create: vec![],
             parents: vec![PageParent { page: NodeId(1), parent: Some(NodeId(1)) }],
+            titles: vec![],
         });
         assert!(matches!(itself.check(&graph), Err(Error::PageCycle { .. })));
         let twice = Edit::from(ArrangePages {
             create: vec![page(3, "C"), page(4, "c")],
             parents: vec![],
+            titles: vec![],
         });
         assert!(matches!(twice.check(&graph), Err(Error::TitleTaken(_))));
         commit(
@@ -1559,6 +1599,7 @@ mod tests {
         let journal = Edit::from(ArrangePages {
             create: vec![],
             parents: vec![PageParent { page: NodeId(5), parent: Some(NodeId(1)) }],
+            titles: vec![],
         });
         assert!(matches!(journal.check(&graph), Err(Error::NotNamespaced(_))));
         // Moving B Back to the Top Is Allowed, and Then A Can Go Under B.
@@ -1567,6 +1608,7 @@ mod tests {
             ArrangePages {
                 create: vec![],
                 parents: vec![PageParent { page: NodeId(2), parent: None }],
+                titles: vec![],
             },
         );
         commit(
@@ -1574,6 +1616,7 @@ mod tests {
             ArrangePages {
                 create: vec![],
                 parents: vec![PageParent { page: NodeId(1), parent: Some(NodeId(2)) }],
+                titles: vec![],
             },
         );
         assert_eq!(graph.page_ancestors(NodeId(1)), vec![NodeId(2)]);

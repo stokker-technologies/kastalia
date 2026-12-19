@@ -325,7 +325,7 @@ impl Outliner {
         let Some(&(first, _)) = pages.first() else { return };
         let named = self.export.focus.filter(|focus| self.export.pages.contains(focus)).unwrap_or(first);
         let format = self.export.format;
-        let title = self.workspace.read(|graph| graph.node(named).map(|node| node.title.clone()).unwrap_or_default());
+        let title = self.workspace.read(|graph| graph.short_title(named));
         let name = match (format, pages.len()) {
             (Format::Markdown, 1) => file_name(&title, format),
             (Format::Markdown, _) => format!("{} (Markdown)", file_stem(&self.graph_name)),
@@ -411,7 +411,7 @@ impl Outliner {
             let ((diagrams, undrawn), snippets) = drawing.await;
             let Ok((prepared, title)) = this.update(cx, |this, _| {
                 let title = match pages.as_slice() {
-                    [(page, _)] => this.workspace.read(|graph| graph.node(*page).map(|node| node.title.clone()).unwrap_or_default()),
+                    [(page, _)] => this.workspace.read(|graph| graph.display_title(*page)),
                     pages => format!("{} pages", pages.len()),
                 };
                 // Only the Document Is Written Here; Its Images Are Read in the Background.
@@ -700,7 +700,7 @@ mod tests {
         use kastalia_domain::{Graph, Node, namespace};
         let mut graph = Graph::default();
         let ids = [(); 5].map(|_| NodeId::generate());
-        let titles = ["Projects", "Projects/Acme", "Projects/Acme/Q1", "Projects/Beta", "Rust"];
+        let titles = ["Projects", "Acme", "Q1", "Beta", "Rust"];
         let parents = [None, Some(0), Some(1), Some(0), None];
         let mut rows = Vec::new();
         for (index, title) in titles.iter().enumerate() {
@@ -712,6 +712,7 @@ mod tests {
             rows.push(PageRow { id: ids[index], ..row(title, false) });
         }
         for row in &mut rows {
+            row.title = graph.page_title(row.id);
             row.short = graph.short_title(row.id);
         }
         rows.push(row("Dec 13th, 2026", true));
