@@ -46,6 +46,9 @@ CRATE_DIR = Path("crates") / CRATE
 # Command-line tools shipped beside the app, by crate and binary: the headless graph service and the
 # MCP server for agents.
 TOOLS = [("kastalia-engine", "kastalia-serve"), ("kastalia-mcp", "kastalia-mcp")]
+# Programs only Windows ships beside the app: the helper that swaps a staged update into the install
+# folder once the app has exited (docs/updates.md).
+WINDOWS_TOOLS = [("kastalia-update-helper", "kastalia-update-helper")]
 PACKAGE = Path("target/package")
 NOTICES = PACKAGE / "notices"
 # The default theme pack, which every package installs beside the app as `theme/`.
@@ -148,7 +151,7 @@ def build(target: str, release: Path, binary: str) -> None:
     targets = MAC_TARGETS if target == UNIVERSAL else [target]
     if shutil.which("rustup"):
         run(["rustup", "target", "add", *targets])
-    packages = [arg for crate, _ in [(CRATE, binary), *TOOLS] for arg in ("-p", crate)]
+    packages = [arg for crate, _ in [(CRATE, binary), *tool_crates(os_name(target))] for arg in ("-p", crate)]
     for triple in targets:
         run(["cargo", "build", "--locked", "--release", *packages, "--target", triple])
     if target == UNIVERSAL:
@@ -190,7 +193,7 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         "targetTriple": target,
         "outDir": str(WORK.resolve()),
         "binariesDir": str(release.resolve()),
-        "binaries": [{"path": binary, "main": True}, *({"path": name, "main": False} for name in tools())],
+        "binaries": [{"path": binary, "main": True}, *({"path": name, "main": False} for name in tools(os_name(target)))],
     })
     # macOS signing and notarization run only when the identity is set; cargo-packager reads the
     # certificate and notarization credentials (APPLE_*) from the environment itself.
@@ -236,7 +239,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
     """Archive the application with its notices, for users who do not want an installer."""
     if system == "windows":
         with zipfile.ZipFile(PACKAGE / f"{stem}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-            for name in [binary, *tools()]:
+            for name in [binary, *tools(system)]:
                 archive.write(release / f"{name}.exe", f"{stem}/{name}.exe")
             for path in sorted(NOTICES.iterdir()):
                 archive.write(path, f"{stem}/notices/{path.name}")
@@ -257,9 +260,14 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
         archive.add(NOTICES, f"{stem}/notices")
 
 
-def tools() -> list[str]:
-    """The command-line tools' binary names."""
-    return [name for _, name in TOOLS]
+def tool_crates(system: str = "") -> list[tuple[str, str]]:
+    """The crates and binary names shipped beside the app on the operating system."""
+    return [*TOOLS, *(WINDOWS_TOOLS if system == "windows" else [])]
+
+
+def tools(system: str = "") -> list[str]:
+    """The binary names shipped beside the app on the operating system; the command-line tools by default."""
+    return [name for _, name in tool_crates(system)]
 
 
 def run(command: list[str]) -> None:

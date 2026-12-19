@@ -26,6 +26,7 @@ publish.workspace = true
 
 [dependencies]
 # Local
+kastalia-update-helper = { workspace = true }
 
 # Git
 
@@ -48,6 +49,7 @@ serde_json = { workspace = true }
 # Filesystem
 flate2 = { workspace = true }
 tar = { workspace = true }
+zip = { workspace = true }
 
 # Parsing
 

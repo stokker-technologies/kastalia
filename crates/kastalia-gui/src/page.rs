@@ -159,7 +159,7 @@ impl Outliner {
                         .xsmall()
                         .outline()
                         .mr_1()
-                        .on_click(cx.listener(|this, _, window, cx| this.open_updates(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.click_update_badge(window, cx))),
                 )
             })
             .child(ToolButton::new("share", "share-2").on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx))))

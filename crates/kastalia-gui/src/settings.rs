@@ -89,7 +89,7 @@ pub struct Settings {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct Updates {
-    /// Whether to look for a new release on launch and once a day.
+    /// Whether to check on launch and every hour, and download and stage new releases in the background.
     pub automatic: bool,
 
     /// The release feed to ask, when not the project's own; `KASTALIA_UPDATE_FEED` wins over it.

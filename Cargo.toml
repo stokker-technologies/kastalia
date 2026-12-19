@@ -43,6 +43,7 @@ kastalia-server = { path = "crates/kastalia-server" }
 kastalia-storage = { path = "crates/kastalia-storage" }
 kastalia-transport = { path = "crates/kastalia-transport" }
 kastalia-update = { path = "crates/kastalia-update" }
+kastalia-update-helper = { path = "crates/kastalia-update-helper" }
 kastalia = { path = "sdk/rust" }
 
 # Git
@@ -83,6 +84,7 @@ tempfile = { version = "3.27.0", default-features = false }
 trash = { version = "5.4.1" }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4.46", default-features = false }
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
 windows-sys = { version = "0.61.2", default-features = false }
 
 # Parsing
