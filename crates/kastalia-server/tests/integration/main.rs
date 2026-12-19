@@ -57,9 +57,17 @@ impl Drop for Running {
 /* === Private Functions === */
 
 async fn start(data: &Path) -> (Running, String) {
-    let config = Config::local(data);
+    let (running, code) = start_with(Config::local(data)).await;
+    (running, code.expect("a new server has no operator"))
+}
+
+/// Starts a server as `kastalia-server serve` does; returns its setup code while it has no operator.
+async fn start_with(config: Config) -> (Running, Option<String>) {
     let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
-    let code = server.setup_code().unwrap().expect("a new server has no operator");
+    let code = server.setup_code().unwrap();
+    if code.is_none() {
+        server.offer_recovery().unwrap();
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = oneshot::channel();
@@ -595,4 +603,90 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     drop(shared);
     let refused = join_server(&ServerAddress { url, token: ana.token }, id, &tempfile::tempdir().unwrap().path().join("Notes")).await;
     assert!(refused.is_err(), "nobody reaches a graph its host stopped sharing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_owner_code_signs_back_in_and_signs_out_the_lost_devices() {
+    let data = tempfile::tempdir().unwrap();
+    let config = |code: &str, admins: &[String]| Config {
+        owner_code: Some(code.into()),
+        admins: admins.to_vec(),
+        ..Config::local(data.path())
+    };
+    let refused = |url: String, code: &'static str| async move {
+        let request = pb::RedeemCodeRequest {
+            code: code.into(),
+            device_name: "Other".into(),
+            name: String::new(),
+        };
+        accounts(&url, "").redeem_code(request).await.is_err()
+    };
+
+    // The First Code Makes the Owner, Who Invites Ana.
+    let (running, code) = start_with(config("first-owner-code-1", &[])).await;
+    assert_eq!(code.as_deref(), Some("first-owner-code-1"));
+    let owner = redeem(&running.url, "first-owner-code-1", "Lost Laptop").await;
+    let id = owner.account.as_ref().unwrap().id.clone();
+    let mut client = accounts(&running.url, &owner.token);
+    client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap();
+    let invite = client.create_invite(pb::CreateInviteRequest::default()).await.unwrap().into_inner().code.unwrap();
+    let ana = redeem(&running.url, &invite.code, "Ana's PC").await;
+    let ana_id = ana.account.as_ref().unwrap().id.clone();
+    running.stop().await;
+
+    // Left in the Settings, the Used Code Does Nothing. Listed, Ana Is an Admin.
+    let (running, code) = start_with(config("first-owner-code-1", std::slice::from_ref(&ana_id))).await;
+    assert_eq!(code, None);
+    assert!(refused(running.url.clone(), "first-owner-code-1").await);
+    assert!(accounts(&running.url, &owner.token).who_am_i(pb::WhoAmIRequest {}).await.is_ok());
+    assert!(accounts(&running.url, &ana.token).create_invite(pb::CreateInviteRequest::default()).await.is_ok());
+    running.stop().await;
+
+    // A New Code Signs Back In to the Same Account, Once; No Longer Listed, Ana Is a Member Again.
+    let (running, _) = start_with(config("second-owner-code-2", &[])).await;
+    assert!(accounts(&running.url, &owner.token).who_am_i(pb::WhoAmIRequest {}).await.is_ok(), "nothing changes until it is used");
+    let back = redeem(&running.url, "SECOND OWNER CODE 2", "New Laptop").await;
+    assert_eq!(back.account.as_ref().unwrap().id, id);
+    let graphs = accounts(&running.url, &back.token).list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs;
+    assert_eq!(graphs.iter().map(|graph| graph.name.as_str()).collect::<Vec<_>>(), ["Notes"]);
+    assert!(accounts(&running.url, &owner.token).who_am_i(pb::WhoAmIRequest {}).await.is_err(), "the lost laptop is out");
+    assert!(refused(running.url.clone(), "second-owner-code-2").await);
+    assert!(accounts(&running.url, &ana.token).who_am_i(pb::WhoAmIRequest {}).await.is_ok());
+    assert!(accounts(&running.url, &ana.token).create_invite(pb::CreateInviteRequest::default()).await.is_err());
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_owner_makes_admins_and_the_settings_have_the_last_word() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let owner = redeem(&running.url, &setup, "Laptop").await;
+    assert!(owner.account.as_ref().unwrap().owner);
+    let owner_id = owner.account.as_ref().unwrap().id.clone();
+    let mut client = accounts(&running.url, &owner.token);
+    let invite = client.create_invite(pb::CreateInviteRequest::default()).await.unwrap().into_inner().code.unwrap();
+    let ana = redeem(&running.url, &invite.code, "Ana's PC").await;
+    let ana_id = ana.account.as_ref().unwrap().id.clone();
+    let set = |account: &str, operator| pb::SetOperatorRequest { account: account.into(), operator };
+
+    assert!(accounts(&running.url, &ana.token).set_operator(set(&ana_id, true)).await.is_err(), "nobody promotes themselves");
+    client.set_operator(set(&ana_id, true)).await.unwrap();
+    let mut ana_client = accounts(&running.url, &ana.token);
+    let me = ana_client.who_am_i(pb::WhoAmIRequest {}).await.unwrap().into_inner().account.unwrap();
+    assert!(me.operator && !me.owner);
+    assert!(ana_client.set_operator(set(&owner_id, false)).await.is_err(), "an admin is not the owner");
+    assert!(client.set_operator(set(&owner_id, false)).await.is_err(), "the owner stays an admin");
+    assert!(client.set_operator(set("nobody", true)).await.is_err());
+    client.set_operator(set(&ana_id, false)).await.unwrap();
+    assert!(ana_client.create_invite(pb::CreateInviteRequest::default()).await.is_err());
+    running.stop().await;
+
+    let config = Config {
+        admins: vec![ana_id.clone()],
+        ..Config::local(data.path())
+    };
+    let (running, _) = start_with(config).await;
+    let refused = accounts(&running.url, &owner.token).set_operator(set(&ana_id, false)).await.unwrap_err();
+    assert!(refused.message().contains("KASTALIA_ADMINS"));
+    running.stop().await;
 }

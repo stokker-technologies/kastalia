@@ -32,7 +32,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_engine::sync::Role;
@@ -69,6 +69,8 @@ pub(crate) struct Entry {
     /// A short mark beside the title, such as "This Device".
     pub(crate) badge: Option<&'static str>,
     pub(crate) revocable: bool,
+    /// Whether a person is an admin, when the one looking may change that.
+    pub(crate) admin: Option<Admin>,
 }
 
 /// A server account this device signed in to, read with the account's device token.
@@ -112,6 +114,15 @@ pub(crate) enum Kind {
     Invites,
 }
 
+/// Whether someone is an admin of the server, as its owner sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admin {
+    Off,
+    On,
+    /// The server's own settings make them one.
+    Locked,
+}
+
 /// Which server the page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shown {
@@ -139,6 +150,9 @@ pub(crate) trait Source {
 
     /// Signs a device out, stops sharing with someone, or withdraws an invite.
     fn revoke(&self, kind: Kind, id: String) -> Call<()>;
+
+    /// Makes someone an admin of the server, or a member again.
+    fn set_admin(&self, id: String, admin: bool) -> Call<()>;
 }
 
 /* === Implementations === */
@@ -175,6 +189,16 @@ impl Kind {
     }
 }
 
+impl Admin {
+    fn of(operator: bool, locked: bool) -> Self {
+        match (operator, locked) {
+            (_, true) => Self::Locked,
+            (true, false) => Self::On,
+            (false, false) => Self::Off,
+        }
+    }
+}
+
 impl Entry {
     /// Whether the entry matches every word of a search.
     fn matches(&self, query: &str) -> bool {
@@ -199,6 +223,7 @@ impl Source for Account {
                             title: graph.name,
                             badge: None,
                             revocable: false,
+                            admin: None,
                         })
                         .collect())
                 }
@@ -216,16 +241,23 @@ impl Source for Account {
                             title: device.name,
                             badge: device.current.then_some("This Device"),
                             revocable: !device.current,
+                            admin: None,
                         })
                         .collect())
                 }
                 Kind::People => {
+                    let me = client.who_am_i(pb::WhoAmIRequest {}).await.map_err(crate::connect::status)?.into_inner();
+                    let owner = me.account.is_some_and(|account| account.owner);
                     let people = crate::connect::all_people(&mut client).await?;
                     Ok(people
                         .into_iter()
                         .map(|person| {
                             let role = Role::parse(&person.role).unwrap_or(Role::Viewer);
-                            person_entry(now, person.account, person.name, role, person.graphs, person.since)
+                            let admin = owner.then(|| Admin::of(person.operator, person.operator_locked));
+                            Entry {
+                                admin,
+                                ..person_entry(now, person.account, person.name, role, person.graphs, person.since)
+                            }
                         })
                         .collect())
                 }
@@ -256,6 +288,15 @@ impl Source for Account {
             .map_err(crate::connect::status)
         })
     }
+
+    fn set_admin(&self, id: String, admin: bool) -> Call<()> {
+        let (url, token) = (self.url.clone(), self.token.clone());
+        Box::pin(async move {
+            let mut client = crate::connect::accounts(&url, &token)?;
+            let request = pb::SetOperatorRequest { account: id, operator: admin };
+            client.set_operator(request).await.map(drop).map_err(crate::connect::status)
+        })
+    }
 }
 
 impl Source for ThisPc {
@@ -277,6 +318,14 @@ impl Source for ThisPc {
                 Kind::Graphs => Err(kastalia_server::Error::NotFound),
             });
             revoking.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
+        })
+    }
+
+    fn set_admin(&self, id: String, admin: bool) -> Call<()> {
+        let (server, owner) = (self.server.clone(), self.owner.clone());
+        Box::pin(async move {
+            let changing = tokio::task::spawn_blocking(move || server.set_operator(&owner, &id, admin));
+            changing.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
         })
     }
 }
@@ -384,8 +433,19 @@ impl Outliner {
         }
         self.server_settings.arming = None;
         let Some(source) = self.server_source() else { return };
+        self.change_server(source.revoke(self.server_settings.kind, id), window, cx);
+    }
+
+    /// Makes someone an admin of the shown server, or a member again.
+    fn set_server_admin(&mut self, id: String, admin: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.server_source() else { return };
+        self.change_server(source.set_admin(id, admin), window, cx);
+    }
+
+    /// Runs a change to the shown server, then loads its list again.
+    fn change_server(&mut self, change: Call<()>, window: &mut Window, cx: &mut Context<Self>) {
         let running = match crate::service::runtime() {
-            Ok(runtime) => runtime.spawn(source.revoke(self.server_settings.kind, id)),
+            Ok(runtime) => runtime.spawn(change),
             Err(error) => return self.inform(error.to_string()),
         };
         // Stopping Sharing Changes Who the Open Graph's Share Dialog Lists, Too.
@@ -474,7 +534,14 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     let page = page.group(SettingGroup::new().item(server.item()));
     let page = match shown {
         Shown::ThisPc => page.group(access(this)),
-        Shown::Account(..) => page,
+        Shown::Account(_, account) => page.group(
+            SettingGroup::new().item(
+                Row::new("Your Account", copy_button("copy-account-id", account.clone()))
+                    .description(format!("Account ID {account}"))
+                    .keywords(["user id", "admin", "kastalia_admins"])
+                    .item(),
+            ),
+        ),
     };
     page.group(
         SettingGroup::new().title("Directory").description("Graphs, people, devices and invites on this server.").item(directory(entity)),
@@ -652,21 +719,48 @@ fn entry_row(entry: &Entry, ix: usize, kind: Kind, arming: Option<&str>, outline
                 outliner.update(cx, |this, cx| this.revoke_server_entry(id, window, cx)).ok();
             })
     });
+    let admin = entry.admin.map(|admin| {
+        let button = Button::new(("server-admin", ix)).small().ghost();
+        let (outliner, id) = (outliner.clone(), entry.id.clone());
+        let change = move |operator: bool| {
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let id = id.clone();
+                outliner.update(cx, |this, cx| this.set_server_admin(id, operator, window, cx)).ok();
+            }
+        };
+        match admin {
+            Admin::Off => button.label("Make Admin").tooltip("Lets them invite people to the server").on_click(change(true)),
+            Admin::On => button.label("Remove Admin").on_click(change(false)),
+            Admin::Locked => button
+                .label("Admin")
+                .icon(Icon::empty().path("icons/lock.svg"))
+                .tooltip("Set by KASTALIA_ADMINS on the server")
+                .disabled(true),
+        }
+    });
+    // An Account's Id Is What a Server's `KASTALIA_ADMINS` Takes.
+    let copy = (kind == Kind::People).then(|| {
+        let id = entry.id.clone();
+        Button::new(("server-copy-id", ix))
+            .label("Copy ID")
+            .tooltip(format!("Account ID {id}"))
+            .small()
+            .ghost()
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())))
+    });
     let row = ListRow::new(ix, entry.title.clone()).detail(entry.detail.clone());
     let row = match entry.badge {
         Some(badge) => row.badge(badge),
         None => row,
     };
-    match revoke {
-        Some(revoke) => row.trailing(revoke),
-        None => row,
-    }
-    .into_any_element()
+    let row = copy.into_iter().chain(admin).chain(revoke).fold(row, ListRow::trailing);
+    row.into_any_element()
 }
 
 /// Every entry of one kind on this PC's server, as `owner` sees it.
 fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) -> kastalia_server::Result<Vec<Entry>> {
     let now = now();
+    let this_pc_owned = server.is_owner(owner)?;
     Ok(match kind {
         Kind::Graphs => server
             .graphs(owner)?
@@ -677,12 +771,19 @@ fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) ->
                 title: graph.name,
                 badge: None,
                 revocable: false,
+                admin: None,
             })
             .collect(),
         Kind::People => server
             .people(owner)?
             .into_iter()
-            .map(|person| person_entry(now, person.account, person.name, person.role, person.graphs, person.since))
+            .map(|person| {
+                let admin = this_pc_owned.then(|| Admin::of(person.operator, server.operator_locked(&person.account)));
+                Entry {
+                    admin,
+                    ..person_entry(now, person.account, person.name, person.role, person.graphs, person.since)
+                }
+            })
             .collect(),
         Kind::Devices => server
             .devices(owner)?
@@ -697,6 +798,7 @@ fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) ->
                 title: device.name,
                 badge: None,
                 revocable: true,
+                admin: None,
             })
             .collect(),
         Kind::Invites => server
@@ -713,11 +815,17 @@ fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) ->
 /// Someone the owner shares graphs with: their role, on how many graphs, and since when.
 fn person_entry(now: u64, account: String, name: String, role: Role, graphs: u32, since: i64) -> Entry {
     Entry {
-        detail: format!("{} on {} · since {}", role_name(role), plural(graphs.into(), "graph"), crate::updates::ago(now, ms(since))),
+        detail: format!(
+            "{} on {} · since {} · {account}",
+            role_name(role),
+            plural(graphs.into(), "graph"),
+            crate::updates::ago(now, ms(since))
+        ),
         id: account,
         title: name,
         badge: None,
         revocable: true,
+        admin: None,
     }
 }
 
@@ -730,6 +838,7 @@ fn invite_entry(now: u64, id: String, graph_name: String, role: Role, uses: Opti
         title: graph_name,
         badge: None,
         revocable: true,
+        admin: None,
     }
 }
 
@@ -780,6 +889,7 @@ mod tests {
             detail: detail.into(),
             badge: None,
             revocable: false,
+            admin: None,
         }
     }
 

@@ -19,6 +19,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashSet;
 use std::path::Path;
 
 // Third Party Imports
@@ -30,6 +31,9 @@ use crate::error::Result;
 use crate::store::now;
 
 /* === Constants === */
+
+/// The `operator` value of an account the owner made an operator; one that a code made has 1.
+const MADE_OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
 pub const VERSION: i64 = 3;
@@ -128,6 +132,9 @@ CREATE TABLE agent_tokens (
 /// The server's control database.
 pub struct Control {
     connection: Connection,
+
+    /// Accounts the server's settings make operators, whatever their record says.
+    admins: HashSet<String>,
 }
 
 /// A person on the server.
@@ -165,8 +172,8 @@ pub struct AgentToken {
 pub struct Grant {
     pub kind: CodeKind,
 
-    /// The account a pairing code adds a device to; `None` for setup and invite codes, which
-    /// create one.
+    /// The account a pairing code adds a device to, or a setup code recovers; `None` for codes
+    /// that create one.
     pub account: Option<String>,
 
     /// The new account's name, for setup and invite codes.
@@ -208,6 +215,9 @@ pub struct Person {
 
     /// When the first of those graphs was shared with them.
     pub since: i64,
+
+    /// Whether they operate the server.
+    pub operator: bool,
 }
 
 /// A share code that still lets people join: what it shares, how and until when. The code itself
@@ -237,7 +247,7 @@ pub struct Member {
 /// What a one-time code is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeKind {
-    /// Creates the first operator.
+    /// Creates the first operator, or signs back in to the account it names.
     Setup,
 
     /// Creates a new account.
@@ -309,10 +319,69 @@ impl Control {
                 transaction.commit()?;
             }
         }
-        Ok(Self { connection })
+        Ok(Self { connection, admins: HashSet::new() })
     }
 
     // --- Accounts ---
+
+    /// Makes the accounts with these ids operators for as long as this database is open, and
+    /// returns the ids no account has. Nothing is stored, so an id left out next time is no
+    /// longer an operator unless its record says so.
+    pub fn set_admins(&mut self, ids: &[String]) -> Result<Vec<String>> {
+        self.admins = ids.iter().cloned().collect();
+        let mut unknown = Vec::new();
+        for id in ids {
+            if self.account(id)?.is_none() {
+                unknown.push(id.clone());
+            }
+        }
+        Ok(unknown)
+    }
+
+    /// Whether the settings make `id` an operator, which its record cannot undo.
+    pub fn is_admin(&self, id: &str) -> bool {
+        self.admins.contains(id)
+    }
+
+    /// Records whether an account is an operator; false when there is no such account. One made
+    /// here is stored as [`MADE_OPERATOR`], so it never counts as the owner, however old it is.
+    pub fn set_operator(&mut self, id: &str, operator: bool) -> Result<bool> {
+        let operator = if operator { MADE_OPERATOR } else { 0 };
+        Ok(self.connection.execute("UPDATE accounts SET operator = ?2 WHERE id = ?1", params![id, operator])? > 0)
+    }
+
+    /// `account` with the rights the settings give it.
+    fn with_rights(&self, mut account: Account) -> Account {
+        account.operator |= self.admins.contains(&account.id);
+        account
+    }
+
+    /// The account recovery signs back in to: the first operator on record.
+    pub fn owner(&self) -> Result<Option<Account>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts
+                 WHERE operator = 1 ORDER BY created_at, rowid LIMIT 1",
+                [],
+                account,
+            )
+            .optional()?)
+    }
+
+    /// Takes an account back for its owner: enables it and ends every way in to it that exists
+    /// now, so whoever holds a lost device is out. Open invites go too, since any operator's
+    /// device could have made one.
+    pub fn recover_account(&mut self, id: &str) -> Result<()> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        transaction.execute("UPDATE accounts SET disabled_at = NULL WHERE id = ?1", [id])?;
+        transaction.execute("UPDATE devices SET revoked_at = ?2 WHERE account = ?1 AND revoked_at IS NULL", params![id, at])?;
+        transaction.execute("DELETE FROM codes WHERE used_at IS NULL AND (account = ?1 OR kind = 'invite')", [id])?;
+        transaction.execute("DELETE FROM sign_ins WHERE account = ?1", [id])?;
+        transaction.commit()?;
+        Ok(())
+    }
 
     pub fn create_account(&mut self, id: &str, name: &str, email: &str, operator: bool) -> Result<Account> {
         let created_at = now();
@@ -334,7 +403,8 @@ impl Control {
         Ok(self
             .connection
             .query_row("SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts WHERE id = ?1", [id], account)
-            .optional()?)
+            .optional()?
+            .map(|account| self.with_rights(account)))
     }
 
     /// Every account, by name.
@@ -343,7 +413,7 @@ impl Control {
             .connection
             .prepare("SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts ORDER BY name, id")?;
         let rows = statement.query_map([], account)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.map(|row| row.map(|account| self.with_rights(account))).collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether any account operates the server, which ends the setup code's use.
@@ -390,8 +460,36 @@ impl Control {
         Ok(())
     }
 
+    /// Makes `hash` the one code that signs back in to the existing account `account`, until
+    /// `expires_at`, and returns whether it works. A hash seen before stays as it was, so a code
+    /// left in the settings neither works twice nor gains time at a restart. `None` withdraws the
+    /// code offered earlier.
+    pub fn offer_recovery(&mut self, hash: Option<&str>, account: &str, expires_at: i64) -> Result<bool> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        transaction
+            .execute("DELETE FROM codes WHERE kind = 'setup' AND used_at IS NULL AND (account IS NULL OR hash IS NOT ?1)", params![hash])?;
+        let Some(hash) = hash else {
+            transaction.commit()?;
+            return Ok(false);
+        };
+        transaction.execute(
+            "INSERT INTO codes (hash, kind, account, name, operator, created_at, expires_at) VALUES (?1, 'setup', ?2, '', 1, ?3, ?4)
+             ON CONFLICT (hash) DO NOTHING",
+            params![hash, account, at, expires_at],
+        )?;
+        let live = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM codes WHERE hash = ?1 AND kind = 'setup' AND used_at IS NULL AND expires_at > ?2)",
+            params![hash, at],
+            |row| row.get(0),
+        )?;
+        transaction.commit()?;
+        Ok(live)
+    }
+
     /// Uses up the live code with `hash` and returns what it grants; `None` when there is no
-    /// unused, unexpired code with that hash. A setup code is spent once any operator exists.
+    /// unused, unexpired code with that hash. A setup code that would make the first operator is
+    /// spent once any exists; one that names an account recovers it.
     pub fn take_code(&mut self, hash: &str) -> Result<Option<Grant>> {
         let at = now();
         let transaction = self.connection.transaction()?;
@@ -404,7 +502,7 @@ impl Control {
             .optional()?;
         let Some((kind, account, name, operator)) = found else { return Ok(None) };
         let Some(kind) = CodeKind::parse(&kind) else { return Ok(None) };
-        if kind == CodeKind::Setup {
+        if kind == CodeKind::Setup && account.is_none() {
             let operator_exists: bool =
                 transaction.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE operator = 1)", [], |row| row.get(0))?;
             if operator_exists {
@@ -503,7 +601,8 @@ impl Control {
                     Ok((device, account))
                 },
             )
-            .optional()?)
+            .optional()?
+            .map(|(device, account)| (device, self.with_rights(account))))
     }
 
     /// Records that a device called the server now.
@@ -751,17 +850,19 @@ impl Control {
     /// and account id. `query` keeps only names or emails that contain it, case ignored.
     pub fn people(&self, owner: &str, query: &str, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<Person>> {
         let mut statement = self.connection.prepare(
-            "SELECT m.account, a.name, a.email, COUNT(*), MAX(CASE m.role WHEN 'editor' THEN 1 ELSE 0 END), MIN(m.added_at)
+            "SELECT m.account, a.name, a.email, COUNT(*), MAX(CASE m.role WHEN 'editor' THEN 1 ELSE 0 END), MIN(m.added_at), a.operator
              FROM members m JOIN graphs g ON g.id = m.graph JOIN accounts a ON a.id = m.account
              WHERE g.owner = ?1 AND g.deleted_at IS NULL
                AND (?2 = '' OR a.name LIKE ?2 ESCAPE '\\' OR a.email LIKE ?2 ESCAPE '\\')
                AND (?3 IS NULL OR (a.name, m.account) > (?3, ?4))
-             GROUP BY m.account, a.name, a.email ORDER BY a.name, m.account LIMIT ?5",
+             GROUP BY m.account, a.name, a.email, a.operator ORDER BY a.name, m.account LIMIT ?5",
         )?;
         let (name, account) = after.unzip();
         let rows = statement.query_map(params![owner, like(query), name, account, limit_of(limit)], |row| {
+            let account: String = row.get(0)?;
             Ok(Person {
-                account: row.get(0)?,
+                operator: row.get::<_, bool>(6)? || self.admins.contains(&account),
+                account,
                 name: row.get(1)?,
                 email: row.get(2)?,
                 graphs: row.get(3)?,
@@ -912,6 +1013,70 @@ mod tests {
         control.create_account("a1", "Dana", "", true).unwrap();
         control.add_code("h2", CodeKind::Setup, None, "Operator", true, now() + DAY).unwrap();
         assert_eq!(control.take_code("h2").unwrap(), None, "a setup code is spent once an operator exists");
+    }
+
+    #[test]
+    fn a_recovery_code_works_once_however_often_it_is_offered() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a", "Dana", "", true).unwrap();
+        control.create_account("b", "Ana", "", true).unwrap();
+        assert_eq!(control.owner().unwrap().unwrap().id, "a", "the first operator owns the server");
+        let later = now() + 60_000;
+        assert!(control.offer_recovery(Some("one"), "a", later).unwrap());
+        assert!(control.offer_recovery(Some("one"), "a", later).unwrap(), "a restart keeps an unused code");
+        let grant = control.take_code("one").unwrap().unwrap();
+        assert_eq!((grant.kind, grant.account.as_deref()), (CodeKind::Setup, Some("a")));
+        assert!(!control.offer_recovery(Some("one"), "a", later).unwrap(), "a used code stays used");
+        assert_eq!(control.take_code("one").unwrap(), None);
+
+        // An Expired Code Gains No Time, and Changing or Removing a Code Withdraws the Last One.
+        assert!(!control.offer_recovery(Some("late"), "a", now() - 1).unwrap());
+        assert!(!control.offer_recovery(Some("late"), "a", later).unwrap());
+        assert!(control.offer_recovery(Some("two"), "a", later).unwrap());
+        assert!(control.offer_recovery(Some("three"), "a", later).unwrap());
+        assert_eq!(control.take_code("two").unwrap(), None);
+        assert!(!control.offer_recovery(None, "a", later).unwrap());
+        assert_eq!(control.take_code("three").unwrap(), None);
+    }
+
+    #[test]
+    fn recovering_an_account_ends_every_other_way_in() {
+        let mut control = Control::open_in_memory().unwrap();
+        let later = now() + 60_000;
+        control.create_account("a", "Dana", "", true).unwrap();
+        control.create_account("b", "Ana", "", false).unwrap();
+        control.add_device("lost", "a", "Lost", "lost-token").unwrap();
+        control.add_device("hers", "b", "Ana's PC", "her-token").unwrap();
+        control.add_code("pair", CodeKind::Pairing, Some("a"), "", false, later).unwrap();
+        control.add_code("her-pair", CodeKind::Pairing, Some("b"), "", false, later).unwrap();
+        control.add_code("invite", CodeKind::Invite, None, "Eve", true, later).unwrap();
+        control.set_disabled("a", true).unwrap();
+        control.recover_account("a").unwrap();
+        assert!(!control.account("a").unwrap().unwrap().disabled);
+        assert!(control.device_by_token("lost-token", 60_000).unwrap().is_none());
+        assert_eq!(control.take_code("pair").unwrap(), None);
+        assert_eq!(control.take_code("invite").unwrap(), None);
+        assert!(control.device_by_token("her-token", 60_000).unwrap().is_some(), "other people stay signed in");
+        assert!(control.take_code("her-pair").unwrap().is_some());
+    }
+
+    #[test]
+    fn admins_are_operators_only_while_the_settings_name_them() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a", "Ana", "", false).unwrap();
+        control.add_device("d", "a", "PC", "token").unwrap();
+        assert_eq!(control.set_admins(&["a".into(), "nobody".into()]).unwrap(), ["nobody"]);
+        assert!(control.account("a").unwrap().unwrap().operator);
+        assert!(control.accounts().unwrap()[0].operator);
+        assert!(control.device_by_token("token", 60_000).unwrap().unwrap().1.operator);
+        assert!(!control.has_operator().unwrap(), "the settings make no owner");
+        control.set_admins(&[]).unwrap();
+        assert!(!control.account("a").unwrap().unwrap().operator);
+        assert!(control.set_operator("a", true).unwrap());
+        assert!(control.account("a").unwrap().unwrap().operator, "what the record says stays");
+        assert!(!control.set_operator("nobody", true).unwrap());
+        control.create_account("z", "Dana", "", true).unwrap();
+        assert_eq!(control.owner().unwrap().unwrap().id, "z", "an older account made an admin does not own the server");
     }
 
     #[test]

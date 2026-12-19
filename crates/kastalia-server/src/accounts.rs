@@ -64,7 +64,7 @@ impl Accounts {
         let (device, token) = self.server.sign_in_device(&account.id, device_name).map_err(internal)?;
         Ok(pb::SignedIn {
             token,
-            account: Some(account_to_pb(&account)),
+            account: Some(account_to_pb(&account, self.server.is_owner(&account.id).map_err(internal)?)),
             device: device.id,
         })
     }
@@ -76,6 +76,7 @@ impl Accounts {
         let mut control = self.server.control();
         control.create_account(&id, &name, "", operator).map_err(internal)?;
         control.audit(Some(&id), None, "account.create", &format!("{name} via {kind} code from {device_name}")).map_err(internal)?;
+        tracing::info!(%id, operator, "new account");
         Ok(id)
     }
 
@@ -127,6 +128,12 @@ impl AccountService for Accounts {
         let account = match (&grant.kind, &grant.account) {
             (CodeKind::Pairing, Some(account)) => account.clone(),
             (CodeKind::Pairing, None) => return Err(Status::permission_denied("the code names no account")),
+            (CodeKind::Setup, Some(account)) => {
+                let mut control = self.server.control();
+                control.recover_account(account).map_err(internal)?;
+                control.audit(Some(account), None, "account.recover", &request.device_name).map_err(internal)?;
+                account.clone()
+            }
             (CodeKind::Setup | CodeKind::Invite, _) => {
                 let name = if request.name.trim().is_empty() { &grant.name } else { &request.name };
                 self.create_account(name, grant.operator, grant.kind.as_str(), &request.device_name)?
@@ -178,7 +185,7 @@ impl AccountService for Accounts {
     async fn who_am_i(&self, request: Request<pb::WhoAmIRequest>) -> Result<Response<pb::WhoAmIResponse>, Status> {
         let session = session(&request)?;
         Ok(Response::new(pb::WhoAmIResponse {
-            account: Some(account_to_pb(&session.account)),
+            account: Some(account_to_pb(&session.account, self.server.is_owner(&session.account.id).map_err(internal)?)),
             device: session.device.id,
         }))
     }
@@ -341,12 +348,14 @@ impl AccountService for Accounts {
         let people = people
             .into_iter()
             .map(|person| pb::Person {
+                operator_locked: self.server.operator_locked(&person.account),
                 account: person.account,
                 name: person.name,
                 email: person.email,
                 role: person.role.as_str().to_owned(),
                 graphs: person.graphs,
                 since: person.since,
+                operator: person.operator,
             })
             .collect();
         Ok(Response::new(pb::ListPeopleResponse { people, next_page_token }))
@@ -359,6 +368,17 @@ impl AccountService for Accounts {
             error => internal(error),
         })?;
         Ok(Response::new(pb::RemovePersonResponse {}))
+    }
+
+    async fn set_operator(&self, request: Request<pb::SetOperatorRequest>) -> Result<Response<pb::SetOperatorResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        self.server.set_operator(&session.account.id, &request.account, request.operator).map_err(|error| match error {
+            Error::Invalid(reason) => Status::permission_denied(reason),
+            Error::NotFound => Status::not_found("no such account"),
+            error => internal(error),
+        })?;
+        Ok(Response::new(pb::SetOperatorResponse {}))
     }
 
     async fn list_share_codes(&self, request: Request<pb::ListShareCodesRequest>) -> Result<Response<pb::ListShareCodesResponse>, Status> {
@@ -444,12 +464,13 @@ fn session<T>(request: &Request<T>) -> Result<Session, Status> {
     request.extensions().get::<Session>().cloned().ok_or_else(|| Status::unauthenticated("sign in first"))
 }
 
-fn account_to_pb(account: &control::Account) -> pb::Account {
+fn account_to_pb(account: &control::Account, owner: bool) -> pb::Account {
     pb::Account {
         id: account.id.clone(),
         name: account.name.clone(),
         email: account.email.clone(),
         operator: account.operator,
+        owner,
     }
 }
 
