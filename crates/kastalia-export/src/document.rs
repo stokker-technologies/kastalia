@@ -173,7 +173,13 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
                 properties(node)
             );
         }
-        let mut writer = Writer { graph, diagrams, snippets, embedding: Vec::new(), out: &mut out };
+        let mut writer = Writer {
+            graph,
+            diagrams,
+            snippets,
+            embedding: Vec::new(),
+            out: &mut out,
+        };
         writer.children(&node.children, 0);
     }
     Some(out)
@@ -284,7 +290,8 @@ impl Writer<'_> {
     fn children(&mut self, children: &[NodeId], depth: usize) {
         let mut number = 0;
         for &child in children {
-            let numbered = self.graph.node(child).and_then(|node| prefix(&node.content)).is_some_and(|prefix| prefix.kind == PrefixKind::Numbered);
+            let numbered =
+                self.graph.node(child).and_then(|node| prefix(&node.content)).is_some_and(|prefix| prefix.kind == PrefixKind::Numbered);
             number = if numbered { number + 1 } else { 0 };
             block(self, child, depth, number);
         }

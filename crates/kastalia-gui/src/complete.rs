@@ -109,6 +109,8 @@ pub enum Item {
 
     /// A block, with the text a reference to it shows and the title of its page.
     Block { id: NodeId, text: String, page: String },
+    /// A Typst function drawn as text, written as a call with the caret inside it.
+    Function(&'static str),
 }
 
 /* === Traits === */
@@ -120,6 +122,7 @@ impl Item {
         match self {
             Self::Page(_, title) | Self::Tag(title) | Self::New(title) => title,
             Self::Block { text, .. } => text,
+            Self::Function(name) => name,
         }
     }
 
@@ -205,10 +208,15 @@ impl Outliner {
         };
         let taken = items.iter().any(|item| normalize(item.title()) == normalize(query))
             || (trigger.kind == Marker::Link && workspace.index().find_page(query).is_some());
+        // The functions drawn as text follow the tags once a name is typed, as `#name[…]` calls.
+        if trigger.kind == Marker::Tag && !query.is_empty() {
+            let key = query.to_lowercase();
+            items.extend(kastalia_domain::markup::NATIVE.iter().filter(|name| name.starts_with(&key)).map(|name| Item::Function(name)));
+        }
         if !query.is_empty() && !taken {
             items.push(Item::New(query.to_owned()));
         }
-        if let [only @ (Item::Page(..) | Item::Tag(_))] = items.as_slice()
+        if let [only @ (Item::Page(..) | Item::Tag(_) | Item::Function(_))] = items.as_slice()
             && normalize(only.title()) == normalize(query)
         {
             items.clear();
@@ -278,8 +286,17 @@ impl Outliner {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
         };
-        let (range, text) = replacement(&value, cursor, &open.trigger, &item.written());
-        let caret = range.start + text.len();
+        let (range, text, caret) = match item {
+            Item::Function(name) => {
+                let (before, after) = call_text(name);
+                (open.trigger.start..cursor, format!("{before}{after}"), open.trigger.start + before.len())
+            }
+            _ => {
+                let (range, text) = replacement(&value, cursor, &open.trigger, &item.written());
+                let caret = range.start + text.len();
+                (range, text, caret)
+            }
+        };
         self.editor.update(cx, |editor, cx| {
             editor.set_selected_range(range, cx);
             editor.replace(text, window, cx);
@@ -307,6 +324,7 @@ impl Outliner {
                 Item::Tag(_) => ("hash", None),
                 Item::New(_) if tag => ("plus", Some("New Tag".to_owned())),
                 Item::New(_) => ("plus", Some("New Page".to_owned())),
+                Item::Function(_) => ("type", Some("Typst Function".to_owned())),
             };
             h_stack()
                 .id(("complete", index))
@@ -419,6 +437,15 @@ pub fn replacement(value: &str, cursor: usize, trigger: &Trigger, title: &str) -
         Marker::BracketTag => format!("#[[{title}]]"),
     };
     (trigger.start..end, text)
+}
+
+/// The text a Typst function is written with, split where the caret goes.
+pub fn call_text(name: &str) -> (String, &'static str) {
+    match name {
+        "link" => ("#link(\"".to_owned(), "\")[]"),
+        "text" => ("#text(fill: red)[".to_owned(), "]"),
+        name => (format!("#{name}["), "]"),
+    }
 }
 
 /* === Private Functions === */

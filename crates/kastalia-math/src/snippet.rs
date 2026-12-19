@@ -379,9 +379,9 @@ pub fn typeset(request: &Request) -> Result<Snippet> {
         fonts: FONTS.get_or_init(Fonts::new),
         source: Source::detached(document(request)),
     };
-    let document: PagedDocument = typst::compile(&sheet).output.map_err(|errors| {
-        Error::Typst(errors.iter().map(|error| error.message.to_string()).collect::<Vec<_>>().join("; "))
-    })?;
+    let document: PagedDocument = typst::compile(&sheet)
+        .output
+        .map_err(|errors| Error::Typst(errors.iter().map(|error| error.message.to_string()).collect::<Vec<_>>().join("; ")))?;
     let page = document.pages().first().ok_or(Error::Empty)?;
     let size = page.frame.size();
     let (width, height) = (size.x.to_pt() as f32, size.y.to_pt() as f32);
@@ -457,11 +457,24 @@ fn read_answer(output: &[u8]) -> Result<Snippet> {
     let pixels = &output[newline + 1..];
     match header {
         Header::Invalid(message) => Err(Error::Typst(message)),
-        Header::Snippet { width, height, baseline, pixel_width, pixel_height } => {
+        Header::Snippet {
+            width,
+            height,
+            baseline,
+            pixel_width,
+            pixel_height,
+        } => {
             if pixels.len() != pixel_width as usize * pixel_height as usize * 4 {
                 return Err(Error::Stopped);
             }
-            Ok(Snippet { width, height, baseline, pixel_width, pixel_height, rgba: pixels.to_vec() })
+            Ok(Snippet {
+                width,
+                height,
+                baseline,
+                pixel_width,
+                pixel_height,
+                rgba: pixels.to_vec(),
+            })
         }
     }
 }

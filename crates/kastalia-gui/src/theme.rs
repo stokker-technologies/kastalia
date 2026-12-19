@@ -338,6 +338,8 @@ pub fn line_px(cx: &App) -> Pixels {
 pub fn load_fonts(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto.ttf")),
+        // Italic Text, Such as `_emphasis_`, Needs Roboto's Own Italic Where the System Does Not Slant It.
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-italic.ttf")),
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-slab.ttf")),
         Cow::Borrowed(include_bytes!("../../../assets/fonts/roboto-mono.ttf")),
     ];

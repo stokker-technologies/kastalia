@@ -290,7 +290,11 @@ impl Outliner {
         };
         let blocks: Vec<TextBlock> = text.as_deref().map(outline::parse).unwrap_or_default();
         if !outline::is_outline(&blocks) {
-            window.dispatch_action(Box::new(input::Paste), cx);
+            // Markdown Habits in Pasted Text, Such as `**bold**` or `[label](url)`, Arrive in Kastalia's Form.
+            match text.as_deref().and_then(Self::pasted_habits) {
+                Some(converted) => self.editor.update(cx, |editor, cx| editor.replace(converted, window, cx)),
+                None => window.dispatch_action(Box::new(input::Paste), cx),
+            }
             return;
         }
         let (before, after) = {

@@ -295,25 +295,56 @@ operation, so version 4 graphs carry namespaces as they are.
 
 ## Inline Markup
 
-Block text uses Typst-style markup:
+Block text uses Typst markup:
 
 | Markup | Meaning |
 | --- | --- |
 | `*strong*` | Strong |
 | `_emph_` | Emphasis, only at word boundaries, so `snake_case` stays literal |
 | `` `raw` `` | Raw text; nothing inside is markup or a reference |
-| `$math$` | Typst math, typeset; spaces inside both dollars make display math; nothing inside is markup or a reference, and `#` code is refused |
+| `$math$` | Typst math, typeset; spaces inside both dollars make display math; nothing inside is markup or a reference. A formula that uses `#` code is typeset in the sandbox, like a function call |
 | `[[Page]]` | Link to a page |
 | `#tag`, `#[[Multi Word]]` | Tag, a reference to the page of that name |
-| `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\\` | The literal character |
+| `#name[…]`, `#name(…)`, `#name(…)[…]` | A Typst function call: a name directly followed by a bracket or parenthesis (see below) |
+| `= `, `== ` … `====== ` at the start | The block is a heading of that level |
+| `+ ` at the start | The block is an item of a numbered list; a run of such siblings counts from 1 |
+| `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\]`, `\=`, `\+`, `\~`, `\\` | The literal character |
 | ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram and a `drawing` block as a handwritten drawing (one line per stroke; see the architecture notes); any other language is shown as code |
 
-**Why `#` is a tag and not Typst code.** In Typst, `#` enters code mode, as in `#let` or
-`#link(...)`. Kastalia block text is notes, not a Typst document. Tags are the main way an outliner
-files those notes, and they are typed far more often than code would be. So `#` followed by a word is
-a tag, and Typst code mode isn't supported. A `#` inside a word (`issue#42`), inside raw or math, or
-escaped as `\#` is literal. If Kastalia later evaluates a subset of Typst, it will use a syntax that
-can't collide with existing tags.
+**Tags and Typst calls.** In Typst, `#` enters code mode. Kastalia block text is notes, and tags are
+the main way an outliner files them, so the character after the name decides. A bare `#name`,
+followed by a space, punctuation or the end of the text, is a tag, and so is `#[[Multi Word]]`. A
+name directly followed by `[` or `(` is a Typst function call, so `#strike[old]` is a call and
+`#rust [1]` a tag followed by text. A `#` inside a word (`issue#42`), inside raw or math, or escaped
+as `\#` is never a tag. Arguments are Typst code: strings, nested parentheses and content blocks
+must balance, and a call that is never closed stays text.
+
+These calls are drawn as styled text, with their content read as markup again:
+
+| Call | Drawn as |
+| --- | --- |
+| `#strong[…]`, `#emph[…]` | Strong, emphasis |
+| `#strike[…]`, `#underline[…]` | Struck through, underlined |
+| `#highlight[…]`, `#highlight(fill: <colour>)[…]` | Highlighted, in Typst's yellow or the colour given |
+| `#text(fill: <colour>)[…]` | Text in that colour |
+| `#link("https://…")[…]`, `#link("https://…")` | A link to the address, labelled with the content or the address |
+| `#quote[…]` | The content in quotation marks |
+| `#sub[…]`, `#super[…]` | Subscript and superscript, when every character has a Unicode form; otherwise Typst sets it |
+
+A colour is a Typst named colour (`red`, `blue`, `eastern`…), `rgb("#rrggbb")` with optional alpha,
+`rgb("#rgb")` or `rgb(r, g, b)`. Any other call, or one of these with other arguments, is typeset by
+Typst and shown inline like a formula, with its source while the block is edited. It runs in a
+worker process with no files, no packages, no network and no clock, which is stopped after 3
+seconds or once it holds 512 MB; a call that fails shows its source underlined, with Typst's message
+on hover. PDF export runs only calls that typeset in that sandbox and prints the rest as source.
+
+**Typing it.** Shortcuts wrap the selection: Ctrl+B bold, Ctrl+I italic, Ctrl+U underline,
+Ctrl+Shift+S strikethrough, Ctrl+Shift+H highlight and Ctrl+Shift+K link (Cmd on macOS), and the same
+buttons show over a selection. Slash commands such as `/heading-2`, `/numbered-list`,
+`/highlight` and `/colored-text` write the markup, and typing a `#` name offers the functions drawn
+as text. Markdown habits typed or pasted convert as they complete: `**x**` to `*x*`, `~~x~~` to
+`#strike[x]`, `==x==` to `#highlight[x]` and `[label](url)` to `#link("url")[label]`. Logseq and
+Markdown imports convert the same forms and headings, and Markdown export writes them back.
 
 ## Protobuf Messages
 

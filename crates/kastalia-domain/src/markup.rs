@@ -551,7 +551,10 @@ impl<'a> Parser<'a> {
             ("sub" | "super", 1) if args.is_empty() => {
                 let body = &self.text[call.bodies[0].clone()];
                 // Only Plain Words Are Drawn Lower or Higher; Markup Inside Is Left to Typst.
-                if body.is_empty() || body.contains(['\\', '*', '_', '`', '$', '#', '[']) || script::map(body, call.name == "super").is_none() {
+                if body.is_empty()
+                    || body.contains(['\\', '*', '_', '`', '$', '#', '['])
+                    || script::map(body, call.name == "super").is_none()
+                {
                     return false;
                 }
                 style.script = Some(if call.name == "sub" { Script::Sub } else { Script::Super });
@@ -686,10 +689,7 @@ pub fn prefix(text: &str) -> Option<Prefix> {
             len: equals + 1,
         });
     }
-    text.starts_with("+ ").then_some(Prefix {
-        kind: PrefixKind::Numbered,
-        len: 2,
-    })
+    text.starts_with("+ ").then_some(Prefix { kind: PrefixKind::Numbered, len: 2 })
 }
 
 /// The Typst function call starting with the `#` at byte `at` of `text`: a name directly followed by
@@ -860,7 +860,6 @@ pub fn block_embed(id: NodeId) -> String {
 pub fn page_embed(title: &str) -> String {
     format!("{EMBED}[[{title}]]}}}}")
 }
-
 
 /// The text a reader sees: markers removed, references shown by their label.
 pub fn plain(text: &str) -> String {
@@ -1085,16 +1084,9 @@ mod tests {
         parse(text).into_iter().map(|inline| (inline.text, inline.style)).collect()
     }
 
-    const STRONG: Style = Style {
-        strong: true,
-        ..PLAIN
-    };
+    const STRONG: Style = Style { strong: true, ..PLAIN };
     const EMPH: Style = Style { emph: true, ..PLAIN };
-    const BOTH: Style = Style {
-        strong: true,
-        emph: true,
-        ..PLAIN
-    };
+    const BOTH: Style = Style { strong: true, emph: true, ..PLAIN };
     const PLAIN: Style = Style {
         strong: false,
         emph: false,
@@ -1240,11 +1232,14 @@ mod tests {
 
     #[test]
     fn a_name_followed_by_a_bracket_is_a_call_and_a_bare_name_a_tag() {
-        assert_eq!(titles("#rust and #[[Machine Learning]] and #highlight"), vec![
-            ("rust".to_owned(), ReferenceKind::Tag),
-            ("Machine Learning".to_owned(), ReferenceKind::Tag),
-            ("highlight".to_owned(), ReferenceKind::Tag),
-        ]);
+        assert_eq!(
+            titles("#rust and #[[Machine Learning]] and #highlight"),
+            vec![
+                ("rust".to_owned(), ReferenceKind::Tag),
+                ("Machine Learning".to_owned(), ReferenceKind::Tag),
+                ("highlight".to_owned(), ReferenceKind::Tag),
+            ]
+        );
         assert!(titles("#strike[old] #text(fill: red)[warn] #rust[1]").is_empty());
         assert_eq!(titles("#rust [1]"), vec![("rust".to_owned(), ReferenceKind::Tag)]);
         // An Unclosed Call Is Still a Tag While It Is Being Typed.

@@ -26,6 +26,10 @@ path = "src/main.rs"
 
 # === Features === #
 
+[features]
+# Lets an agent or a person drive the running debug app for screenshots: `GPUI_KIT_DRIVER=stdin`.
+driver = ["gpui-kit/driver"]
+
 # === Dependencies === #
 
 [dependencies]

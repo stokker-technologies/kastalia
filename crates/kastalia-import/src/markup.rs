@@ -279,7 +279,11 @@ fn labelled(text: &str) -> Option<(&str, &str, usize)> {
     let url_end = after.find(')')?;
     let url = after[..url_end].split(" \"").next()?.trim();
     let web = ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme));
-    (web && !label.is_empty() && !label.contains('[') && !url.contains(char::is_whitespace)).then_some((label, url, label_end + 2 + url_end + 1))
+    (web && !label.is_empty() && !label.contains('[') && !url.contains(char::is_whitespace)).then_some((
+        label,
+        url,
+        label_end + 2 + url_end + 1,
+    ))
 }
 
 /// The width of a `[[link]]` at the start of `text`, counting nested links.
@@ -355,7 +359,10 @@ mod tests {
     #[test]
     fn headings_and_web_links_become_typst_forms() {
         converts("## Plans for *now*", "== Plans for _now_");
-        converts("see [the **docs**](https://a.b/c \"title\") or [x](notes.md)", "see #link(\"https://a.b/c\")[the *docs*] or \\[x](notes.md)");
+        converts(
+            "see [the **docs**](https://a.b/c \"title\") or [x](notes.md)",
+            "see #link(\"https://a.b/c\")[the *docs*] or \\[x](notes.md)",
+        );
         assert_eq!(kastalia_domain::markup::plain(&from_markdown("[site](https://a.b)")), "site");
     }
 

@@ -44,6 +44,7 @@ mod error;
 mod export;
 mod fenced;
 mod find;
+mod format;
 mod graphs;
 mod keymap;
 mod math;
@@ -68,6 +69,7 @@ mod share;
 mod shortcuts;
 mod sidebar;
 mod slash;
+mod snippet;
 mod syntax;
 mod system;
 mod tasks;
@@ -144,10 +146,17 @@ pub(crate) fn open(path: PathBuf) -> Result<Workspace, Error> {
     Ok(workspace)
 }
 
+/// The system allocator, counting what a Typst worker holds so a snippet cannot exhaust memory.
+#[global_allocator]
+static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
+
 fn main() -> ExitCode {
-    // The App's Own Executable Is Its Diagram Worker, So D2 Ships Inside the One Binary.
+    // The App's Own Executable Is Its Diagram and Typst Worker, So D2 and Typst Ship Inside the One Binary.
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_diagram::WORKER_FLAG) {
         return kastalia_diagram::serve();
+    }
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_math::snippet::WORKER_FLAG) {
+        return kastalia_math::snippet::serve();
     }
     logging();
     // An Update Staged Before an Unclean Exit Goes In First; the New Version Then Starts Instead.
