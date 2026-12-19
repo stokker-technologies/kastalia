@@ -19,7 +19,7 @@
 
 // Standard Library Imports
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 // Third Party Imports
@@ -46,6 +46,7 @@ use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::metadata;
+use kastalia_domain::tag;
 use kastalia_domain::{
     EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
     SetProperty, SplitBlock,
@@ -193,6 +194,7 @@ pub struct Outliner {
     pub(crate) pairing: bool,
     pub(crate) linked_open: bool,
     pub(crate) unlinked_open: bool,
+    pub(crate) tagged_open: bool,
     pub(crate) child_pages_open: bool,
     // Pages whose child pages All Pages shows; the others are folded.
     pub(crate) expanded_pages: std::collections::HashSet<NodeId>,
@@ -388,6 +390,7 @@ impl Outliner {
             right: Vec::new(),
             pairing: false,
             linked_open: true,
+            tagged_open: true,
             unlinked_open: false,
             child_pages_open: true,
             expanded_pages: std::collections::HashSet::new(),
@@ -424,6 +427,7 @@ impl Outliner {
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
+        this.adopt_all_tags();
         this.serve(window, cx);
         this.connect_peers(window, cx);
         this.sync_servers(window, cx);
@@ -1103,9 +1107,39 @@ impl Outliner {
         let result = self.workspace.apply(EditBlock { block, content: content.clone() });
         let committed = self.report(result).is_some();
         if committed {
+            let titles: Vec<String> = kastalia_domain::markup::references(&content)
+                .into_iter()
+                .filter(|reference| reference.kind == kastalia_domain::markup::ReferenceKind::Tag)
+                .map(|reference| reference.title)
+                .collect();
+            self.adopt_tags(titles.iter().map(String::as_str));
             self.editing_from = content;
         }
         committed
+    }
+
+    /// Makes the pages `titles` tag into tags, as one undoable step; see `kastalia_domain::tag`.
+    pub(crate) fn adopt_tags<'a>(&mut self, titles: impl IntoIterator<Item = &'a str>) -> bool {
+        let workspace = &self.workspace;
+        let Some(edit) = workspace.read(|graph| tag::adopt(graph, workspace.index(), titles)) else { return false };
+        let result = self.workspace.apply(edit);
+        self.report(result).is_some()
+    }
+
+    /// Converts the open graph to tags as their own kind: every page something tags becomes a tag,
+    /// and `#` references to journal days become links. A backup is taken first when anything changes.
+    fn adopt_all_tags(&mut self) {
+        let titles: Vec<String> = self.workspace.index().tags().into_iter().map(|(title, _)| title).collect();
+        let workspace = &self.workspace;
+        let Some(edit) = workspace.read(|graph| tag::adopt(graph, workspace.index(), titles.iter().map(String::as_str))) else { return };
+        if let Some(path) = self.workspace.path().map(Path::to_path_buf)
+            && let Err(error) = crate::backups::take_now(&path)
+        {
+            self.status = Some(format!("Tags were not converted: the backup before it failed: {error}").into());
+            return;
+        }
+        let result = self.workspace.apply(edit);
+        self.report(result);
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
@@ -1248,12 +1282,16 @@ impl Outliner {
         self.selection = None;
         if let Route::Page(page) = route {
             let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()));
-            if let Some(title) = title {
-                self.settings.visit(&self.graph_name, &title);
+            if let Some(title) = &title {
+                self.settings.visit(&self.graph_name, title);
                 self.save_settings();
             }
             if self.route != route {
                 self.unlinked_open = false;
+            }
+            // A Page Something Tags, Such as One Made by Following a Tag, Is a Tag.
+            if let Some(title) = title.filter(|title| !self.workspace.index().tagged(title).is_empty()) {
+                self.adopt_tags([title.as_str()]);
             }
         }
         self.route = route;
@@ -1445,6 +1483,7 @@ impl Outliner {
         self.right.clear();
         self.derived = Derived::default();
         self.stop_editing();
+        self.adopt_all_tags();
         // Pages of the Previous Graph Mean Nothing Here.
         self.back.clear();
         self.forward.clear();
@@ -2079,6 +2118,30 @@ mod tests {
         act(window, cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
             assert!(window.has_active_dialog(cx), "the shortcuts sheet opens");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn tags_are_their_own_kind_listed_apart_from_links(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (rust, note) = outliner.update(cx, |this, _| {
+            let rust = this.workspace.page("Rust").unwrap();
+            let today = this.workspace.today().unwrap();
+            let note = this.workspace.read(|graph| graph.node(today).unwrap().children[0]);
+            (rust, note)
+        });
+        act(window, cx, |window, cx| window.click(("block", key(note)), cx));
+        act(window, cx, |window, cx| window.input("learn #rust", cx));
+        // The First Escape Closes the Tag List, the Second Stops Editing.
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(
+                this.workspace.read(|graph| kastalia_domain::tag::is_tag(graph.node(rust).unwrap())),
+                "a page used as a tag becomes a tag"
+            );
+            assert!(this.derived.linked(&this.workspace, rust).is_empty(), "a tag is not a link");
+            assert_eq!(this.derived.tagging(&this.workspace, rust).1.len(), 1, "the block is listed as tagged");
         });
     }
 

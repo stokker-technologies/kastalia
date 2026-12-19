@@ -24,6 +24,8 @@ use std::rc::Rc;
 // Third Party Imports
 
 // Local Imports
+use kastalia_domain::markup::normalize;
+use kastalia_domain::tag;
 
 use crate::page_list::{Filter, Order};
 use crate::views::GraphLayout;
@@ -38,6 +40,9 @@ use kastalia_runtime::Workspace;
 
 /// Referencing blocks grouped by their page.
 pub type Groups = Rc<Vec<(NodeId, Vec<NodeId>)>>;
+
+/// What a tag tags: pages, then blocks grouped by page.
+pub type Tagging = Rc<(Vec<NodeId>, Vec<(NodeId, Vec<NodeId>)>)>;
 
 /* === Structs === */
 
@@ -82,6 +87,7 @@ struct Cache {
     graph_layout: Option<Rc<GraphLayout>>,
     linked: HashMap<NodeId, Groups>,
     unlinked: HashMap<NodeId, Groups>,
+    tagging: HashMap<NodeId, Tagging>,
 }
 
 /* === Enums === */
@@ -103,7 +109,33 @@ impl Derived {
 
     /// Every tag with its use count.
     pub fn tags(&self, workspace: &Workspace) -> Rc<Vec<(String, usize)>> {
-        self.with(workspace, |cache| cache.tags.get_or_insert_with(|| Rc::new(workspace.index().tags())).clone())
+        self.with(workspace, |cache| {
+            cache
+                .tags
+                .get_or_insert_with(|| {
+                    // Tags in Use, Then Tag Pages Nothing Tags Yet.
+                    let mut tags = workspace.index().tags();
+                    let unused: Vec<String> = workspace.read(|graph| {
+                        graph
+                            .nodes
+                            .values()
+                            .filter(|node| tag::is_tag(node))
+                            .filter(|node| !tags.iter().any(|(title, _)| normalize(title) == normalize(&node.title)))
+                            .map(|node| node.title.clone())
+                            .collect()
+                    });
+                    tags.extend(unused.into_iter().map(|title| (title, 0)));
+                    Rc::new(tags)
+                })
+                .clone()
+        })
+    }
+
+    /// What the tag page `page` tags: pages, then blocks grouped by page.
+    pub fn tagging(&self, workspace: &Workspace, page: NodeId) -> Tagging {
+        self.with(workspace, |cache| {
+            cache.tagging.entry(page).or_insert_with(|| Rc::new(workspace.read(|graph| workspace.index().tagging(graph, page)))).clone()
+        })
     }
 
     /// Every page with its block and reference counts: named pages by title, then journals.

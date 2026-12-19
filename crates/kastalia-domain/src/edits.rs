@@ -111,6 +111,7 @@ edits! {
     RenamePage,
     DeleteBlocks,
     MoveBlocks,
+    ConvertTags,
 }
 
 /* === Type Aliases === */
@@ -190,6 +191,13 @@ pub struct DeleteBlock {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct DeleteBlocks {
     pub blocks: Vec<NodeId>,
+}
+
+/// Makes pages into tags and rewrites blocks, as one step: see [`crate::tag::adopt`].
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ConvertTags {
+    pub tags: Vec<SetProperty>,
+    pub blocks: Vec<EditBlock>,
 }
 
 /// Moves several blocks as one step, as indenting, outdenting or dragging a selection does. Each move
@@ -944,6 +952,27 @@ impl Lower for RenamePage {
             .collect();
         ops.extend(self.blocks.iter().flat_map(Lower::ops));
         ops.extend(self.values.iter().flat_map(Lower::ops));
+        ops
+    }
+}
+
+impl Lower for ConvertTags {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        for mark in &self.tags {
+            if graph.require(mark.node)?.kind != Kind::Page {
+                return Err(Error::NotAPage(mark.node));
+            }
+            mark.check(graph)?;
+        }
+        for block in &self.blocks {
+            block.check(graph)?;
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops: Vec<Op> = self.tags.iter().flat_map(Lower::ops).collect();
+        ops.extend(self.blocks.iter().flat_map(Lower::ops));
         ops
     }
 }

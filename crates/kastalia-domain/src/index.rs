@@ -238,8 +238,23 @@ impl Index {
     /// outline order.
     pub fn backlinks(&self, graph: &Graph, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
         let Some(key) = self.keys.get(&page) else { return Vec::new() };
-        let blocks = self.targets.get(key).into_iter().flatten().copied();
+        // A `#tag` Tags the Block; Only `[[Links]]` Are References. Tagged Blocks Are Listed Apart.
+        let blocks = self.targets.get(key).into_iter().flatten().copied().filter(|id| {
+            self.entries.get(id).is_some_and(|entry| entry.references.iter().any(|(k, _, kind)| k == key && *kind == ReferenceKind::Link))
+        });
         group(graph, page, blocks)
+    }
+
+    /// What `page` tags: the pages whose `tags` property holds it, and the blocks on other pages
+    /// that tag it, grouped by page like [`Index::backlinks`].
+    pub fn tagging(&self, graph: &Graph, page: NodeId) -> (Vec<NodeId>, Vec<(NodeId, Vec<NodeId>)>) {
+        let Some(title) = graph.node(page).map(|node| node.title.clone()) else { return Default::default() };
+        let (pages, blocks): (Vec<NodeId>, Vec<NodeId>) = self
+            .tagged(&title)
+            .into_iter()
+            .filter(|id| *id != page)
+            .partition(|id| graph.node(*id).is_some_and(|node| node.kind == Kind::Page));
+        (pages, group(graph, page, blocks.into_iter()))
     }
 
     /// Blocks on other pages that mention `page`'s title as plain words without referencing it.

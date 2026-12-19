@@ -157,7 +157,7 @@ impl Outliner {
         } else {
             let key = normalize(query);
             let mut tags: Vec<(String, usize)> =
-                workspace.index().tags().into_iter().filter(|(tag, _)| normalize(tag).contains(&key)).collect();
+                self.derived.tags(workspace).iter().filter(|(tag, _)| normalize(tag).contains(&key)).cloned().collect();
             // Tags Starting With the Typed Text First, Then the Most Used.
             tags.sort_by_key(|(tag, count)| (!normalize(tag).starts_with(&key), std::cmp::Reverse(*count), tag.chars().count()));
             tags.into_iter().take(LIMIT).map(|(tag, _)| Item::Tag(tag)).collect()

@@ -337,7 +337,7 @@ pub fn property_tags(node: &Node) -> impl Iterator<Item = (&str, &Property)> {
 
 /// Whether `key` is a property metadata lifts into its own field: the description or a tag.
 pub fn is_reserved(key: &str) -> bool {
-    key == DESCRIPTION || key == TAGS || key.strip_prefix(TAGS).is_some_and(|rest| rest.starts_with('/'))
+    key == DESCRIPTION || key == crate::tag::TAG || key == TAGS || key.strip_prefix(TAGS).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The edit that sets `node`'s description, or removes it when `description` is empty.
