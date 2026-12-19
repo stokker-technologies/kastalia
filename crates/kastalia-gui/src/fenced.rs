@@ -107,6 +107,7 @@ impl Outliner {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor())
         };
+        self.typed_len = value.len();
         let fenced = fence(&value);
         let in_fence = fenced.is_some();
         self.follow_slash(&value, cursor.min(value.len()), in_fence);

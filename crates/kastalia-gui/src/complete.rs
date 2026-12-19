@@ -10,9 +10,11 @@
 // Completing links and tags as they are typed. `[[` opens a list of page titles under the block, and
 // so does `#` at the start of a word; the letters typed after it filter the list. Up and Down move,
 // Enter or Tab write the picked title as `[[Title]]` or `#Tag` (`#[[Two Words]]` when the title needs
-// brackets), and Escape closes the list and leaves the text as typed. A title no page has yet is
-// offered as a new page, which the link creates when it is followed. The list reads the graph's
-// index, so it costs a pass over page titles per keystroke, not a parse of every block.
+// brackets), and Escape closes the list and leaves the text as typed. Typing `[[` closes it with `]]`
+// after the caret, as Logseq does. A title no page or tag has yet is offered last as New Page, and
+// picking it creates the page; Tab passes over a list holding only that row, so it still indents. The
+// list reads the graph's index, so it costs a pass over page titles per keystroke, not a parse of
+// every block.
 
 /* === Modules === */
 
@@ -136,9 +138,9 @@ impl Outliner {
         });
     }
 
-    /// The titles that complete `trigger`: pages, and for a tag also the tags in use, then for a
-    /// link a new page with the typed title. A list whose only title is the one already typed
-    /// offers nothing, so Tab and Enter keep their usual meaning.
+    /// The titles that complete `trigger`: pages, and for a tag also the tags in use, then a new
+    /// page with the typed title when nothing has it. A list whose only title is an existing one
+    /// already typed in full offers nothing, so Tab and Enter keep their usual meaning.
     fn completion_items(&self, trigger: &Trigger) -> Vec<Item> {
         let workspace = &self.workspace;
         let mut items: Vec<Item> = workspace.read(|graph| {
@@ -163,10 +165,11 @@ impl Outliner {
             tags.sort_by_key(|tag| tag.chars().count());
             items.extend(tags.into_iter().take(LIMIT - items.len()).map(Item::Tag));
         }
-        if trigger.kind == Marker::Link && !query.is_empty() && workspace.index().find_page(query).is_none() {
+        let taken = workspace.index().find_page(query).is_some() || items.iter().any(|item| normalize(item.title()) == normalize(query));
+        if !query.is_empty() && !taken {
             items.push(Item::New(query.to_owned()));
         }
-        if let [only] = items.as_slice()
+        if let [only @ (Item::Page(..) | Item::Tag(_))] = items.as_slice()
             && normalize(only.title()) == normalize(query)
         {
             items.clear();
@@ -193,10 +196,38 @@ impl Outliner {
         true
     }
 
-    /// Writes the picked title, or the one at `index`; false when no list is open.
+    /// Closes a `[[` just typed with `]]` after the caret, as Logseq does, unless one is there already.
+    pub(crate) fn close_brackets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (value, cursor) = {
+            let editor = self.editor.read(cx);
+            (editor.value().to_string(), editor.cursor().min(editor.value().len()))
+        };
+        let typed_one = value.len() > self.typed_len;
+        let opened = value[..cursor].ends_with("[[") && !value[cursor..].starts_with("]]");
+        let link = detect(&value, cursor).is_some_and(|trigger| trigger.query.is_empty() && trigger.kind != Marker::Tag);
+        if !(typed_one && opened && link) || kastalia_domain::markup::fence(&value).is_some() {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.replace("]]", window, cx);
+            editor.set_selected_range(cursor..cursor, cx);
+        });
+    }
+
+    /// Whether the open list holds only the new page the typed text would make, which Tab passes over.
+    pub(crate) fn completion_only_new(&self) -> bool {
+        self.completion.as_ref().is_some_and(|open| matches!(open.items.as_slice(), [Item::New(_)]))
+    }
+
+    /// Writes the picked title, or the one at `index`, creating the page when it is new; false when
+    /// no list is open.
     pub(crate) fn run_completion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = self.completion.take() else { return false };
         let Some(item) = open.items.get(index.unwrap_or(open.selected)) else { return true };
+        if let Item::New(title) = item {
+            let created = self.workspace.page(title);
+            self.report(created);
+        }
         let (value, cursor) = {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
