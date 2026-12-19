@@ -311,11 +311,23 @@ Block text uses Typst markup:
 | `$math$` | Typst math, typeset; spaces inside both dollars make display math; nothing inside is markup or a reference. A formula that uses `#` code is typeset in the sandbox, like a function call |
 | `[[Page]]` | Link to a page |
 | `#tag`, `#[[Multi Word]]` | Tag, a reference to the page of that name |
+| `#time(12:34)`, `#time(12:34, ((uuid)))` | A position in a recording, optionally naming the recording by block id |
 | `#name[…]`, `#name(…)`, `#name(…)[…]` | A Typst function call: a name directly followed by a bracket or parenthesis (see below) |
 | `= `, `== ` … `====== ` at the start | The block is a heading of that level |
 | `+ ` at the start | The block is an item of a numbered list; a run of such siblings counts from 1 |
 | `\*`, `\_`, `` \` ``, `\$`, `\#`, `\[`, `\]`, `\=`, `\+`, `\~`, `\\` | The literal character |
 | ```` ```lang ```` … ```` ``` ```` | A fenced raw block, when it is the whole block: the first line names the language, the lines up to the closing fence are raw text with no markup or references. A `d2` block is drawn as a [D2](https://d2lang.com) diagram and a `drawing` block as a handwritten drawing (one line per stroke; see the architecture notes); any other language is shown as code |
+
+**Timestamps.** Write `MM:SS` or `H:MM:SS`. The first field takes one or more decimal digits.
+In two fields minutes may exceed 59. Every later field takes exactly two digits from 00 to 59.
+An optional decimal fraction of one to three digits gives fractions of a second. For example,
+`#time(90:00.5)` displays as `1:30:00.500`. Labels omit zero hours and zero fractions and show
+nonzero fractions with three digits. The position must fit in unsigned 64-bit milliseconds.
+
+Spaces may surround either argument and the comma. The only optional argument is one `((uuid))`.
+That span counts as a block reference for backlinks, import id rewriting and Markdown `id::` lines.
+Markdown preserves the call. Invalid times, other arguments and trailing content brackets leave
+the call to Typst. Bare times, escaped hashes, raw text, math and fences hold no timestamps.
 
 **Tags and Typst calls.** In Typst, `#` enters code mode. Kastalia block text is notes, and tags are
 the main way an outliner files them, so the character after the name decides. A bare tag is

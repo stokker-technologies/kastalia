@@ -323,3 +323,15 @@ fn count(block: &Block) -> usize {
 }
 
 /* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relinking_a_timestamp_changes_only_the_reference() {
+        let (old, new) = (NodeId(17), NodeId(18));
+        let source = format!("é #time( 00:42.5 , (({old})) )");
+        assert_eq!(relink(&source, &HashMap::from([(old.0, new)])), format!("é #time( 00:42.5 , (({new})) )"));
+    }
+}

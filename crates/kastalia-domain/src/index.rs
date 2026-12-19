@@ -475,6 +475,21 @@ mod tests {
     }
 
     #[test]
+    fn timestamps_refer_to_their_recording() {
+        let mut fixture = fixture::generate(Shape::SMALL);
+        let page = fixture.pages[1];
+        let children = &fixture.graph.node(page).unwrap().children;
+        let (target, block) = (children[0], children[1]);
+        Edit::from(EditBlock {
+            block,
+            content: markup::timestamp(42, Some(target)),
+        })
+        .commit_to(&mut fixture.graph)
+        .unwrap();
+        assert_eq!(Index::build(&fixture.graph).block_referrers(&fixture.graph, target), [(page, vec![block])]);
+    }
+
+    #[test]
     fn block_references_are_counted_and_follow_edits() {
         let mut fixture = fixture::generate(Shape::SMALL);
         let mut index = Index::build(&fixture.graph);

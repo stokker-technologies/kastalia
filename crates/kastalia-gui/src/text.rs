@@ -152,7 +152,7 @@ impl Rendered {
                     };
                     (color, None, Some(title.clone()))
                 }
-                InlineKind::Url(_) | InlineKind::Link(_) => (palette.link, None, None),
+                InlineKind::Url(_) | InlineKind::Link(_) | InlineKind::Timestamp { .. } => (palette.link, None, None),
                 InlineKind::BlockRef(_) if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
                 InlineKind::BlockRef(_) => (palette.faint, None, None),
                 InlineKind::Typst => (palette.muted, Some(palette.plate), None),
@@ -481,6 +481,19 @@ mod tests {
 
     fn no_worker() -> Snippets {
         Snippets::with_service(kastalia_math::snippet::Snippets::with_worker(vec![std::path::PathBuf::from("/no/such/worker")]))
+    }
+
+    #[::core::prelude::v1::test]
+    fn timestamps_round_trip_as_markdown_and_hit_as_text() {
+        let palette = Palette::light();
+        let source = format!("#time(12:34) and #time( 00:42.5 , (({})) )/#time(1:02)", NodeId(17));
+        let markdown = kastalia_export::markdown::to_markdown(&source);
+        assert_eq!(kastalia_import::markup::from_markdown(&markdown), source);
+        let rendered = Rendered::new(&source, &palette, &|_| None);
+        assert_eq!(rendered.text, "12:34 and 0:42.500/1:02");
+        assert_eq!(rendered.runs[0].color, palette.link);
+        assert!(matches!(rendered.hit(12), Hit::Caret(_)));
+        assert!(segments(&source, &palette, &Math::new(), &no_worker(), 1., &|_| None).is_none());
     }
 
     #[::core::prelude::v1::test]
