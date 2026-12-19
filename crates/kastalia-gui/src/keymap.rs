@@ -179,10 +179,10 @@ mod tests {
     #[::core::prelude::v1::test]
     fn user_bindings_replace_and_remove_defaults() {
         let mut table: Table = toml::from_str(DEFAULT).unwrap();
-        let user: Table = toml::from_str("[Global]\n\"secondary-q\" = \"\"\n\"secondary-=\" = \"ZoomOut\"\n").unwrap();
+        let user: Table = toml::from_str("[Global]\n\"secondary-q\" = \"\"\n\"secondary-=\" = \"DecreaseTextSize\"\n").unwrap();
         merge(&mut table, user);
         assert!(!table["Global"].contains_key("secondary-q"), "an empty command turns a binding off");
-        assert_eq!(table["Global"]["secondary-="], "ZoomOut");
+        assert_eq!(table["Global"]["secondary-="], "DecreaseTextSize");
         assert_eq!(table["Editor"]["tab"], "IndentBlock", "other bindings stay");
     }
 }

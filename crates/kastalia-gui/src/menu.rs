@@ -22,7 +22,7 @@ use gpui_kit::component::GlobalState;
 use gpui_kit::{App, Menu, MenuItem};
 
 // Local Imports
-use crate::app::{AttachToBlock, RedoEdit, UndoEdit};
+use crate::app::{RedoEdit, UndoEdit};
 use crate::settings::{Choice, Panel};
 
 /* === Constants === */
@@ -53,9 +53,10 @@ gpui_kit::actions!(
         ThemeLight,
         ThemeDark,
         NextTheme,
-        ZoomIn,
-        ZoomOut,
-        ZoomReset,
+        IncreaseTextSize,
+        DecreaseTextSize,
+        ResetTextSize,
+        ToggleFullScreen,
         FocusSearch,
         GoJournals,
         GoPages,
@@ -115,12 +116,7 @@ impl Menus {
         ]);
         let mut menus = Self(vec![
             file,
-            Menu::new("Edit").items([
-                MenuItem::action("Undo", UndoEdit),
-                MenuItem::action("Redo", RedoEdit),
-                MenuItem::separator(),
-                MenuItem::action("Attach Files…", AttachToBlock),
-            ]),
+            Menu::new("Edit").items([MenuItem::action("Undo", UndoEdit), MenuItem::action("Redo", RedoEdit)]),
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),
                 MenuItem::submenu(Menu::new("Panels").items(Panel::ALL.map(|each| match each {
@@ -128,9 +124,11 @@ impl Menus {
                     Panel::AgentEdits => checked(each.title(), ShowAgentEdits, panel == each),
                 }))),
                 MenuItem::separator(),
-                MenuItem::action("Zoom In", ZoomIn),
-                MenuItem::action("Zoom Out", ZoomOut),
-                MenuItem::action("Reset Zoom", ZoomReset),
+                MenuItem::action("Increase Text Size", IncreaseTextSize),
+                MenuItem::action("Decrease Text Size", DecreaseTextSize),
+                MenuItem::action("Reset Text Size", ResetTextSize),
+                MenuItem::separator(),
+                MenuItem::action("Full Screen", ToggleFullScreen),
                 MenuItem::separator(),
                 MenuItem::submenu(Menu::new("Theme").items([
                     checked("System", ThemeSystem, *theme == Choice::System),

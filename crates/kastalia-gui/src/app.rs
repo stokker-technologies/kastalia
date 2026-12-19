@@ -36,10 +36,10 @@ use crate::diagram::{Diagrams, Shown};
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, CheckForUpdates, ConnectToServer, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA, FocusSearch, GoBack, GoForward,
-    GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown, ManageGraphs, Menus, NewGraph, NextTheme,
-    OpenGraph, OpenSettings, Quit, RestoreBackup, ShowAgentEdits, ShowBackups, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight,
-    ThemeSystem, ToggleRightSidebar, ZoomIn, ZoomOut, ZoomReset,
+    About, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA, FocusSearch,
+    GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown, IncreaseTextSize,
+    ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups,
+    ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem, ToggleFullScreen, ToggleRightSidebar,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -1730,9 +1730,14 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))
             .on_action(cx.listener(|this, _: &NextTheme, window, cx| this.cycle_theme(window, cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.set_zoom(theme::zoom(cx) + theme::ZOOM_STEP, window, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.set_zoom(theme::zoom(cx) - theme::ZOOM_STEP, window, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.set_zoom(1., window, cx)))
+            .on_action(cx.listener(|this, _: &IncreaseTextSize, window, cx| this.set_zoom(theme::zoom(cx) + theme::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &DecreaseTextSize, window, cx| this.set_zoom(theme::zoom(cx) - theme::ZOOM_STEP, window, cx)))
+            .on_action(cx.listener(|this, _: &ResetTextSize, window, cx| this.set_zoom(1., window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleFullScreen, window, _| {
+                // The Whiteboard's Own Full Screen Ends Here Too, So Leaving It Never Toggles Back.
+                this.board_fullscreen = false;
+                window.toggle_fullscreen();
+            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
             .on_action(cx.listener(|this, _: &GoJournals, window, cx| this.navigate(Route::Journals, window, cx)))
             .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
