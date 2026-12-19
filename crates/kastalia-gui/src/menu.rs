@@ -38,6 +38,9 @@ gpui_kit::actions!(
         OpenGraph,
         ConnectToServer,
         ManageGraphs,
+        PublishGraph,
+        RenameGraph,
+        AddServer,
         ImportLogseq,
         ImportMarkdown,
         RestoreBackup,
@@ -95,9 +98,12 @@ impl Menus {
         let file = Menu::new("File").items([
             MenuItem::action("New Graph…", NewGraph),
             MenuItem::action("Open Graph…", OpenGraph),
-            MenuItem::action("Connect to Server…", ConnectToServer),
+            MenuItem::action("Add Graph From Server…", ConnectToServer),
+            MenuItem::action("Publish Graph to Server…", PublishGraph),
+            MenuItem::action("Rename Graph…", RenameGraph),
             MenuItem::action("Manage Graphs…", ManageGraphs),
             MenuItem::separator(),
+            MenuItem::action("Add Server…", AddServer),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Import").items([

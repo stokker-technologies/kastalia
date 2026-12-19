@@ -26,7 +26,7 @@ pub mod service;
 
 pub use kastalia_storage::Role;
 pub use kastalia_transport::web::ServerAddress;
-pub use replica::{Joined, Replica, ReplicaOptions, Status, join_server};
+pub use replica::{Joined, Replica, ReplicaOptions, Status, follow_state, join_server, publishable, publishable_at, set_follow_state};
 pub use service::{Caller, Gate, HostService, Hosted, Presence};
 
 /* === Constants === */

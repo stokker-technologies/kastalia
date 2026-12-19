@@ -12,7 +12,7 @@
 //! Every share goes through a Kastalia server. A graph on a server is shared there; a local graph
 //! is shared from this PC's own embedded server (`crate::peers`). Either way the dialog mints a share
 //! code and hands out a link, `kastalia://connect/<code>/<server>`, that people open with File >
-//! Connect to Server, and lists the people who joined.
+//! File > Add Server…, and lists the people who joined.
 
 /* === Imports === */
 
@@ -113,7 +113,7 @@ impl Outliner {
 
     /// The server that shares the open graph, if any does.
     fn share_target(&self) -> Result<Option<Target>, String> {
-        let remote = self.registry.get(&self.graph_name).and_then(|graph| graph.remote.clone());
+        let remote = self.registry.get(&self.graph_name).and_then(|graph| graph.remote().cloned());
         if let Some(remote) = remote.filter(|remote| remote.auth == Auth::Token) {
             let (url, token) = crate::connect::server_token(self).ok_or("Sign in to this graph's server again first.")?;
             return Ok(Some(Target::Remote { url, token, graph: remote.graph }));
@@ -292,14 +292,14 @@ impl Outliner {
 
     fn render_share(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
-        let remote = self.registry.get(&self.graph_name).and_then(|graph| graph.remote.clone());
+        let remote = self.registry.get(&self.graph_name).and_then(|graph| graph.remote().cloned());
         if remote.as_ref().is_some_and(|remote| remote.auth == Auth::Invite) {
             return div()
                 .text_size(ui(14.))
                 .child(concat!(
                     "This graph was joined from someone's PC with an older version of ",
                     crate::product!(),
-                    ". Ask them for a share link, then open it with File > Connect to Server."
+                    ". Ask them for a share link, then open it with File > Add Server…."
                 ))
                 .into_any_element();
         }
@@ -385,7 +385,7 @@ impl Outliner {
                             .on_click(cx.listener(|this, _, _, cx| this.create_share_link(cx))),
                     ),
             )
-            .child(div().text_size(ui(13.)).text_color(palette.muted).child("People open the link with File > Connect to Server."))
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child("People open the link with File > Add Server…."))
             .when_some(share.last_link.clone(), |stack, link| {
                 stack.child(
                     h_stack()
@@ -426,10 +426,11 @@ impl Outliner {
                 h_stack()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("share-connect").label("Connect to Server").small().ghost().on_click(cx.listener(
+                    .child(Button::new("share-publish").label("Publish to Server").small().ghost().on_click(cx.listener(
                         |this, _, window, cx| {
                             window.close_dialog(cx);
-                            this.open_add_graph(crate::add_graph::AddMode::Connect, window, cx);
+                            let name = this.graph_name.clone();
+                            this.open_publish(&name, window, cx);
                         },
                     )))
                     .child(

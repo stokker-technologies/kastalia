@@ -7,10 +7,11 @@
  * ***
  */
 
-// Connect to Server, in the Add Graph dialog: sign in to a kastalia-server with a one-time code
-// or by having a signed-in device approve this one, then open or create the account's graphs.
-// Each opened graph is a replica in the library that follows the server; its device token goes to
-// the system keychain under the graph's remote.
+// Servers and their graphs, kept apart. Add Server signs this device in to a kastalia-server with a
+// one-time code, a share link, or another signed-in device's approval; Settings > Server lists the
+// servers and signs out of them. Add Graph > From Server then copies one of a server's graphs here,
+// and Publish to Server moves a local graph onto one. Each synced graph is a replica in the library
+// that follows its server; its device token goes to the system keychain under the graph's remote.
 
 /* === Imports === */
 
@@ -22,6 +23,7 @@ use std::time::Duration;
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -45,7 +47,7 @@ const JOINS: usize = 4;
 
 /* === Structs === */
 
-/// The Connect to Server form and the session it signed in.
+/// The Add Server form, and the server account Add Graph lists.
 pub(crate) struct ServerForm {
     pub(crate) url: Entity<InputState>,
     pub(crate) code: Entity<InputState>,
@@ -59,6 +61,9 @@ pub(crate) struct ServerForm {
     /// A code this device shows while it waits for approval, or one it minted for another device.
     pub(crate) shown: Option<(String, String)>,
     pub(crate) error: Option<String>,
+
+    /// The server account Publish to Server uploads to, by url and account id.
+    pub(crate) publish_to: Option<(String, String)>,
 
     /// Bumped by each sign-in attempt and sign-out, so the answer to an abandoned sign-in is dropped.
     waiting: u64,
@@ -88,13 +93,14 @@ impl ServerForm {
         Self {
             url: cx.new(|cx| InputState::new(window, cx).placeholder("sync.example.com")),
             code: cx.new(|cx| InputState::new(window, cx).placeholder("Code or share link")),
-            approve: cx.new(|cx| InputState::new(window, cx).placeholder("Code shown on the other device")),
+            approve: cx.new(|cx| InputState::new(window, cx).placeholder("Device code")),
             filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name")),
             session: None,
             graphs: Vec::new(),
             busy: false,
             shown: None,
             error: None,
+            publish_to: None,
             waiting: 0,
             joining: BTreeSet::new(),
             queued: VecDeque::new(),
@@ -103,6 +109,114 @@ impl ServerForm {
 }
 
 impl Outliner {
+    /// The Add Server form: the server's address and a code, or approval from another device.
+    pub(crate) fn render_sign_in(&self, outliner: WeakEntity<Self>, cx: &App) -> Div {
+        let palette = self.palette;
+        let form = &self.server;
+        let field = |text: &'static str| div().pt_1().child(label(text, &palette));
+        let note = |text: String| div().text_size(ui(12.)).text_color(palette.faint).child(text);
+        let shown = form.shown.clone().map(|(text, code)| {
+            v_stack().gap_1().child(div().text_size(ui(13.)).child(text)).child(div().font_family(MONO).text_size(ui(20.)).child(code))
+        });
+        v_stack()
+            .gap_1()
+            .text_size(ui(14.))
+            .child(field("Server Address"))
+            .child(Input::new(&form.url).small())
+            .child(note(address_hint(&form.url.read(cx).value())))
+            .child(field("Code"))
+            .child(Input::new(&form.code).small())
+            .child(note(
+                "A share link someone sent you, a setup code from the server's logs, an invite from its operator, or a pairing code from another of your devices."
+                    .into(),
+            ))
+            .child({
+                // Sign In Itself Is the Dialog's Confirm Button; This Is the Way Without a Code.
+                let outliner = outliner.clone();
+                div()
+                    .id("server-approve-elsewhere")
+                    .pt_1()
+                    .text_size(ui(13.))
+                    .text_color(palette.link)
+                    .cursor_pointer()
+                    .child("No code? Approve this device from one that is signed in.")
+                    .on_click(move |_, window, cx| {
+                        outliner.update(cx, |this, cx| this.server_sign_in_elsewhere(window, cx)).ok();
+                    })
+            })
+            .when_some(shown, |form, shown| form.child(div().pt_2().child(shown)))
+            .when_some(form.error.clone(), |form, error| form.child(div().pt_1().text_size(ui(13.)).text_color(palette.danger).child(error)))
+    }
+
+    /// Opens Add Server, which signs this device in to a server. Signing in adds no graph: graphs
+    /// come here from Add Graph, or by Publish to Server.
+    pub(crate) fn open_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.server.waiting += 1;
+        self.server.busy = false;
+        self.server.error = None;
+        self.server.shown = None;
+        self.server.code.update(cx, |input, cx| input.set_value("", window, cx));
+        let outliner = cx.entity().downgrade();
+        let (body, confirm) = (outliner.clone(), outliner.clone());
+        crate::dialog::Form::new("Add Server", move |window, cx| {
+            outliner.update(cx, |this, cx| this.server_sign_in(window, cx)).ok();
+        })
+        .body(move |_, cx| {
+            body.upgrade()
+                .map_or_else(|| div().into_any_element(), |this| this.read(cx).render_sign_in(this.downgrade(), cx).into_any_element())
+        })
+        .confirm(move |cx| {
+            let this = confirm.upgrade()?;
+            Some(crate::dialog::Confirm::primary("Sign In").enabled(!this.read(cx).server.busy))
+        })
+        .keep_open()
+        .open(window, cx);
+        self.server.url.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// The server account signed in on this device as a session, with its token from the keychain.
+    pub(crate) fn account_session(&self, url: &str, account: &str) -> Option<ServerSession> {
+        let server = self.registry.server(url, account)?;
+        Some(ServerSession {
+            url: server.url.clone(),
+            token: self.secrets.get(&server.secret_key())?,
+            account: server.account.clone(),
+            name: server.name.clone(),
+            server: server.label().to_owned(),
+        })
+    }
+
+    /// Makes `url` and `account` the server Add Graph lists, and lists its graphs.
+    pub(crate) fn choose_account(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.server.error = None;
+        self.server.shown = None;
+        self.server.graphs.clear();
+        self.server.session = self.account_session(url, account);
+        if self.server.session.is_none() && self.registry.server(url, account).is_some() {
+            self.server.error = Some("This device lost its sign-in to this server; add the server again.".into());
+        }
+        if let Some(session) = self.server.session.clone() {
+            self.list_account(session, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Lists a server account's graphs for Add Graph, without copying any here.
+    fn list_account(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = session.clone();
+        let listing = async move {
+            let mut client = accounts(&listed.url, &listed.token)?;
+            all_graphs(&mut client).await
+        };
+        self.server_call(true, listing, window, cx, move |this, graphs, _, cx| {
+            if this.server.session.as_ref().is_some_and(|shown| shown.url == session.url && shown.account == session.account) {
+                this.server.graphs = graphs;
+            }
+            cx.notify();
+        });
+    }
+
+    /// Add Graph's From Server tab: a signed-in server's graphs, to copy here or create anew.
     pub(crate) fn render_connect(&self, outliner: WeakEntity<Self>, cx: &App) -> Div {
         let palette = self.palette;
         let form = &self.server;
@@ -116,35 +230,30 @@ impl Outliner {
                 outliner.update(cx, |this, cx| run(this, window, cx)).ok();
             })
         };
-        let shown = form.shown.clone().map(|(text, code)| {
-            v_stack().gap_1().child(div().text_size(ui(13.)).child(text)).child(div().font_family(MONO).text_size(ui(20.)).child(code))
-        });
+        let add_server = {
+            let outliner = outliner.clone();
+            Button::new("server-add").label("Add Server…").small().outline().on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                outliner.update(cx, |this, cx| this.open_add_server(window, cx)).ok();
+            })
+        };
+        if self.registry.servers.is_empty() {
+            return v_stack()
+                .gap_2()
+                .text_size(ui(14.))
+                .child(div().child("Sign in to a server first. Servers you add are listed in Settings > Server."))
+                .child(h_stack().justify_end().child(add_server));
+        }
+        let picker = self.server_picker(
+            "server-pick",
+            outliner.clone(),
+            form.session.as_ref().map(|session| (session.url.clone(), session.account.clone())),
+            |this, url, account, window, cx| {
+                this.choose_account(&url, &account, window, cx);
+            },
+        );
         let body = match &form.session {
-            None => v_stack()
-                .gap_1()
-                .child(field("Server Address"))
-                .child(Input::new(&form.url).small())
-                .child(note(address_hint(&form.url.read(cx).value())))
-                .child(field("Code"))
-                .child(Input::new(&form.code).small())
-                .child(note(
-                    "A share link someone sent you, a setup code from the server's logs, an invite from its operator, or a pairing code from another of your devices."
-                        .into(),
-                ))
-                .child({
-                    // Sign In Itself Is the Dialog's Confirm Button; This Is the Way Without a Code.
-                    let outliner = outliner.clone();
-                    div()
-                        .id("server-approve-elsewhere")
-                        .pt_1()
-                        .text_size(ui(13.))
-                        .text_color(palette.link)
-                        .cursor_pointer()
-                        .child("No code? Approve this device from one that is signed in.")
-                        .on_click(move |_, window, cx| {
-                            outliner.update(cx, |this, cx| this.server_sign_in_elsewhere(window, cx)).ok();
-                        })
-                }),
+            None => v_stack().gap_2().child(note("Choose a server to list its graphs.".into())),
             Some(session) => {
                 let shown = self.shown_server_graphs(cx).len();
                 // Only the Rows on Screen Are Built: an Account Can Hold Hundreds of Graphs.
@@ -162,10 +271,7 @@ impl Outliner {
                 };
                 v_stack()
                     .gap_1()
-                    .child(note(format!(
-                        "Signed in to {} as {}. Every graph of this account syncs to this device unless you remove it here.",
-                        session.server, session.name
-                    )))
+                    .child(note(format!("Signed in to {} as {}. Sync Here copies a graph to this device.", session.server, session.name)))
                     .child(field("Graphs on the Server"))
                     .when(form.graphs.len() > crate::graphs::FILTER_FROM, |list| list.child(Input::new(&form.filter).small()))
                     .child(rows)
@@ -176,22 +282,48 @@ impl Outliner {
                         true,
                         Self::server_create_graph,
                     )))
-                    .child(field("Another Device"))
-                    .child(
-                        h_stack()
-                            .gap_2()
-                            .child(div().flex_1().child(Input::new(&form.approve).small()))
-                            .child(button("server-approve", "Approve", false, Self::server_approve_device))
-                            .child(button("server-pair", "Pairing Code", false, Self::server_pairing_code)),
-                    )
-                    .child(h_stack().pt_2().justify_end().child(button("server-sign-out", "Sign Out", false, Self::server_forget)))
             }
         };
         v_stack()
             .gap_2()
+            .text_size(ui(14.))
+            .child(h_stack().gap_2().child(div().flex_1().child(label("Server", &palette))).child(picker).child(add_server))
             .child(body)
-            .when_some(shown, |form, shown| form.child(shown))
             .when_some(form.error.clone(), |form, error| form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
+    }
+
+    /// A button naming the chosen server account that opens a menu of every signed-in one.
+    pub(crate) fn server_picker(
+        &self, id: &'static str, outliner: WeakEntity<Self>, chosen: Option<(String, String)>,
+        pick: fn(&mut Self, String, String, &mut Window, &mut Context<Self>),
+    ) -> impl IntoElement + use<> {
+        let name =
+            |server: &Server| format!("{} · {}", server.label(), if server.name.is_empty() { &server.account } else { &server.name });
+        let current = chosen
+            .as_ref()
+            .and_then(|(url, account)| self.registry.server(url, account))
+            .map_or_else(|| "Choose a Server".to_owned(), &name);
+        let choices: Vec<(String, bool, String, String)> = self
+            .registry
+            .servers
+            .iter()
+            .map(|server| {
+                let checked = chosen.as_ref().is_some_and(|(url, account)| *url == server.url && *account == server.account);
+                (name(server), checked, server.url.clone(), server.account.clone())
+            })
+            .collect();
+        Button::new(id).label(current).small().outline().dropdown_caret(true).dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |menu, _, _| {
+                choices.iter().fold(menu, |menu, (title, checked, url, account)| {
+                    let (outliner, url, account) = (outliner.clone(), url.clone(), account.clone());
+                    menu.item(PopupMenuItem::new(title.clone()).checked(*checked).on_click(move |_, window, cx| {
+                        let (url, account) = (url.clone(), account.clone());
+                        outliner.update(cx, |this, cx| pick(this, url, account, window, cx)).ok();
+                    }))
+                })
+            },
+        )
     }
 
     /// The account's graphs whose names hold the filter's text.
@@ -232,36 +364,56 @@ impl Outliner {
         if url.is_empty() || code.is_empty() {
             return self.server_fail("Enter the server's address and a code.".into(), cx);
         }
+        let shared_link = parse_share_link(&typed_url).is_some() || parse_share_link(&typed_code).is_some();
         let known = self.registry.servers.iter().find(|server| server.url == url).cloned();
         let token = known.as_ref().and_then(|server| self.secrets.get(&server.secret_key())).unwrap_or_default();
         let (device_name, name) = (self.device_name(), self.display_name());
         let signing_in = async move {
             let mut client = accounts(&url, &token)?;
             let info = client.get_server_info(pb::GetServerInfoRequest {}).await.map_err(status)?.into_inner();
+            // A Share Link Brings Its Graph: the One the Account Did Not Have Before.
+            let before: BTreeSet<String> = match (shared_link, token.is_empty()) {
+                (true, false) => all_graphs(&mut client).await?.into_iter().map(|graph| graph.id).collect(),
+                _ => BTreeSet::new(),
+            };
             let request = pb::RedeemCodeRequest { code, device_name, name };
-            match client.redeem_code(request).await.map_err(status)?.into_inner().signed_in {
-                Some(signed_in) => session(url, info.name, signed_in),
+            let session = match client.redeem_code(request).await.map_err(status)?.into_inner().signed_in {
+                Some(signed_in) => session(url, info.name, signed_in)?,
                 // Signed In Already: the Code Joined This Account.
                 None => {
                     let known = known.ok_or("The server signed nobody in.")?;
-                    Ok(ServerSession {
+                    ServerSession {
                         url,
                         token,
                         account: known.account,
                         name: known.name,
                         server: info.name,
-                    })
+                    }
                 }
-            }
+            };
+            let shared = match shared_link {
+                true => {
+                    let mut client = accounts(&session.url, &session.token)?;
+                    all_graphs(&mut client).await?.into_iter().filter(|graph| !before.contains(&graph.id)).collect()
+                }
+                false => Vec::new(),
+            };
+            Ok((session, shared))
         };
         let waiting = self.server.waiting;
-        self.server_call(false, signing_in, window, cx, move |this, session, window, cx| {
+        self.server_call(false, signing_in, window, cx, move |this, (session, shared), window, cx| {
             // Signed Out or Started Another Sign-In Meanwhile.
             if this.server.waiting != waiting {
                 return;
             }
             this.server.code.update(cx, |input, cx| input.set_value("", window, cx));
-            this.server_signed_in(session, window, cx);
+            this.server_signed_in(session.clone(), window, cx);
+            let mut shared = shared.into_iter();
+            if let Some(first) = shared.next() {
+                this.server_open_graph(first.id, first.name, window, cx);
+            }
+            this.server.queued.extend(shared.map(|graph| (session.clone(), graph)));
+            this.join_queued(window, cx);
         });
     }
 
@@ -291,7 +443,7 @@ impl Outliner {
                 return;
             }
             this.server.shown = Some((
-                format!("On a device already signed in to {server}, open Connect to Server and approve this code:"),
+                format!("On a device already signed in to {server}, open Settings > Server and approve this code under Approve a Device:"),
                 begun.user_code.clone(),
             ));
             this.server_poll(url, server, begun, waiting, window, cx);
@@ -340,7 +492,7 @@ impl Outliner {
     fn server_signed_in(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
         // Graphs opened before remotes kept the account's name learn it now.
         let mut named = false;
-        for remote in self.registry.graphs.iter_mut().filter_map(|graph| graph.remote.as_mut()) {
+        for remote in self.registry.graphs.iter_mut().flat_map(|graph| graph.remotes.iter_mut()) {
             if remote.auth == Auth::Token && remote.url == session.url && remote.account == session.account && remote.name != session.name {
                 remote.name.clone_from(&session.name);
                 named = true;
@@ -355,6 +507,7 @@ impl Outliner {
             account: session.account.clone(),
             name: session.name.clone(),
             title: session.server.clone(),
+            sync_all: false,
             stopped: Vec::new(),
         };
         if let Err(error) = self.secrets.set(&server.secret_key(), &session.token) {
@@ -364,6 +517,10 @@ impl Outliner {
         self.save_registry();
         self.server.session = Some(session.clone());
         self.server.shown = None;
+        self.server.error = None;
+        self.server_settings.chosen = Some(crate::server_settings::Shown::Account(session.url.clone(), session.account.clone()));
+        window.close_dialog(cx);
+        self.inform(format!("Signed in to {} as {}. Add its graphs from Add Graph > From Server.", session.server, session.name));
         self.sync_account(session, window, cx);
     }
 
@@ -384,8 +541,8 @@ impl Outliner {
         }
     }
 
-    /// Lists the account's graphs and copies each one this device lacks into the library, except
-    /// the graphs stopped here: like spaces in Anytype, every graph of the account shows up.
+    /// Lists the account's graphs and, when the account syncs all its graphs here, copies each one
+    /// this device lacks into the library, except the graphs stopped here.
     pub(crate) fn sync_account(&mut self, session: ServerSession, window: &mut Window, cx: &mut Context<Self>) {
         let listed = session.clone();
         let listing = async move {
@@ -400,7 +557,11 @@ impl Outliner {
             if this.server.session.as_ref().is_some_and(|shown| shown.url == session.url && shown.account == session.account) {
                 this.server.graphs.clone_from(&graphs);
             }
-            let stopped = this.registry.server(&session.url, &session.account).map(|server| server.stopped.clone()).unwrap_or_default();
+            let Some(server) = this.registry.server(&session.url, &session.account) else { return };
+            if !server.sync_all {
+                return cx.notify();
+            }
+            let stopped = server.stopped.clone();
             let missing: Vec<pb::Graph> = graphs
                 .into_iter()
                 .filter(|graph| !stopped.contains(&graph.id))
@@ -536,9 +697,9 @@ impl Outliner {
     }
 
     /// Removes a server graph from this device only: stops syncing it here and moves its local
-    /// copy to the trash. The server keeps it, and Connect to Server can bring it back.
+    /// copy to the trash. The server keeps it, and Add Graph > From Server can bring it back.
     pub(crate) fn leave_server_graph(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(remote) = self.registry.get(name).and_then(|graph| graph.remote.clone()) else { return };
+        let Some(remote) = self.registry.get(name).and_then(|graph| graph.remote().cloned()) else { return };
         if name.eq_ignore_ascii_case(&self.graph_name) {
             self.status = Some("Open another graph before removing this one.".into());
             return cx.notify();
@@ -552,17 +713,17 @@ impl Outliner {
     /// Deletes a server graph on the server, for every device, and then its copy here.
     pub(crate) fn delete_server_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
-        let Some(remote) = graph.remote.clone().filter(|remote| remote.is_server()) else { return };
+        let Some(remote) = graph.remote().cloned().filter(|remote| remote.is_server()) else { return };
         if name.eq_ignore_ascii_case(&self.graph_name) {
             self.status = Some("Open another graph before deleting this one.".into());
             return cx.notify();
         }
         let Some(token) = self.secrets.get(&remote.secret_key(&graph.name)) else {
-            self.status = Some(format!("Not signed in to {}; use File > Connect to Server first.", remote.host()).into());
+            self.status = Some(format!("Not signed in to {}; use File > Add Server… first.", remote.host()).into());
             return cx.notify();
         };
         if remote.graph.is_empty() {
-            self.status = Some(format!("{name} was joined before graph ids were kept; open it once from Connect to Server.").into());
+            self.status = Some(format!("{name} was joined before graph ids were kept; open it once from Add Graph > From Server.").into());
             return cx.notify();
         }
         let id = remote.graph.clone();
@@ -577,8 +738,22 @@ impl Outliner {
         });
     }
 
-    fn server_approve_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.server.session.clone() else { return };
+    /// Turns copying every graph of a server account here on or off; on copies them now.
+    pub(crate) fn set_sync_all(&mut self, url: &str, account: &str, sync_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.registry.set_sync_all(url, account, sync_all);
+        self.save_registry();
+        if !sync_all {
+            self.server.queued.retain(|(queued, _)| queued.url != url || queued.account != account);
+        } else if let Some(session) = self.account_session(url, account) {
+            self.sync_account(session, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Approves the sign-in of another device that shows the typed code, for the account `url` and
+    /// `account`.
+    pub(crate) fn server_approve_device(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.account_session(url, account) else { return };
         let user_code = self.server.approve.read(cx).value().trim().to_owned();
         if user_code.is_empty() {
             return self.server_fail("Enter the code the other device shows.".into(), cx);
@@ -595,8 +770,9 @@ impl Outliner {
         });
     }
 
-    fn server_pairing_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.server.session.clone() else { return };
+    /// Asks the account `url` and `account` for a code another device signs in with.
+    pub(crate) fn server_pairing_code(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.account_session(url, account) else { return };
         let minting = async move {
             let mut client = accounts(&session.url, &session.token)?;
             client
@@ -615,12 +791,13 @@ impl Outliner {
 
     /// Signs this device out of the account: no more of its graphs arrive here. Graphs already
     /// here stay and keep their own sign-ins until removed.
-    fn server_forget(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(session) = self.server.session.take()
-            && let Some(server) = self.registry.sign_out(&session.url, &session.account)
-        {
+    pub(crate) fn server_forget(&mut self, url: &str, account: &str, cx: &mut Context<Self>) {
+        if self.server.session.as_ref().is_some_and(|session| session.url == url && session.account == account) {
+            self.server.session = None;
+        }
+        if let Some(server) = self.registry.sign_out(url, account) {
             // Graphs Not Yet Copied Here No Longer Come.
-            self.server.queued.retain(|(queued, _)| queued.url != session.url || queued.account != session.account);
+            self.server.queued.retain(|(queued, _)| queued.url != url || queued.account != account);
             if let Err(error) = self.secrets.delete(&server.secret_key()) {
                 tracing::warn!(%error, "cannot delete a server account's token");
             }
@@ -630,12 +807,14 @@ impl Outliner {
         self.server.shown = None;
         self.server.error = None;
         self.server.waiting += 1;
+        self.server_settings.chosen = None;
+        self.inform("Signed out. Graphs already on this device stay.");
         cx.notify();
     }
 
     /// Runs a server call on the sync runtime and hands its result to `done` on this window. A
     /// dialog call shows its failure in the form; a `quiet` one, which no dialog waits for, logs its failure and shows it in the status line.
-    fn server_call<T: Send + 'static>(
+    pub(crate) fn server_call<T: Send + 'static>(
         &mut self, quiet: bool, call: impl Future<Output = Result<T, String>> + Send + 'static, window: &mut Window,
         cx: &mut Context<Self>, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
@@ -689,13 +868,13 @@ impl Outliner {
 
 /// Whether the open graph still has a server remote, which Disconnect in the Graphs view removes.
 pub(crate) fn has_server_remote(this: &Outliner) -> bool {
-    this.registry.get(&this.graph_name).and_then(|graph| graph.remote.as_ref()).is_some_and(|remote| remote.auth == Auth::Token)
+    this.registry.get(&this.graph_name).and_then(|graph| graph.remote()).is_some_and(|remote| remote.auth == Auth::Token)
 }
 
 /// The device token for the open graph's server, from the keychain.
 pub(crate) fn server_token(this: &Outliner) -> Option<(String, String)> {
     let graph = this.registry.get(&this.graph_name)?;
-    let remote = graph.remote.as_ref().filter(|remote| remote.auth == Auth::Token)?;
+    let remote = graph.remote().filter(|remote| remote.auth == Auth::Token)?;
     Some((remote.url.clone(), this.secrets.get(&remote.secret_key(&graph.name))?))
 }
 

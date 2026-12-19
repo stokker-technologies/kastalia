@@ -92,6 +92,50 @@ fn the_registry_round_trips_and_an_unreadable_file_is_kept() {
 }
 
 #[test]
+fn renaming_a_graph_moves_its_own_folder_and_keeps_it_the_default() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let mut registry = Registry::default();
+    let path = registry.create("Notes", data).unwrap().path.clone();
+    std::fs::write(&path, b"db").unwrap();
+    registry.set_default("Notes").unwrap();
+    registry.add("Other", Path::new("other.db")).unwrap();
+
+    assert!(matches!(registry.rename("Notes", "other", true), Err(kastalia_registry::Error::NameTaken(_))));
+    assert!(registry.rename("Notes", "  ", true).is_err());
+
+    let renamed = registry.rename("notes", "Work: Notes", true).unwrap().clone();
+    assert_eq!(renamed.name, "Work: Notes");
+    assert_eq!(renamed.path, data.join("graphs").join("Work_ Notes").join("graph.db"));
+    assert!(renamed.path.exists() && !path.exists(), "the folder moved");
+    assert!(registry.is_default("Work: Notes"));
+
+    // The Open Graph Keeps Its Folder; Only Its Name Changes.
+    let kept = registry.rename("Work: Notes", "Journal", false).unwrap().path.clone();
+    assert_eq!(kept, renamed.path);
+
+    // A Graph Outside a Folder of Its Own Stays Where It Is.
+    assert_eq!(registry.rename("Other", "Elsewhere", true).unwrap().path, std::path::absolute("other.db").unwrap());
+}
+
+#[test]
+fn a_graph_keeps_its_remotes_as_a_list_and_reads_the_older_single_table() {
+    let older = "[[graph]]\nname = \"notes\"\npath = \"notes.db\"\n\n[graph.remote]\nurl = \"https://s\"\naccount = \"a\"\nauth = \"token\"\ngraph = \"g1\"\n";
+    let registry: Registry = toml::from_str(older).unwrap();
+    let graph = registry.get("notes").unwrap();
+    assert_eq!(graph.remotes.len(), 1);
+    assert_eq!(graph.remote().map(|remote| remote.graph.as_str()), Some("g1"));
+
+    let written = toml::to_string_pretty(&registry).unwrap();
+    assert!(written.contains("[[graph.remote]]"), "remotes are written as a list: {written}");
+    assert_eq!(toml::from_str::<Registry>(&written).unwrap(), registry);
+
+    let mut registry = registry;
+    registry.set_remote("notes", None).unwrap();
+    assert!(!toml::to_string_pretty(&registry).unwrap().contains("remote"), "a local graph writes no remotes");
+}
+
+#[test]
 fn server_graphs_are_matched_by_id_and_can_be_stopped_per_device() {
     let mut registry = Registry::default();
     registry.sign_in(Server {
