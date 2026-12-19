@@ -215,7 +215,7 @@ impl Outliner {
                         if chosen { palette.accent } else { palette.muted },
                         15.,
                     ))
-                    .child(div().flex_1().min_w_0().truncate().child(listed.shown.to_owned()))
+                    .child(div().flex_1().min_w_0().truncate().child(kastalia_domain::namespace::display(listed.shown)))
                     .child(div().text_size(ui(12.)).text_color(palette.faint).child(blocks(listed.row.blocks)))
                     .on_click(move |_, _, cx| {
                         outliner
@@ -259,7 +259,10 @@ impl Outliner {
                 "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned()
             }
             [row] if chosen_format == Format::Markdown => {
-                format!("Exports {} as one Markdown file, its attached files in an assets folder beside it.", row.title)
+                format!(
+                    "Exports {} as one Markdown file, its attached files in an assets folder beside it.",
+                    kastalia_domain::namespace::display(&row.title)
+                )
             }
             rows if chosen_format == Format::Markdown => format!(
                 "Exports {} pages as a folder of Markdown files: pages, journals and assets, as Logseq lays out a graph.",
@@ -268,7 +271,7 @@ impl Outliner {
             [] => "Tick the pages to export. Ticking a page ticks the pages filed under it.".to_owned(),
             [row] => format!(
                 "Exports {} with its {} as paragraphs, nested blocks indented, with its formulas, drawings, diagrams and attachments.",
-                row.title,
+                kastalia_domain::namespace::display(&row.title),
                 blocks(row.blocks)
             ),
             rows => format!(

@@ -395,7 +395,12 @@ impl Outliner {
                 .tasks()
                 .into_iter()
                 .filter(|(_, task)| filter.admits(task.status))
-                .map(|(id, task)| (task.status, (id, graph.page_of(id).and_then(|page| Some((page, graph.node(page)?.title.clone()))))))
+                .map(|(id, task)| {
+                    (
+                        task.status,
+                        (id, graph.page_of(id).and_then(|page| graph.node(page).is_some().then(|| (page, graph.display_title(page))))),
+                    )
+                })
                 .collect();
             // Doing First, Then Todo, Done and Canceled; Outline Order Within Each.
             tasks.sort_by_key(|(status, _)| match status {

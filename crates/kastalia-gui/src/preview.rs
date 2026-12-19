@@ -120,7 +120,8 @@ impl Outliner {
         let page = self.workspace.index().find_page(&preview.title);
         let (title, blocks) = match page {
             Some(page) => self.workspace.read(|graph| {
-                let title = graph.node(page).map(|node| node.title.clone()).unwrap_or_else(|| preview.title.clone());
+                let title =
+                    graph.node(page).map(|node| kastalia_domain::namespace::display(&node.title)).unwrap_or_else(|| preview.title.clone());
                 let blocks: Vec<(usize, text::Rendered)> = graph
                     .visible(page)
                     .into_iter()

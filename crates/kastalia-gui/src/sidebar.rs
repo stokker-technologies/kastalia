@@ -247,7 +247,7 @@ impl Outliner {
     fn page_row(
         &self, kind: &'static str, page: NodeId, glyph: &'static str, color: Option<Hsla>, cx: &mut Context<Self>,
     ) -> Option<NavRow> {
-        let title = self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()))?;
+        let title = self.workspace.read(|graph| graph.node(page).map(|node| kastalia_domain::namespace::display(&node.title)))?;
         Some(
             NavRow::new((kind, key(page)), title)
                 .icon(glyph, color)

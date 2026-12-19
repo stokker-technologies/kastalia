@@ -243,11 +243,11 @@ impl Outliner {
             Row::Page(page) => {
                 let node = graph.node(*page);
                 let journal = node.is_some_and(|node| node.journal.is_some());
-                (if journal { "calendar" } else { "file-text" }, node.map(|node| node.title.clone()).unwrap_or_default(), None)
+                (if journal { "calendar" } else { "file-text" }, graph.display_title(*page), None)
             }
             Row::Block { block, page, .. } => {
                 let text = graph.node(*block).map(|node| snippet(&plain(&node.content))).unwrap_or_default();
-                ("text", text, graph.node(*page).map(|node| node.title.clone()))
+                ("text", text, graph.node(*page).is_some().then(|| graph.display_title(*page)))
             }
         });
         h_stack()

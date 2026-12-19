@@ -123,6 +123,10 @@ impl Rendered {
                 Some((_, Some(text))) if !text.trim().is_empty() => out.text.push_str(text),
                 Some((_, Some(_))) => out.text.push_str("Empty Block"),
                 Some((_, None)) => out.text.push_str("Missing Block"),
+                // A Link Named by Its Namespaced Title Shows Its Divider Spaced, as Everywhere Else.
+                None if matches!(&inline.kind, InlineKind::Reference { title, kind: ReferenceKind::Link } if *title == inline.text) => {
+                    out.text.push_str(&kastalia_domain::namespace::display(&inline.text))
+                }
                 None => match style.script.and_then(|kind| script::map(&inline.text, kind == Script::Super)) {
                     Some(raised) => out.text.push_str(&raised),
                     None => out.text.push_str(&inline.text),

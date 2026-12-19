@@ -191,10 +191,17 @@ impl Outliner {
                 .filter(|(key, _)| key.as_str() != FAVORITE && key.as_str() != PARENT && !metadata::is_reserved(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
-            let path: Vec<(NodeId, String)> =
-                graph.page_ancestors(page).into_iter().map(|above| (above, graph.short_title(above))).collect();
+            let mut path = graph.page_path(page);
+            path.pop();
             let description = node.properties.get(metadata::DESCRIPTION).map(|property| property.value.clone());
-            Some((graph.short_title(page), path, description, metadata::tags(node), properties, node.journal.is_some()))
+            Some((
+                kastalia_domain::namespace::display(&graph.short_title(page)),
+                path,
+                description,
+                metadata::tags(node),
+                properties,
+                node.journal.is_some(),
+            ))
         });
         let Some((title, path, description, tags, properties, journal)) = shown else {
             return column().child("This page no longer exists.");
@@ -367,7 +374,7 @@ impl Outliner {
             .flex_1()
             .min_w_0()
             .pl_1()
-            .gap_1()
+            .gap_1p5()
             .overflow_hidden()
             .text_size(ui(12.))
             .font_weight(FontWeight::MEDIUM)
@@ -390,7 +397,9 @@ impl Outliner {
             rows.push((child, depth));
             stack.extend(hierarchy.children_of(child).iter().rev().map(|grandchild| (*grandchild, depth + 1)));
         }
-        let titles: Vec<String> = self.workspace.read(|graph| rows.iter().map(|(child, _)| graph.short_title(*child)).collect());
+        let titles: Vec<String> = self
+            .workspace
+            .read(|graph| rows.iter().map(|(child, _)| kastalia_domain::namespace::display(&graph.short_title(*child))).collect());
         let count = hierarchy.children_of(page).len();
         let heading = if count == 1 { "1 Child Page".to_owned() } else { format!("{count} Child Pages") };
         div().pt_12().child(
@@ -839,9 +848,12 @@ impl Outliner {
             .gap_6()
             // What a Tag Tags Is Listed Apart From What Links to It.
             .when(tagged_count > 0, |sections| {
-                let pages = self
-                    .workspace
-                    .read(|graph| tagged_pages.iter().filter_map(|id| Some((*id, graph.node(*id)?.title.clone()))).collect::<Vec<_>>());
+                let pages = self.workspace.read(|graph| {
+                    tagged_pages
+                        .iter()
+                        .filter_map(|id| Some((*id, graph.node(*id).map(|node| kastalia_domain::namespace::display(&node.title))?)))
+                        .collect::<Vec<_>>()
+                });
                 sections.child(
                     v_stack()
                         .gap_3()
@@ -900,7 +912,7 @@ impl Outliner {
     /// The referencing blocks of one source page, each with its open children.
     fn render_group(&self, source: NodeId, blocks: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
         let (title, shown) = self.workspace.read(|graph| {
-            let title = graph.node(source).map(|node| node.title.clone()).unwrap_or_default();
+            let title = graph.display_title(source);
             let mut shown = Vec::new();
             for &block in blocks {
                 shown.push((block, 0));

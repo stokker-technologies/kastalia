@@ -34,6 +34,10 @@ pub const PARENT: &str = "parent";
 /// What separates the parts of a namespaced title, as in `Projects/Acme`.
 pub const SEPARATOR: char = '/';
 
+/// How a namespace divider is shown: the separator with a space on each side, as in
+/// `Projects / Acme`. Titles are stored with a bare [`SEPARATOR`]; only display adds the spaces.
+pub const DIVIDER: &str = " / ";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -147,14 +151,21 @@ impl Graph {
     }
 
     /// The namespace trail of `page`: the pages above it, outermost first, then the page itself,
-    /// each with the title it shows at that level, as `Projects` then `Acme` for `Projects/Acme`.
+    /// each with the title it shows at that level, as `Projects` then `Acme` for `Projects/Acme`,
+    /// [displayed](display).
     /// Every breadcrumb of a page is built from this.
     pub fn page_path(&self, page: NodeId) -> Vec<(NodeId, String)> {
-        let mut path: Vec<(NodeId, String)> = self.page_ancestors(page).into_iter().map(|above| (above, self.short_title(above))).collect();
+        let mut path: Vec<(NodeId, String)> =
+            self.page_ancestors(page).into_iter().map(|above| (above, display(&self.short_title(above)))).collect();
         if self.nodes.contains_key(&page) {
-            path.push((page, self.short_title(page)));
+            path.push((page, display(&self.short_title(page))));
         }
         path
+    }
+
+    /// The whole title of `page` as it is shown, its namespace parts divided by [`DIVIDER`].
+    pub fn display_title(&self, page: NodeId) -> String {
+        self.nodes.get(&page).map(|node| display(&node.title)).unwrap_or_default()
     }
 
     /// Whether `page` closes a cycle of parent links and has the lowest id on it.
@@ -193,6 +204,15 @@ pub fn canonical(title: &str) -> String {
     match parts(title) {
         Some(parts) => parts.join(&SEPARATOR.to_string()),
         None => title.trim().to_owned(),
+    }
+}
+
+/// A title as it is shown: a namespaced title's parts joined by [`DIVIDER`], as `Projects / Acme`
+/// for `Projects/Acme`. Any other title is shown as it is.
+pub fn display(title: &str) -> String {
+    match parts(title) {
+        Some(parts) => parts.join(DIVIDER),
+        None => title.to_owned(),
     }
 }
 
@@ -246,6 +266,8 @@ mod tests {
         assert_eq!(canonical(" https://example.com "), "https://example.com");
         assert_eq!(parent_title("Projects / Acme/Q1").as_deref(), Some("Projects/Acme"));
         assert_eq!(parent_title("Projects"), None);
+        assert_eq!(display("Projects/Acme /Q1"), "Projects / Acme / Q1");
+        assert_eq!(display("https://example.com"), "https://example.com");
     }
 
     #[test]
