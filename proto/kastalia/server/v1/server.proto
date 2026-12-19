@@ -57,6 +57,8 @@ service AccountService {
   rpc ListPeople(ListPeopleRequest) returns (ListPeopleResponse);
   // Stops sharing every one of the caller's graphs with someone.
   rpc RemovePerson(RemovePersonRequest) returns (RemovePersonResponse);
+  // Makes an account an operator of the server, or a member again. Only the server's owner may.
+  rpc SetOperator(SetOperatorRequest) returns (SetOperatorResponse);
   // Lists the share codes for the caller's graphs that can still be redeemed, newest first.
   rpc ListShareCodes(ListShareCodesRequest) returns (ListShareCodesResponse);
   // Withdraws one of the caller's share codes, so nobody can redeem it any more.
@@ -309,6 +311,17 @@ message RemovePersonRequest {
 // None of the caller's graphs is shared with them any more.
 message RemovePersonResponse {}
 
+// Asks to change whether an account operates the server.
+message SetOperatorRequest {
+  // The account's id.
+  string account = 1;
+  // Whether it should be an operator.
+  bool operator = 2;
+}
+
+// The account is an operator, or is one no more.
+message SetOperatorResponse {}
+
 // Asks for the caller's live share codes.
 message ListShareCodesRequest {
   // The most codes to return; 0 asks for the server's default, and the server caps it.
@@ -359,6 +372,8 @@ message Account {
   string email = 3;
   // Whether the account operates the server.
   bool operator = 4;
+  // Whether the account owns the server, and so decides who operates it.
+  bool owner = 5;
 }
 
 // A one-time code.
@@ -419,6 +434,10 @@ message Person {
   uint32 graphs = 5;
   // When the first of those graphs was shared with them, in Unix milliseconds.
   int64 since = 6;
+  // Whether they operate the server.
+  bool operator = 7;
+  // Whether the server's settings make them an operator, which SetOperator cannot change.
+  bool operator_locked = 8;
 }
 
 // A share code that can still be redeemed. The code itself is shown only when it is made; the

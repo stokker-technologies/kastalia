@@ -370,6 +370,7 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         name: crate::product!().to_owned(),
         owner_code: None,
+        admins: Vec::new(),
         device_idle: DEVICE_IDLE,
         open_graphs: false,
     };

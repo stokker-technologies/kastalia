@@ -14,8 +14,18 @@ Kastalia keeps no passwords and sends no email. An account is a thin record (id,
 flag) that owns graphs and signed-in devices.
 
 - **Setup code.** A server with no operator prints a setup code at start (or uses
-  `KASTALIA_OWNER_CODE`). Redeeming it creates the first account, an operator. It works once, for
-  24 hours; a restart prints a new one while there is still no operator.
+  `KASTALIA_OWNER_CODE`). Redeeming it creates the first account, an operator and the server's
+  owner. It works once, for 24 hours; a restart renews it while there is still no operator.
+- **Getting back in.** With no signed-in device left, set `KASTALIA_OWNER_CODE` to a new value and
+  restart the server. Redeeming that code signs the device in to the owner's account, with its
+  graphs, and signs out the owner's other devices. It also withdraws the owner's pairing codes and
+  every open invite. The code works once, within 24 hours of the first start that sees it, so
+  leaving it set does no harm; removing or changing it withdraws an unused one at the next start.
+- **Admins.** The owner is an operator, and can make others operators in Settings > Server >
+  People. So is every account whose id `KASTALIA_ADMINS` lists, for as long as it is listed; the
+  app shows those as locked. Settings > Server shows your own account id and, under People, the id
+  of everyone you share graphs with, and the server logs the id of every new account. Names do not
+  work in `KASTALIA_ADMINS`, because people choose their own.
 - **Invites.** An operator mints an invite code (in the app, or `kastalia-server invite --name Ana`).
   Redeeming it creates a new account. Invites work once, for 7 days.
 - **Another device.** A signed-in device mints a pairing code (10 minutes) that signs another
@@ -55,7 +65,12 @@ over the internet; platforms such as Railway terminate TLS for you.
 | `KASTALIA_DATA` | `/data` in the image, `./data` otherwise | Where the account database, the server key and the graphs live |
 | `KASTALIA_ADDRESS` | `0.0.0.0:$PORT`, or `0.0.0.0:8080` | Where to listen |
 | `KASTALIA_SERVER_NAME` | `Kastalia Server` | The name devices show |
-| `KASTALIA_OWNER_CODE` | none | A fixed setup code instead of a printed one, for platforms where logs are awkward to read |
+| `KASTALIA_OWNER_CODE` | none | A one-time code of your own, at least 16 letters and digits, that creates the owner or signs back in as the owner (see above) |
+| `KASTALIA_ADMINS` | none | Account ids that operate the server, separated by commas |
+
+Except for the data folder, the same settings can live in `config.toml` in that folder, as
+`address`, `server_name`, `owner_code` and `admins` (a list). An environment variable wins over the
+file.
 
 Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v1.AccountService` and
 `kastalia.sync.v1.SyncService`, `/healthz`, and `/.well-known/kastalia` (name, version, protocol).

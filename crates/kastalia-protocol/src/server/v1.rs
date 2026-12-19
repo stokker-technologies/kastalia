@@ -332,6 +332,21 @@ pub struct RemovePersonRequest {
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RemovePersonResponse {}
+/// Asks to change whether an account operates the server.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOperatorRequest {
+    /// The account's id.
+    #[prost(string, tag = "1")]
+    pub account: ::prost::alloc::string::String,
+    /// Whether it should be an operator.
+    #[prost(bool, tag = "2")]
+    pub operator: bool,
+}
+/// The account is an operator, or is one no more.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOperatorResponse {}
 /// Asks for the caller's live share codes.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -400,6 +415,9 @@ pub struct Account {
     /// Whether the account operates the server.
     #[prost(bool, tag = "4")]
     pub operator: bool,
+    /// Whether the account owns the server, and so decides who operates it.
+    #[prost(bool, tag = "5")]
+    pub owner: bool,
 }
 /// A one-time code.
 #[allow(clippy::all)]
@@ -485,6 +503,12 @@ pub struct Person {
     /// When the first of those graphs was shared with them, in Unix milliseconds.
     #[prost(int64, tag = "6")]
     pub since: i64,
+    /// Whether they operate the server.
+    #[prost(bool, tag = "7")]
+    pub operator: bool,
+    /// Whether the server's settings make them an operator, which SetOperator cannot change.
+    #[prost(bool, tag = "8")]
+    pub operator_locked: bool,
 }
 /// A share code that can still be redeemed. The code itself is shown only when it is made; the
 /// server keeps only an id for it.
@@ -1128,6 +1152,33 @@ pub mod account_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Makes an account an operator of the server, or a member again. Only the server's owner may.
+        pub async fn set_operator(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetOperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetOperatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.server.v1.AccountService/SetOperator",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.server.v1.AccountService", "SetOperator"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Lists the share codes for the caller's graphs that can still be redeemed, newest first.
         pub async fn list_share_codes(
             &mut self,
@@ -1344,6 +1395,14 @@ pub mod account_service_server {
             request: tonic::Request<super::RemovePersonRequest>,
         ) -> std::result::Result<
             tonic::Response<super::RemovePersonResponse>,
+            tonic::Status,
+        >;
+        /// Makes an account an operator of the server, or a member again. Only the server's owner may.
+        async fn set_operator(
+            &self,
+            request: tonic::Request<super::SetOperatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetOperatorResponse>,
             tonic::Status,
         >;
         /// Lists the share codes for the caller's graphs that can still be redeemed, newest first.
@@ -2240,6 +2299,51 @@ pub mod account_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = RemovePersonSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.server.v1.AccountService/SetOperator" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetOperatorSvc<T: AccountService>(pub Arc<T>);
+                    impl<
+                        T: AccountService,
+                    > tonic::server::UnaryService<super::SetOperatorRequest>
+                    for SetOperatorSvc<T> {
+                        type Response = super::SetOperatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetOperatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as AccountService>::set_operator(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetOperatorSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

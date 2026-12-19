@@ -35,8 +35,10 @@ accounts  Lists the accounts.
 health    Exits 0 when the server on KASTALIA_ADDRESS answers its health check.
 
 Settings come from the environment: KASTALIA_DATA (default ./data), KASTALIA_ADDRESS (default
-0.0.0.0:$PORT or 0.0.0.0:8080), KASTALIA_SERVER_NAME and KASTALIA_OWNER_CODE (a fixed setup code
-for the first operator instead of a printed one).";
+0.0.0.0:$PORT or 0.0.0.0:8080), KASTALIA_SERVER_NAME, KASTALIA_OWNER_CODE (a one-time code of
+your own that creates the owner, or signs back in as the owner and signs out their other devices)
+and KASTALIA_ADMINS (account ids that operate the server, separated by commas). config.toml in the
+data folder holds the same settings as address, server_name, owner_code and admins.";
 
 /* === Private Functions === */
 
@@ -99,6 +101,8 @@ fn serve(config: Config) -> Result<(), String> {
                 // Printed Plainly, So It Is Easy to Copy From `docker logs`.
                 eprintln!("\n    Setup code: {code}\n    (works for 24 hours; a restart prints a new one)\n");
             }
+        } else if server.offer_recovery().map_err(|error| error.to_string())? {
+            tracing::warn!("the configured owner code signs in as the owner, once, and signs out their other devices");
         }
         server.serve(shutdown()).await.map_err(|error| error.to_string())
     })
@@ -132,7 +136,9 @@ fn control(config: &Config) -> Result<Control, String> {
     if !path.exists() {
         return Err(format!("no server data in {}; start the server once first", config.data.display()));
     }
-    Control::open(path).map_err(|error| error.to_string())
+    let mut control = Control::open(path).map_err(|error| error.to_string())?;
+    control.set_admins(&config.admins).map_err(|error| error.to_string())?;
+    Ok(control)
 }
 
 fn print_code(config: &Config, kind: CodeKind, account: Option<&str>, name: &str, operator: bool, life: Duration) -> Result<(), String> {

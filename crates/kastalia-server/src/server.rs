@@ -138,13 +138,16 @@ impl Server {
     /// unless the graphs are attached instead. Blocks on the graphs' own executors, so call it off
     /// the async threads.
     pub fn open(config: Config) -> Result<Self> {
-        let control = match config.in_memory() {
+        let mut control = match config.in_memory() {
             true => Control::open_in_memory()?,
             false => {
                 std::fs::create_dir_all(&config.library)?;
                 Control::open(config.data.join(CONTROL))?
             }
         };
+        for id in control.set_admins(&config.admins)? {
+            tracing::warn!(%id, "no account has this admin id");
+        }
         let agents = Arc::new(Agents::load(control.agent_tokens()?));
         let control = Arc::new(Mutex::new(control));
         let server = Self {
@@ -199,19 +202,29 @@ impl Server {
         self.shared.control.lock().expect("control lock")
     }
 
-    /// The setup code for the first operator, when there is none yet: the configured owner code,
-    /// or a new one that works for a day. `None` once an operator exists.
+    /// The setup code for the first operator, when there is none yet: the configured owner code
+    /// or a new one, either for a day. `None` once an operator exists.
     pub fn setup_code(&self) -> Result<Option<String>> {
         let mut control = self.control();
         if control.has_operator()? {
             return Ok(None);
         }
-        let (code, expires_at) = match &self.shared.config.owner_code {
-            Some(code) => (code.clone(), i64::MAX),
-            None => (secret::code(3), now() + millis(SETUP_CODE_LIFE)),
+        let code = match &self.shared.config.owner_code {
+            Some(code) => code.clone(),
+            None => secret::code(3),
         };
-        control.replace_setup_code(&secret::hash_code(&code), expires_at)?;
+        control.replace_setup_code(&secret::hash_code(&code), now() + millis(SETUP_CODE_LIFE))?;
         Ok(Some(code))
+    }
+
+    /// Lets the configured owner code sign back in as the owner of a server that has one, and
+    /// returns whether it works: once, within a day of the first start that sees it. Without a
+    /// configured code, withdraws the one offered earlier.
+    pub fn offer_recovery(&self) -> Result<bool> {
+        let mut control = self.control();
+        let Some(owner) = control.owner()? else { return Ok(false) };
+        let hash = self.shared.config.owner_code.as_deref().map(secret::hash_code);
+        Ok(control.offer_recovery(hash.as_deref(), &owner.id, now() + millis(SETUP_CODE_LIFE))?)
     }
 
     /// Mints a one-time code of `kind` that works for `life`.
@@ -386,6 +399,36 @@ impl Server {
         }
         control.audit(Some(owner), None, "graph.unshare", &format!("all graphs from {account}"))?;
         Ok(())
+    }
+
+    /// Whether `account` owns the server, and so decides who operates it.
+    pub fn is_owner(&self, account: &str) -> Result<bool> {
+        Ok(self.control().owner()?.is_some_and(|owner| owner.id == account))
+    }
+
+    /// Makes `account` an operator, or a member again, as the server's owner `caller`.
+    pub fn set_operator(&self, caller: &str, account: &str, operator: bool) -> Result<()> {
+        if !self.is_owner(caller)? {
+            return Err(Error::Invalid("only the server's owner can change who its admins are".into()));
+        }
+        if account == caller {
+            return Err(Error::Invalid("the server's owner is always an admin".into()));
+        }
+        let mut control = self.control();
+        if control.is_admin(account) {
+            return Err(Error::Invalid("the server's settings (KASTALIA_ADMINS) make this account an admin".into()));
+        }
+        if !control.set_operator(account, operator)? {
+            return Err(Error::NotFound);
+        }
+        let action = if operator { "operator.add" } else { "operator.remove" };
+        control.audit(Some(caller), None, action, account)?;
+        Ok(())
+    }
+
+    /// Whether the settings make `account` an operator, which [`Server::set_operator`] cannot change.
+    pub fn operator_locked(&self, account: &str) -> bool {
+        self.control().is_admin(account)
     }
 
     /// The share codes for `owner`'s graphs that can still be redeemed, newest first.

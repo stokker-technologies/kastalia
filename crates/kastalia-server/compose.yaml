@@ -25,7 +25,8 @@ services:
       - "8080:8080"
     environment:
       KASTALIA_SERVER_NAME: "Kastalia"
-      # KASTALIA_OWNER_CODE: "pick-a-long-random-code"   # a fixed setup code instead of a printed one
+      # KASTALIA_OWNER_CODE: "pick-a-long-random-code"   # signs in as the owner, once; change it to get back in
+      # KASTALIA_ADMINS: "<account id>,<account id>"     # more accounts that operate the server
     volumes:
       - kastalia-data:/data
 
