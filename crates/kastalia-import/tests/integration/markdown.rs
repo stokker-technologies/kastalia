@@ -79,7 +79,7 @@ fn block_references_and_embeds_point_at_the_imported_blocks() {
 
     let graph = workspace.read(kastalia_domain::Graph::clone);
     let decision = graph.node(graph.find_page("Decisions").unwrap()).unwrap().children[0];
-    assert!(graph.node(decision).unwrap().properties.get("id").is_none(), "Logseq's id is bookkeeping");
+    assert!(!graph.node(decision).unwrap().properties.contains_key("id"), "Logseq's id is bookkeeping");
     let project = graph.node(graph.find_page("Project").unwrap()).unwrap();
     let content = |index: usize| graph.node(project.children[index]).unwrap().content.clone();
     assert_eq!(content(0), format!("As decided: (({decision}))"));
