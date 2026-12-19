@@ -13,6 +13,7 @@
 
 pub mod error;
 pub mod logseq;
+pub mod markdown;
 pub mod markup;
 pub mod outline;
 pub mod task;
@@ -53,6 +54,13 @@ use kastalia_runtime::Workspace;
 pub fn import_logseq(workspace: &mut Workspace, path: &Path) -> Result<Report> {
     let outline = logseq::database::read(path)?;
     apply(workspace, logseq::ORIGIN, &outline)
+}
+
+/// Imports the Markdown folder at `path`, a Logseq file graph or an Obsidian vault, or one Markdown
+/// file, into `workspace`, with the files its blocks embed attached.
+pub fn import_markdown(workspace: &mut Workspace, path: &Path) -> Result<Report> {
+    let outline = markdown::read(path)?;
+    apply(workspace, markdown::ORIGIN, &outline)
 }
 
 /* === Private Functions === */

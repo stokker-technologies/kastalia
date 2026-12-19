@@ -18,6 +18,7 @@
 
 // Standard Library Imports
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 // Third Party Imports
 
@@ -61,6 +62,9 @@ pub struct Block {
     pub collapsed: bool,
     pub properties: Vec<Entry>,
     pub children: Vec<Block>,
+
+    /// Files on disk to attach to the block, such as the images it embedded.
+    pub files: Vec<PathBuf>,
 }
 
 /// What an import did.
@@ -77,6 +81,9 @@ pub struct Report {
 
     /// Blocks an earlier import already brought in, or that were deleted here since.
     pub unchanged: usize,
+
+    /// Files the import attached to blocks.
+    pub files: usize,
 
     pub skipped: BTreeMap<String, usize>,
 }
@@ -101,6 +108,9 @@ impl Report {
     /// One plain sentence for people.
     pub fn summary(&self) -> String {
         let mut text = format!("Imported {} blocks into {} new and {} existing pages.", self.blocks, self.created, self.merged);
+        if self.files > 0 {
+            text.push_str(&format!(" Attached {} files.", self.files));
+        }
         if self.unchanged > 0 {
             text.push_str(&format!(" {} blocks were already here.", self.unchanged));
         }
@@ -187,6 +197,11 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
             Err(error) => return Err(error.into()),
         }
     }
+    for page in &outline.pages {
+        for block in &page.blocks {
+            attach(workspace, graph_id, origin, block, &mut report)?;
+        }
+    }
     // Namespaced Titles Come Over Flat; Filing Them Under Their Parents Is One More Undoable Step.
     workspace.arrange_namespaces()?;
     Ok(report)
@@ -237,6 +252,35 @@ fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page) -> (Option<I
         }),
         plan.unchanged,
     )
+}
+
+/// Attaches the files `block` and its descendants name, each once: a block that already holds a
+/// file of that name, from an earlier import, is left as it is.
+fn attach(workspace: &mut Workspace, graph_id: NodeId, origin: &str, block: &Block, report: &mut Report) -> Result<()> {
+    let id = NodeId::derive(graph_id, &format!("{origin}/{}", block.source));
+    for path in &block.files {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let held = workspace.read(|graph| graph.node(id).map(|node| node.files.iter().any(|file| file.name == name)));
+        if held != Some(false) {
+            continue;
+        }
+        match workspace.attach_path(id, path) {
+            Ok(_) => report.files += 1,
+            Err(kastalia_runtime::Error::Refused(error)) => {
+                tracing::warn!(path = %path.display(), %error, "import could not attach a file");
+                *report.skipped.entry("files Kastalia refused".into()).or_default() += 1;
+            }
+            Err(kastalia_runtime::Error::Blob(error)) => {
+                tracing::warn!(path = %path.display(), %error, "import could not read a file");
+                *report.skipped.entry("files that could not be read".into()).or_default() += 1;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for child in &block.children {
+        attach(workspace, graph_id, origin, child, report)?;
+    }
+    Ok(())
 }
 
 /// A block and its descendants.

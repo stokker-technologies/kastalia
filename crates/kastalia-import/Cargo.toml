@@ -10,7 +10,7 @@
 
 [package]
 name = "kastalia-import"
-description = "Imports graphs from other outliners, starting with Logseq DB graphs, into a Kastalia workspace."
+description = "Imports graphs from other outliners, Logseq DB graphs and Markdown folders such as Logseq file graphs and Obsidian vaults, into a Kastalia workspace."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -292,6 +292,7 @@ impl Database {
                 collapsed,
                 properties,
                 children,
+                files: Vec::new(),
             });
         }
         blocks
@@ -567,7 +568,7 @@ fn latest<'a>(attributes: &'a HashMap<String, Vec<(Value, i64)>>, attribute: &st
 }
 
 /// The Kastalia journal title for a `YYYYMMDD` day, so imported days match the days Kastalia opens.
-fn journal_title(day: u32) -> Option<String> {
+pub(crate) fn journal_title(day: u32) -> Option<String> {
     let month = time::Month::try_from(u8::try_from(day / 100 % 100).ok()?).ok()?;
     let date = time::Date::from_calendar_date(i32::try_from(day / 10_000).ok()?, month, u8::try_from(day % 100).ok()?).ok()?;
     Some(kastalia_runtime::journal::title(date))
