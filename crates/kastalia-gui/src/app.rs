@@ -2279,7 +2279,14 @@ mod tests {
         let (window, outliner) = open(cx);
         let first = outliner.update(cx, |this, _| {
             this.workspace.page("Odyssey").unwrap();
-            this.workspace.page("Big Project").unwrap();
+            let notes = this.workspace.page("Notes").unwrap();
+            let note = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: note,
+                    content: "filed #[[Big Project]]".into(),
+                })
+                .unwrap();
             let today = this.workspace.today().unwrap();
             this.workspace.read(|graph| graph.node(today).unwrap().children[0])
         });
@@ -2301,7 +2308,14 @@ mod tests {
         act(window, cx, |window, cx| window.press("tab", cx));
         outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]]"));
         act(window, cx, |window, cx| window.input(" #od", cx));
-        outliner.read_with(cx, |this, _| assert!(this.completion.is_some(), "a tag lists page titles too"));
+        outliner.read_with(cx, |this, _| {
+            let open = this.completion.as_ref().expect("a tag nothing uses yet is offered as new");
+            assert!(
+                matches!(open.items.as_slice(), [crate::complete::Item::New(title)] if title == "od"),
+                "# lists tags in use, not pages such as Odyssey: {:?}",
+                open.items
+            );
+        });
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, cx| {
             assert!(this.completion.is_none());
@@ -2322,6 +2336,12 @@ mod tests {
         outliner.read_with(cx, |this, cx| {
             assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od and [[Anoth]]");
             assert!(this.workspace.read(|graph| graph.find_page("Anoth").is_some()), "picking New Page creates it");
+        });
+        act(window, cx, |window, cx| window.input(" #fresh", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(this.editor.read(cx).value().ends_with("#fresh"));
+            assert!(this.workspace.read(|graph| graph.find_page("fresh").is_none()), "a new tag makes no page");
         });
     }
 

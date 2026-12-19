@@ -8,11 +8,12 @@
  */
 
 // Completing links and tags as they are typed. `[[` opens a list of page titles under the block, and
-// so does `#` at the start of a word; the letters typed after it filter the list. Up and Down move,
+// `#` at the start of a word a list of the tags in use; the letters typed after it filter the list. Up and Down move,
 // Enter or Tab write the picked title as `[[Title]]` or `#Tag` (`#[[Two Words]]` when the title needs
 // brackets), and Escape closes the list and leaves the text as typed. Typing `[[` closes it with `]]`
-// after the caret, as Logseq does. A title no page or tag has yet is offered last as New Page, and
-// picking it creates the page; Tab passes over a list holding only that row, so it still indents. The
+// after the caret, as Logseq does. A title nothing has yet is offered last, as New Page for a link,
+// which picking creates, or as New Tag, which is only written; Tab passes over a list holding only
+// that row, so it still indents. The
 // list reads the graph's index, so it costs a pass over page titles per keystroke, not a parse of
 // every block.
 
@@ -138,34 +139,31 @@ impl Outliner {
         });
     }
 
-    /// The titles that complete `trigger`: pages, and for a tag also the tags in use, then a new
-    /// page with the typed title when nothing has it. A list whose only title is an existing one
+    /// The titles that complete `trigger`: pages for a link, the tags in use for a tag, then the
+    /// typed title as a new one when nothing has it. A list whose only title is an existing one
     /// already typed in full offers nothing, so Tab and Enter keep their usual meaning.
     fn completion_items(&self, trigger: &Trigger) -> Vec<Item> {
         let workspace = &self.workspace;
-        let mut items: Vec<Item> = workspace.read(|graph| {
-            workspace
-                .index()
-                .complete(graph, &trigger.query, LIMIT)
-                .into_iter()
-                .filter_map(|page| graph.node(page).map(|node| Item::Page(page, node.title.clone())))
-                .collect()
-        });
         let query = trigger.query.trim();
-        if trigger.kind != Marker::Link && items.len() < LIMIT {
+        let mut items: Vec<Item> = if trigger.kind == Marker::Link {
+            workspace.read(|graph| {
+                workspace
+                    .index()
+                    .complete(graph, &trigger.query, LIMIT)
+                    .into_iter()
+                    .filter_map(|page| graph.node(page).map(|node| Item::Page(page, node.title.clone())))
+                    .collect()
+            })
+        } else {
             let key = normalize(query);
-            let mut tags: Vec<String> = workspace
-                .index()
-                .tags()
-                .into_iter()
-                .map(|(tag, _)| tag)
-                .filter(|tag| normalize(tag).starts_with(&key))
-                .filter(|tag| !items.iter().any(|item| normalize(item.title()) == normalize(tag)))
-                .collect();
-            tags.sort_by_key(|tag| tag.chars().count());
-            items.extend(tags.into_iter().take(LIMIT - items.len()).map(Item::Tag));
-        }
-        let taken = workspace.index().find_page(query).is_some() || items.iter().any(|item| normalize(item.title()) == normalize(query));
+            let mut tags: Vec<(String, usize)> =
+                workspace.index().tags().into_iter().filter(|(tag, _)| normalize(tag).contains(&key)).collect();
+            // Tags Starting With the Typed Text First, Then the Most Used.
+            tags.sort_by_key(|(tag, count)| (!normalize(tag).starts_with(&key), std::cmp::Reverse(*count), tag.chars().count()));
+            tags.into_iter().take(LIMIT).map(|(tag, _)| Item::Tag(tag)).collect()
+        };
+        let taken = items.iter().any(|item| normalize(item.title()) == normalize(query))
+            || (trigger.kind == Marker::Link && workspace.index().find_page(query).is_some());
         if !query.is_empty() && !taken {
             items.push(Item::New(query.to_owned()));
         }
@@ -224,7 +222,9 @@ impl Outliner {
     pub(crate) fn run_completion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(open) = self.completion.take() else { return false };
         let Some(item) = open.items.get(index.unwrap_or(open.selected)) else { return true };
-        if let Item::New(title) = item {
+        if let Item::New(title) = item
+            && open.trigger.kind == Marker::Link
+        {
             let created = self.workspace.page(title);
             self.report(created);
         }
@@ -258,6 +258,7 @@ impl Outliner {
                 Item::Page(..) if tag => ("hash", None),
                 Item::Page(..) => ("file-text", None),
                 Item::Tag(_) => ("hash", None),
+                Item::New(_) if tag => ("plus", Some("New Tag")),
                 Item::New(_) => ("plus", Some("New Page")),
             };
             h_stack()
