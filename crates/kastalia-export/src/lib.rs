@@ -483,7 +483,7 @@ mod tests {
     fn several_pages_export_as_one_document_with_sections_by_depth() {
         let mut graph = Graph::default();
         let mut ids = Vec::new();
-        for (title, text) in [("Projects", "Overview"), ("Projects/Acme", "Kickoff"), ("Projects/Acme/Q1", "Plan")] {
+        for (title, text) in [("Projects", "Overview"), ("Acme", "Kickoff"), ("Q1", "Plan")] {
             let page = NodeId::generate();
             let mut node = Node::page(title, None);
             if let Some(&parent) = ids.last() {
@@ -498,8 +498,8 @@ mod tests {
         let pages = [(ids[0], 0), (ids[1], 1), (ids[2], 2)];
         let document = document::write_pages(&graph, &pages, &Diagrams::new(), &Snippets::new()).unwrap();
         assert!(document.source.contains("#show: template.with(title: \"Projects\", properties: ())"));
-        assert!(document.source.contains("#section(title: \"Projects/Acme\", properties: (), depth: 1)"));
-        assert!(document.source.contains("#section(title: \"Projects/Acme/Q1\", properties: (), depth: 2)"));
+        assert!(document.source.contains("#section(title: \"Projects / Acme\", properties: (), depth: 1)"));
+        assert!(document.source.contains("#section(title: \"Projects / Acme / Q1\", properties: (), depth: 2)"));
         assert!(!document.source.contains("\"parent\""), "the parent link is bookkeeping, not a property to print");
         let kickoff = document.source.find("Kickoff").unwrap();
         assert!(document.source.find("Overview").unwrap() < kickoff && kickoff < document.source.find("Plan").unwrap());

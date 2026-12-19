@@ -163,7 +163,7 @@ impl Outliner {
         let describe = |node| {
             workspace.read(|graph| {
                 let found = graph.node(node)?;
-                let text = if found.title.is_empty() { found.content.clone() } else { found.title.clone() };
+                let text = if found.kind == kastalia_domain::Kind::Page { graph.page_title(node) } else { found.content.clone() };
                 Some((graph.page_of(node), text))
             })
         };

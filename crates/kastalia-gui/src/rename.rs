@@ -42,7 +42,7 @@ impl Outliner {
     /// Turns `page`'s title into a field holding its whole title; journals cannot be renamed.
     pub(crate) fn start_rename(&mut self, page: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(title) =
-            self.workspace.read(|graph| graph.node(page).filter(|node| node.journal.is_none()).map(|node| node.title.clone()))
+            self.workspace.read(|graph| graph.node(page).filter(|node| node.journal.is_none()).map(|_| graph.page_title(page)))
         else {
             return;
         };
@@ -86,7 +86,7 @@ impl Outliner {
     pub(crate) fn finish_rename(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.renaming.take() else { return };
         let title = self.title_input.read(cx).value().trim().to_owned();
-        let unchanged = self.workspace.read(|graph| graph.node(page).is_none_or(|node| node.title == title));
+        let unchanged = self.workspace.read(|graph| graph.node(page).is_none_or(|_| graph.page_title(page) == title));
         if !unchanged {
             self.rename_page(page, &title);
         }

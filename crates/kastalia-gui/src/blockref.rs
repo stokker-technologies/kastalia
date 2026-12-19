@@ -63,7 +63,7 @@ impl Outliner {
                 None => (None, String::new(), Vec::new()),
             },
             Embed::Page(name) => match graph.find_page(name).and_then(|page| Some((page, graph.node(page)?))) {
-                Some((page, node)) => (Some(page), kastalia_domain::namespace::display(&node.title), graph.visible(page)),
+                Some((page, _)) => (Some(page), graph.display_title(page), graph.visible(page)),
                 None => (None, name.clone(), Vec::new()),
             },
         });

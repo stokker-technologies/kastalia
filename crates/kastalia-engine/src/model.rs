@@ -417,7 +417,7 @@ pub(crate) fn files(node: &Node) -> Vec<File> {
 }
 
 pub(crate) fn metadata(view: &View<'_>, id: NodeId, node: &Node) -> Metadata {
-    let found = view.index.metadata(id, node, view.store.stamp(id));
+    let found = view.index.metadata(view.graph, id, node, view.store.stamp(id));
     Metadata {
         identifier: found.identifier,
         label: found.label,
@@ -432,7 +432,7 @@ pub(crate) fn metadata(view: &View<'_>, id: NodeId, node: &Node) -> Metadata {
 pub(crate) fn page_info(graph: &View<'_>, id: NodeId, node: &Node) -> PageInfo {
     PageInfo {
         id,
-        title: node.title.clone(),
+        title: graph.page_title(id),
         journal: node.journal.and_then(journal_date),
         properties: properties(node),
         block_count: graph.block_count(id),

@@ -149,27 +149,27 @@ pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Do
 /// each later one starts with the `section` helper, its title set by its depth, then its blocks.
 /// `None` when the graph has none of the pages. Typst code runs only in the `snippets` given.
 pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Option<Document> {
-    let pages: Vec<_> = pages.iter().filter_map(|&(page, depth)| Some((graph.node(page)?, depth))).collect();
-    let (first, _) = pages.first()?;
+    let pages: Vec<_> = pages.iter().filter_map(|&(page, depth)| Some((graph.node(page)?, depth, graph.display_title(page)))).collect();
+    let (first, _, first_title) = pages.first()?;
     let mut out = Document {
         source: PREAMBLE.to_owned(),
         ..Document::default()
     };
-    let _ = writeln!(out.source, "#set document(title: {})", string(&first.title));
+    let _ = writeln!(out.source, "#set document(title: {})", string(first_title));
     let _ = writeln!(
         out.source,
         "#show: template.with(title: {}, properties: {})
 ",
-        string(&first.title),
+        string(first_title),
         properties(first)
     );
-    for (index, (node, depth)) in pages.iter().enumerate() {
+    for (index, (node, depth, title)) in pages.iter().enumerate() {
         if index > 0 {
             let _ = writeln!(
                 out.source,
                 "#section(title: {}, properties: {}, depth: {depth})
 ",
-                string(&node.title),
+                string(title),
                 properties(node)
             );
         }

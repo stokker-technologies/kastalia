@@ -88,8 +88,11 @@ impl GraphLayout {
     /// Lays out every page with a simple spring embedding: references pull, all pages repel.
     pub fn compute(graph: &Graph) -> Self {
         let pages = graph.pages();
-        let index: BTreeMap<String, usize> =
-            pages.iter().enumerate().filter_map(|(position, id)| graph.node(*id).map(|node| (normalize(&node.title), position))).collect();
+        let index: BTreeMap<String, usize> = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(position, id)| graph.node(*id).map(|_| (normalize(&graph.page_title(*id)), position)))
+            .collect();
         let positions_of: HashMap<NodeId, usize> = pages.iter().enumerate().map(|(position, id)| (*id, position)).collect();
         let mut edges: Vec<(usize, usize)> = graph
             .page_links()
@@ -227,7 +230,7 @@ impl GraphLayout {
             .iter()
             .map(|id| match graph.node(*id) {
                 Some(node) if node.journal.is_some() => Kind::Journal,
-                Some(node) if tags.contains(&normalize(&node.title)) => Kind::Tag,
+                Some(_) if tags.contains(&normalize(&graph.page_title(*id))) => Kind::Tag,
                 _ => Kind::Page,
             })
             .collect();
@@ -236,8 +239,7 @@ impl GraphLayout {
             .zip(positions)
             .zip(degree)
             .map(|((id, position), degree)| {
-                let title =
-                    graph.node(*id).map(|node| SharedString::from(kastalia_domain::namespace::display(&node.title))).unwrap_or_default();
+                let title = graph.node(*id).map(|_| SharedString::from(graph.display_title(*id))).unwrap_or_default();
                 (*id, title, point(position.x + 40., position.y + 40.), degree)
             })
             .collect();

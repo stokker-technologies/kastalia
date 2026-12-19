@@ -36,9 +36,10 @@ use crate::namespace::{SEPARATOR, canonical, parts};
 
 /* === Public Functions === */
 
-/// The edit that renames `page` to `title` and rewrites everything naming it or the pages under it.
-/// Titles are stored [canonical](canonical). Filing the page under the namespace its new title
-/// names is the workspace's part, since that may create pages.
+/// The edit that renames `page` to the title `title` and rewrites every reference to it or to the
+/// pages under it. The page takes the title's last part as its own name; the pages under it keep
+/// theirs, since their titles are built from it. Filing the page under the namespace the rest of
+/// the title names is the workspace's part, since that may create pages.
 pub fn rename(graph: &Graph, page: NodeId, title: &str) -> Result<RenamePage, Error> {
     let node = graph.require(page)?;
     if node.kind != Kind::Page {
@@ -52,27 +53,17 @@ pub fn rename(graph: &Graph, page: NodeId, title: &str) -> Result<RenamePage, Er
     if title.is_empty() {
         return Err(Error::EmptyTitle);
     }
-    // The Page, Then Each Page Whose Slash Title Starts With Its Old One, With the Prefix Replaced.
-    let old = node.title.trim().to_owned();
-    let mut titles = vec![PageTitle { page, title: title.to_owned() }];
-    let old_parts = parts(&old).unwrap_or_else(|| vec![old.as_str()]);
-    for (id, other) in &graph.nodes {
-        if *id == page || other.kind != Kind::Page || other.journal.is_some() {
-            continue;
-        }
-        let Some(own) = parts(&other.title) else { continue };
-        let under = own.len() > old_parts.len() && own.iter().zip(&old_parts).all(|(own, old)| normalize(own) == normalize(old));
-        if under {
-            let rest = own[old_parts.len()..].join(&SEPARATOR.to_string());
-            titles.push(PageTitle {
-                page: *id,
-                title: format!("{title}{SEPARATOR}{rest}"),
-            });
+    let name = parts(title).and_then(|parts| parts.last().map(|last| (*last).to_owned())).unwrap_or_else(|| title.to_owned());
+    let titles = vec![PageTitle { page, title: name }];
+    // References Name Titles, So Each Under the Page Moves From Its Old Title to the New One.
+    let old = graph.page_title(page);
+    let mut renamed: HashMap<String, String> = HashMap::from([(normalize(&old), title.to_owned())]);
+    for under in graph.page_descendants(page) {
+        let own = graph.page_title(under);
+        if let Some(rest) = own.get(old.len()..).and_then(|rest| rest.strip_prefix(SEPARATOR)) {
+            renamed.insert(normalize(&own), format!("{title}{SEPARATOR}{rest}"));
         }
     }
-    titles[1..].sort_by(|left, right| left.title.cmp(&right.title));
-    let renamed: HashMap<String, String> =
-        titles.iter().filter_map(|entry| graph.node(entry.page).map(|node| (normalize(&node.title), entry.title.clone()))).collect();
 
     let mut blocks = Vec::new();
     let mut ids: Vec<&NodeId> = graph.nodes.keys().collect();
@@ -175,7 +166,15 @@ mod tests {
     fn references_keep_their_form_and_namespaces_follow() {
         let mut graph = Graph::default();
         let (project, _) = page(&mut graph, "Project", "");
-        let (child, _) = page(&mut graph, "project/notes", "");
+        let (child, _) = page(&mut graph, "notes", "");
+        Edit::from(SetProperty {
+            node: child,
+            key: crate::namespace::PARENT.into(),
+            value: Some(crate::namespace::parent_property(project)),
+        })
+        .commit_to(&mut graph)
+        .unwrap();
+        assert_eq!(graph.page_title(child), "Project/notes");
         let (_, links) = page(&mut graph, "Today", "see [[project]], #Project and #[[Project]]; also `[[Project]]`");
         let (_, nested) = page(&mut graph, "Plan", "read [[Project/Notes]] then [[Projects]]");
         Edit::from(SetProperty {
@@ -191,8 +190,9 @@ mod tests {
 
         let edit = rename(&graph, project, "Big Project").unwrap();
         Edit::from(edit).commit_to(&mut graph).unwrap();
-        assert_eq!(graph.node(project).unwrap().title, "Big Project");
-        assert_eq!(graph.node(child).unwrap().title, "Big Project/notes");
+        assert_eq!(graph.node(project).unwrap().name, "Big Project");
+        assert_eq!(graph.node(child).unwrap().name, "notes", "a page under it keeps its own name");
+        assert_eq!(graph.page_title(child), "Big Project/notes");
         assert_eq!(text(&graph, links), "see [[Big Project]], #[[Big Project]] and #[[Big Project]]; also `[[Project]]`");
         assert_eq!(text(&graph, nested), "read [[Big Project/notes]] then [[Projects]]");
         let node = graph.node(nested).unwrap();
@@ -218,6 +218,6 @@ mod tests {
         .unwrap();
         assert_eq!(rename(&graph, journal, "x").err(), Some(Error::JournalTitle(journal)));
         Edit::from(rename(&graph, project, "PROJECT").unwrap()).commit_to(&mut graph).unwrap();
-        assert_eq!(graph.node(project).unwrap().title, "PROJECT");
+        assert_eq!(graph.node(project).unwrap().name, "PROJECT");
     }
 }

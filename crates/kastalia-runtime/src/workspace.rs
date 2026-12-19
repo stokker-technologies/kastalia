@@ -36,8 +36,8 @@ use kastalia_blobs::{BlobStore, Folder, Memory};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::namespace;
 use kastalia_domain::{
-    ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, Patch,
-    Query, Rebase, RenamePage, SetProperty, Settled, Slot, Stamp,
+    ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, PageTitle,
+    Patch, Query, Rebase, RenamePage, SetProperty, Settled, Slot, Stamp,
 };
 use kastalia_storage::{Cause, Context, Envelope, Store, decode_op};
 
@@ -48,6 +48,10 @@ pub const LOCAL: &str = "local";
 
 /// The principal operations from other replicas are committed as, so they never enter anyone's undo.
 pub const SYNC: &str = "sync";
+
+/// The principal the graph's own upkeep is committed as, such as giving pages from before page
+/// names their own names, so no one's undo takes it back.
+pub const UPKEEP: &str = "upkeep";
 
 /// How many times closing asks Harmos to stop before reporting its error.
 const STOP_ATTEMPTS: usize = 3;
@@ -183,6 +187,9 @@ impl Workspace {
         let mut workspace = Self::with(Store::open(path)?, blobs, principal)?;
         workspace.path = Some(path.to_owned());
         workspace._lock = Some(lock);
+        // Pages From Before Page Names Take Their Own Names Here, Whoever Opens the Graph. A Graph
+        // That Cannot Be Arranged Still Opens; Its Pages Keep Their Whole Titles as Names Until Then.
+        let _ = workspace.arrange_namespaces();
         Ok(workspace)
     }
 
@@ -553,9 +560,10 @@ impl Workspace {
         Ok(())
     }
 
-    /// Renames `page` to `title`, rewriting everything that names it or the pages under it, and files
-    /// it under the page its new title names, creating the pages missing above it first. A title
-    /// that leaves a namespace takes the page to the top level. Returns the rename it committed.
+    /// Renames `page` to `title`, rewriting every reference to it or to the pages under it, and
+    /// files it under the page the rest of its title names, creating the pages missing above it
+    /// first: `Areas/Notes` names the page `Notes` and moves it, and the pages under it, beneath
+    /// `Areas`. A title without a separator takes the page to the top level. Returns the rename.
     pub fn rename_page(&mut self, page: NodeId, title: &str) -> Result<RenamePage> {
         self.rename_page_as(&self.actor.clone(), page, title)
     }
@@ -563,159 +571,119 @@ impl Workspace {
     /// [`Workspace::rename_page`] on behalf of `principal`.
     pub fn rename_page_as(&mut self, principal: &str, page: NodeId, title: &str) -> Result<RenamePage> {
         let mut rename = self.read(|graph| kastalia_domain::rename::rename(graph, page, title))?;
-        let title = rename.titles[0].title.clone();
-        let (old, linked) = self.read(|graph| {
-            let node = graph.node(page);
-            (node.map(|node| node.title.clone()).unwrap_or_default(), node.and_then(|node| node.properties.get(namespace::PARENT).cloned()))
-        });
-        // A Flat Title Renamed to Another Flat One Keeps Wherever the Page Was Filed.
-        if namespace::parts(&title).is_none() && namespace::parts(&old).is_none() {
-            self.apply_as(principal, rename.clone())?;
-            return Ok(rename);
-        }
+        let title = namespace::canonical(title);
         // Checked Before Pages Are Created Above It, So a Refused Rename Leaves Nothing Behind.
-        let renamed: HashSet<NodeId> = rename.titles.iter().map(|entry| entry.page).collect();
-        if self.read(|graph| graph.find_page(&title)).is_some_and(|other| !renamed.contains(&other)) {
+        if self.read(|graph| graph.find_page(&title)).is_some_and(|other| other != page) {
             return Err(Error::Refused(kastalia_domain::Error::TitleTaken(title)));
         }
         for above in namespace::ancestor_titles(&title) {
-            if let Some(parent) = self.read(|graph| graph.find_page(&above)).filter(|above| renamed.contains(above)) {
+            if let Some(parent) = self.read(|graph| graph.find_page(&above).filter(|above| graph.is_page_within(*above, page))) {
                 return Err(Error::Refused(kastalia_domain::Error::PageCycle { page, parent }));
             }
         }
         let parent = match namespace::parent_title(&title) {
             None => None,
-            Some(above) => {
-                if self.read(|graph| graph.find_page(&above)).is_none() {
-                    let arrange = self.plan_namespaces(std::slice::from_ref(&above));
-                    self.apply_as(principal, arrange)?;
-                }
-                self.read(|graph| graph.find_page(&above).filter(|parent| graph.node(*parent).is_some_and(|node| node.journal.is_none())))
-            }
+            Some(above) => Some(self.ensure_path(principal, &above)?),
         };
-        let value = parent.map(namespace::parent_property);
-        if value != linked {
+        if parent != self.read(|graph| graph.page_parent(page)) {
             rename.values.push(SetProperty {
                 node: page,
                 key: namespace::PARENT.to_owned(),
-                value,
+                value: parent.map(namespace::parent_property),
             });
         }
         self.apply_as(principal, rename.clone())?;
         Ok(rename)
     }
 
-    /// Files the page titled `title` under the page its title names, creating the pages missing
-    /// above it, when it is namespaced and not filed yet. Commits nothing otherwise.
-    pub fn file_page_as(&mut self, principal: &str, title: &str) -> Result<()> {
-        if namespace::parts(title).is_none() {
-            return Ok(());
-        }
-        let arrange = self.plan_namespaces(&[title.to_owned()]);
-        if !arrange.create.is_empty() || !arrange.parents.is_empty() {
-            self.apply_as(principal, arrange)?;
-        }
-        Ok(())
-    }
-
-    /// Files every named page whose title is namespaced, such as `Projects/Acme`, and that has no
-    /// parent yet under the page its title names, creating the missing pages above it. Graphs from
-    /// before namespaces, and imports, are arranged this way; a page with a parent keeps it. Returns
-    /// how many pages it filed, and commits nothing when there are none. A replica of a shared graph
-    /// files nothing: the host does it for everyone.
+    /// Gives every page still named by a whole namespaced title, as graphs from before page names
+    /// and imports have them, its own name and files it under the pages its title names, creating
+    /// the ones missing: a page named `Projects/Acme` becomes `Acme` under `Projects`. A page filed
+    /// under a parent whose title its own does not start with moves along with that parent. Two
+    /// pages that would end up with one title keep apart with a number, as `Acme (2)`. Returns how
+    /// many pages it changed, as one edit of the [`UPKEEP`] principal, so no undo takes it back; a
+    /// replica of a shared graph changes nothing, as its server does it for everyone.
     pub fn arrange_namespaces(&mut self) -> Result<usize> {
         // A Replica Leaves This to the Server, Whose Graph It Mirrors (Its Address Is `remote_server`).
         if self.store.sync_value("remote_server")?.is_some() {
             return Ok(0);
         }
-        let principal = self.actor.clone();
-        let titles: Vec<String> = self.read(|graph| {
-            let mut titles: Vec<String> = graph
-                .nodes
-                .iter()
-                .filter(|(id, node)| {
-                    node.kind == Kind::Page
-                        && node.journal.is_none()
-                        && !node.properties.contains_key(namespace::PARENT)
-                        && graph.page_parent(**id).is_none()
-                })
-                .filter(|(_, node)| namespace::parts(&node.title).is_some())
-                .map(|(_, node)| node.title.clone())
-                .collect();
-            titles.sort();
-            titles
-        });
-        let arrange = self.plan_namespaces(&titles);
-        let filed = arrange.parents.len();
-        if filed > 0 {
-            self.apply_as(&principal, arrange)?;
+        let graph_id = self.store.graph_id();
+        let plan = self.read(|graph| plan_names(graph, graph_id));
+        let changed = plan.titles.len().max(plan.parents.len());
+        if !plan.create.is_empty() || !plan.titles.is_empty() || !plan.parents.is_empty() {
+            self.apply_as(UPKEEP, plan)?;
         }
-        Ok(filed)
+        Ok(changed)
     }
 
-    /// The edit that creates the pages missing along each of `titles`' paths, the titles themselves
-    /// included, and links each page that has no parent to the one its title names. Pages created
-    /// above another get ids derived from the graph and their name, so two devices that file the
-    /// same new path create the same pages.
-    fn plan_namespaces(&mut self, titles: &[String]) -> ArrangePages {
-        let graph_id = self.store.graph_id();
-        let mut arrange = ArrangePages { create: Vec::new(), parents: Vec::new() };
-        // Pages This Edit Creates or Links, by Name, So Shared Ancestors Are Planned Once.
-        let mut planned: HashMap<String, NodeId> = HashMap::new();
-        for title in titles {
-            let Some(parts) = namespace::parts(title) else { continue };
-            let mut parent: Option<NodeId> = None;
-            for count in 1..=parts.len() {
-                let path = parts[..count].join(&namespace::SEPARATOR.to_string());
-                let name = normalize(&path);
-                let existing = planned.get(&name).copied().or_else(|| self.read(|graph| graph.find_page(&path)));
-                let page = match existing {
-                    Some(page) => page,
-                    None => {
-                        let (page, block) = match count == parts.len() {
-                            true => (self.allocate(), self.allocate()),
-                            false => (
-                                NodeId::derive(graph_id, &format!("namespace/{name}")),
-                                NodeId::derive(graph_id, &format!("namespace/{name}/block")),
-                            ),
-                        };
-                        arrange.create.push(CreatePage {
-                            page,
-                            title: path.clone(),
-                            journal: None,
-                            block,
-                        });
-                        page
-                    }
-                };
-                let fresh = !planned.contains_key(&name);
-                planned.insert(name, page);
-                let unfiled = self.read(|graph| graph.node(page).is_none_or(|node| !node.properties.contains_key(namespace::PARENT)));
-                let journal = self.read(|graph| graph.node(page).is_some_and(|node| node.journal.is_some()));
-                if let Some(parent) = parent
-                    && fresh
-                    && unfiled
-                    && !journal
-                {
-                    arrange.parents.push(PageParent { page, parent: Some(parent) });
-                }
-                if journal {
-                    break;
-                }
-                parent = Some(page);
-            }
+    /// The page titled `title`, created with the pages missing above it when there is none: each
+    /// missing page takes its part of the title as its name and goes under the one before it. Pages
+    /// created above another get ids derived from the graph and their title, so two devices that
+    /// make the same path create the same pages.
+    fn ensure_path(&mut self, principal: &str, title: &str) -> Result<NodeId> {
+        if let Some(page) = self.read(|graph| graph.find_page(title)) {
+            return Ok(page);
         }
-        arrange
+        let parts: Vec<String> = match namespace::parts(title) {
+            Some(parts) => parts.into_iter().map(str::to_owned).collect(),
+            None => vec![title.trim().to_owned()],
+        };
+        let graph_id = self.store.graph_id();
+        let mut arrange = ArrangePages::default();
+        let mut parent: Option<NodeId> = None;
+        let mut last = None;
+        for count in 1..=parts.len() {
+            let path = parts[..count].join(&namespace::SEPARATOR.to_string());
+            let page = match self.read(|graph| graph.find_page(&path)) {
+                Some(page) if self.read(|graph| graph.node(page).is_some_and(|node| node.journal.is_some())) && count < parts.len() => {
+                    return Err(Error::Refused(kastalia_domain::Error::NotNamespaced(page)));
+                }
+                Some(page) => page,
+                None => {
+                    let (page, block) = match count == parts.len() {
+                        true => (self.allocate(), self.allocate()),
+                        false => {
+                            let key = normalize(&path);
+                            (
+                                NodeId::derive(graph_id, &format!("namespace/{key}")),
+                                NodeId::derive(graph_id, &format!("namespace/{key}/block")),
+                            )
+                        }
+                    };
+                    arrange.create.push(CreatePage {
+                        page,
+                        title: parts[count - 1].clone(),
+                        journal: None,
+                        block,
+                    });
+                    if parent.is_some() {
+                        arrange.parents.push(PageParent { page, parent });
+                    }
+                    page
+                }
+            };
+            parent = Some(page);
+            last = Some(page);
+        }
+        match (arrange.create.len(), arrange.parents.is_empty()) {
+            (0, _) => {}
+            // A Page With Nothing Above It Is an Ordinary New Page.
+            (1, true) => self.apply_as(principal, arrange.create.remove(0))?,
+            _ => self.apply_as(principal, arrange)?,
+        }
+        last.ok_or(Error::Refused(kastalia_domain::Error::EmptyTitle))
     }
 
     fn ensure_page(&mut self, principal: &str, title: &str, journal: Option<u32>) -> Result<NodeId> {
         if let Some(page) = self.read(|graph| graph.find_page(title)) {
             return Ok(page);
         }
-        if journal.is_none() && namespace::parts(title).is_some() {
-            let arrange = self.plan_namespaces(&[title.to_owned()]);
-            self.apply_as(principal, arrange)?;
-            return self.read(|graph| graph.find_page(title)).ok_or(Error::Refused(kastalia_domain::Error::EmptyTitle));
+        if journal.is_none() {
+            if title.trim().is_empty() {
+                return Err(Error::Refused(kastalia_domain::Error::EmptyTitle));
+            }
+            return self.ensure_path(principal, title);
         }
         let page = self.allocate();
         let block = self.allocate();
@@ -723,7 +691,7 @@ impl Workspace {
             principal,
             CreatePage {
                 page,
-                title: namespace::canonical(title),
+                title: title.trim().to_owned(),
                 journal,
                 block,
             },
@@ -968,7 +936,7 @@ impl Workspace {
 
     /// The metadata of the live node `id`: identity, label, description, tags, attributes and times.
     pub fn metadata(&self, id: NodeId) -> Option<Metadata> {
-        self.read(|graph| graph.node(id).map(|node| self.index().metadata(id, node, self.store.stamp(id))))
+        self.read(|graph| graph.node(id).map(|node| self.index().metadata(graph, id, node, self.store.stamp(id))))
     }
 
     /// The live nodes `query` selects, in its order.
@@ -1017,6 +985,120 @@ pub fn mime(name: &str) -> &'static str {
 }
 
 /* === Private Functions === */
+
+/// The edit [`Workspace::arrange_namespaces`] commits: each page's intended title is its whole name
+/// when that name is a namespaced title, or else its parent's intended title and its name; every
+/// page then takes the last part as its name and goes under the page the rest names.
+fn plan_names(graph: &Graph, graph_id: NodeId) -> ArrangePages {
+    let mut arrange = ArrangePages::default();
+    let pages: Vec<NodeId> =
+        graph.nodes.iter().filter(|(_, node)| node.kind == Kind::Page && node.journal.is_none()).map(|(id, _)| *id).collect();
+    if !pages.iter().any(|page| graph.node(*page).is_some_and(|node| namespace::parts(&node.name).is_some())) {
+        return arrange;
+    }
+    let mut intended: HashMap<NodeId, String> = HashMap::new();
+    for page in &pages {
+        intended_title(graph, *page, &mut intended, &mut HashSet::new());
+    }
+    // Shallow Titles First, So a Page's Parent Is Placed Before It.
+    let mut order: Vec<(usize, String, NodeId)> = pages
+        .iter()
+        .map(|page| {
+            let title = intended[page].clone();
+            (namespace::parts(&title).map_or(1, |parts| parts.len()), normalize(&title), *page)
+        })
+        .collect();
+    order.sort();
+    // Every Title After the Edit, Journals Included, So No Two Pages End Up With One.
+    let mut placed: HashMap<String, NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.kind == Kind::Page && node.journal.is_some())
+        .map(|(id, node)| (normalize(&node.name), *id))
+        .collect();
+    let separator = namespace::SEPARATOR.to_string();
+    for (_, _, page) in order {
+        let title = intended[&page].clone();
+        let parts: Vec<String> =
+            namespace::parts(&title).map_or_else(|| vec![title.trim().to_owned()], |parts| parts.into_iter().map(str::to_owned).collect());
+        let mut parent: Option<NodeId> = None;
+        for count in 1..parts.len() {
+            let path = parts[..count].join(&separator);
+            let key = normalize(&path);
+            let above = match placed.get(&key) {
+                Some(above) => *above,
+                None => {
+                    let above = NodeId::derive(graph_id, &format!("namespace/{key}"));
+                    let block = NodeId::derive(graph_id, &format!("namespace/{key}/block"));
+                    arrange.create.push(CreatePage {
+                        page: above,
+                        title: parts[count - 1].clone(),
+                        journal: None,
+                        block,
+                    });
+                    if parent.is_some() {
+                        arrange.parents.push(PageParent { page: above, parent });
+                    }
+                    placed.insert(key, above);
+                    above
+                }
+            };
+            parent = Some(above);
+        }
+        let own = parts.last().cloned().unwrap_or_default();
+        let prefix = parts[..parts.len() - 1].join(&separator);
+        let mut name = own.clone();
+        let mut copy = 1;
+        loop {
+            let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}{separator}{name}") };
+            match placed.get(&normalize(&path)) {
+                Some(other) if *other != page => {
+                    copy += 1;
+                    name = format!("{own} ({copy})");
+                }
+                _ => {
+                    placed.insert(normalize(&path), page);
+                    break;
+                }
+            }
+        }
+        if graph.node(page).is_some_and(|node| node.name != name) {
+            arrange.titles.push(PageTitle { page, title: name });
+        }
+        if graph.page_parent(page) != parent {
+            arrange.parents.push(PageParent { page, parent });
+        }
+    }
+    arrange
+}
+
+/// The title `page` is meant to have; see [`plan_names`]. A cycle of parent links counts as none.
+fn intended_title(graph: &Graph, page: NodeId, memo: &mut HashMap<NodeId, String>, visiting: &mut HashSet<NodeId>) -> String {
+    if let Some(title) = memo.get(&page) {
+        return title.clone();
+    }
+    let Some(node) = graph.node(page) else { return String::new() };
+    visiting.insert(page);
+    let parent = graph.page_parent(page).filter(|parent| !visiting.contains(parent));
+    let above = parent
+        .map(|parent| (intended_title(graph, parent, memo, visiting), graph.node(parent).map(|node| namespace::canonical(&node.name))));
+    let name = namespace::canonical(&node.name);
+    let starts = |prefix: &str| normalize(&name).starts_with(&format!("{}{}", normalize(prefix), namespace::SEPARATOR));
+    let title = match above {
+        // A Page From Before Page Names Holds Its Whole Title Already.
+        Some((intended, old)) if namespace::parts(&name).is_some() && (starts(&intended) || old.as_deref().is_some_and(starts)) => {
+            match old.as_deref().filter(|old| starts(old)) {
+                Some(old) => format!("{intended}{}", &name[old.len()..]),
+                None => name,
+            }
+        }
+        Some((intended, _)) => format!("{intended}{}{name}", namespace::SEPARATOR),
+        None => name,
+    };
+    visiting.remove(&page);
+    memo.insert(page, title.clone());
+    title
+}
 
 /// The field an operation writes; a create writes none, as ids never collide.
 fn field(op: &Op) -> Option<Field> {

@@ -173,9 +173,8 @@ impl Outliner {
     fn render_agent_edits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let now = Instant::now();
-        let titles = |page: Option<NodeId>| {
-            page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|node| kastalia_domain::namespace::display(&node.title))))
-        };
+        let titles =
+            |page: Option<NodeId>| page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|_| graph.display_title(page))));
         let agents = self.agents.by_agent().into_iter().enumerate().map(|(index, (identity, changes))| {
             let principal = identity.principal.clone();
             let allowed = self.agents.approved().contains(&principal);

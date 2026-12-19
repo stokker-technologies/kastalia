@@ -191,7 +191,7 @@ impl Outliner {
                     .index()
                     .complete(graph, &trigger.query, LIMIT)
                     .into_iter()
-                    .filter_map(|page| graph.node(page).map(|node| Item::Page(page, node.title.clone())))
+                    .filter_map(|page| graph.node(page).map(|_| Item::Page(page, graph.page_title(page))))
                     .collect()
             })
         } else {

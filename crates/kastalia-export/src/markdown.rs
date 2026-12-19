@@ -39,7 +39,7 @@ use kastalia_domain::markup::{self, InlineKind, PrefixKind, Script, Style};
 use kastalia_domain::metadata::TAGS;
 use kastalia_domain::outline::{self, TextBlock};
 use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, REPEAT, Repeat, SCHEDULED, STATUS, Status};
-use kastalia_domain::{Graph, Node, NodeId, Property, PropertyKind};
+use kastalia_domain::{Graph, Kind, Node, NodeId, Property, PropertyKind};
 use time::OffsetDateTime;
 use time::macros::format_description;
 
@@ -230,7 +230,7 @@ fn page_text(graph: &Graph, page: NodeId, up: &str, referenced: &HashSet<NodeId>
     let mut out = String::new();
     let mut front = Vec::new();
     if node.journal.is_none() {
-        front.push(("title".to_owned(), yaml(&node.title)));
+        front.push(("title".to_owned(), yaml(&graph.page_title(page))));
     }
     for (key, value) in properties(graph, node) {
         front.push((key, yaml(&value)));
@@ -337,8 +337,8 @@ fn properties(graph: &Graph, node: &Node) -> Vec<(String, String)> {
 fn value(graph: &Graph, property: &Property) -> String {
     match property.kind {
         PropertyKind::Node => NodeId::parse(&property.value)
-            .and_then(|id| graph.node(id))
-            .map(|node| format!("[[{}]]", if node.title.is_empty() { &node.content } else { &node.title }))
+            .and_then(|id| Some((id, graph.node(id)?)))
+            .map(|(id, node)| format!("[[{}]]", if node.kind == Kind::Block { node.content.clone() } else { graph.page_title(id) }))
             .unwrap_or_else(|| property.value.clone()),
         _ => property.value.replace('\n', " "),
     }
@@ -601,7 +601,7 @@ mod tests {
             &mut graph,
             Node {
                 kind: Kind::Page,
-                title: "Dec 18th, 2026".into(),
+                name: "Dec 18th, 2026".into(),
                 journal: Some(20261218),
                 ..Node::default()
             },
