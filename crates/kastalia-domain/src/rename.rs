@@ -34,9 +34,6 @@ use crate::namespace::{SEPARATOR, canonical, parts};
 
 /* === Constants === */
 
-/// Characters that end a bare `#tag`, so a title holding one is written `#[[…]]`.
-const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
-
 /* === Public Functions === */
 
 /// The edit that renames `page` to `title` and rewrites everything naming it or the pages under it.
@@ -130,7 +127,7 @@ pub fn rewrite(text: &str, renamed: &HashMap<String, String>) -> Option<String> 
         let source = &text[reference.span.clone()];
         let written = match reference.kind {
             ReferenceKind::Link => format!("[[{new}]]"),
-            ReferenceKind::Tag if source.starts_with("#[[") || !bare_tag(new) => format!("#[[{new}]]"),
+            ReferenceKind::Tag if source.starts_with("#[[") || !markup::bare_tag(new) => format!("#[[{new}]]"),
             ReferenceKind::Tag => format!("#{new}"),
         };
         if written != source {
@@ -147,11 +144,6 @@ pub fn rewrite(text: &str, renamed: &HashMap<String, String>) -> Option<String> 
 }
 
 /* === Private Functions === */
-
-/// Whether `title` can be written as a bare `#tag`.
-fn bare_tag(title: &str) -> bool {
-    !title.is_empty() && !title.contains(char::is_whitespace) && !title.contains(TAG_END)
-}
 
 /* === Tests === */
 

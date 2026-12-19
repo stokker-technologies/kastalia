@@ -1171,17 +1171,36 @@ impl Outliner {
     /// Converts the open graph to tags as their own kind: every page something tags becomes a tag,
     /// and `#` references to journal days become links. A backup is taken first when anything changes.
     fn adopt_all_tags(&mut self) {
+        // Tags Written the Old, Looser Way, Such as `#to-do`, Take Brackets First, So They Keep Their Title.
+        let mut backed_up = false;
+        if let Some(edit) = self.workspace.read(tag::bracket_loose) {
+            if !self.backup_before_converting() {
+                return;
+            }
+            backed_up = true;
+            let result = self.workspace.apply(edit);
+            self.report(result);
+        }
         let titles: Vec<String> = self.workspace.index().tags().into_iter().map(|(title, _)| title).collect();
         let workspace = &self.workspace;
         let Some(edit) = workspace.read(|graph| tag::adopt(graph, workspace.index(), titles.iter().map(String::as_str))) else { return };
-        if let Some(path) = self.workspace.path().map(Path::to_path_buf)
-            && let Err(error) = crate::backups::take_now(&path)
-        {
-            self.status = Some(format!("Tags were not converted: the backup before it failed: {error}").into());
+        if !backed_up && !self.backup_before_converting() {
             return;
         }
         let result = self.workspace.apply(edit);
         self.report(result);
+    }
+
+    /// Takes a backup of the open graph before tags are converted; false, with a problem shown, when
+    /// it failed, so nothing is converted without one.
+    fn backup_before_converting(&mut self) -> bool {
+        if let Some(path) = self.workspace.path().map(Path::to_path_buf)
+            && let Err(error) = crate::backups::take_now(&path)
+        {
+            self.status = Some(format!("Tags were not converted: the backup before it failed: {error}").into());
+            return false;
+        }
+        true
     }
 
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
@@ -2716,6 +2735,25 @@ mod tests {
             this.route = Route::Journals;
             this.welcome_once(cx);
             assert_eq!(this.route, Route::Journals, "the guide is offered only once");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn loose_tags_take_brackets_when_the_graph_opens(cx: &mut TestAppContext) {
+        let (_window, outliner) = open(cx);
+        outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let block = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block,
+                    content: "plan #to-do and #rust".into(),
+                })
+                .unwrap();
+            this.adopt_all_tags();
+            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().content.clone()), "plan #[[to-do]] and #rust");
+            let tags: Vec<String> = this.workspace.index().tags().into_iter().map(|(title, _)| title).collect();
+            assert!(tags.iter().any(|tag| tag == "to-do") && !tags.iter().any(|tag| tag == "to"), "the tag keeps its title: {tags:?}");
         });
     }
 

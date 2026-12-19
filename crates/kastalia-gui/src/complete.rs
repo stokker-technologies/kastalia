@@ -50,9 +50,6 @@ const QUERY_LIMIT: usize = 80;
 /// The list's width.
 const WIDTH: f32 = 340.;
 
-/// Characters that end a bare `#tag`, as the markup reads it.
-const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
-
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -418,7 +415,8 @@ pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
     let hash = line.rfind('#')?;
     let query = &line[hash + 1..];
     let opens = line[..hash].chars().next_back().is_none_or(char::is_whitespace);
-    let word = !query.contains(char::is_whitespace) && !query.contains(TAG_END) && query.chars().count() <= QUERY_LIMIT;
+    // A Bare Tag Is Letters and Digits, So Anything Else Typed After `#` Closes the List.
+    let word = query.chars().all(char::is_alphanumeric) && query.chars().count() <= QUERY_LIMIT;
     (opens && word && !inside_raw(&line[..hash])).then(|| Trigger {
         start: line_start + hash,
         query: query.to_owned(),
@@ -439,8 +437,7 @@ pub fn replacement(value: &str, cursor: usize, trigger: &Trigger, title: &str) -
     let text = match trigger.kind {
         Marker::Block => format!("(({title}))"),
         Marker::Link => format!("[[{title}]]"),
-        Marker::Tag if title.contains(char::is_whitespace) || title.contains(TAG_END) => format!("#[[{title}]]"),
-        Marker::Tag => format!("#{title}"),
+        Marker::Tag => kastalia_domain::markup::tag_markup(title),
         Marker::BracketTag => format!("#[[{title}]]"),
     };
     (trigger.start..end, text)

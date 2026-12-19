@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 // Third Party Imports
 
 // Local Imports
-use crate::edits::{ConvertTags, EditBlock, SetProperty};
+use crate::edits::{ConvertTags, EditBlock, EditBlocks, SetProperty};
 use crate::graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
 use crate::index::Index;
 use crate::markup::{self, ReferenceKind, normalize};
@@ -55,6 +55,21 @@ pub fn mark(page: NodeId) -> SetProperty {
             value: "true".to_owned(),
         }),
     }
+}
+
+/// The edit that writes every tag a block names the old, looser way, such as `#to-do`, as
+/// `#[[to-do]]`, now that a bare tag is letters and digits only; `None` when no block has one.
+pub fn bracket_loose(graph: &Graph) -> Option<EditBlocks> {
+    let blocks: Vec<EditBlock> = graph
+        .pages()
+        .into_iter()
+        .flat_map(|page| graph.subtree(page).into_iter().skip(1))
+        .filter_map(|block| {
+            let content = markup::bracket_loose_tags(&graph.node(block)?.content)?;
+            Some(EditBlock { block, content })
+        })
+        .collect();
+    (!blocks.is_empty()).then_some(EditBlocks { blocks })
 }
 
 /// The edit that makes the pages that `titles` tag into tags, or `None` when nothing changes. A
@@ -110,6 +125,32 @@ fn as_links(content: &str, key: &str, title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loose_tags_in_blocks_take_brackets() {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        let (loose, fine) = (NodeId::generate(), NodeId::generate());
+        graph.nodes.insert(
+            page,
+            Node {
+                children: vec![loose, fine],
+                ..Node::page("Notes", None)
+            },
+        );
+        graph.nodes.insert(loose, Node::block(page, "plan #to-do"));
+        graph.nodes.insert(fine, Node::block(page, "learn #rust"));
+        let edit = bracket_loose(&graph).unwrap();
+        assert_eq!(
+            edit.blocks,
+            [EditBlock {
+                block: loose,
+                content: "plan #[[to-do]]".into()
+            }]
+        );
+        graph.nodes.get_mut(&loose).unwrap().content = "plan #[[to-do]]".into();
+        assert!(bracket_loose(&graph).is_none(), "nothing is left to convert");
+    }
 
     #[test]
     fn pages_used_as_tags_become_tags_and_days_become_links() {
