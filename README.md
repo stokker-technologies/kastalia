@@ -27,11 +27,16 @@ one game. The project was called Syllogos until December 2026.
 
 ## Features
 
+### Everything You Expect From an Outliner
+
+If you have used Logseq, you already know your way around: blocks you nest and fold, a journal for
+every day, pages linked by `[[links]]`, `#tags` and block references, tasks, and a graph of it all.
+
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**Journals**
+**Journals**, with tasks, math, a live block reference and an embed
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/journals-dark.png">
@@ -41,51 +46,31 @@ one game. The project was called Syllogos until December 2026.
 </td>
 <td width="50%" valign="top">
 
-**Math**
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/math-dark.png">
-  <img src="docs/images/math-light.png" alt="Display formulas typeset with Typst">
-</picture>
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-**Drawings**
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/drawing-dark.png">
-  <img src="docs/images/drawing-light.png" alt="A drawing block, a numbered itinerary and tasks with dates">
-</picture>
-
-</td>
-<td width="50%" valign="top">
-
-**Tasks**
+**Tasks** across the graph, with priorities, dates, repeats and a running clock
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/tasks-dark.png">
-  <img src="docs/images/tasks-light.png" alt="Every open task in the graph, with priorities, dates, repeats and a running clock">
+  <img src="docs/images/tasks-light.png" alt="Every open task in the graph">
 </picture>
 
 </td>
 </tr>
+</table>
+<table>
 <tr>
 <td width="50%" valign="top">
 
-**Typst Formatting**
+**Tags**, each with a page listing everything tagged with it
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/formatting-dark.png">
-  <img src="docs/images/formatting-light.png" alt="Inline styles, headings, numbered items, references and an embed">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tag-dark.png">
+  <img src="docs/images/tag-light.png" alt="A tag's page listing everything tagged with it">
 </picture>
 
 </td>
 <td width="50%" valign="top">
 
-**Graph View**
+**Graph View** of pages, journals and tags
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
@@ -94,53 +79,130 @@ one game. The project was called Syllogos until December 2026.
 
 </td>
 </tr>
+</table>
+
+- **Outliner**: Create, edit, split, merge, indent, outdent, reorder and collapse blocks.
+- **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
+- **Links, Tags and References**: `[[Page]]` links pages and each page lists its linked and unlinked references; `#tag` tags a block or page, and each tag has a page listing everything tagged with it; `((block))` shows another block's text live and `{{embed ((block))}}` embeds it, editable in place.
+- **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
+- **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with variables such as `<% today %>`.
+- **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
+- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
+- **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
+- **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
+  follow the system, plus your own TOML or JSON themes.
+- **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
+- **Import**: File > Import brings in a Logseq DB graph, a Logseq file graph, an Obsidian vault or any folder of Markdown notes, with tasks, references and attached files; File > Export writes Markdown that Logseq and Obsidian open.
+
+### And What You Have Been Waiting For
+
+**Drawings and a whiteboard.** Sketch by hand in any page with a pen, highlighter and eraser, paste
+pictures beside the strokes, and expand a drawing into a full-window whiteboard with pan and zoom.
+
+<table>
 <tr>
 <td width="50%" valign="top">
 
-**Code**
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/telemetry-dark.png">
-  <img src="docs/images/telemetry-light.png" alt="A namespaced page with highlighted Rust and a block reference">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/drawing-dark.png">
+  <img src="docs/images/drawing-light.png" alt="A drawing block in a page">
 </picture>
 
 </td>
 <td width="50%" valign="top">
 
-**Tags**
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tag-dark.png">
-  <img src="docs/images/tag-light.png" alt="A tag's page listing everything tagged with it">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/whiteboard-dark.png">
+  <img src="docs/images/whiteboard-light.png" alt="The drawing expanded into the full-window whiteboard">
 </picture>
 
 </td>
 </tr>
 </table>
 
-The screenshots show the [showcase graph](assets/showcase), which `mise run dev` opens, and
-`mise run screenshots` takes them again in both themes.
+**D2 diagrams.** Write a [D2](https://d2lang.com) diagram as text in a block and Kastalia draws it in
+your theme, with the drawing updating under the source as you type.
 
-- **Outliner**: Create, edit, split, merge, indent, outdent, reorder and collapse blocks.
-- **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
-- **Typst Markup**: `*strong*`, `_emph_`, `` `raw` ``, `$math$`, `= ` headings, `+ ` numbered items and Typst calls such as `#highlight[…]`, `#text(fill: teal)[…]` and `#link("…")[…]`, rendered in place and shown as source while you edit; other Typst calls are typeset in a sandbox.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/d2-dark.png">
+  <img src="docs/images/d2-light.png" alt="A D2 diagram being edited: its source above and the drawing below">
+</picture>
+
+**Print-ready PDF.** Export any pages, with their formulas, diagrams and drawings, as PDF or archival
+PDF/A-2b, typeset by Typst offline, through a template you can change.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/export-dark.png">
+  <img src="docs/images/export-light.png" alt="The Export Pages dialog with PDF/A-2b chosen">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+<img src="docs/images/pdf-page.png" alt="The first page of the exported PDF">
+
+</td>
+</tr>
+</table>
+
+**Typst math and formatting.** Formulas and rich text are Typst: display math, headings, numbered
+items, highlights, colours and links, drawn in place and shown as source only while you edit.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/math-dark.png">
+  <img src="docs/images/math-light.png" alt="Display formulas typeset with Typst">
+</picture>
+
+</td>
+<td width="50%" valign="top">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/formatting-dark.png">
+  <img src="docs/images/formatting-light.png" alt="Inline styles, headings, numbered items, references and an embed">
+</picture>
+
+</td>
+</tr>
+</table>
+
+**Agents as collaborators.** AI agents edit your graph through MCP like a colleague would: the app
+asks before an agent's first edit, shows its cursor and changes in its colour, and lists them per
+agent with their own undo.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agents-dark.png">
+  <img src="docs/images/agents-light.png" alt="An agent's edit in the journal with its cursor, and the Agent Edits panel">
+</picture>
+
+**Your own sync server.** Sync graphs between your devices and share them with people through a
+server you run: the one built into the app, or `kastalia-server` from the Docker image published with every
+release. No account with us, and your notes stay on machines you control.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/server-dark.png">
+  <img src="docs/images/server-light.png" alt="Settings > Server with the server built into the app">
+</picture>
+
 - **Diagrams and Code**: ```` ```d2 ```` blocks draw [D2](https://d2lang.com) diagrams in your theme, with a live preview while you edit; other fences show code, highlighted for its language (D2, Rust, Python, JavaScript, TypeScript, Go, SQL and more) in your theme's colours. Fences edit in a code box; both have a Copy button.
 - **Drawings**: `/drawing` adds a canvas for handwriting and sketches with a pen, highlighter and eraser in five colours; paste or insert images and move or resize them; Expand opens a full-screen whiteboard, an infinite canvas with pan and zoom; each stroke is one undo step, and drawings copy as images and export to PDF as vectors.
-- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
+- **Typst Markup**: `*strong*`, `_emph_`, `` `raw` ``, `$math$`, `= ` headings, `+ ` numbered items and Typst calls such as `#highlight[…]`, `#text(fill: teal)[…]` and `#link("…")[…]`, rendered in place and shown as source while you edit; other Typst calls are typeset in a sandbox.
 - **Math**: `$a^2$` inline and `$ sum_(i=1)^n i $` display formulas typeset with Typst, offline, shown as source while you edit.
 - **PDF Export**: File > Export > Page as PDF… opens a dialog to pick the page and writes it as PDF or PDF/A-2b through Typst, with blocks as paragraphs, D2 diagrams as vector art, the app's fonts and no network; Settings picks a Typst template (a `.typ` file or a folder with images and fonts).
-- **Links, Tags and References**: `[[Page]]` links pages and each page lists its linked and unlinked references; `#tag` tags a block or page, and each tag has a page listing everything tagged with it; `((block))` shows another block's text live and `{{embed ((block))}}` embeds it, editable in place.
-- **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
-- **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with variables such as `<% today %>`.
-- **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
-- **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
-  follow the system, plus your own TOML or JSON themes.
-- **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
 - **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
 - **MCP Server**: `kastalia-mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in View > Panels > Agent Edits, which also shows how to pair an agent.
 - **Updates**: The app checks for new releases on launch and every hour, downloads and verifies them in the background, and installs them on restart or quit (the Windows setup, the macOS app and the AppImage; packages link to the download); Help > Check for Updates… asks at once. The feed is configurable for self-hosted builds ([docs/updates.md](docs/updates.md)).
-- **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
+
+The screenshots show the [showcase graph](assets/showcase), which `mise run dev` opens, and
+`mise run screenshots` takes them again in both themes.
 
 ## Interfaces
 

@@ -328,6 +328,16 @@ impl Outliner {
             (Format::Markdown, _) => format!("{} (Markdown)", file_stem(&self.graph_name)),
             _ => file_name(&title, format),
         };
+        // A Driven App Has No One to Answer the Save Dialog, So `KASTALIA_DRIVER_SAVE` Names the File.
+        #[cfg(feature = "driver")]
+        if let Some(path) = std::env::var_os("KASTALIA_DRIVER_SAVE").map(PathBuf::from) {
+            match format {
+                Format::Pdf => self.export_to(pages, Standard::Pdf, path, window, cx),
+                Format::PdfA => self.export_to(pages, Standard::PdfA, path, window, cx),
+                Format::Markdown => self.export_markdown(pages, path, window, cx),
+            }
+            return;
+        }
         let chosen = cx.prompt_for_new_path(&system::downloads(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else { return };
