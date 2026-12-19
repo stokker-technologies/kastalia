@@ -123,6 +123,7 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | `list_journals` | read | The most recent journal days |
 | `get_journal` | read | A day's journal tree, today unless a date is given |
 | `get_backlinks` | read | Blocks that link to a page, grouped by page, and optionally unlinked mentions |
+| `get_block_references` | read | Blocks that quote or embed a block by its id, grouped by page |
 | `list_tags` | read | Tags, from block text and page or block tags, with how many pages and blocks carry each |
 | `get_tagged` | read | Pages and blocks carrying a tag |
 | `list_tasks` | read | Tasks with status, priority, dates and logged time; open ones unless statuses are given |

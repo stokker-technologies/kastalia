@@ -291,6 +291,10 @@ class Graph:
         """Blocks on other pages that mention ``page``'s title without referencing it."""
         return list(self._call("ListUnlinkedReferences", pb.ListUnlinkedReferencesRequest(page=page)).groups)
 
+    def block_references(self, block: str) -> list[pb.Backlinks]:
+        """Blocks that reference or embed ``block`` by its id, grouped by page, its own page included."""
+        return list(self._call("ListBlockReferences", pb.ListBlockReferencesRequest(block=block)).groups)
+
     def references(self, block: str) -> list[str]:
         """The page titles a block references, as written."""
         return list(self._call("ListReferences", pb.ListReferencesRequest(block=block)).titles)

@@ -21,6 +21,10 @@
 //
 // A web address written out, `https://…` or `http://…` after a space or an opening bracket, is a
 // link to it, up to the next space; punctuation that ends a sentence is left out of it.
+//
+// `((id))` references one block by its id and shows that block's text, as Logseq writes it.
+// `{{embed ((id))}}` embeds the block with its children, and `{{embed [[Page]]}}` a whole page; the
+// braces are markers, so the reference inside reads like any other and a page embed is a link.
 
 /* === Modules === */
 
@@ -34,11 +38,18 @@ use std::ops::Range;
 // Third Party Imports
 
 // Local Imports
+use crate::graph::NodeId;
 
 /* === Constants === */
 
 /// Characters a backslash makes literal.
 const ESCAPABLE: &[char] = &['\\', '*', '_', '`', '$', '#', '['];
+
+/// What opens an embed; `}}` closes it.
+const EMBED: &str = "{{embed ";
+
+/// The length of a block id in its hyphenated form.
+const ID_LEN: usize = 36;
 
 /// Characters that end a bare `#tag`.
 const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
@@ -95,7 +106,30 @@ pub struct Fence<'a> {
     pub closed: bool,
 }
 
+/// One block reference found in block text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockRef {
+    /// The referenced block.
+    pub id: NodeId,
+
+    /// The byte range of `((id))`, parentheses included.
+    pub span: Range<usize>,
+
+    /// Whether the reference is the target of an `{{embed …}}`.
+    pub embed: bool,
+}
+
 /* === Enums === */
+
+/// What a block written as one `{{embed …}}` shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Embed {
+    /// A block and its children.
+    Block(NodeId),
+
+    /// A page's blocks, by the page's title as written.
+    Page(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineKind {
@@ -106,6 +140,9 @@ pub enum InlineKind {
     },
     /// A web address, which opens in the browser.
     Url(String),
+    /// A reference to one block, shown as that block's text. The run's text is the id until a view
+    /// replaces it.
+    BlockRef(NodeId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +266,12 @@ impl<'a> Parser<'a> {
             }
             '#' => self.tag(rest),
             'h' => self.url(rest),
+            '(' => {
+                let Some(id) = block_id(rest) else { return false };
+                self.push(id.to_string(), self.style, InlineKind::BlockRef(id), self.cursor + ID_LEN + 4);
+                true
+            }
+            '{' => self.embed(rest),
             '*' => {
                 if self.style.strong {
                     self.toggle('*', 1);
@@ -281,6 +324,25 @@ impl<'a> Parser<'a> {
             return false;
         }
         self.push(address.to_owned(), self.style, InlineKind::Url(address.to_owned()), self.cursor + end);
+        true
+    }
+
+    /// An `{{embed ((id))}}` or `{{embed [[Page]]}}`: the braces and the word are hidden, and the
+    /// reference inside is read as it would be on its own.
+    fn embed(&mut self, rest: &'a str) -> bool {
+        let Some((inner, width)) = embed_target(rest) else { return false };
+        let lead = inner.as_ptr() as usize - rest.as_ptr() as usize;
+        self.flush();
+        self.cursor += lead;
+        self.pending_start = self.cursor;
+        let start = self.cursor;
+        let consumed = match inner.as_bytes()[0] {
+            b'(' => self.step('('),
+            _ => self.step('['),
+        };
+        debug_assert!(consumed && self.cursor == start + inner.len());
+        self.cursor = start - lead + width;
+        self.pending_start = self.cursor;
         true
     }
 
@@ -374,9 +436,52 @@ pub fn references(text: &str) -> Vec<Reference> {
                 span: inline.source,
                 kind,
             }),
-            InlineKind::Plain | InlineKind::Url(_) => None,
+            InlineKind::Plain | InlineKind::Url(_) | InlineKind::BlockRef(_) => None,
         })
         .collect()
+}
+
+/// Every block reference in `text`, embeds included, in order of appearance.
+pub fn block_refs(text: &str) -> Vec<BlockRef> {
+    parse(text)
+        .into_iter()
+        .filter_map(|inline| match inline.kind {
+            InlineKind::BlockRef(id) => Some(BlockRef {
+                id,
+                embed: text[..inline.source.start].ends_with(EMBED),
+                span: inline.source,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a block whose whole text is one `{{embed …}}` embeds.
+pub fn embed(text: &str) -> Option<Embed> {
+    let text = text.trim();
+    let (inner, width) = embed_target(text)?;
+    if width != text.len() {
+        return None;
+    }
+    match block_id(inner) {
+        Some(id) => Some(Embed::Block(id)),
+        None => bracketed(inner).map(|(title, _)| Embed::Page(title.to_owned())),
+    }
+}
+
+/// How a reference to block `id` is written.
+pub fn block_ref(id: NodeId) -> String {
+    format!("(({id}))")
+}
+
+/// How an embed of block `id` is written.
+pub fn block_embed(id: NodeId) -> String {
+    format!("{EMBED}(({id}))}}}}")
+}
+
+/// How an embed of the page titled `title` is written.
+pub fn page_embed(title: &str) -> String {
+    format!("{EMBED}[[{title}]]}}}}")
 }
 
 /// The text a reader sees: markers removed, references shown by their label.
@@ -397,6 +502,29 @@ fn bracketed(text: &str) -> Option<(&str, usize)> {
     let end = inner.find("]]")?;
     let title = &inner[..end];
     (!title.contains("[[") && !title.trim().is_empty()).then_some((title.trim(), end + 4))
+}
+
+/// The block id of a `((id))` at the start of `text`.
+fn block_id(text: &str) -> Option<NodeId> {
+    let inner = text.strip_prefix("((")?;
+    let id = inner.get(..ID_LEN)?;
+    if !inner[ID_LEN..].starts_with("))") || !id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-') {
+        return None;
+    }
+    NodeId::parse(id)
+}
+
+/// The target of an `{{embed …}}` at the start of `text`, trimmed, and the bytes the embed spans,
+/// when it is exactly one `((id))` or `[[title]]`.
+fn embed_target(text: &str) -> Option<(&str, usize)> {
+    let after = text.strip_prefix(EMBED)?;
+    let end = after.find("}}")?;
+    let inner = after[..end].trim();
+    let whole = match block_id(inner) {
+        Some(_) => inner.len() == ID_LEN + 4,
+        None => bracketed(inner).is_some_and(|(_, width)| width == inner.len()),
+    };
+    whole.then_some((inner, EMBED.len() + end + 2))
 }
 
 /// Whether `text` holds a closing `marker` preceded by a non-space, before any raw or math span.
@@ -565,6 +693,25 @@ mod tests {
         assert!(!fence("```\na\n```\nb").unwrap().closed);
         assert_eq!(fence("```a b```"), None);
         assert_eq!(fence("``not a fence``"), None);
+    }
+
+    #[test]
+    fn block_refs_and_embeds() {
+        let id = NodeId::parse("0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6a7b").unwrap();
+        let text = format!("see (({id})) and {{{{embed (({id}))}}}} and {{{{embed [[Rust]]}}}}");
+        let found = block_refs(&text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(&text[found[0].span.clone()], format!("(({id}))"));
+        assert!(!found[0].embed);
+        assert!(found[1].embed);
+        assert_eq!(titles(&text), vec![("Rust".to_owned(), ReferenceKind::Link)]);
+        assert_eq!(plain(&text), format!("see {id} and {id} and Rust"));
+        assert_eq!(embed(&block_embed(id)), Some(Embed::Block(id)));
+        assert_eq!(embed(&format!("  {}  ", page_embed("Big Page"))), Some(Embed::Page("Big Page".into())));
+        assert_eq!(embed(&format!("x {}", block_embed(id))), None);
+        assert_eq!(embed("{{embed ((nope))}}"), None);
+        assert_eq!(plain("((not an id)) {{embed}} {{video x}}"), "((not an id)) {{embed}} {{video x}}");
+        assert!(block_refs(&format!("`(({id}))`")).is_empty(), "raw text holds no references");
     }
 
     #[test]

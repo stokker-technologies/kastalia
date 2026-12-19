@@ -122,12 +122,13 @@ async fn read_only_servers_offer_only_reading_tools() {
     let reader = served.agent(Scope::Read).await;
     let all = writer.tools().await;
     let reading = reader.tools().await;
-    assert_eq!(all.len(), 22);
+    assert_eq!(all.len(), 23);
     assert_eq!(
         reading,
         [
             "get_backlinks",
             "get_block",
+            "get_block_references",
             "get_journal",
             "get_page",
             "get_tagged",
@@ -193,6 +194,9 @@ async fn agents_write_and_read_outlines() {
     assert!(tags["tags"].as_array().unwrap().iter().any(|tag| tag["name"] == "reading"));
     let backlinks = agent.ok("get_backlinks", json!({ "page": "Homer" })).await;
     assert_eq!(backlinks["linked"][0]["blocks"][0]["id"], articles);
+    agent.ok("insert_block", json!({ "parent": page, "content": format!("Quoting (({iliad}))") })).await;
+    let quoted = agent.ok("get_block_references", json!({ "id": iliad })).await;
+    assert_eq!(quoted["references"][0]["blocks"][0]["content"], format!("Quoting (({iliad}))"));
     let pages = agent.ok("list_pages", json!({ "prefix": "read" })).await;
     assert_eq!(pages["pages"][0]["title"], "Reading List");
 
@@ -200,7 +204,7 @@ async fn agents_write_and_read_outlines() {
     agent.ok("delete_block", json!({ "id": articles })).await;
     let view = agent.ok("get_page", json!({ "page": page })).await;
     assert!(view.get("properties").is_none());
-    assert_eq!(view["blocks"].as_array().unwrap().len(), 3);
+    assert_eq!(view["blocks"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]

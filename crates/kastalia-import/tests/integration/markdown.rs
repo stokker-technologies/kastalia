@@ -62,3 +62,29 @@ fn a_folder_without_markdown_is_refused() {
     let mut workspace = Workspace::open(directory.path().join("graph.db")).unwrap();
     assert!(matches!(import_markdown(&mut workspace, directory.path()), Err(kastalia_import::Error::NotMarkdown(_))));
 }
+
+#[test]
+fn block_references_and_embeds_point_at_the_imported_blocks() {
+    let source = tempfile::tempdir().unwrap();
+    let logseq = "6571a2b0-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    write(source.path(), "pages/Decisions.md", format!("- Use SQLite\n  id:: {logseq}\n  - because it is fast\n").as_bytes());
+    write(
+        source.path(),
+        "pages/Project.md",
+        format!("- As decided: (({logseq}))\n- {{{{embed (({logseq}))}}}}\n- gone ((00000000-0000-4000-8000-000000000000))\n").as_bytes(),
+    );
+    let target = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(target.path().join("graph.db")).unwrap();
+    import_markdown(&mut workspace, source.path()).unwrap();
+
+    let graph = workspace.read(kastalia_domain::Graph::clone);
+    let decision = graph.node(graph.find_page("Decisions").unwrap()).unwrap().children[0];
+    assert!(graph.node(decision).unwrap().properties.get("id").is_none(), "Logseq's id is bookkeeping");
+    let project = graph.node(graph.find_page("Project").unwrap()).unwrap();
+    let content = |index: usize| graph.node(project.children[index]).unwrap().content.clone();
+    assert_eq!(content(0), format!("As decided: (({decision}))"));
+    assert_eq!(kastalia_domain::markup::embed(&content(1)), Some(kastalia_domain::markup::Embed::Block(decision)));
+    assert_eq!(content(2), "gone ((00000000-0000-4000-8000-000000000000))", "a reference to a block not imported stays");
+    assert_eq!(graph.ref_text(decision).as_deref(), Some("Use SQLite"));
+    assert_eq!(workspace.index().block_reference_count(decision), 2);
+}

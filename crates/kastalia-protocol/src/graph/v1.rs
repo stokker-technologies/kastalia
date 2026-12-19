@@ -246,6 +246,22 @@ pub struct ListBacklinksResponse {
     #[prost(message, repeated, tag = "1")]
     pub groups: ::prost::alloc::vec::Vec<Backlinks>,
 }
+/// Names a block whose referencing blocks to list.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListBlockReferencesRequest {
+    /// The block's id.
+    #[prost(string, tag = "1")]
+    pub block: ::prost::alloc::string::String,
+}
+/// The blocks referencing a block.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListBlockReferencesResponse {
+    /// The referencing blocks, grouped by page, the block's own page included.
+    #[prost(message, repeated, tag = "1")]
+    pub groups: ::prost::alloc::vec::Vec<Backlinks>,
+}
 /// Names a page whose unlinked references to list.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1700,6 +1716,36 @@ pub mod graph_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Lists blocks that reference or embed a block by its id, as `((id))` or `{{embed ((id))}}`.
+        pub async fn list_block_references(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListBlockReferencesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListBlockReferencesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/ListBlockReferences",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "kastalia.graph.v1.GraphService",
+                        "ListBlockReferences",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Reads an attached file's bytes.
         pub async fn read_file(
             &mut self,
@@ -2381,6 +2427,14 @@ pub mod graph_service_server {
             request: tonic::Request<super::ListReferencesRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ListReferencesResponse>,
+            tonic::Status,
+        >;
+        /// Lists blocks that reference or embed a block by its id, as `((id))` or `{{embed ((id))}}`.
+        async fn list_block_references(
+            &self,
+            request: tonic::Request<super::ListBlockReferencesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListBlockReferencesResponse>,
             tonic::Status,
         >;
         /// Reads an attached file's bytes.
@@ -3380,6 +3434,52 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListReferencesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/ListBlockReferences" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListBlockReferencesSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::ListBlockReferencesRequest>
+                    for ListBlockReferencesSvc<T> {
+                        type Response = super::ListBlockReferencesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListBlockReferencesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::list_block_references(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListBlockReferencesSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

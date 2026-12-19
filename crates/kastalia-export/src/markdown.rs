@@ -131,7 +131,7 @@ impl Assets {
 /// One page as a Markdown file named `name`, with its attached files in an `assets` folder beside it.
 pub fn page(graph: &Graph, page: NodeId, name: &str) -> Result<Bundle> {
     let mut assets = Assets::default();
-    let text = page_text(graph, page, "", &mut assets)?;
+    let text = page_text(graph, page, "", &referenced(graph), &mut assets)?;
     Ok(Bundle {
         files: vec![(PathBuf::from(name), text)],
         assets: assets.out,
@@ -142,6 +142,7 @@ pub fn page(graph: &Graph, page: NodeId, name: &str) -> Result<Bundle> {
 /// attached files under `assets/`.
 pub fn folder(graph: &Graph, pages: &[NodeId]) -> Result<Bundle> {
     let mut assets = Assets::default();
+    let referenced = referenced(graph);
     let mut taken = HashSet::new();
     let mut files = Vec::new();
     for &page in pages {
@@ -159,7 +160,7 @@ pub fn folder(graph: &Graph, pages: &[NodeId]) -> Result<Bundle> {
         };
         let depth = path.components().count() - 1;
         let up = "../".repeat(depth);
-        files.push((path, page_text(graph, page, &up, &mut assets)?));
+        files.push((path, page_text(graph, page, &up, &referenced, &mut assets)?));
     }
     Ok(Bundle { files, assets: assets.out })
 }
@@ -172,7 +173,13 @@ pub fn to_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for inline in markup::parse(text) {
         let body = match &inline.kind {
-            InlineKind::Reference { .. } | InlineKind::Url(_) => text[inline.source.clone()].to_owned(),
+            // An Embed's Braces Are Markers the Parse Hides; Logseq Writes Them the Same Way.
+            InlineKind::Reference { .. } | InlineKind::BlockRef(_)
+                if text[..inline.source.start].ends_with("{{embed ") && text[inline.source.end..].starts_with("}}") =>
+            {
+                format!("{{{{embed {}}}}}", &text[inline.source.clone()])
+            }
+            InlineKind::Reference { .. } | InlineKind::Url(_) | InlineKind::BlockRef(_) => text[inline.source.clone()].to_owned(),
             InlineKind::Plain if inline.style.raw => raw(&inline.text),
             InlineKind::Plain if inline.style.math => format!("${}$", inline.text),
             InlineKind::Plain => escape(&inline.text, out.chars().next_back()),
@@ -186,7 +193,7 @@ pub fn to_markdown(text: &str) -> String {
 
 /// The Markdown file of `page`: front matter for its properties, then its blocks as an outline.
 /// `up` leads from the file's folder back to the bundle's root, where `assets` is.
-fn page_text(graph: &Graph, page: NodeId, up: &str, assets: &mut Assets) -> Result<String> {
+fn page_text(graph: &Graph, page: NodeId, up: &str, referenced: &HashSet<NodeId>, assets: &mut Assets) -> Result<String> {
     let node = graph.node(page).ok_or(Error::NoPage)?;
     let mut out = String::new();
     let mut front = Vec::new();
@@ -203,12 +210,18 @@ fn page_text(graph: &Graph, page: NodeId, up: &str, assets: &mut Assets) -> Resu
         }
         out.push_str("---\n\n");
     }
-    let blocks: Vec<TextBlock> = node.children.iter().filter_map(|child| block(graph, *child, up, assets)).collect();
+    let blocks: Vec<TextBlock> = node.children.iter().filter_map(|child| block(graph, *child, up, referenced, assets)).collect();
     out.push_str(&outline::write(&blocks));
     Ok(out)
 }
 
-fn block(graph: &Graph, id: NodeId, up: &str, assets: &mut Assets) -> Option<TextBlock> {
+/// The blocks some block references or embeds by id, which carry an `id::` property in Markdown so
+/// Logseq finds them.
+fn referenced(graph: &Graph) -> HashSet<NodeId> {
+    graph.nodes.values().flat_map(|node| markup::block_refs(&node.content)).map(|reference| reference.id).collect()
+}
+
+fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, assets: &mut Assets) -> Option<TextBlock> {
     let node = graph.node(id)?;
     let mut lines: Vec<String> = Vec::new();
     let mut first = String::new();
@@ -252,11 +265,16 @@ fn block(graph: &Graph, id: NodeId, up: &str, assets: &mut Assets) -> Option<Tex
         let bang = if file.mime.starts_with("image/") { "!" } else { "" };
         lines.push(format!("{bang}[{}]({link})", file.name.replace(['[', ']'], "")));
     }
+    let mut properties: Vec<(String, String)> =
+        properties(graph, node).into_iter().filter(|(key, _)| key != STATUS && key != PRIORITY && key != "id").collect();
+    if referenced.contains(&id) {
+        properties.insert(0, ("id".to_owned(), id.to_string()));
+    }
     Some(TextBlock {
         content: lines.join("\n"),
-        properties: properties(graph, node).into_iter().filter(|(key, _)| key != STATUS && key != PRIORITY).collect(),
+        properties,
         collapsed: node.collapsed,
-        children: node.children.iter().filter_map(|child| block(graph, *child, up, assets)).collect(),
+        children: node.children.iter().filter_map(|child| block(graph, *child, up, referenced, assets)).collect(),
     })
 }
 
@@ -434,6 +452,20 @@ mod tests {
         assert_eq!(to_markdown("*bold _both_*"), "**bold** ***both***");
         assert_eq!(to_markdown("\\# not a heading"), "\\# not a heading");
         assert_eq!(to_markdown("```rust\nlet a = *b;\n```"), "```rust\nlet a = *b;\n```");
+    }
+
+    #[test]
+    fn block_references_keep_their_form_and_targets_carry_their_id() {
+        let mut graph = Graph::default();
+        let page = add(&mut graph, Node::page("Notes", None));
+        let target = add(&mut graph, Node::block(page, "Decision"));
+        add(&mut graph, Node::block(page, format!("see {} and {}", markup::block_ref(target), markup::block_embed(target))));
+        add(&mut graph, Node::block(page, markup::page_embed("Other")));
+        let bundle = self::page(&graph, page, "Notes.md").unwrap();
+        let text = &bundle.files[0].1;
+        assert!(text.contains(&format!("- Decision\n  id:: {target}\n")), "{text}");
+        assert!(text.contains(&format!("- see (({target})) and {{{{embed (({target}))}}}}\n")), "{text}");
+        assert!(text.contains("- {{embed [[Other]]}}"), "{text}");
     }
 
     #[test]

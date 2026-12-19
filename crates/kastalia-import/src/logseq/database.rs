@@ -302,6 +302,18 @@ impl Database {
     /// titles and its tags written after it.
     /// The block's text in Kastalia markup, and the task properties its Markdown task syntax gave.
     fn content(&mut self, entity: i64, source: &str) -> (String, Vec<Entry>) {
+        // An Embed Is a Block Linking to What It Embeds, With No Text of Its Own.
+        if let Some(link) = self.one(entity, "block/link").and_then(Value::as_int)
+            && self.title(entity).is_none_or(|title| title.trim().is_empty())
+        {
+            let embed = match self.one(link, "block/uuid") {
+                Some(Value::Uuid(uuid)) if self.has(link, "block/page") => Some(markup_embed_block(*uuid)),
+                _ => self.page_title(link).map(|title| kastalia_domain::markup::page_embed(&title)),
+            };
+            if let Some(embed) = embed {
+                return (embed, Vec::new());
+            }
+        }
         let title = self.title(entity).unwrap_or_default().to_owned();
         let parsed = task::from_markdown(&self.resolve(&title), source);
         let mut text = markup::from_markdown(&parsed.text);
@@ -366,7 +378,7 @@ impl Database {
         self.history.as_ref().and_then(|history| history.get(&entity)).cloned().unwrap_or_default()
     }
 
-    /// Replaces `[[uuid]]` references with `[[Title]]`.
+    /// Replaces `[[uuid]]` references to pages with `[[Title]]`, and to blocks with `((uuid))`.
     fn resolve(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
@@ -374,12 +386,17 @@ impl Database {
             out.push_str(&rest[..start]);
             let after = &rest[start + 2..];
             let uuid = after.get(..36).filter(|_| after[36..].starts_with("]]"));
-            let title =
-                uuid.and_then(|uuid| u128::from_str_radix(&uuid.replace('-', ""), 16).ok())
-                    .and_then(|uuid| self.by_uuid.get(&uuid))
-                    .and_then(|entity| {
-                        if self.has(*entity, "block/page") { self.title(*entity).map(str::to_owned) } else { self.page_title(*entity) }
-                    });
+            let parsed = uuid.and_then(|uuid| u128::from_str_radix(&uuid.replace('-', ""), 16).ok());
+            let entity = parsed.and_then(|uuid| self.by_uuid.get(&uuid));
+            // A Block Is Referenced by Its Id, Which the Import Rewrites to the Imported Block's.
+            if let (Some(uuid), Some(entity)) = (parsed, entity)
+                && self.has(*entity, "block/page")
+            {
+                out.push_str(&kastalia_domain::markup::block_ref(kastalia_domain::NodeId(uuid)));
+                rest = &after[38..];
+                continue;
+            }
+            let title = entity.and_then(|entity| self.page_title(*entity));
             match title {
                 Some(title) => {
                     out.push_str("[[");
@@ -578,6 +595,11 @@ pub(crate) fn journal_title(day: u32) -> Option<String> {
 fn date(millis: i64) -> Option<String> {
     let time = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000).ok()?;
     Some(format!("{:04}-{:02}-{:02}", time.year(), u8::from(time.month()), time.day()))
+}
+
+/// How an embed of the Logseq block `uuid` is written before the import rewrites its id.
+fn markup_embed_block(uuid: u128) -> String {
+    kastalia_domain::markup::block_embed(kastalia_domain::NodeId(uuid))
 }
 
 /* === Tests === */

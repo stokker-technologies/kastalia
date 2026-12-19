@@ -16,6 +16,9 @@
 // that row, so it still indents. The
 // list reads the graph's index, so it costs a pass over page titles per keystroke, not a parse of
 // every block.
+//
+// `((` opens a list of blocks: the newest ones until letters are typed, then the blocks holding every
+// word typed, and picking one writes a `((id))` reference to it. Typing `((` closes it with `))`.
 
 /* === Modules === */
 
@@ -87,6 +90,9 @@ pub enum Marker {
 
     /// `#[[` opened a tag of several words.
     BracketTag,
+
+    /// `((` opened a block reference.
+    Block,
 }
 
 /// One row of the list.
@@ -100,6 +106,9 @@ pub enum Item {
 
     /// A title no page has yet.
     New(String),
+
+    /// A block, with the text a reference to it shows and the title of its page.
+    Block { id: NodeId, text: String, page: String },
 }
 
 /* === Traits === */
@@ -110,6 +119,15 @@ impl Item {
     pub fn title(&self) -> &str {
         match self {
             Self::Page(_, title) | Self::Tag(title) | Self::New(title) => title,
+            Self::Block { text, .. } => text,
+        }
+    }
+
+    /// What picking the item writes inside its marker: a title, or a block's id.
+    fn written(&self) -> String {
+        match self {
+            Self::Block { id, .. } => id.to_string(),
+            other => other.title().to_owned(),
         }
     }
 }
@@ -145,6 +163,29 @@ impl Outliner {
     fn completion_items(&self, trigger: &Trigger) -> Vec<Item> {
         let workspace = &self.workspace;
         let query = trigger.query.trim();
+        if trigger.kind == Marker::Block {
+            let editing = self.editing;
+            return workspace.read(|graph| {
+                let index = workspace.index();
+                let found: Vec<NodeId> = match query.is_empty() {
+                    true => index.recent_blocks(LIMIT + 1),
+                    false => index.search_blocks(graph, query, LIMIT + 1).into_iter().map(|hit| hit.node).collect(),
+                };
+                found
+                    .into_iter()
+                    .filter(|block| Some(*block) != editing)
+                    // An Embed Only Shows Another Block; Offering It Would List That Block Twice.
+                    .filter(|block| graph.node(*block).is_some_and(|node| kastalia_domain::markup::embed(&node.content).is_none()))
+                    .filter_map(|block| {
+                        let text = graph.ref_text(block)?;
+                        let page =
+                            graph.page_of(block).and_then(|page| graph.node(page)).map(|page| page.title.clone()).unwrap_or_default();
+                        Some(Item::Block { id: block, text, page })
+                    })
+                    .take(LIMIT)
+                    .collect()
+            });
+        }
         let mut items: Vec<Item> = if trigger.kind == Marker::Link {
             workspace.read(|graph| {
                 workspace
@@ -201,13 +242,18 @@ impl Outliner {
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
         };
         let typed_one = value.len() > self.typed_len;
-        let opened = value[..cursor].ends_with("[[") && !value[cursor..].starts_with("]]");
-        let link = detect(&value, cursor).is_some_and(|trigger| trigger.query.is_empty() && trigger.kind != Marker::Tag);
-        if !(typed_one && opened && link) || kastalia_domain::markup::fence(&value).is_some() {
+        let close = match detect(&value, cursor) {
+            Some(trigger) if trigger.query.is_empty() && trigger.kind == Marker::Block => "))",
+            Some(trigger) if trigger.query.is_empty() && trigger.kind != Marker::Tag => "]]",
+            _ => return,
+        };
+        let open = if close == "))" { "((" } else { "[[" };
+        let opened = value[..cursor].ends_with(open) && !value[cursor..].starts_with(close);
+        if !(typed_one && opened) || kastalia_domain::markup::fence(&value).is_some() {
             return;
         }
         self.editor.update(cx, |editor, cx| {
-            editor.replace("]]", window, cx);
+            editor.replace(close, window, cx);
             editor.set_selected_range(cursor..cursor, cx);
         });
     }
@@ -232,7 +278,7 @@ impl Outliner {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
         };
-        let (range, text) = replacement(&value, cursor, &open.trigger, item.title());
+        let (range, text) = replacement(&value, cursor, &open.trigger, &item.written());
         let caret = range.start + text.len();
         self.editor.update(cx, |editor, cx| {
             editor.set_selected_range(range, cx);
@@ -251,15 +297,16 @@ impl Outliner {
     pub(crate) fn render_completion(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let open = self.completion.as_ref()?;
         let palette = self.palette;
-        let tag = open.trigger.kind != Marker::Link;
+        let tag = !matches!(open.trigger.kind, Marker::Link | Marker::Block);
         let rows = open.items.iter().enumerate().map(|(index, item)| {
             let selected = index == open.selected;
             let (glyph, hint) = match item {
+                Item::Block { page, .. } => ("quote", Some(page.clone())),
                 Item::Page(..) if tag => ("hash", None),
                 Item::Page(..) => ("file-text", None),
                 Item::Tag(_) => ("hash", None),
-                Item::New(_) if tag => ("plus", Some("New Tag")),
-                Item::New(_) => ("plus", Some("New Page")),
+                Item::New(_) if tag => ("plus", Some("New Tag".to_owned())),
+                Item::New(_) => ("plus", Some("New Page".to_owned())),
             };
             h_stack()
                 .id(("complete", index))
@@ -272,7 +319,9 @@ impl Outliner {
                 .hover(move |row| row.bg(palette.plate))
                 .child(icon(glyph, palette.muted, 13.))
                 .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(item.title().to_owned()))
-                .children(hint.map(|hint| div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(hint)))
+                .children(hint.map(|hint| {
+                    div().flex_none().max_w(ui(120.)).truncate().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(hint)
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -312,12 +361,24 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// The link or tag the caret at `cursor` is typing: an unclosed `[[` on the caret's line, or a `#`
-/// at the start of the text or after whitespace followed by tag characters.
+/// The link, tag or block reference the caret at `cursor` is typing: an unclosed `[[` or `((` on the
+/// caret's line, or a `#` at the start of the text or after whitespace followed by tag characters.
 pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
     let before = text.get(..cursor)?;
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);
     let line = &before[line_start..];
+    if let Some(open) = line.rfind("((")
+        && line.rfind("[[").is_none_or(|link| link < open)
+    {
+        let query = &line[open + 2..];
+        if !query.contains("))") && query.chars().count() <= QUERY_LIMIT && !inside_raw(&line[..open]) {
+            return Some(Trigger {
+                start: line_start + open,
+                query: query.to_owned(),
+                kind: Marker::Block,
+            });
+        }
+    }
     if let Some(open) = line.rfind("[[") {
         let query = &line[open + 2..];
         if !query.contains("]]") && query.chars().count() <= QUERY_LIMIT && !inside_raw(&line[..open]) {
@@ -344,9 +405,14 @@ pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
 /// closing `]]` already typed after the caret.
 pub fn replacement(value: &str, cursor: usize, trigger: &Trigger, title: &str) -> (std::ops::Range<usize>, String) {
     let after = &value[cursor..];
-    let bracketed = matches!(trigger.kind, Marker::Link | Marker::BracketTag);
-    let end = cursor + if bracketed && after.starts_with("]]") { 2 } else { 0 };
+    let close = match trigger.kind {
+        Marker::Link | Marker::BracketTag => "]]",
+        Marker::Block => "))",
+        Marker::Tag => "",
+    };
+    let end = cursor + if !close.is_empty() && after.starts_with(close) { 2 } else { 0 };
     let text = match trigger.kind {
+        Marker::Block => format!("(({title}))"),
         Marker::Link => format!("[[{title}]]"),
         Marker::Tag if title.contains(char::is_whitespace) || title.contains(TAG_END) => format!("#[[{title}]]"),
         Marker::Tag => format!("#{title}"),
@@ -395,6 +461,10 @@ mod tests {
         assert_eq!(found("#done. next"), None);
         assert_eq!(found("`code [[x"), None, "raw text holds no references");
         assert_eq!(found("first line [[a\nsecond"), None, "a link stays on its line");
+        assert_eq!(found("as said ((sqli"), Some((8, "sqli".into(), Marker::Block)));
+        assert_eq!(found("{{embed (("), Some((8, "".into(), Marker::Block)));
+        assert_eq!(found("f((x)) and [[Pa"), Some((11, "Pa".into(), Marker::Link)), "the latest opener wins");
+        assert_eq!(found("f((x)) done"), None);
     }
 
     #[::core::prelude::v1::test]
@@ -406,5 +476,7 @@ mod tests {
         assert_eq!(replacement("filed #proj", 11, &tag, "Big Project"), (6..11, "#[[Big Project]]".into()));
         let bracket = detect("#[[Big", 6).unwrap();
         assert_eq!(replacement("#[[Big", 6, &bracket, "Big Project"), (0..6, "#[[Big Project]]".into()));
+        let block = detect("see ((dec))", 9).unwrap();
+        assert_eq!(replacement("see ((dec))", 9, &block, "abc"), (4..11, "((abc))".into()));
     }
 }

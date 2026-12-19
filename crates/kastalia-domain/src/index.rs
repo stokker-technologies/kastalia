@@ -43,6 +43,9 @@ struct Entry {
 
     /// The normalized text a reader sees, for unlinked mentions.
     plain: String,
+
+    /// The blocks the text references by id, embeds included.
+    blocks: Vec<NodeId>,
 }
 
 /// References and page titles of a graph, kept in step with it by [`Index::update`].
@@ -52,6 +55,9 @@ pub struct Index {
 
     /// Blocks referencing each normalized title.
     targets: HashMap<String, BTreeSet<NodeId>>,
+
+    /// Blocks referencing each block by its id.
+    referrers: HashMap<NodeId, BTreeSet<NodeId>>,
 
     /// Pages by normalized title, and each page's key, to update it on a rename.
     pages: HashMap<String, NodeId>,
@@ -114,6 +120,20 @@ impl Index {
         if hits.len() == limit {
             return hits;
         }
+        let rest = limit - hits.len();
+        hits.extend(self.search_blocks(graph, &query, rest));
+        hits
+    }
+
+    /// Blocks whose text holds every word of `query`, ignoring case, at most `limit`: the ones
+    /// holding the query as one phrase first, newest first within a rank.
+    pub fn search_blocks(&self, graph: &Graph, query: &str, limit: usize) -> Vec<Hit> {
+        let query = normalize(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let mut hits = Vec::new();
+        if words.is_empty() || limit == 0 {
+            return hits;
+        }
         let mut blocks: Vec<(u8, std::cmp::Reverse<NodeId>)> = self
             .entries
             .iter()
@@ -130,6 +150,19 @@ impl Index {
             }
         }
         hits
+    }
+
+    /// The newest blocks with text, newest first, at most `limit`, for a block search not typed yet.
+    pub fn recent_blocks(&self, limit: usize) -> Vec<NodeId> {
+        let mut found: Vec<NodeId> = self.entries.iter().filter(|(_, entry)| !entry.plain.trim().is_empty()).map(|(id, _)| *id).collect();
+        let limit = limit.min(found.len());
+        if limit == 0 {
+            return Vec::new();
+        }
+        found.select_nth_unstable_by(limit - 1, |left, right| right.cmp(left));
+        found.truncate(limit);
+        found.sort_unstable_by(|left, right| right.cmp(left));
+        found
     }
 
     /// Page titles for completing a link or tag as it is typed: titles starting with `prefix` first,
@@ -188,9 +221,13 @@ impl Index {
                             .map(|reference| (normalize(&reference.title), reference.title, reference.kind))
                             .collect(),
                         plain: normalize(&markup::plain(&node.content)),
+                        blocks: markup::block_refs(&node.content).into_iter().map(|reference| reference.id).collect(),
                     };
                     for (key, _, _) in &entry.references {
                         self.targets.entry(key.clone()).or_default().insert(id);
+                    }
+                    for target in &entry.blocks {
+                        self.referrers.entry(*target).or_default().insert(id);
                     }
                     self.entries.insert(id, entry);
                 }
@@ -208,6 +245,14 @@ impl Index {
             }
         }
         if let Some(entry) = self.entries.remove(&id) {
+            for target in entry.blocks {
+                if let Some(blocks) = self.referrers.get_mut(&target) {
+                    blocks.remove(&id);
+                    if blocks.is_empty() {
+                        self.referrers.remove(&target);
+                    }
+                }
+            }
             for (key, _, _) in entry.references {
                 if let Some(blocks) = self.targets.get_mut(&key) {
                     blocks.remove(&id);
@@ -232,6 +277,18 @@ impl Index {
     /// How many blocks reference `page`.
     pub fn reference_count(&self, page: NodeId) -> usize {
         self.keys.get(&page).and_then(|key| self.targets.get(key)).map_or(0, BTreeSet::len)
+    }
+
+    /// How many blocks reference block `block` by its id, embeds included.
+    pub fn block_reference_count(&self, block: NodeId) -> usize {
+        self.referrers.get(&block).map_or(0, BTreeSet::len)
+    }
+
+    /// The live blocks that reference block `block` by its id, embeds included, grouped by page in
+    /// page order, each group in outline order. Unlike page backlinks, blocks on the same page count.
+    pub fn block_referrers(&self, graph: &Graph, block: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
+        let referrers = self.referrers.get(&block).into_iter().flatten().copied().filter(|id| graph.node(*id).is_some());
+        group(graph, NodeId::default(), referrers)
     }
 
     /// Blocks on other pages that reference `page`, grouped by page in page order, each group in
@@ -407,6 +464,36 @@ mod tests {
         index.update(&fixture.graph, [block]);
         assert_eq!(index.backlinks(&fixture.graph, fixture.popular), fixture.graph.backlinks(fixture.popular));
         assert_eq!(index.tags(), fixture.graph.tags());
+    }
+
+    #[test]
+    fn block_references_are_counted_and_follow_edits() {
+        let mut fixture = fixture::generate(Shape::SMALL);
+        let mut index = Index::build(&fixture.graph);
+        let (first, second) = (fixture.pages[1], fixture.pages[2]);
+        let target = fixture.graph.node(first).unwrap().children[0];
+        let same_page = fixture.graph.node(first).unwrap().children[1];
+        let other = fixture.graph.node(second).unwrap().children[0];
+        assert_eq!(index.block_reference_count(target), 0);
+        for (block, content) in [(same_page, markup::block_ref(target)), (other, markup::block_embed(target))] {
+            Edit::from(EditBlock { block, content }).commit_to(&mut fixture.graph).unwrap();
+            index.update(&fixture.graph, [block]);
+        }
+        assert_eq!(index.block_reference_count(target), 2);
+        let grouped = index.block_referrers(&fixture.graph, target);
+        let mut found: Vec<NodeId> = grouped.into_iter().flat_map(|(_, blocks)| blocks).collect();
+        found.sort();
+        let mut expected = vec![same_page, other];
+        expected.sort();
+        assert_eq!(found, expected, "blocks on the target's own page count too");
+        Edit::from(EditBlock {
+            block: other,
+            content: "no longer".into(),
+        })
+        .commit_to(&mut fixture.graph)
+        .unwrap();
+        index.update(&fixture.graph, [other]);
+        assert_eq!(index.block_reference_count(target), 1);
     }
 
     #[test]

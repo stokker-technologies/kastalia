@@ -181,7 +181,8 @@ pub struct TagView {
 /// A block of an outline to write.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OutlineInput {
-    /// Block text in Kastalia markup: `*strong*`, `_emph_`, `` `raw` ``, `$math$`, `[[Page]]`, `#tag`.
+    /// Block text in Kastalia markup: `*strong*`, `_emph_`, `` `raw` ``, `$math$`, `[[Page]]`, `#tag`,
+    /// `((block-id))` to quote a block, or `{{embed ((block-id))}}` alone to embed one.
     pub content: String,
     #[serde(default)]
     pub collapsed: bool,

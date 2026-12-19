@@ -84,6 +84,17 @@ fn graph(folder: &Path) {
         format!(r#"[14,"~:block/parent",13,{TX}]"#),
         format!(r#"[14,"~:block/title","costs $5",{TX}]"#),
         format!(r#"[14,"~:block/uuid","{}",{TX}]"#, uuid(14)),
+        format!(r#"[16,"~:block/order","a3",{TX}]"#),
+        format!(r#"[16,"~:block/page",10,{TX}]"#),
+        format!(r#"[16,"~:block/parent",10,{TX}]"#),
+        format!(r#"[16,"~:block/title","price: [[{}]]",{TX}]"#, uuid(14).trim_start_matches("~u")),
+        format!(r#"[16,"~:block/uuid","{}",{TX}]"#, uuid(16)),
+        format!(r#"[17,"~:block/order","a4",{TX}]"#),
+        format!(r#"[17,"~:block/page",10,{TX}]"#),
+        format!(r#"[17,"~:block/parent",10,{TX}]"#),
+        format!(r#"[17,"~:block/link",13,{TX}]"#),
+        format!(r#"[17,"~:block/title","",{TX}]"#),
+        format!(r#"[17,"~:block/uuid","{}",{TX}]"#, uuid(17)),
         format!(r#"[15,"~:block/order","a2",{TX}]"#),
         format!(r#"[15,"~:block/page",10,{TX}]"#),
         format!(r#"[15,"~:block/parent",10,{TX}]"#),
@@ -134,14 +145,18 @@ fn imports_pages_outlines_and_properties_once() {
     let mut workspace = Workspace::open(directory.path().join("graph.db")).unwrap();
 
     let report = import_logseq(&mut workspace, directory.path()).unwrap();
-    assert_eq!((report.created, report.blocks), (3, 4), "{report:?}");
+    assert_eq!((report.created, report.blocks), (3, 6), "{report:?}");
     assert_eq!(report.skipped.get("headings"), Some(&1));
 
     let graph = workspace.read(kastalia_domain::Graph::clone);
     let rust = graph.find_page("Rust").unwrap();
     let blocks: Vec<&str> = graph.node(rust).unwrap().children.iter().map(|id| graph.node(*id).unwrap().content.as_str()).collect();
-    assert_eq!(blocks, ["first, edited", "*Ownership* and [[Rust/Borrowing]]"], "the tail's title wins and views are left out");
-    let first = graph.node(graph.node(rust).unwrap().children[0]).unwrap();
+    assert_eq!(blocks[..2], ["first, edited", "*Ownership* and [[Rust/Borrowing]]"], "the tail's title wins and views are left out");
+    let first_id = graph.node(rust).unwrap().children[0];
+    let first = graph.node(first_id).unwrap();
+    let costs = first.children[0];
+    assert_eq!(blocks[2], format!("price: (({costs}))"), "a block reference points at the imported block");
+    assert_eq!(kastalia_domain::markup::embed(blocks[3]), Some(kastalia_domain::markup::Embed::Block(first_id)), "an embed too");
     assert!(first.collapsed);
     assert_eq!(graph.node(first.children[0]).unwrap().content, "costs \\$5");
     let second = graph.node(graph.node(rust).unwrap().children[1]).unwrap();
@@ -156,7 +171,7 @@ fn imports_pages_outlines_and_properties_once() {
     assert!(stored(&workspace));
 
     let again = import_logseq(&mut workspace, directory.path()).unwrap();
-    assert_eq!((again.created, again.blocks, again.unchanged), (0, 0, 4), "importing again adds nothing");
+    assert_eq!((again.created, again.blocks, again.unchanged), (0, 0, 6), "importing again adds nothing");
 }
 
 #[test]

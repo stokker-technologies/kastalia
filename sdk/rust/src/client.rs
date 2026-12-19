@@ -284,6 +284,12 @@ impl Client {
         Ok(self.service.list_backlinks(pb::ListBacklinksRequest { page: page.to_owned() }).await?.into_inner().groups)
     }
 
+    /// Blocks that reference or embed `block` by its id, grouped by page, its own page included.
+    pub async fn block_references(&mut self, block: &str) -> Result<Vec<pb::Backlinks>> {
+        let request = pb::ListBlockReferencesRequest { block: block.to_owned() };
+        Ok(self.service.list_block_references(request).await?.into_inner().groups)
+    }
+
     /// Blocks on other pages that mention `page`'s title without referencing it.
     pub async fn unlinked_references(&mut self, page: &str) -> Result<Vec<pb::Backlinks>> {
         let request = pb::ListUnlinkedReferencesRequest { page: page.to_owned() };

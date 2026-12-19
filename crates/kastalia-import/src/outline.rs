@@ -96,6 +96,9 @@ struct Plan<'a> {
     blocks: Vec<ImportedBlock>,
     last: HashMap<NodeId, Option<String>>,
     unchanged: usize,
+
+    /// The ids imported blocks get, by the UUID their source gave them, for `((uuid))` references.
+    sources: &'a HashMap<u128, NodeId>,
 }
 
 /* === Enums === */
@@ -155,7 +158,7 @@ impl Plan<'_> {
                 id,
                 parent,
                 order,
-                content: block.content.clone(),
+                content: relink(&block.content, self.sources),
                 collapsed: block.collapsed,
                 properties: block.properties.clone(),
             });
@@ -180,8 +183,14 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
         ..Report::default()
     };
     let graph_id = workspace.store().graph_id();
+    let mut sources = HashMap::new();
     for page in &outline.pages {
-        let (edit, unchanged) = workspace.read(|graph| plan(graph, graph_id, origin, page));
+        for block in &page.blocks {
+            collect_sources(graph_id, origin, block, &mut sources);
+        }
+    }
+    for page in &outline.pages {
+        let (edit, unchanged) = workspace.read(|graph| plan(graph, graph_id, origin, page, &sources));
         report.unchanged += unchanged;
         let Some(edit) = edit else { continue };
         let (created, blocks) = (edit.create.is_some(), edit.blocks.len());
@@ -210,7 +219,7 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
 /* === Private Functions === */
 
 /// The edit that imports `page`, if anything of it is new, and how many of its blocks are already here.
-fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page) -> (Option<ImportPage>, usize) {
+fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page, sources: &HashMap<u128, NodeId>) -> (Option<ImportPage>, usize) {
     let derived = match page.journal {
         Some(day) => NodeId::derive(graph_id, &format!("journal/{day}")),
         None => NodeId::derive(graph_id, &format!("{origin}/{}", page.source)),
@@ -235,6 +244,7 @@ fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page) -> (Option<I
         blocks: Vec::new(),
         last: HashMap::new(),
         unchanged: 0,
+        sources,
     };
     for block in &page.blocks {
         plan.add(target, block);
@@ -281,6 +291,30 @@ fn attach(workspace: &mut Workspace, graph_id: NodeId, origin: &str, block: &Blo
         attach(workspace, graph_id, origin, child, report)?;
     }
     Ok(())
+}
+
+/// Notes the id each block whose source names a UUID will have, as Logseq gives referenced blocks
+/// an `id::` and its database a UUID per block, so references to it can be rewritten.
+fn collect_sources(graph_id: NodeId, origin: &str, block: &Block, out: &mut HashMap<u128, NodeId>) {
+    let named = block.source.strip_prefix("id/").unwrap_or(&block.source);
+    if let Some(uuid) = NodeId::parse(named.trim()) {
+        out.insert(uuid.0, NodeId::derive(graph_id, &format!("{origin}/{}", block.source)));
+    }
+    for child in &block.children {
+        collect_sources(graph_id, origin, child, out);
+    }
+}
+
+/// `content` with each `((uuid))` that names an imported block rewritten to that block's id here;
+/// references to blocks the import does not hold stay as written.
+pub(crate) fn relink(content: &str, sources: &HashMap<u128, NodeId>) -> String {
+    let mut out = content.to_owned();
+    for reference in kastalia_domain::markup::block_refs(content).into_iter().rev() {
+        if let Some(id) = sources.get(&reference.id.0) {
+            out.replace_range(reference.span, &kastalia_domain::markup::block_ref(*id));
+        }
+    }
+    out
 }
 
 /// A block and its descendants.

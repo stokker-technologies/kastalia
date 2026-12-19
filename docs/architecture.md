@@ -69,6 +69,17 @@ property line takes `tags: a, b` and `description: …`.
 tags. `#` always starts a tag; Typst code mode is not supported and `\#` writes a literal
 hash. [Storage](storage.md#inline-markup) explains the choice.
 
+Blocks reference other blocks by id as Logseq writes it: `((id))` shows the referenced block's text
+(`Graph::ref_text`), and a block whose whole text is `{{embed ((id))}}` or `{{embed [[Page]]}}` shows
+the block with its children, or the page's blocks, in place. The braces are markers, so the reference
+inside reads like any other: a page embed is a link, renames rewrite it, and a block embed counts as a
+reference to its block. References are text, so they undo, sync and import like any other edit, and
+the `Index` keeps the blocks referencing each block (`block_referrers`), which the app shows as a count
+beside the block and the graph service lists as `ListBlockReferences`. Imports rewrite Logseq's
+`((uuid))` and its database's block links to the imported blocks' ids; Markdown export keeps the
+syntax and writes `id::` on referenced blocks so Logseq finds them, and PDF export writes the
+referenced text and the embedded blocks.
+
 A block whose text opens with ```` ``` ```` is a fenced raw block, as Typst writes them:
 `markup::fence` reads its language from the first line and its body up to a closing fence,
 and `parse` returns the body as one raw run, so a fence holds no references. Fences stay

@@ -42,7 +42,8 @@ const PAGE_SCHEME: &str = "kastalia://page/";
 const TODAY: &str = "kastalia://journal/today";
 
 const INSTRUCTIONS: &str = "Tools for one Kastalia graph: an outliner of pages made of nested blocks, plus daily \
-journal pages. Block text uses Kastalia markup: *strong*, _emph_, `raw`, $math$, [[Page]] links and #tags. \
+journal pages. Block text uses Kastalia markup: *strong*, _emph_, `raw`, $math$, [[Page]] links and #tags; \
+((block-id)) quotes another block by its id and {{embed ((block-id))}} or {{embed [[Page]]}} as a whole block embeds it. \
 Find things with search, then read them with get_page or get_journal; results carry ids, which the editing \
 tools take. Edits appear in the person's app at once and undo only your own changes; prefer one create_page or \
 append_blocks call with a nested outline over many insert_block calls.";
@@ -283,6 +284,11 @@ pub struct Pages {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct BlockReferences {
+    pub references: Vec<BacklinkGroup>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct Backlinks {
     pub linked: Vec<BacklinkGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -518,6 +524,16 @@ impl GraphTools {
             false => None,
         };
         Ok(Json(Backlinks { linked, unlinked }))
+    }
+
+    /// Lists blocks that quote or embed a block by its id, as `((id))` or `{{embed ((id))}}`,
+    /// grouped by the page they are on.
+    #[tool(annotations(read_only_hint = true))]
+    async fn get_block_references(&self, Parameters(args): Parameters<IdArgs>) -> Answer<BlockReferences> {
+        let groups = self.client()?.block_references(&args.id).await.map_err(fail)?;
+        Ok(Json(BlockReferences {
+            references: groups.into_iter().map(BacklinkGroup::from).collect(),
+        }))
     }
 
     /// Lists tags, from block text and page or block tags, with how many pages and blocks carry each.

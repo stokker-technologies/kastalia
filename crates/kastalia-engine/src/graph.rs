@@ -432,6 +432,11 @@ impl<'w> Graph<'w> {
         self.view(|graph| group(graph, graph.index.unlinked(graph, page)))
     }
 
+    /// Blocks that reference or embed `block` by its id, grouped by page, its own page included.
+    pub fn block_references(&self, block: NodeId) -> Vec<Backlinks> {
+        self.view(|graph| group(graph, graph.index.block_referrers(graph, block)))
+    }
+
     /// The page titles a block's text references, as written.
     pub fn references(&self, block: NodeId) -> Vec<String> {
         self.view(|graph| graph.outgoing(block))
