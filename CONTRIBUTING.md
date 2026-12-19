@@ -24,6 +24,16 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run sdk:python:test` | Test the Python SDK against `kastalia-serve` |
 | `mise run package` | Build the installers for this platform into `target/package` |
 
+### Agent Skills
+
+The GPUI Kit skills from [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit)
+(Apache-2.0) are vendored for coding agents: `.agents/skills/` for Codex and other agents
+that read it, and a copy in `.claude/skills/` for Claude Code. They are copies rather than
+symlinks so they work on Windows checkouts. `skills-lock.json` records the upstream commit.
+The skills track gpui-kit `main`, while Kastalia pins a gpui-kit release in `Cargo.toml`, so
+check an API against the pinned version when they differ. Refresh both copies with
+`npx skills update -p`, and review the diff before committing.
+
 ## Tests and Checks
 
 Unit tests live beside their code. Tests that touch the filesystem live in each

@@ -9,5 +9,7 @@ these trade names, trademarks or product names beyond its stated terms.
 
 The bundled fonts and vendored code keep their own licenses, in assets/fonts
 and assets/licenses.
+The agent skills in .agents/skills and .claude/skills are vendored from
+GPUI Kit (https://github.com/longbridge/gpui-kit) under the Apache License 2.0.
 Third-party copyright and license notices for the Rust dependencies are
 generated at release time into THIRD-PARTY-NOTICES.txt.
