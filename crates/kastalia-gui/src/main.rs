@@ -54,6 +54,7 @@ mod page_menu;
 mod palette;
 mod panels;
 mod peers;
+mod preview;
 mod registry;
 mod rename;
 mod search;
