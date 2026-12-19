@@ -23,16 +23,17 @@ pub mod namespace;
 pub mod order;
 pub mod outline;
 pub mod rename;
+pub mod tag;
 pub mod task;
 pub mod template;
 
 /* === Re-Exports === */
 
 pub use edits::{
-    ArrangePages, AttachFile, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage, DetachFile, Edit, EditBlock,
-    Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock, MoveBlocks, NestBlock, NewPage, Op, PageParent, PageTitle,
-    PasteBlocks, Patch, PlaceNode, PropertyChange, Rebase, RenamePage, SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText,
-    SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
+    ArrangePages, AttachFile, ConvertTags, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage, DetachFile, Edit,
+    EditBlock, Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock, MoveBlocks, NestBlock, NewPage, Op, PageParent,
+    PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Rebase, RenamePage, SetCollapsed, SetFile, SetFold, SetProperties,
+    SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};

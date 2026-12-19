@@ -126,6 +126,11 @@ impl Outliner {
 
 /* === Public Functions === */
 
+/// Takes a backup of the graph at `database` now, whether or not one is due.
+pub(crate) fn take_now(database: &Path) -> Result<(), String> {
+    backup::take(database, &backup::folder_for(database)).map(|_| ()).map_err(|error| error.to_string())
+}
+
 /* === Private Functions === */
 
 /// Takes the graph's backup when one is due and thins out the old ones, logging what happened.

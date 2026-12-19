@@ -187,6 +187,7 @@ impl Outliner {
             return column().child("This page no longer exists.");
         };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
+        let is_tag = self.workspace.read(|graph| graph.node(page).is_some_and(kastalia_domain::tag::is_tag));
         column()
             .pt_10()
             .when(!path.is_empty(), |column| column.child(self.render_path(&path, cx)))
@@ -196,6 +197,18 @@ impl Outliner {
                     .gap_3()
                     .pb_2()
                     .child(self.render_title(page, title, journal, cx))
+                    .when(is_tag, |row| {
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .rounded(px(2.))
+                                .border_1()
+                                .border_color(palette.rule)
+                                .text_size(ui(12.))
+                                .text_color(palette.bronze)
+                                .child("Tag"),
+                        )
+                    })
                     .child(
                         div()
                             .id("favorite")
@@ -674,6 +687,10 @@ impl Outliner {
 
     /// Linked references, open by default, and unlinked references, computed only when opened.
     fn render_references(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let tagging = self.derived.tagging(&self.workspace, page);
+        let (tagged_pages, tagged_blocks) = (&tagging.0, &tagging.1);
+        let tagged_count = tagged_pages.len() + tagged_blocks.iter().map(|(_, blocks)| blocks.len()).sum::<usize>();
+        let palette = self.palette;
         let linked = self.derived.linked(&self.workspace, page);
         let linked_count: usize = linked.iter().map(|(_, blocks)| blocks.len()).sum();
         let unlinked = self.unlinked_open.then(|| self.derived.unlinked(&self.workspace, page));
@@ -685,6 +702,40 @@ impl Outliner {
             .pt_12()
             .pb_16()
             .gap_6()
+            // What a Tag Tags Is Listed Apart From What Links to It.
+            .when(tagged_count > 0, |sections| {
+                let pages = self
+                    .workspace
+                    .read(|graph| tagged_pages.iter().filter_map(|id| Some((*id, graph.node(*id)?.title.clone()))).collect::<Vec<_>>());
+                sections.child(
+                    v_stack()
+                        .gap_3()
+                        .child(Disclosure::new("tagged", self.tagged_open, format!("{tagged_count} Tagged")).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.tagged_open = !this.tagged_open;
+                                cx.notify();
+                            },
+                        )))
+                        .when(self.tagged_open && !pages.is_empty(), |section| {
+                            section.child(h_stack().flex_wrap().gap_2().children(pages.into_iter().map(|(id, title)| {
+                                div()
+                                    .id(("tagged-page", key(id)))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(3.))
+                                    .border_1()
+                                    .border_color(palette.rule)
+                                    .cursor_pointer()
+                                    .hover(move |chip| chip.text_color(palette.link))
+                                    .child(title)
+                                    .on_click(self.opener(id, cx))
+                            })))
+                        })
+                        .when(self.tagged_open, |section| {
+                            section.children(tagged_blocks.iter().map(|(source, blocks)| self.render_group(*source, blocks, cx)))
+                        }),
+                )
+            })
             .child(
                 v_stack()
                     .gap_3()
