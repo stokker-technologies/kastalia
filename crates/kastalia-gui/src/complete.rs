@@ -181,8 +181,7 @@ impl Outliner {
                     .filter(|block| graph.node(*block).is_some_and(|node| kastalia_domain::markup::embed(&node.content).is_none()))
                     .filter_map(|block| {
                         let text = graph.ref_text(block)?;
-                        let page =
-                            graph.page_of(block).and_then(|page| graph.node(page)).map(|page| page.title.clone()).unwrap_or_default();
+                        let page = graph.page_of(block).map(|page| graph.display_title(page)).unwrap_or_default();
                         Some(Item::Block { id: block, text, page })
                     })
                     .take(LIMIT)
@@ -336,7 +335,15 @@ impl Outliner {
                 .when(selected, |row| row.bg(palette.plate))
                 .hover(move |row| row.bg(palette.plate))
                 .child(icon(glyph, palette.muted, 13.))
-                .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(item.title().to_owned()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(ui(14.))
+                        .text_color(palette.ink)
+                        .child(kastalia_domain::namespace::display(item.title())),
+                )
                 .children(hint.map(|hint| {
                     div().flex_none().max_w(ui(120.)).truncate().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(hint)
                 }))

@@ -236,7 +236,8 @@ impl GraphLayout {
             .zip(positions)
             .zip(degree)
             .map(|((id, position), degree)| {
-                let title = graph.node(*id).map(|node| SharedString::from(node.title.clone())).unwrap_or_default();
+                let title =
+                    graph.node(*id).map(|node| SharedString::from(kastalia_domain::namespace::display(&node.title))).unwrap_or_default();
                 (*id, title, point(position.x + 40., position.y + 40.), degree)
             })
             .collect();
@@ -266,7 +267,7 @@ impl Outliner {
             // Each Use With the Page It Is On, Which the Row Links To.
             let mut keys: BTreeMap<String, Vec<PropertyUse>> = BTreeMap::new();
             for (id, node) in &graph.nodes {
-                let page = graph.page_of(*id).and_then(|page| Some((page, graph.node(page)?.title.clone())));
+                let page = graph.page_of(*id).and_then(|page| graph.node(page).is_some().then(|| (page, graph.display_title(page))));
                 // A Member of a Multi-Valued Property, Such as One Time Log Entry, Is Listed Under Its Key.
                 for (name, property) in &node.properties {
                     let name = name.split_once('/').map_or(name.as_str(), |(key, _)| key);

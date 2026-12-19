@@ -148,7 +148,7 @@ impl Outliner {
         let palette = self.palette;
         let shown: Vec<(NodeId, String)> = self.workspace.read(|graph| {
             let open = self.right.iter().copied().filter(|page| self.route != Route::Page(*page));
-            open.filter_map(|page| Some((page, graph.node(page)?.title.clone()))).collect()
+            open.filter(|&page| graph.node(page).is_some()).map(|page| (page, graph.display_title(page))).collect()
         });
         v_stack()
             .gap_4()
@@ -173,8 +173,9 @@ impl Outliner {
     fn render_agent_edits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let now = Instant::now();
-        let titles =
-            |page: Option<NodeId>| page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone())));
+        let titles = |page: Option<NodeId>| {
+            page.and_then(|page| self.workspace.read(|graph| graph.node(page).map(|node| kastalia_domain::namespace::display(&node.title))))
+        };
         let agents = self.agents.by_agent().into_iter().enumerate().map(|(index, (identity, changes))| {
             let principal = identity.principal.clone();
             let allowed = self.agents.approved().contains(&principal);

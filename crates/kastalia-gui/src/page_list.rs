@@ -262,7 +262,7 @@ impl Outliner {
                     }))
             })
         });
-        let title = if branch.is_some() { page.short.clone() } else { page.title.clone() };
+        let title = kastalia_domain::namespace::display(if branch.is_some() { &page.short } else { &page.title });
         let title = h_stack()
             .w_full()
             .min_w_0()

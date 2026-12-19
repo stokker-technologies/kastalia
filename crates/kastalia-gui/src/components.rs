@@ -1064,9 +1064,10 @@ pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
 }
 
 /// What stands between two steps of a breadcrumb: the toolbar's, the namespace path above a page
-/// title and a zoomed block's trail all use it, so a `/` inside a title never reads as a step.
-pub fn crumb_separator(palette: &Palette) -> Svg {
-    icon("chevron-right", palette.faint, 12.)
+/// title and a zoomed block's trail all use it. It is the namespace divider, a `/` with a space on
+/// each side, the spaces coming from the gap of the row it sits in.
+pub fn crumb_separator(palette: &Palette) -> Div {
+    div().flex_shrink_0().text_color(palette.faint).child(kastalia_domain::namespace::SEPARATOR.to_string())
 }
 
 /// A small mono caption in the technical-label register.

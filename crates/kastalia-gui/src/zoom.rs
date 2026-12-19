@@ -150,7 +150,7 @@ impl Outliner {
             let mut current = graph.node(block).and_then(|node| node.parent);
             while let Some((id, node)) = current.and_then(|id| Some((id, graph.node(id)?))) {
                 let text = match node.kind {
-                    Kind::Page => graph.short_title(id),
+                    Kind::Page => kastalia_domain::namespace::display(&graph.short_title(id)),
                     Kind::Block => step_text(&node.content),
                 };
                 steps.push((id, node.kind, text));

@@ -142,7 +142,7 @@ impl Outliner {
             let node = graph.node(page).filter(|node| node.kind == kastalia_domain::Kind::Page)?;
             let backlinks = graph.backlinks(page);
             Some(DeletionImpact {
-                title: node.title.clone(),
+                title: kastalia_domain::namespace::display(&node.title),
                 blocks: graph.block_count(page),
                 references: backlinks.iter().map(|(_, blocks)| blocks.len()).sum(),
                 referencing_pages: backlinks.len(),

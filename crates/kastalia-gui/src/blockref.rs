@@ -53,7 +53,7 @@ impl Outliner {
             Embed::Block(target) => match graph.node(*target).filter(|node| node.kind == Kind::Block) {
                 Some(node) => {
                     let page = graph.page_of(*target);
-                    let title = page.and_then(|page| graph.node(page)).map(|page| page.title.clone()).unwrap_or_default();
+                    let title = page.map(|page| graph.display_title(page)).unwrap_or_default();
                     let mut rows = vec![(*target, 0)];
                     if !node.collapsed {
                         rows.extend(graph.visible(*target).into_iter().map(|(child, depth)| (child, depth + 1)));
@@ -63,7 +63,7 @@ impl Outliner {
                 None => (None, String::new(), Vec::new()),
             },
             Embed::Page(name) => match graph.find_page(name).and_then(|page| Some((page, graph.node(page)?))) {
-                Some((page, node)) => (Some(page), node.title.clone(), graph.visible(page)),
+                Some((page, node)) => (Some(page), kastalia_domain::namespace::display(&node.title), graph.visible(page)),
                 None => (None, name.clone(), Vec::new()),
             },
         });
@@ -189,7 +189,7 @@ impl Outliner {
                 .block_referrers(graph, block)
                 .into_iter()
                 .map(|(page, blocks)| {
-                    let title = graph.node(page).map(|node| node.title.clone()).unwrap_or_default();
+                    let title = graph.display_title(page);
                     let mut rows = Vec::new();
                     for referrer in blocks {
                         rows.push((referrer, 0));
