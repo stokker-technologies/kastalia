@@ -223,6 +223,9 @@ pub struct Outliner {
     /// The link or tag completion list, when open, and the marker Escape closed it at.
     pub(crate) completion: Option<crate::complete::Completion>,
     pub(crate) completion_dismissed: Option<usize>,
+
+    /// The editor's text length when it last changed, to tell typing from deleting.
+    pub(crate) typed_len: usize,
     pub(crate) commands: crate::slash::Commands,
     /// The commands with the graph's templates, read as the palette opened.
     pub(crate) slash_commands: crate::slash::Commands,
@@ -402,6 +405,7 @@ impl Outliner {
             slash_dismissed: None,
             completion: None,
             completion_dismissed: None,
+            typed_len: 0,
             commands: crate::slash::Commands::default(),
             slash_commands: crate::slash::Commands::default(),
             inks: crate::drawing::Inks::default(),
@@ -710,6 +714,7 @@ impl Outliner {
             InputEvent::PressEnter { shift: false, secondary: true } if self.in_fence(cx) => new_line(window, cx),
             InputEvent::PressEnter { shift: false, secondary: true } => self.cycle_task(window, cx),
             InputEvent::Change => {
+                self.close_brackets(window, cx);
                 self.editor_changed(cx);
                 self.follow_marker(window, cx);
                 self.schedule_autosave(window, cx);
@@ -769,7 +774,7 @@ impl Outliner {
     }
 
     fn on_indent(&mut self, _: &IndentBlock, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_completion(None, window, cx) || self.run_slash(None, window, cx) {
+        if (!self.completion_only_new() && self.run_completion(None, window, cx)) || self.run_slash(None, window, cx) {
             return;
         }
         if let Some(block) = self.editing {
@@ -2297,6 +2302,21 @@ mod tests {
             assert!(this.completion.is_none());
             assert_eq!(this.editing, Some(first), "Escape closes the list before it stops editing");
             assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od");
+        });
+
+        // Typing [[ Closes It, and a Title No Page Has Is Offered as a New Page That the Pick Creates.
+        act(window, cx, |window, cx| window.input(" and [[", cx));
+        outliner
+            .read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od and [[]]"));
+        act(window, cx, |window, cx| window.input("Anoth", cx));
+        outliner.read_with(cx, |this, _| {
+            let open = this.completion.as_ref().expect("a title nothing has still opens the list");
+            assert!(matches!(open.items.as_slice(), [crate::complete::Item::New(title)] if title == "Anoth"));
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od and [[Anoth]]");
+            assert!(this.workspace.read(|graph| graph.find_page("Anoth").is_some()), "picking New Page creates it");
         });
     }
 
