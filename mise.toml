@@ -191,8 +191,17 @@ description = "Run the Desktop Application"
 run = "cargo run --locked -p kastalia-gui --"
 
 [tasks.dev]
-description = "Run the Desktop Application and Rebuild and Restart It When Sources Change"
-run = "watchexec --restart --stop-timeout 10s --debounce 2s --watch crates --watch assets --watch proto --watch Cargo.toml --watch Cargo.lock --exts rs,toml,proto,json,svg,png,ttf -- cargo run --locked -p kastalia-gui"
+description = "Run the Desktop Application on the Showcase Graph and Rebuild and Restart It When Sources Change"
+usage = 'flag "--reset" help="Rebuild the Showcase Graph From assets/showcase First"'
+run = "python tools/scripts/showcase.py dev{% if usage.reset %} --reset{% endif %}"
+
+[tasks.screenshots]
+description = "Photograph the Showcase Graph in Light and Dark for the README"
+usage = """
+flag "--only <scenes>" help="Comma-Separated Scenes, Such as journals,project"
+flag "--themes <themes>" default="light,dark" help="Comma-Separated Themes: light, dark"
+"""
+run = "python tools/scripts/showcase.py screenshots --themes {{usage.themes}}{% if usage.only %} --only {{usage.only}}{% endif %}"
 
 [tasks.housekeeping]
 hide = true

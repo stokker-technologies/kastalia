@@ -19,7 +19,8 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run build` | Build the desktop application |
 | `mise run test` | Run unit, integration and headless GUI tests |
 | `mise run run` | Run the desktop application |
-| `mise run dev` | Run it, rebuilding and restarting when sources change |
+| `mise run dev` | Run it on the showcase graph, rebuilding and restarting when sources change (`--reset` reseeds) |
+| `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/images` |
 | `mise run serve <graph>` | Serve a graph to the SDKs without the app |
 | `mise run sdk:python:test` | Test the Python SDK against `kastalia-serve` |
 | `mise run package` | Build the installers for this platform into `target/package` |

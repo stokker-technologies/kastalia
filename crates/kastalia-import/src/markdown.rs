@@ -21,6 +21,9 @@
 // day. YAML front matter and leading `key:: value` lines are page properties; `tags` and `alias` come
 // over as tags and text. Images and files a block embeds, `![…](path)` or Obsidian's `![[name]]`, are
 // attached to the block when the file is in the folder.
+//
+// An outline folder is the same layout written in Kastalia's own markup, such as the showcase graph
+// in `assets/showcase`: its block text is taken as written, with only tasks and embeds read as above.
 
 /* === Modules === */
 
@@ -48,11 +51,27 @@ use crate::{markup, task};
 /// The origin imported ids derive from.
 pub const ORIGIN: &str = "markdown";
 
+/// The origin ids imported from an outline folder derive from.
+pub const OUTLINE_ORIGIN: &str = "outline";
+
 /// Logseq's folder of its own settings and backups, which holds no pages.
 const LOGSEQ: &str = "logseq";
 
 /// Block properties Logseq writes for its own bookkeeping, which carry nothing over.
 const BOOKKEEPING: &[&str] = &["id", "heading", "logseq.order-list-type"];
+
+/* === Enums === */
+
+/// The inline markup a folder's block text is written in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dialect {
+    /// Markdown as Logseq and Obsidian write it, converted to Kastalia markup.
+    #[default]
+    Markdown,
+
+    /// Kastalia's own markup, taken as written.
+    Kastalia,
+}
 
 /* === Structs === */
 
@@ -98,6 +117,11 @@ impl Files {
 
 /// Reads the Markdown folder at `path`, or the one Markdown file it names.
 pub fn read(path: &Path) -> Result<Outline> {
+    read_as(path, Dialect::Markdown)
+}
+
+/// Reads the folder or file at `path` with its block text written in `dialect`.
+pub fn read_as(path: &Path, dialect: Dialect) -> Result<Outline> {
     let path = &path.canonicalize().map_err(|_| Error::NotMarkdown(path.to_owned()))?;
     let (root, notes) = if path.is_file() {
         (path.parent().map(Path::to_path_buf).unwrap_or_default(), vec![path.to_owned()])
@@ -126,7 +150,7 @@ pub fn read(path: &Path) -> Result<Outline> {
             continue;
         };
         let relative = note.strip_prefix(&root).unwrap_or(&note).to_string_lossy().replace('\\', "/");
-        outline.pages.push(page(&relative, &note, &text, &files, &mut outline.skipped));
+        outline.pages.push(page(&relative, &note, &text, &files, dialect, &mut outline.skipped));
     }
     outline.pages.sort_by(|left, right| (left.journal, &left.title).cmp(&(right.journal, &right.title)));
     Ok(outline)
@@ -159,7 +183,7 @@ fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
 }
 
-fn page(relative: &str, path: &Path, text: &str, files: &Files, skipped: &mut BTreeMap<String, usize>) -> Page {
+fn page(relative: &str, path: &Path, text: &str, files: &Files, dialect: Dialect, skipped: &mut BTreeMap<String, usize>) -> Page {
     let text = text.replace("\r\n", "\n");
     let split = split(&text);
     let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
@@ -174,8 +198,11 @@ fn page(relative: &str, path: &Path, text: &str, files: &Files, skipped: &mut BT
         }
     }
     let texts = if is_outline(split.body) { outline::parse(split.body) } else { document(split.body) };
-    let blocks =
-        texts.iter().enumerate().map(|(index, block)| convert(block, &format!("{relative}#{index}"), path, files, skipped)).collect();
+    let blocks = texts
+        .iter()
+        .enumerate()
+        .map(|(index, block)| convert(block, &format!("{relative}#{index}"), path, files, dialect, skipped))
+        .collect();
     Page {
         source: relative.to_owned(),
         title,
@@ -427,7 +454,7 @@ fn checkbox(line: &str) -> String {
 }
 
 /// A read block as an imported one: task syntax, markup, links and embeds converted.
-fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, skipped: &mut BTreeMap<String, usize>) -> Block {
+fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, dialect: Dialect, skipped: &mut BTreeMap<String, usize>) -> Block {
     let source =
         block.properties.iter().find(|(key, _)| key == "id").map_or_else(|| source.to_owned(), |(_, id)| format!("id/{}", id.trim()));
     let (text, embedded) = embeds(&block.content, path, files, skipped);
@@ -438,7 +465,11 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, skipped:
             properties.extend(entries(key, value));
         }
     }
-    let mut content = if markup_fenced(&parsed.text) { parsed.text.clone() } else { markup::from_markdown(&obsidian_links(&parsed.text)) };
+    let mut content = if dialect == Dialect::Kastalia || markup_fenced(&parsed.text) {
+        parsed.text.clone()
+    } else {
+        markup::from_markdown(&obsidian_links(&parsed.text))
+    };
     // Logseq Writes a Heading or Numbered Item as a Property; Kastalia as Typst Block Markup.
     let property = |name: &str| block.properties.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim());
     if !markup_fenced(&content) && kastalia_domain::markup::prefix(&content).is_none() {
@@ -454,7 +485,7 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, skipped:
             .children
             .iter()
             .enumerate()
-            .map(|(index, child)| convert(child, &format!("{source}.{index}"), path, files, skipped))
+            .map(|(index, child)| convert(child, &format!("{source}.{index}"), path, files, dialect, skipped))
             .collect(),
         source,
         content: content.trim().to_owned(),
