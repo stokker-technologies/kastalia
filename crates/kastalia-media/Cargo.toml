@@ -65,6 +65,9 @@ rtrb = { workspace = true }
 
 # === Build Dependencies === #
 
+[build-dependencies]
+cc = { workspace = true }
+
 # === Dev Dependencies === #
 
 [dev-dependencies]
