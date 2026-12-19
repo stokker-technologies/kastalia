@@ -30,9 +30,9 @@ pub mod template;
 /* === Re-Exports === */
 
 pub use edits::{
-    ArrangePages, AttachFile, ConvertTags, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage, DetachFile, Edit,
-    EditBlock, EditBlocks, Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock, MoveBlocks, NestBlock, NewPage, Op,
-    PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Rebase, RenamePage, SetCollapsed, SetFile, SetFold,
+    ArrangePages, AttachFile, CollapseBlocks, ConvertTags, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage,
+    DetachFile, Edit, EditBlock, EditBlocks, Entry, ImportPage, ImportedBlock, InsertBlock, MergeBlock, MoveBlock, MoveBlocks, NestBlock,
+    NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Rebase, RenamePage, SetCollapsed, SetFile, SetFold,
     SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
 };
 pub use error::Error;

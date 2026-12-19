@@ -12,6 +12,7 @@
 "secondary-," = "OpenSettings"
 "secondary-k" = "FocusSearch"
 "secondary-f" = "Find"
+"alt-," = "ZoomOut"
 "secondary-alt-f" = "FindAndReplace"
 "f3" = "FindNext"
 "shift-f3" = "FindPrevious"
@@ -44,6 +45,9 @@
 "secondary-y" = "RedoEdit"
 
 [Selection]
+"alt-." = "ZoomIn"
+"secondary-up" = "CollapseBlock"
+"secondary-down" = "ExpandBlock"
 "up" = "PreviousBlock"
 "down" = "NextBlock"
 "shift-up" = "SelectUp"
@@ -59,6 +63,9 @@
 "alt-shift-down" = "MoveBlockDown"
 
 [Editor]
+"alt-." = "ZoomIn"
+"secondary-up" = "CollapseBlock"
+"secondary-down" = "ExpandBlock"
 "tab" = "IndentBlock"
 "shift-tab" = "OutdentBlock"
 "alt-shift-up" = "MoveBlockUp"

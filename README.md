@@ -57,6 +57,8 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Move the block among its siblings |
 | `Ctrl+Shift+A` | Attach files to the block; dropping files on a block attaches them too |
 | `Up` / `Down` | Edit the previous / next visible block |
+| Click a bullet, or `Alt+.` / `Alt+,` | Zoom into the block / step back out; View > Collapse All Blocks / Expand All Blocks fold the whole page |
+| `Ctrl+Up` / `Ctrl+Down` | Fold / unfold the edited or selected blocks |
 | `Backspace` at the start | Merge the block into the one above |
 | `Escape` | Stop editing |
 | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |

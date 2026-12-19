@@ -113,6 +113,7 @@ edits! {
     MoveBlocks,
     ConvertTags,
     EditBlocks,
+    CollapseBlocks,
 }
 
 /* === Type Aliases === */
@@ -205,6 +206,13 @@ pub struct ConvertTags {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct EditBlocks {
     pub blocks: Vec<EditBlock>,
+}
+
+/// Folds or unfolds several blocks as one step, as Collapse All and Expand All do.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CollapseBlocks {
+    pub blocks: Vec<NodeId>,
+    pub collapsed: bool,
 }
 
 /// Moves several blocks as one step, as indenting, outdenting or dragging a selection does. Each move
@@ -991,6 +999,16 @@ impl Lower for EditBlocks {
 
     fn ops(&self) -> Vec<Op> {
         self.blocks.iter().flat_map(Lower::ops).collect()
+    }
+}
+
+impl Lower for CollapseBlocks {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        self.blocks.iter().try_for_each(|block| graph.require_block(*block).map(|_| ()))
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.blocks.iter().map(|block| Op::Fold(SetFold { node: *block, collapsed: self.collapsed })).collect()
     }
 }
 

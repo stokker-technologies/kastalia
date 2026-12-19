@@ -649,7 +649,7 @@ impl BlockRow {
         self
     }
 
-    /// Marks a block with children; `collapsed` hides them, and the arrow and bullet call `on_toggle`.
+    /// Marks a block with children; `collapsed` hides them, and the arrow calls `on_toggle`.
     pub fn children(mut self, collapsed: bool, on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.has_children = true;
         self.collapsed = collapsed;
@@ -682,26 +682,17 @@ impl RenderOnce for BlockRow {
                     .child(icon(if collapsed { "chevron-right" } else { "chevron-down" }, palette.muted, 13.))
                     .on_click(move |event, window, cx| toggle(event, window, cx))
             });
-        let bullet = div()
-            .id("bullet")
-            .w(px(BULLET))
-            .h(line_px(cx))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .when(parent, |bullet| bullet.cursor_pointer().on_click(move |event, window, cx| toggle(event, window, cx)))
-            .child(
-                div()
-                    .size(px(16.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(collapsed, |halo| halo.bg(palette.plate))
-                    .when(self.spacer, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
-                    .child(div().size(px(6.)).rounded_full().bg(if collapsed { palette.ink } else { palette.faint })),
-            );
+        let bullet = div().id("bullet").w(px(BULLET)).h(line_px(cx)).flex().items_center().justify_center().flex_shrink_0().child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(collapsed, |halo| halo.bg(palette.plate))
+                .when(self.spacer, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
+                .child(div().size(px(6.)).rounded_full().bg(if collapsed { palette.ink } else { palette.faint })),
+        );
         let bullet = match self.bullet {
             Some(decorate) => decorate(bullet),
             None => bullet,

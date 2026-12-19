@@ -297,10 +297,7 @@ impl Outliner {
         if !self.peers.is_shared() {
             return;
         }
-        let page = match self.route {
-            crate::app::Route::Page(page) => Some(page),
-            _ => None,
-        };
+        let page = self.shown_page();
         let block = self.editing;
         let page = page.or_else(|| block.and_then(|block| self.workspace.read(|graph| graph.page_of(block))));
         if let Some(replica) = &self.peers.replica {

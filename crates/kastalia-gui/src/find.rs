@@ -309,6 +309,7 @@ impl Outliner {
     pub(crate) fn find_scope(&self) -> Vec<NodeId> {
         let pages: Vec<NodeId> = match self.route {
             Route::Page(page) => vec![page],
+            Route::Block(block) => return self.workspace.read(|graph| graph.subtree(block)),
             Route::Journals => self.derived.journals(&self.workspace).iter().take(JOURNAL_DAYS).copied().collect(),
             _ => Vec::new(),
         };
