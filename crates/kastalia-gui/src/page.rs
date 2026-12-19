@@ -89,7 +89,8 @@ impl Outliner {
             .min_w_0()
             .h_full()
             .child(self.render_toolbar(cx))
-            .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .children(self.render_find(cx))
+            .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body))
             .when_some(
                 self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false))),
                 |main, (status, problem)| {
@@ -444,6 +445,10 @@ impl Outliner {
             Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node), template))
         });
         let Some((rendered, parent, collapsed, files, spacer, task, template)) = shown else { return div().into_any_element() };
+        // Find Matches Are Painted on the Rendered Text, and the Current One Is Scrolled To.
+        let marks = self.find_marks(id, cx);
+        let rendered = rendered.map(|rendered| rendered.map(|body| body.mark(&marks)));
+        let reveals = self.find_reveals(id, cx);
         let text = match rendered {
             Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
             Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
@@ -510,6 +515,7 @@ impl Outliner {
             }))
             .on_drop(cx.listener(move |this, dragged: &DraggedBlocks, window, cx| this.drop_blocks(id, dragged, window, cx)))
             .when_some(flash, |row, (color, seq)| row.child(agent_flash(id, color, seq)))
+            .when(reveals, |row| row.child(crate::find::reveal_marker(self.find.reveal.clone(), self.main_scroll.clone())))
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)

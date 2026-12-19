@@ -6118,6 +6118,7 @@ dependencies = [
  "kastalia-server",
  "kastalia-transport",
  "kastalia-update",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
