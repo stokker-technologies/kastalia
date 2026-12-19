@@ -68,10 +68,10 @@ impl Outliner {
         let (body, confirm) = (outliner.clone(), outliner.clone());
         crate::dialog::Form::new("Add Graph", move |window, cx| {
             outliner
-                .update(cx, |this, cx| match (this.add_mode, this.server.session.is_some()) {
-                    (AddMode::Create, _) => this.create_from_dialog(window, cx),
-                    (AddMode::Connect, false) => this.server_sign_in(window, cx),
-                    _ => {}
+                .update(cx, |this, cx| {
+                    if this.add_mode == AddMode::Create {
+                        this.create_from_dialog(window, cx);
+                    }
                 })
                 .ok();
         })
@@ -81,21 +81,32 @@ impl Outliner {
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
             let this = this.read(cx);
-            match (this.add_mode, this.server.session.is_some()) {
-                (AddMode::Create, _) => Some(Confirm::primary("Create Graph")),
-                (AddMode::Connect, false) => Some(Confirm::primary("Sign In").enabled(!this.server.busy)),
-                // Opening Picks a Folder or File, and a Signed-In Server Lists Graphs to Open: Their Own Buttons Act.
-                _ => None,
+            match this.add_mode {
+                AddMode::Create => Some(Confirm::primary("Create Graph")),
+                // Opening Picks a Folder or File, and a Server Lists Graphs to Copy Here: Their Own Buttons Act.
+                AddMode::Open | AddMode::Connect => None,
             }
         })
         .keep_open()
         .open(window, cx);
-        // A Signed-In Account Is Listed Afresh, Which Also Brings Any Graph Added Elsewhere Since.
-        if let Some(session) = self.server.session.clone() {
-            self.sync_account(session, window, cx);
+        self.list_chosen_account(window, cx);
+        self.add_name.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Lists the graphs of the server Add Graph shows: the one chosen before, else the first one
+    /// signed in. A fresh list also brings graphs added elsewhere since.
+    fn list_chosen_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self
+            .server
+            .session
+            .as_ref()
+            .map(|session| (session.url.clone(), session.account.clone()))
+            .filter(|(url, account)| self.registry.server(url, account).is_some())
+            .or_else(|| self.registry.servers.first().map(|server| (server.url.clone(), server.account.clone())));
+        match chosen {
+            Some((url, account)) => self.choose_account(&url, &account, window, cx),
+            None => self.server.session = None,
         }
-        let field = if mode == AddMode::Connect && self.server.session.is_none() { &self.server.url } else { &self.add_name };
-        field.update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn render_add_graph(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
@@ -166,13 +177,8 @@ impl Outliner {
                             .update(cx, |this, cx| {
                                 this.add_mode = mode;
                                 this.add_error = None;
-                                let field = match mode {
-                                    AddMode::Create => Some(this.add_name.clone()),
-                                    AddMode::Connect if this.server.session.is_none() => Some(this.server.url.clone()),
-                                    _ => None,
-                                };
-                                if let Some(field) = field {
-                                    field.update(cx, |input, cx| input.focus(window, cx));
+                                if mode == AddMode::Create {
+                                    this.add_name.update(cx, |input, cx| input.focus(window, cx));
                                 }
                                 cx.notify();
                             })
@@ -180,7 +186,7 @@ impl Outliner {
                     })
                     .child(Tab::new().flex_1().label("Create New"))
                     .child(Tab::new().flex_1().label("Open Existing"))
-                    .child(Tab::new().flex_1().label("Connect to Server"))
+                    .child(Tab::new().flex_1().label("From Server"))
             })
             .child(body)
             .when_some(self.add_error.clone(), |dialog, error| {

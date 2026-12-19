@@ -36,10 +36,11 @@ use crate::diagram::{Diagrams, Shown};
 use crate::export::Format;
 use crate::math::Math;
 use crate::menu::{
-    About, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA, FocusSearch,
-    GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown, IncreaseTextSize,
-    ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, Quit, ResetTextSize, RestoreBackup, ShowAgentEdits, ShowBackups,
-    ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem, ToggleFullScreen, ToggleRightSidebar,
+    About, AddServer, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
+    FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown,
+    IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph, ResetTextSize,
+    RestoreBackup, ShowAgentEdits, ShowBackups, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem, ToggleFullScreen,
+    ToggleRightSidebar,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::system::{self, Opening};
@@ -122,7 +123,7 @@ pub struct Outliner {
     pub(crate) template_target: Option<NodeId>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
-    // The Connect to Server form and its signed-in session.
+    // The Add Server form, and the server account Add Graph lists.
     pub(crate) server: crate::connect::ServerForm,
 
     // The Server page of Settings: the server shown and its lists.
@@ -621,10 +622,10 @@ impl Outliner {
                 this.deleting.retain(|deleting| *deleting != name);
                 match result.and_then(|()| this.registry.remove(&name)) {
                     Ok(graph) => {
-                        if let Some(remote) = &graph.remote
-                            && let Err(error) = this.secrets.delete(&remote.secret_key(&graph.name))
-                        {
-                            tracing::warn!(%error, "cannot delete a deleted graph's secret");
+                        for remote in &graph.remotes {
+                            if let Err(error) = this.secrets.delete(&remote.secret_key(&graph.name)) {
+                                tracing::warn!(%error, "cannot delete a deleted graph's secret");
+                            }
                         }
                         this.inform(notice);
                         this.save_registry();
@@ -671,10 +672,10 @@ impl Outliner {
         if name.eq_ignore_ascii_case(&self.graph_name) {
             self.status = Some("Open another graph before removing this one.".into());
         } else if let Ok(graph) = self.registry.remove(name) {
-            if let Some(remote) = &graph.remote
-                && let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name))
-            {
-                tracing::warn!(%error, "cannot delete a removed graph's secret");
+            for remote in &graph.remotes {
+                if let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name)) {
+                    tracing::warn!(%error, "cannot delete a removed graph's secret");
+                }
             }
             self.inform(format!("Removed {} from the list; its files are still in {}.", graph.name, graph.path.display()));
             self.save_registry();
@@ -686,7 +687,7 @@ impl Outliner {
     /// graph's local copy, which becomes a local graph. Its server copy stays on the server.
     pub(crate) fn disconnect_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
-        let Some(remote) = graph.remote else { return };
+        let Some(remote) = graph.remote().cloned() else { return };
         // A Server Graph Disconnected Here Is Stopped, So the Account's Sync Does Not Copy It Again.
         if remote.is_server() && !remote.graph.is_empty() {
             self.registry.set_stopped(&remote.url, &remote.account, &remote.graph, true);
@@ -1839,6 +1840,15 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &NewGraph, window, cx| this.open_add_graph(AddMode::Create, window, cx)))
             .on_action(cx.listener(|this, _: &OpenGraph, window, cx| this.open_add_graph(AddMode::Open, window, cx)))
             .on_action(cx.listener(|this, _: &ConnectToServer, window, cx| this.open_add_graph(AddMode::Connect, window, cx)))
+            .on_action(cx.listener(|this, _: &AddServer, window, cx| this.open_add_server(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameGraph, window, cx| {
+                let name = this.graph_name.clone();
+                this.open_rename_graph(&name, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PublishGraph, window, cx| {
+                let name = this.graph_name.clone();
+                this.open_publish(&name, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ManageGraphs, window, cx| this.navigate(Route::Graphs, window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 if this.ready_to_leave(window, cx) {
@@ -2014,7 +2024,7 @@ mod tests {
         });
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.disconnect_remote("Work", window, cx)));
         outliner.update(cx, |this, cx| {
-            assert_eq!(this.registry.get("Work").unwrap().remote, None, "disconnecting forgets the remote");
+            assert_eq!(this.registry.get("Work").unwrap().remote(), None, "disconnecting forgets the remote");
             assert_eq!(this.secrets.get(&remote.secret_key("Work")), None, "and its sign-in");
             assert!(!crate::connect::has_server_remote(this), "so the graph stays local");
             this.forget_graph("Work", cx);
@@ -2043,6 +2053,33 @@ mod tests {
             this.revoke_agent("agent:home", cx);
             assert_eq!(this.settings.agents.get("Work"), Some(&["agent:work".to_owned()].into()), "Work keeps its own");
             assert_eq!(this.settings.agents.get("Home"), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn renaming_graphs_moves_closed_folders_and_keeps_what_the_open_graph_had(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let data = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.data_dir = data.path().to_owned());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Home", window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.switch_graph("Work", window, cx)));
+        outliner.update(cx, |this, cx| {
+            this.settings.agents.insert("Work".into(), ["agent:work".to_owned()].into());
+            assert_eq!(this.fallback_graph("Work").as_deref(), Some("Home"), "removing the open graph opens another first");
+
+            assert!(this.rename_graph("Home", "Personal", cx));
+            let personal = this.registry.get("Personal").unwrap();
+            assert!(personal.path.ends_with("Personal/graph.db"), "a closed graph's folder follows its name: {}", personal.path.display());
+            assert!(personal.path.exists());
+
+            assert!(this.rename_graph("work", "Job", cx));
+            assert_eq!(this.graph_name, "Job");
+            assert_eq!(this.settings.graph.as_deref(), Some("Job"));
+            assert_eq!(this.settings.agents.get("Job"), Some(&["agent:work".to_owned()].into()), "approved agents follow the name");
+            assert!(this.registry.get("Job").unwrap().path.ends_with("Work/graph.db"), "the open graph keeps its folder");
+
+            assert!(!this.rename_graph("Job", "personal", cx), "names stay unique");
+            assert!(this.add_error.is_some());
         });
     }
 

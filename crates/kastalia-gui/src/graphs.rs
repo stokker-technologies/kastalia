@@ -22,7 +22,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kastalia_registry::{Auth, Remote};
@@ -118,9 +118,9 @@ impl Outliner {
         let current = graph.name.eq_ignore_ascii_case(&self.graph_name);
         let default = self.registry.is_default(&graph.name);
         let star = graph.name.clone();
-        let (open, remove, disconnect) = (graph.name.clone(), graph.name.clone(), graph.name.clone());
-        let where_ = graph.remote.as_ref().map_or_else(|| "Local only".to_owned(), describe_remote);
-        let disconnectable = graph.remote.as_ref().is_some_and(|remote| remote.auth != Auth::Invite);
+        let (open, remove, disconnect, rename) = (graph.name.clone(), graph.name.clone(), graph.name.clone(), graph.name.clone());
+        let where_ = graph.remote().map_or_else(|| "Local only".to_owned(), describe_remote);
+        let disconnectable = graph.remote().is_some_and(|remote| remote.auth != Auth::Invite);
         let star = div()
             .id(("graph-default", index))
             .cursor_pointer()
@@ -140,8 +140,8 @@ impl Outliner {
                 .into_any_element(),
         };
         let row = ListRow::new(row, graph.name.clone()).detail(format!("{where_} · {}", graph.path.display())).leading(star).trailing(open);
-        let row = match disconnectable {
-            true => row.trailing(
+        let row = match (disconnectable, graph.remote().is_none()) {
+            (true, _) => row.trailing(
                 Button::new(("graph-disconnect", index))
                     .label("Disconnect")
                     .small()
@@ -149,8 +149,23 @@ impl Outliner {
                     .tooltip("Stop syncing, and keep this graph on this device")
                     .on_click(cx.listener(move |this, _, window, cx| this.disconnect_remote(&disconnect, window, cx))),
             ),
-            false => row,
+            (false, true) => row.trailing(
+                Button::new(("graph-publish", index))
+                    .label("Publish")
+                    .small()
+                    .outline()
+                    .tooltip("Move this graph onto a server, and sync it from now on")
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_publish(&disconnect, window, cx))),
+            ),
+            (false, false) => row,
         };
+        let row = row.trailing(
+            Button::new(("graph-rename", index))
+                .label("Rename")
+                .small()
+                .ghost()
+                .on_click(cx.listener(move |this, _, window, cx| this.open_rename_graph(&rename, window, cx))),
+        );
         div()
             .group("graph-row")
             .child(
@@ -203,6 +218,113 @@ impl Outliner {
             )
     }
 
+    /// Asks for a new name for the graph `name`.
+    pub(crate) fn open_rename_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(graph) = self.registry.get(name).cloned() else { return };
+        self.add_error = None;
+        self.add_name.update(cx, |input, cx| input.set_value(graph.name.clone(), window, cx));
+        let outliner = cx.entity().downgrade();
+        let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
+        let (old, body_name) = (graph.name.clone(), graph.name.clone());
+        let synced = graph.remote().map(|remote| remote.host().to_owned());
+        crate::dialog::Form::new("Rename Graph", move |window, cx| {
+            run.update(cx, |this, cx| {
+                let to = this.add_name.read(cx).value().trim().to_owned();
+                if this.rename_graph(&old, &to, cx) {
+                    window.close_dialog(cx);
+                }
+            })
+            .ok();
+        })
+        .body(move |_, cx| {
+            let Some(this) = body.upgrade() else { return div().into_any_element() };
+            let this = this.read(cx);
+            let palette = this.palette;
+            let open = body_name.eq_ignore_ascii_case(&this.graph_name);
+            let note = match (&synced, open) {
+                (Some(server), _) => format!("Only its name on this device changes. On {server} it keeps its own name."),
+                (None, true) => "Its folder keeps its name while the graph is open.".to_owned(),
+                (None, false) => "Its folder is renamed too, when it is named after the graph.".to_owned(),
+            };
+            v_stack()
+                .gap_2()
+                .text_size(ui(14.))
+                .child(Input::new(&this.add_name).small())
+                .child(div().text_size(ui(12.)).text_color(palette.faint).child(note))
+                .when_some(this.add_error.clone(), |body, error| {
+                    body.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
+                })
+                .into_any_element()
+        })
+        .confirm(move |cx| {
+            let this = confirm.upgrade()?;
+            let empty = this.read(cx).add_name.read(cx).value().trim().is_empty();
+            Some(crate::dialog::Confirm::primary("Rename").enabled(!empty))
+        })
+        .keep_open()
+        .open(window, cx);
+        self.add_name.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Renames the graph `name` to `to`, with everything kept under its name: its sign-ins, its
+    /// recent pages, its approved agents and whether it opens on start. A closed graph's own folder
+    /// is renamed too. Whether it was renamed; a failure shows in the dialog.
+    pub(crate) fn rename_graph(&mut self, name: &str, to: &str, cx: &mut Context<Self>) -> bool {
+        if self.refuse_deleting(name, cx) {
+            return false;
+        }
+        let open = name.eq_ignore_ascii_case(&self.graph_name);
+        let Some(was) = self.registry.get(name).map(|graph| graph.name.clone()) else { return false };
+        let renamed = match self.registry.rename(name, to, !open) {
+            Ok(graph) => graph.clone(),
+            Err(error) => {
+                self.add_error = Some(error.to_string());
+                cx.notify();
+                return false;
+            }
+        };
+        let old = self.settings_key(name);
+        for remote in &renamed.remotes {
+            let (from, into) = (remote.secret_key(&was), remote.secret_key(&renamed.name));
+            if let Some(secret) = self.secrets.get(&from)
+                && from != into
+            {
+                match self.secrets.set(&into, &secret) {
+                    Ok(_) => {
+                        if let Err(error) = self.secrets.delete(&from) {
+                            tracing::warn!(%error, "cannot delete a renamed graph's old secret");
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error, "cannot move a renamed graph's secret"),
+                }
+            }
+        }
+        if let Some(recent) = self.settings.recent.remove(&old) {
+            self.settings.recent.insert(renamed.name.clone(), recent);
+        }
+        if let Some(agents) = self.settings.agents.remove(&old) {
+            self.settings.agents.insert(renamed.name.clone(), agents);
+        }
+        if self.settings.graph.as_deref().is_some_and(|graph| graph.eq_ignore_ascii_case(name)) {
+            self.settings.graph = Some(renamed.name.clone());
+        }
+        if open {
+            self.graph_name.clone_from(&renamed.name);
+        }
+        self.save_registry();
+        self.save_settings();
+        self.add_error = None;
+        self.inform(format!("Renamed {was} to {}.", renamed.name));
+        cx.notify();
+        true
+    }
+
+    /// The name `name` is stored under in the settings and the keychain: the graph's own spelling.
+    fn settings_key(&self, name: &str) -> String {
+        let keys = self.settings.recent.keys().chain(self.settings.agents.keys());
+        keys.chain(self.settings.graph.iter()).find(|key| key.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_owned())
+    }
+
     /// The graph to open in place of `name` when `name` is removed while open: the default graph,
     /// or else the first other one on the list.
     pub(crate) fn fallback_graph(&self, name: &str) -> Option<String> {
@@ -235,7 +357,7 @@ impl Outliner {
         let server = self
             .registry
             .get(name)
-            .and_then(|graph| graph.remote.as_ref())
+            .and_then(|graph| graph.remote())
             .filter(|remote| remote.is_server())
             .map(|remote| remote.host().to_owned());
         let synced = server.is_some();
@@ -294,7 +416,7 @@ impl Outliner {
             ),
             Some(server) => (
                 format!(
-                    "Stops syncing it here and moves this copy to the trash. It stays on {server}, so Connect to Server can bring it back."
+                    "Stops syncing it here and moves this copy to the trash. It stays on {server}, so Add Graph > From Server can bring it back."
                 ),
                 format!("Deletes it on {server} for every device, then moves this copy to the trash. Only its owner can."),
             ),
@@ -380,7 +502,7 @@ fn describe_remote(remote: &Remote) -> String {
         Auth::Token if !remote.account.is_empty() => format!("Syncs with {} as {}", remote.host(), remote.who()),
         Auth::Invite if !remote.name.is_empty() => format!("Joined from {}", remote.name),
         Auth::Invite => "Joined from another PC".to_owned(),
-        _ => format!("Not signed in to {}. Disconnect it, then use File > Connect to Server.", remote.host()),
+        _ => format!("Not signed in to {}. Sign in again with File > Add Server….", remote.host()),
     }
 }
 

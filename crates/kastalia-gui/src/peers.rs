@@ -128,7 +128,7 @@ impl Outliner {
             }
             match crate::connect::server_token(self) {
                 Some((_, token)) => self.follow(ServerAddress { url, token }, window, cx),
-                None => self.status = Some("Sign in to this graph's server again: open Add Graph, then Connect to Server.".into()),
+                None => self.status = Some("Sign in to this graph's server again: use File > Add Server….".into()),
             }
         }
     }

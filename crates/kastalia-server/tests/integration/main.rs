@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 
 // Local Imports
 use kastalia_engine::model::{NodeId, Position};
-use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, join_server};
+use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, follow_state, join_server, publishable_at, set_follow_state};
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_server::{Config, Server};
 
@@ -264,6 +264,71 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     assert_eq!(on(&check, move |graph| graph.block(block).map(|block| block.content)).await.as_deref(), Some("from the phone"));
     client.delete_graph(pb::DeleteGraphRequest { id: graph.id.clone() }).await.unwrap();
     assert!(client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let owner = redeem(&url, &setup, "Laptop").await;
+
+    // A Graph Made on This Device, Never Synced.
+    let folder = tempfile::tempdir().unwrap();
+    let database = folder.path().join("graph.db");
+    let made = database.clone();
+    let page = tokio::task::spawn_blocking(move || {
+        let mut graph = Graph::create(made).unwrap();
+        let page = graph.create_page("Plans", &["written offline".into()]).unwrap();
+        graph.close().unwrap();
+        page
+    })
+    .await
+    .unwrap();
+
+    // Publishing: the Server Adopts the Graph's Id, and the Graph Then Follows It.
+    let id = publishable_at(&database).unwrap();
+    let mut client = accounts(&url, &owner.token);
+    let created =
+        client.create_graph(pb::CreateGraphRequest { name: "Plans".into(), id: id.to_string() }).await.unwrap().into_inner().graph.unwrap();
+    assert_eq!(created.id, id.to_string(), "the server keeps the local graph's id");
+    let server = ServerAddress {
+        url: url.clone(),
+        token: owner.token.clone(),
+    };
+    let values = follow_state(&server, id).await.unwrap();
+    let target = database.clone();
+    tokio::task::spawn_blocking(move || set_follow_state(&target, &values)).await.unwrap().unwrap();
+    assert!(publishable_at(&database).is_err(), "a published graph cannot be published again");
+
+    let path = database.clone();
+    let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
+    let replica = Replica::start(
+        host.clone(),
+        ReplicaOptions {
+            graph: id,
+            server: server.clone(),
+            database: database.clone(),
+        },
+        "server",
+    );
+    let status = replica.status();
+    eventually("the published graph to upload", || {
+        let done = matches!(*status.borrow(), Status::Online { unsent: false, .. });
+        async move { done }
+    })
+    .await;
+
+    // Another Device Joins It From the Server and Sees What Was Written Offline.
+    let phone = tempfile::tempdir().unwrap();
+    let (phone_graph, _phone_sync) = follow(&url, &owner.token, id, &phone.path().join("Plans")).await;
+    eventually("the offline page on the phone", || {
+        let phone_graph = phone_graph.clone();
+        async move { on(&phone_graph, move |graph| graph.tree(page).is_ok()).await }
+    })
+    .await;
+    drop(replica);
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

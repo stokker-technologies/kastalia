@@ -196,6 +196,42 @@ pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path) -
     })
 }
 
+/// Whether a local graph can be published to a server: it has never synced with one, nor been
+/// shared from this PC, so every change it holds is still unsent and uploads as it is. Returns
+/// the graph's id, which the server adopts.
+pub fn publishable(store: &kastalia_storage::Store) -> Result<NodeId> {
+    if store.is_hosting() || server_url(store).is_some() || store.cursor()? > 0 {
+        return Err(Error::Invalid("this graph has synced before, so it cannot be published as it is; publish a new graph instead".into()));
+    }
+    Ok(store.graph_id())
+}
+
+/// The sync state that makes a published graph follow `server`, which now hosts `graph` under the
+/// same id: the server's url and name and the role it grants. Written to the graph's store, it
+/// makes the graph a replica whose unsent changes upload on its first connection.
+pub async fn follow_state(server: &ServerAddress, graph: NodeId) -> Result<Vec<(&'static str, String)>> {
+    let mut client = server_client(server)?;
+    let hello = client.hello(pb::HelloRequest { graph: graph.to_string() }).await.map_err(hello_status)?.into_inner();
+    let role = role_from_pb(hello.role).ok_or_else(|| Error::Sync("the server granted no role".into()))?;
+    Ok(vec![(SERVER_KEY, server.url.clone()), (HOST_NAME_KEY, hello.host_name), (ROLE_KEY, role.as_str().to_owned())])
+}
+
+/// Reads whether the closed graph at `database` can be published; see [`publishable`].
+pub fn publishable_at(database: &Path) -> Result<NodeId> {
+    publishable(&kastalia_storage::Store::open_read_only(database)?)
+}
+
+/// Writes the sync state `values` into the closed graph at `database`.
+pub fn set_follow_state(database: &Path, values: &[(&'static str, String)]) -> Result<()> {
+    let mut workspace = Workspace::open(database)?;
+    let store = workspace.store_mut();
+    for (key, value) in values {
+        store.set_sync_value(key, value)?;
+    }
+    workspace.close()?;
+    Ok(())
+}
+
 /// The URL of the server a replica follows, from its sync state; `None` for a graph that follows
 /// none.
 pub fn server_url(store: &kastalia_storage::Store) -> Option<String> {
