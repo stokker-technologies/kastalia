@@ -52,7 +52,7 @@ pub const ORIGIN: &str = "markdown";
 const LOGSEQ: &str = "logseq";
 
 /// Block properties Logseq writes for its own bookkeeping, which carry nothing over.
-const BOOKKEEPING: &[&str] = &["id", "heading"];
+const BOOKKEEPING: &[&str] = &["id", "heading", "logseq.order-list-type"];
 
 /* === Structs === */
 
@@ -350,7 +350,7 @@ fn document(body: &str) -> Vec<TextBlock> {
         }
         if let Some((level, heading)) = heading(trimmed) {
             close_to(level, &mut open, &mut roots);
-            open.push((level, TextBlock::new(format!("**{heading}**"))));
+            open.push((level, TextBlock::new(format!("{} {heading}", "#".repeat(level)))));
             index += 1;
             continue;
         }
@@ -438,7 +438,17 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, skipped:
             properties.extend(entries(key, value));
         }
     }
-    let content = if markup_fenced(&parsed.text) { parsed.text.clone() } else { markup::from_markdown(&obsidian_links(&parsed.text)) };
+    let mut content = if markup_fenced(&parsed.text) { parsed.text.clone() } else { markup::from_markdown(&obsidian_links(&parsed.text)) };
+    // Logseq Writes a Heading or Numbered Item as a Property; Kastalia as Typst Block Markup.
+    let property = |name: &str| block.properties.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim());
+    if !markup_fenced(&content) && kastalia_domain::markup::prefix(&content).is_none() {
+        let level = property("heading").and_then(|value| if value == "true" { Some(2) } else { value.parse::<usize>().ok() });
+        if let Some(level) = level.filter(|level| (1..=6).contains(level)) {
+            content = format!("{} {}", "=".repeat(level), content.trim_start());
+        } else if property("logseq.order-list-type") == Some("number") {
+            content = format!("+ {}", content.trim_start());
+        }
+    }
     Block {
         children: block
             .children
@@ -624,8 +634,8 @@ mod tests {
         assert_eq!(
             shape,
             [
-                ("*Plan*".to_owned(), vec!["We go to [[Rome]].".to_owned(), "*Packing*".to_owned()]),
-                ("*Later*".to_owned(), vec![String::new()]),
+                ("= Plan".to_owned(), vec!["We go to [[Rome]].".to_owned(), "== Packing".to_owned()]),
+                ("= Later".to_owned(), vec![String::new()]),
             ]
         );
         let packing = &page.blocks[0].children[1];

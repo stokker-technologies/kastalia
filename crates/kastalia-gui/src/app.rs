@@ -178,6 +178,8 @@ pub struct Outliner {
     pub(crate) backups: Option<Task<()>>,
     pub(crate) backed_up: Option<(PathBuf, u64)>,
     pub(crate) editor: Entity<TextareaState>,
+    /// The toolbar over the edited block's selection.
+    pub(crate) format_bar: Entity<crate::format::FormatBar>,
 
     /// The code box fence blocks are edited in, and the fence it holds while one is edited.
     pub(crate) code: Entity<gpui_kit::component::input::EditorState>,
@@ -230,6 +232,8 @@ pub struct Outliner {
     /// Drawn D2 diagrams, and the source the edited D2 block's preview shows, which follows the
     /// editor once typing pauses.
     pub(crate) diagrams: Diagrams,
+    /// Typst snippets typeset in sandboxed workers.
+    pub(crate) snippets: crate::snippet::Snippets,
     pub(crate) preview: Option<String>,
     pub(crate) preview_task: Option<Task<()>>,
     pub(crate) last_preview: RefCell<Option<Shown>>,
@@ -303,6 +307,7 @@ impl Outliner {
         mut workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
+        let format_bar = cx.new(|cx| crate::format::FormatBar::new(editor.clone(), cx));
         let code = Self::code_editor(window, cx);
         let code_language = Self::language_field(window, cx);
         let search = crate::search::Search::new(window, cx);
@@ -399,6 +404,7 @@ impl Outliner {
             backups: None,
             backed_up: None,
             editor,
+            format_bar,
             code,
             coding: None,
             code_language,
@@ -430,6 +436,7 @@ impl Outliner {
                 std::env::current_exe().unwrap_or_default(),
                 config_dir_cache.then(|| settings::cache_dir().join("diagrams")),
             ),
+            snippets: crate::snippet::Snippets::new(std::env::current_exe().unwrap_or_default()),
             preview: None,
             preview_task: None,
             last_preview: RefCell::default(),
@@ -749,6 +756,7 @@ impl Outliner {
             InputEvent::PressEnter { shift: false, secondary: true } => self.cycle_task(window, cx),
             InputEvent::Change => {
                 self.close_brackets(window, cx);
+                self.convert_habit(window, cx);
                 self.editor_changed(cx);
                 self.follow_marker(window, cx);
                 self.schedule_autosave(window, cx);
@@ -1765,6 +1773,8 @@ impl Render for Outliner {
         }
         self.math.set_view(window.scale_factor(), theme::zoom(cx));
         self.math.release(window);
+        self.snippets.set_view(window.scale_factor(), theme::zoom(cx));
+        self.snippets.release(window);
         self.sync_fullscreen(window);
         self.inks.release(window);
         self.selected_now = self.selected().into_iter().collect();
@@ -1774,6 +1784,7 @@ impl Render for Outliner {
         }
         let root = div();
         let root = self.selection_actions(root, cx);
+        let root = self.format_actions(root, cx);
         root.relative()
             .flex()
             .flex_col()
@@ -3056,6 +3067,35 @@ mod tests {
             assert!(next.is_some() && this.editing == next, "the block after the drawing is edited");
         });
         assert_eq!(drawn(&outliner, cx).pictures().cloned().collect::<Vec<_>>(), vec![resized], "the drawing keeps its pictures");
+    }
+
+    #[gpui_kit::test]
+    fn formatting_shortcuts_and_markdown_habits_write_typst(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let value = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, cx| this.editor.read(cx).value().to_string())
+        };
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("say hello", cx));
+        outliner.update(cx, |this, cx| this.editor.update(cx, |editor, cx| editor.set_selected_range(4..9, cx)));
+        act(window, cx, |window, cx| window.press("secondary-b", cx));
+        assert_eq!(value(&outliner, cx), "say *hello*");
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::format::ToggleBold), cx));
+        assert_eq!(value(&outliner, cx), "say hello", "a second press unwraps");
+        outliner.update(cx, |this, cx| this.editor.update(cx, |editor, cx| editor.set_selected_range(9..9, cx)));
+        act(window, cx, |window, cx| window.input(" ~~old~~", cx));
+        assert_eq!(value(&outliner, cx), "say hello #strike[old]", "a Markdown habit turns into Typst as it completes");
+        outliner.update(cx, |this, cx| this.editor.update(cx, |editor, cx| editor.set_selected_range(0..0, cx)));
+        act(window, cx, |window, cx| window.input("/heading-2", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        assert_eq!(value(&outliner, cx), "== say hello #strike[old]");
+        act(window, cx, |window, cx| window.press("escape", cx));
+        let stored = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(first).unwrap().content.clone()));
+        assert_eq!(stored, "== say hello #strike[old]");
     }
 
     #[gpui_kit::test]

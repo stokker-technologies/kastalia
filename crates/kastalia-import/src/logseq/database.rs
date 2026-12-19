@@ -60,12 +60,10 @@ const PROPERTIES: &[(&str, &str)] = &[
 
 /// Built-in properties people see in Logseq that Kastalia does not have yet, with how the report names them.
 const UNSUPPORTED: &[(&str, &str)] = &[
-    ("logseq.property/heading", "headings"),
     ("logseq.property/icon", "page icons"),
     ("logseq.property/query", "queries"),
     ("logseq.property.asset/type", "assets"),
     ("logseq.property.pdf/hl-page", "PDF highlights"),
-    ("logseq.property/order-list-type", "numbered lists"),
 ];
 
 /// The hidden page whose blocks link the pages Logseq shows as favorites.
@@ -327,6 +325,16 @@ impl Database {
         for tag in tags {
             let simple = !tag.is_empty() && tag.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
             text.push_str(&if simple { format!(" #{tag}") } else { format!(" #[[{tag}]]") });
+        }
+        // Logseq Keeps Headings and Numbered Lists as Properties; Kastalia Writes Them as Typst Block Markup.
+        let heading = self.one(entity, "logseq.property/heading").and_then(|value| match value.as_int() {
+            Some(level) => usize::try_from(level).ok().filter(|level| (1..=6).contains(level)),
+            None => (value.as_bool() == Some(true)).then_some(2),
+        });
+        if let Some(level) = heading {
+            text = format!("{} {text}", "=".repeat(level));
+        } else if self.has(entity, "logseq.property/order-list-type") {
+            text = format!("+ {text}");
         }
         (text, parsed.properties)
     }

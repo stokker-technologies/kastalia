@@ -10,7 +10,10 @@
 // Exports pages as Markdown that Logseq and Obsidian both open. Each page is a bulleted outline,
 // one `- ` bullet per block with its children indented beneath it, as `kastalia_domain::outline`
 // writes it. Inline markup turns from Kastalia's Typst style into Markdown: `*strong*` becomes
-// `**strong**`, `_emphasis_` becomes `*emphasis*`; links, tags, raw and math spans keep their form.
+// `**strong**`, `_emphasis_` becomes `*emphasis*`, `#strike[…]` `~~…~~`, `#highlight[…]` `==…==`,
+// `#link("url")[…]` `[…](url)`, underline, sub and super their HTML tags, and a heading or numbered
+// item its Markdown prefix; links, tags, raw and math spans keep their form, and any other Typst
+// call is kept as written in a code span.
 //
 // Block properties are written as Logseq's `key:: value` lines, which Obsidian's Dataview also
 // reads, tasks as Logseq's `TODO`, `[#A]`, `SCHEDULED:` and `:LOGBOOK:` syntax, and page properties
@@ -32,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use kastalia_blobs::BlobStore;
-use kastalia_domain::markup::{self, InlineKind, Style};
+use kastalia_domain::markup::{self, InlineKind, PrefixKind, Script, Style};
 use kastalia_domain::metadata::TAGS;
 use kastalia_domain::outline::{self, TextBlock};
 use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, REPEAT, Repeat, SCHEDULED, STATUS, Status};
@@ -171,7 +174,32 @@ pub fn to_markdown(text: &str) -> String {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len() + 8);
+    match markup::prefix(text).map(|prefix| prefix.kind) {
+        Some(PrefixKind::Heading(level)) => {
+            out.push_str(&"#".repeat(usize::from(level)));
+            out.push(' ');
+        }
+        Some(PrefixKind::Numbered) => out.push_str("1. "),
+        None => {}
+    }
+    // The Runs of One Labelled Link Are Gathered, Then Written as `[label](url)`.
+    let mut link: Option<(String, String)> = None;
     for inline in markup::parse(text) {
+        let url = match &inline.kind {
+            InlineKind::Link(url) => Some(url.clone()),
+            _ => None,
+        };
+        if link.as_ref().map(|(open, _)| open) != url.as_ref()
+            && let Some((open, label)) = link.take()
+        {
+            out.push_str(&format!("[{label}]({open})"));
+        }
+        let target = match (&url, &mut link) {
+            (Some(_), Some((_, label))) => label,
+            (Some(url), None) => &mut link.insert((url.clone(), String::new())).1,
+            (None, _) => &mut out,
+        };
+        let before = target.chars().next_back();
         let body = match &inline.kind {
             // An Embed's Braces Are Markers the Parse Hides; Logseq Writes Them the Same Way.
             InlineKind::Reference { .. } | InlineKind::BlockRef(_)
@@ -180,11 +208,15 @@ pub fn to_markdown(text: &str) -> String {
                 format!("{{{{embed {}}}}}", &text[inline.source.clone()])
             }
             InlineKind::Reference { .. } | InlineKind::Url(_) | InlineKind::BlockRef(_) => text[inline.source.clone()].to_owned(),
-            InlineKind::Plain if inline.style.raw => raw(&inline.text),
-            InlineKind::Plain if inline.style.math => format!("${}$", inline.text),
-            InlineKind::Plain => escape(&inline.text, out.chars().next_back()),
+            InlineKind::Typst => raw(&inline.text),
+            InlineKind::Plain | InlineKind::Link(_) if inline.style.raw => raw(&inline.text),
+            InlineKind::Plain | InlineKind::Link(_) if inline.style.math => format!("${}$", inline.text),
+            InlineKind::Plain | InlineKind::Link(_) => escape(&inline.text, before),
         };
-        wrap(&body, inline.style, &mut out);
+        wrap(&body, inline.style, target);
+    }
+    if let Some((open, label)) = link {
+        out.push_str(&format!("[{label}]({open})"));
     }
     out
 }
@@ -341,22 +373,42 @@ fn clock_line(clock: &Clock) -> Option<String> {
 /// Surrounds `body` with the Markdown markers for `style`, keeping edge spaces outside them, since
 /// Markdown does not open emphasis before a space.
 fn wrap(body: &str, style: Style, out: &mut String) {
-    let marker = match (style.strong, style.emph) {
-        (true, true) => "***",
-        (true, false) => "**",
-        (false, true) => "*",
-        (false, false) => "",
+    let mut open = String::new();
+    let mut close = String::new();
+    let mut pair = |before: &str, after: &str| {
+        open.push_str(before);
+        close.insert_str(0, after);
     };
+    match (style.strong, style.emph) {
+        (true, true) => pair("***", "***"),
+        (true, false) => pair("**", "**"),
+        (false, true) => pair("*", "*"),
+        (false, false) => {}
+    }
+    if style.strike {
+        pair("~~", "~~");
+    }
+    if style.highlight.is_some() {
+        pair("==", "==");
+    }
+    if style.underline {
+        pair("<u>", "</u>");
+    }
+    match style.script {
+        Some(Script::Sub) => pair("<sub>", "</sub>"),
+        Some(Script::Super) => pair("<sup>", "</sup>"),
+        None => {}
+    }
     let inner = body.trim();
-    if marker.is_empty() || inner.is_empty() {
+    if open.is_empty() || inner.is_empty() {
         out.push_str(body);
         return;
     }
     let start = body.len() - body.trim_start().len();
     out.push_str(&body[..start]);
-    out.push_str(marker);
+    out.push_str(&open);
     out.push_str(inner);
-    out.push_str(marker);
+    out.push_str(&close);
     out.push_str(&body[start + inner.len()..]);
 }
 
@@ -381,10 +433,12 @@ fn escape(text: &str, before: Option<char>) -> String {
         let starts_line = previous.is_none_or(|previous| previous == '\n');
         let escaped = match c {
             '\\' | '*' | '`' | '$' => true,
+            '~' => next == Some(c),
+            '=' => starts_line || next == Some(c),
             '_' => previous.is_none_or(|previous| !previous.is_alphanumeric()) || next.is_none_or(|next| !next.is_alphanumeric()),
             '[' => next == Some('['),
             '#' => starts_line || next.is_some_and(|next| !next.is_whitespace()),
-            '>' | '+' | '-' | '=' => starts_line,
+            '>' | '+' | '-' => starts_line,
             _ => false,
         };
         if escaped {
@@ -455,6 +509,11 @@ mod tests {
         assert_eq!(to_markdown("*bold _both_*"), "**bold** ***both***");
         assert_eq!(to_markdown("\\# not a heading"), "\\# not a heading");
         assert_eq!(to_markdown("```rust\nlet a = *b;\n```"), "```rust\nlet a = *b;\n```");
+        assert_eq!(
+            to_markdown(r#"== Plan #strike[old] #highlight[*key*] #link("https://a.b")[see _it_] H#sub[2]O #box[x]"#),
+            "## Plan ~~old~~ **==key==** [see *it*](https://a.b) H<sub>2</sub>O `#box[x]`"
+        );
+        assert_eq!(to_markdown("+ first"), "1. first");
     }
 
     #[test]

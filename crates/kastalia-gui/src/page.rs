@@ -28,6 +28,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -44,6 +45,7 @@ use crate::page_list::tag_pill;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
 use kastalia_domain::graph::FAVORITE;
+use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
 use kastalia_domain::namespace::PARENT;
 use kastalia_domain::task::Task;
@@ -440,12 +442,27 @@ impl Outliner {
             let node = graph.node(id)?;
             // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup, with Formulas
             // Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
+            let scale = crate::format::heading_scale(&node.content);
             let rendered = (!editing).then(|| match Fenced::of(&node.content) {
                 Some(fenced) => Err(AtRest::Fenced(fenced)),
                 None => match kastalia_domain::markup::embed(&node.content) {
                     Some(embed) => Err(AtRest::Embed(embed)),
-                    None => Ok(text::body(&node.content, &self.palette, &self.math, &|target| graph.ref_text(target))),
+                    None => Ok((
+                        text::body(&node.content, &self.palette, &self.math, &self.snippets, scale, &|target| graph.ref_text(target)),
+                        scale,
+                        crate::format::is_heading(&node.content),
+                    )),
                 },
+            });
+            // A Numbered Item Counts the Numbered Items Right Before It Among Its Siblings.
+            let numbered = |id: &NodeId| {
+                graph.node(*id).and_then(|node| markup::prefix(&node.content)).is_some_and(|prefix| prefix.kind == PrefixKind::Numbered)
+            };
+            let number = numbered(&id).then(|| {
+                let siblings =
+                    node.parent.and_then(|parent| graph.node(parent)).map(|parent| parent.children.as_slice()).unwrap_or_default();
+                let at = siblings.iter().position(|sibling| *sibling == id).unwrap_or(0);
+                1 + siblings[..at].iter().rev().take_while(|sibling| numbered(sibling)).count()
             });
             // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
             // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
@@ -456,15 +473,21 @@ impl Outliner {
                 && node.files.is_empty()
                 && node.properties.is_empty();
             let template = node.properties.get(kastalia_domain::template::TEMPLATE).map(|name| name.value.clone());
-            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node), template))
+            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node), template, number, scale))
         });
-        let Some((rendered, parent, collapsed, files, spacer, task, template)) = shown else { return div().into_any_element() };
+        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale)) = shown else {
+            return div().into_any_element();
+        };
+        // While Edited, the Block Takes the Size of the Text Typed, So a New Heading Grows at Once.
+        let scale = if editing { crate::format::heading_scale(&self.editor.read(cx).value()) } else { scale };
+        // Snippets the Block Was Missing Are Asked for Now, Off the UI Thread.
+        self.snippets.start(cx);
         // Find Matches Are Painted on the Rendered Text, and the Current One Is Scrolled To.
         let marks = self.find_marks(id, cx);
-        let rendered = rendered.map(|rendered| rendered.map(|body| body.mark(&marks)));
+        let rendered = rendered.map(|rendered| rendered.map(|(body, scale, heading)| (body.mark(&marks), scale, heading)));
         let reveals = self.find_reveals(id, cx);
         let text = match rendered {
-            Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
+            Some(Ok((rendered, scale, heading))) => self.render_text(id, rendered, scale, heading, cx).into_any_element(),
             Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
             None => {
@@ -475,6 +498,9 @@ impl Outliner {
                     .w_full()
                     .when(self.coding.is_some(), |editor| editor.child(self.render_code_editor(cx)))
                     .when(self.coding.is_none(), |editor| editor.child(self.render_editor(cx)))
+                    .when(self.coding.is_none(), |editor| {
+                        editor.child(deferred(div().absolute().top(px(-36.)).left_0().child(self.format_bar.clone())).with_priority(1))
+                    })
                     .when_some(self.render_slash(cx), |editor, palette| {
                         editor.child(deferred(div().absolute().top(top).left_0().child(palette)).with_priority(1))
                     })
@@ -551,6 +577,8 @@ impl Outliner {
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
+                    .number(number)
+                    .line_scale(scale)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
                     .bullet(move |bullet| {
                         bullet
@@ -633,39 +661,56 @@ impl Outliner {
         }))
     }
 
-    /// The block editor, its text placed exactly where the rendered text sits.
+    /// The block editor, its text placed exactly where the rendered text sits, at the size and weight
+    /// the block renders in once it is a heading.
     fn render_editor(&self, cx: &App) -> impl IntoElement {
+        let (scale, heading) = {
+            let value = self.editor.read(cx).value();
+            (crate::format::heading_scale(&value), crate::format::is_heading(&value))
+        };
         div()
             .key_context("BlockEditor")
             .w_full()
+            .when(heading, |editor| editor.font_weight(FontWeight::BOLD))
             // The multi-line editor pads its text by the medium input insets
             // (10 horizontal, 8 vertical) inside its own layout, so negative
             // margins put the caret line exactly where the rendered text sits.
             .child(
-                div()
-                    .mx(px(-EDITOR_INSET_X))
-                    .my(px(-EDITOR_INSET_Y))
-                    .child(Textarea::new(&self.editor).appearance(false).p_0().text_size(text_px(cx)).line_height(line_px(cx))),
+                div().mx(px(-EDITOR_INSET_X)).my(px(-EDITOR_INSET_Y)).child(
+                    Textarea::new(&self.editor).appearance(false).p_0().text_size(text_px(cx) * scale).line_height(line_px(cx) * scale),
+                ),
             )
     }
 
     /// A block's rendered markup; a click opens a reference or starts editing at the caret.
-    fn render_text(&self, id: NodeId, body: Body, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = div().w_full().cursor_text().text_size(text_px(cx)).line_height(line_px(cx));
+    fn render_text(&self, id: NodeId, body: Body, scale: f32, heading: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = div()
+            .w_full()
+            .cursor_text()
+            .text_size(text_px(cx) * scale)
+            .line_height(line_px(cx) * scale)
+            .when(heading, |row| row.font_weight(FontWeight::BOLD));
         match body {
             Body::Text(rendered) => row.child(self.render_run(id, rendered, cx).w_full()),
             Body::Segments(segments) => {
                 // Words and Formulas Share One Baseline: Each Word Is a Line Tall and Bottom-Aligned,
                 // So a Formula Sits as Far Above the Row's Bottom as the Text's Baseline Does.
-                let (size, line) = (TEXT_SIZE * zoom(cx), LINE_HEIGHT * zoom(cx));
+                let (size, line) = (TEXT_SIZE * zoom(cx) * scale, LINE_HEIGHT * zoom(cx) * scale);
                 let system = cx.text_system();
                 let font_id = system.resolve_font(&font(SANS));
                 let (ascent, descent) = (system.ascent(font_id, px(size)), system.descent(font_id, px(size)));
                 // Line Layout Centres Ascent Plus Descent in the Line; Some Platforms Report Descent as Negative.
                 let below = (line - f32::from(ascent) - f32::from(descent).abs()) / 2. + f32::from(descent).abs();
-                row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().map(|(index, segment)| match segment {
-                    Segment::Text(rendered) => self.render_run(id, rendered, cx).into_any_element(),
-                    Segment::Formula { shown, caret } => self.render_formula(id, index, shown, caret, below, cx).into_any_element(),
+                row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().map(|(index, segment)| {
+                    match segment {
+                        Segment::Text(rendered) => self.render_run(id, rendered, cx).into_any_element(),
+                        Segment::Formula { shown, caret } => self.render_formula(id, index, shown, caret, below, cx).into_any_element(),
+                        Segment::Failed { source, message } => div()
+                            .id(("failed", index))
+                            .child(self.render_run(id, source, cx))
+                            .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
+                            .into_any_element(),
+                    }
                 }))
             }
         }

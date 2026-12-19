@@ -382,23 +382,27 @@ impl Outliner {
     /// writes it to `path` and closes the dialog. Only reading the graph and its files runs here.
     fn export_to(&mut self, pages: Vec<(NodeId, usize)>, standard: Standard, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
-        let sources = self.workspace.read(|graph| kastalia_export::document::diagram_sources_of(graph, &ids));
+        let (sources, snippet_sources) = self.workspace.read(|graph| {
+            (kastalia_export::document::diagram_sources_of(graph, &ids), kastalia_export::document::snippet_sources_of(graph, &ids))
+        });
         let service = self.diagrams.service();
+        let typst = self.snippets.service();
         let theme = crate::diagram::theme(&paper());
         self.export.busy = true;
         self.export.error = None;
         cx.notify();
         let template = self.export_template_path();
-        let drawing = cx.background_spawn(async move { draw_diagrams(&service, &sources, &theme) });
+        let drawing =
+            cx.background_spawn(async move { (draw_diagrams(&service, &sources, &theme), check_snippets(&typst, snippet_sources)) });
         cx.spawn_in(window, async move |this, cx| {
-            let (diagrams, undrawn) = drawing.await;
+            let ((diagrams, undrawn), snippets) = drawing.await;
             let Ok((prepared, title)) = this.update(cx, |this, _| {
                 let title = match pages.as_slice() {
                     [(page, _)] => this.workspace.read(|graph| graph.node(*page).map(|node| node.title.clone()).unwrap_or_default()),
                     pages => format!("{} pages", pages.len()),
                 };
                 // Only the Document Is Written Here; Its Images Are Read in the Background.
-                let prepared = this.workspace.read(|graph| Prepared::without_images(graph, &pages, &diagrams));
+                let prepared = this.workspace.read(|graph| Prepared::without_images(graph, &pages, &diagrams, &snippets));
                 (prepared.map(|prepared| (prepared, this.workspace.blob_store())), title)
             }) else {
                 return;
@@ -585,6 +589,27 @@ fn blocks(count: usize) -> String {
 
 /// Draws each D2 source through the workers for print, with labels outlined, one worker per core;
 /// a source that does not draw is left out, to be printed as code, and counted.
+/// The Typst snippets among `sources` that typeset in the sandbox within its limits, so the export
+/// may run them; the rest print as their source.
+fn check_snippets(service: &kastalia_math::snippet::Snippets, sources: Vec<String>) -> kastalia_export::Snippets {
+    sources
+        .into_iter()
+        .filter(|source| {
+            let request = kastalia_math::snippet::Request {
+                source: source.clone(),
+                size: crate::theme::TEXT_SIZE,
+                scale: 1.,
+                ink: [0, 0, 0, 255],
+            };
+            let typeset = service.get(&request).is_ok();
+            if !typeset {
+                tracing::warn!(%source, "a Typst snippet does not typeset, so the export prints its source");
+            }
+            typeset
+        })
+        .collect()
+}
+
 fn draw_diagrams(service: &kastalia_diagram::Diagrams, sources: &[String], theme: &kastalia_diagram::Theme) -> (Diagrams, usize) {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let drawn: Vec<_> = std::thread::scope(|scope| {

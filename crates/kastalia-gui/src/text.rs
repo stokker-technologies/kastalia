@@ -8,10 +8,12 @@
  */
 
 // Renders block markup as one styled text run, so it wraps like the editor's text, and maps clicks on
-// it back to references and to caret offsets in the source. A block with typeset formulas becomes a
-// row of words and formula images instead, since a text run cannot hold an image; a formula that
-// does not typeset stays in the text as its source. A block reference shows the referenced block's
-// text, which the caller resolves, and a click on it reports the block.
+// it back to references and to caret offsets in the source. Strike, underline, highlight, coloured
+// text, sub and superscripts and links are run styles. A block with typeset formulas or Typst
+// snippets becomes a row of words and images instead, since a text run cannot hold an image; a
+// formula that does not typeset stays in the text as its source, and a snippet that fails shows its
+// source underlined in red with Typst's message on hover. A block reference shows the referenced
+// block's text, which the caller resolves, and a click on it reports the block.
 
 /* === Modules === */
 
@@ -27,9 +29,10 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::math::{Math, Shown};
+use crate::snippet::{self, Snippets};
 use crate::theme::{MONO, Palette, SANS};
 use kastalia_domain::NodeId;
-use kastalia_domain::markup::{Inline, InlineKind, ReferenceKind, parse};
+use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKind, Script, parse, script};
 
 /* === Constants === */
 
@@ -69,7 +72,7 @@ pub enum Body {
     Segments(Vec<Segment>),
 }
 
-/// One piece of a block with formulas: a word with its trailing space, or a typeset formula.
+/// One piece of a block with formulas: a word with its trailing space, or a typeset formula or snippet.
 #[derive(Clone, Debug)]
 pub enum Segment {
     Text(Rendered),
@@ -78,6 +81,12 @@ pub enum Segment {
 
         /// Where the caret lands when the formula is clicked: just inside its opening dollar sign.
         caret: usize,
+    },
+
+    /// A snippet that does not typeset, shown as its source, with Typst's message.
+    Failed {
+        source: Rendered,
+        message: String,
     },
 }
 
@@ -109,25 +118,29 @@ impl Rendered {
                 InlineKind::BlockRef(id) => Some((id, resolve(id))),
                 _ => None,
             };
-            let shown = match &block {
-                Some((_, Some(text))) if !text.trim().is_empty() => text.as_str(),
-                Some((_, Some(_))) => "Empty Block",
-                Some((_, None)) => "Missing Block",
-                None => inline.text.as_str(),
-            };
-            out.text.push_str(shown);
-            let mut font = font(if inline.style.raw || inline.style.math { MONO } else { SANS });
-            if inline.style.strong {
+            let style = inline.style;
+            match &block {
+                Some((_, Some(text))) if !text.trim().is_empty() => out.text.push_str(text),
+                Some((_, Some(_))) => out.text.push_str("Empty Block"),
+                Some((_, None)) => out.text.push_str("Missing Block"),
+                None => match style.script.and_then(|kind| script::map(&inline.text, kind == Script::Super)) {
+                    Some(raised) => out.text.push_str(&raised),
+                    None => out.text.push_str(&inline.text),
+                },
+            }
+            let typst = inline.kind == InlineKind::Typst;
+            let mut font = font(if style.raw || style.math || typst { MONO } else { SANS });
+            if style.strong {
                 font.weight = FontWeight::BOLD;
             }
-            if inline.style.emph || inline.style.math {
+            if style.emph || style.math {
                 font.style = FontStyle::Italic;
             }
             let url = match &inline.kind {
-                InlineKind::Url(url) => Some(url.clone()),
+                InlineKind::Url(url) | InlineKind::Link(url) => Some(url.clone()),
                 _ => None,
             };
-            let (color, background, reference) = match &inline.kind {
+            let (mut color, mut background, reference) = match &inline.kind {
                 InlineKind::Reference { title, kind } => {
                     let color = match kind {
                         ReferenceKind::Link => palette.link,
@@ -135,31 +148,40 @@ impl Rendered {
                     };
                     (color, None, Some(title.clone()))
                 }
-                InlineKind::Url(_) => (palette.link, None, None),
+                InlineKind::Url(_) | InlineKind::Link(_) => (palette.link, None, None),
                 InlineKind::BlockRef(_) if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
                 InlineKind::BlockRef(_) => (palette.faint, None, None),
-                InlineKind::Plain if inline.style.raw => (palette.ink, Some(palette.plate), None),
-                InlineKind::Plain if inline.style.math => (palette.accent, None, None),
+                InlineKind::Typst => (palette.muted, Some(palette.plate), None),
+                InlineKind::Plain if style.raw => (palette.ink, Some(palette.plate), None),
+                InlineKind::Plain if style.math => (palette.accent, None, None),
                 InlineKind::Plain => (palette.ink, None, None),
             };
-            let lead = usize::from(inline.style.raw || inline.style.math);
+            if let Some(fill) = style.fill.filter(|_| matches!(inline.kind, InlineKind::Plain)) {
+                color = hsla_of(fill);
+            }
+            if let Some(mark) = style.highlight {
+                background = Some(highlight(mark, palette));
+            }
+            let lead = usize::from(style.raw || style.math);
             // A Block Reference Is Underlined in the Accent, So Quoted Text Reads Apart From the Block's Own.
             let underline = match (&url, &block) {
+                _ if style.underline => Some(color),
                 (Some(_), _) => Some(palette.link.opacity(0.5)),
                 (_, Some(_)) => Some(palette.accent.opacity(0.6)),
                 _ => None,
-            };
+            }
+            .map(|color| UnderlineStyle {
+                thickness: px(1.),
+                color: Some(color),
+                wavy: false,
+            });
             out.runs.push(TextRun {
                 len: out.text.len() - start,
                 font,
                 color,
                 background_color: background,
-                underline: underline.map(|color| UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(color),
-                    wavy: false,
-                }),
-                strikethrough: None,
+                underline,
+                strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: Some(color) }),
             });
             out.pieces.push(Piece {
                 display: start..out.text.len(),
@@ -171,6 +193,18 @@ impl Rendered {
             });
         }
         out
+    }
+
+    /// The same text marked as a snippet that failed: a wavy red underline under its source.
+    fn failed(mut self, palette: &Palette) -> Self {
+        for run in &mut self.runs {
+            run.underline = Some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(palette.danger),
+                wavy: true,
+            });
+        }
+        self
     }
 
     /// The displayed bytes in `range`, keeping where each came from in the source.
@@ -292,25 +326,66 @@ impl Body {
 
 /* === Public Functions === */
 
-/// The rendered text of the block `source`.
-pub fn body(source: &str, palette: &Palette, math: &Math, resolve: Resolve) -> Body {
-    match segments(source, palette, math, resolve) {
-        Some(segments) => Body::Segments(segments),
-        None => Body::Text(Rendered::new(source, palette, resolve)),
+/// The rendered text of the block `source`, with snippets set at `scale` times the text size.
+/// A heading's runs are set bold.
+pub fn body(source: &str, palette: &Palette, math: &Math, snippets: &Snippets, scale: f32, resolve: Resolve) -> Body {
+    let heading = matches!(kastalia_domain::markup::prefix(source).map(|prefix| prefix.kind), Some(PrefixKind::Heading(_)));
+    let bold = |mut rendered: Rendered| {
+        if heading {
+            for run in &mut rendered.runs {
+                run.font.weight = FontWeight::BOLD;
+            }
+        }
+        rendered
+    };
+    match segments(source, palette, math, snippets, scale, resolve) {
+        Some(segments) => Body::Segments(
+            segments
+                .into_iter()
+                .map(|segment| match segment {
+                    Segment::Text(rendered) => Segment::Text(bold(rendered)),
+                    other => other,
+                })
+                .collect(),
+        ),
+        None => Body::Text(bold(Rendered::new(source, palette, resolve))),
     }
 }
 
-/// The words and formulas of a block with at least one formula that typesets, or `None` when the
-/// block is plain text and renders as one run.
-pub fn segments(source: &str, palette: &Palette, math: &Math, resolve: Resolve) -> Option<Vec<Segment>> {
+/// The words, formulas and snippets of a block with at least one formula that typesets or one
+/// snippet, or `None` when the block is plain text and renders as one run.
+pub fn segments(source: &str, palette: &Palette, math: &Math, snippets: &Snippets, scale: f32, resolve: Resolve) -> Option<Vec<Segment>> {
     let inlines = parse(source);
-    if !inlines.iter().any(|inline| inline.style.math) {
+    if !inlines.iter().any(|inline| inline.style.math || inline.kind == InlineKind::Typst) {
         return None;
     }
     let mut segments = Vec::new();
     let mut pending: Vec<Inline> = Vec::new();
     let mut typeset = false;
     for inline in inlines {
+        // A Snippet Runs Typst Code, So Only the Sandboxed Worker Typesets It.
+        let snippet = match (inline.kind == InlineKind::Typst, inline.style.math) {
+            (true, _) => Some(inline.text.clone()),
+            (false, true) if kastalia_math::has_code(&inline.text) => Some(format!("${}$", inline.text)),
+            _ => None,
+        };
+        if let Some(snippet) = snippet {
+            typeset = true;
+            match snippets.state(&snippet, palette.ink, scale) {
+                snippet::State::Ready(mut shown) => {
+                    shown.display = inline.style.math && kastalia_math::is_display(&inline.text);
+                    flush(&mut pending, palette, resolve, &mut segments);
+                    segments.push(Segment::Formula { shown, caret: inline.source.start + 1 });
+                }
+                snippet::State::Pending => pending.push(inline),
+                snippet::State::Failed(message) => {
+                    flush(&mut pending, palette, resolve, &mut segments);
+                    let source = Rendered::from_inlines(std::slice::from_ref(&inline), palette, resolve).failed(palette);
+                    segments.push(Segment::Failed { source, message });
+                }
+            }
+            continue;
+        }
         let shown = inline.style.math.then(|| math.shown(&inline.text, palette.ink)).flatten();
         let Some(shown) = shown else {
             pending.push(inline);
@@ -352,6 +427,17 @@ pub fn element(rendered: &Rendered) -> StyledText {
 
 /* === Private Functions === */
 
+fn hsla_of(color: Color) -> Hsla {
+    let [red, green, blue, alpha] = color.0.map(|channel| f32::from(channel) / 255.);
+    Rgba { r: red, g: green, b: blue, a: alpha }.into()
+}
+
+/// The background of highlighted text; on a dark ground it is fainter, so light text stays legible.
+fn highlight(color: Color, palette: &Palette) -> Hsla {
+    let shown = hsla_of(color);
+    if palette.dark { shown.opacity(0.45) } else { shown }
+}
+
 /// Moves the pending text runs into `segments`, one word each.
 /// `runs` with the displayed bytes in `range` on `color`, splitting the runs it cuts.
 fn paint(runs: &[TextRun], range: Range<usize>, color: Hsla) -> Vec<TextRun> {
@@ -388,6 +474,42 @@ fn flush(pending: &mut Vec<Inline>, palette: &Palette, resolve: Resolve, segment
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_worker() -> Snippets {
+        Snippets::with_service(kastalia_math::snippet::Snippets::with_worker(vec![std::path::PathBuf::from("/no/such/worker")]))
+    }
+
+    #[::core::prelude::v1::test]
+    fn typst_calls_draw_as_run_styles() {
+        let palette = Palette::light();
+        let rendered =
+            Rendered::new(r#"#strike[a] #highlight[b] #underline[c] #link("https://x.y")[d] H#sub[2]O #quote[q]"#, &palette, &|_| None);
+        assert_eq!(rendered.text, "a b c d H₂O \u{201c}q\u{201d}");
+        assert!(rendered.runs[0].strikethrough.is_some());
+        assert!(rendered.runs[2].background_color.is_some());
+        assert!(rendered.runs[4].underline.is_some());
+        assert_eq!(rendered.hit(6), Hit::Url("https://x.y".into()));
+        assert_eq!(rendered.runs.iter().map(|run| run.len).sum::<usize>(), rendered.text.len());
+    }
+
+    #[::core::prelude::v1::test]
+    fn snippets_wait_for_the_worker_and_failures_keep_their_message() {
+        let (palette, math, snippets) = (Palette::light(), Math::new(), no_worker());
+        let pending = segments("a #box[x] b", &palette, &math, &snippets, 1., &|_| None).unwrap();
+        assert!(pending.iter().any(|segment| matches!(segment, Segment::Text(word) if word.text.contains("#box[x]"))));
+        // The Frame Notes the Request; Once It Is Answered (Here With an Error) the Next Frame Shows It.
+        snippets.service().get(&kastalia_math::snippet::Request {
+            source: "#box[x]".into(),
+            size: crate::theme::TEXT_SIZE,
+            scale: 1.,
+            ink: {
+                let rgba = Rgba::from(palette.ink);
+                [rgba.r, rgba.g, rgba.b, rgba.a].map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8)
+            },
+        });
+        let failed = segments("a #box[x] b", &palette, &math, &snippets, 1., &|_| None).unwrap();
+        assert!(failed.iter().any(|segment| matches!(segment, Segment::Failed { message, .. } if message.contains("Typst"))));
+    }
 
     #[::core::prelude::v1::test]
     fn marks_paint_source_ranges_on_the_shown_text() {
@@ -436,9 +558,10 @@ mod tests {
     fn blocks_with_formulas_split_into_words_and_images() {
         let math = Math::new();
         let palette = Palette::light();
-        assert!(segments("no math here", &palette, &math, &|_| None).is_none());
-        assert!(segments("broken $frac(1$ only", &palette, &math, &|_| None).is_none());
-        let segments = segments("so $a^2$ holds", &palette, &math, &|_| None).unwrap();
+        let snippets = no_worker();
+        assert!(segments("no math here", &palette, &math, &snippets, 1., &|_| None).is_none());
+        assert!(segments("broken $frac(1$ only", &palette, &math, &snippets, 1., &|_| None).is_none());
+        let segments = segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_| None).unwrap();
         assert_eq!(segments.len(), 4);
         assert!(matches!(&segments[0], Segment::Text(word) if word.text == "so "));
         assert!(matches!(&segments[1], Segment::Formula { caret: 4, .. }));
@@ -449,12 +572,12 @@ mod tests {
     #[::core::prelude::v1::test]
     fn display_math_drops_the_spaces_around_it() {
         let math = Math::new();
-        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &|_| None).unwrap();
+        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_| None).unwrap();
         let texts: Vec<_> = segments
             .iter()
             .map(|segment| match segment {
                 Segment::Text(word) => word.text.as_str(),
-                Segment::Formula { .. } => "$",
+                Segment::Formula { .. } | Segment::Failed { .. } => "$",
             })
             .collect();
         assert_eq!(texts, ["so ", "$", "ends"]);

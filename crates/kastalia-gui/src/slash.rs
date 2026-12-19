@@ -100,6 +100,9 @@ pub enum Action {
     /// Writes `before` and `after` with the caret between them.
     Wrap { before: &'static str, after: &'static str },
 
+    /// Opens the block with this block markup, such as `== ` for a heading, in place of any it had.
+    Prefix(&'static str),
+
     /// Links the journal page of today, or of the day after (1) or before (-1).
     Journal(i8),
 
@@ -258,6 +261,47 @@ impl Default for Commands {
                 command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
                 command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
                 command("raw", "Raw", Group::Format, &["inline code", "monospace", "verbatim"], "` … `", wrap("`", "`")),
+                command("heading-1", "Heading 1", Group::Format, &["title", "h1", "header"], "= …", Action::Prefix("= ")),
+                command("heading-2", "Heading 2", Group::Format, &["subtitle", "h2", "header"], "== …", Action::Prefix("== ")),
+                command("heading-3", "Heading 3", Group::Format, &["h3", "header"], "=== …", Action::Prefix("=== ")),
+                command("numbered-list", "Numbered List", Group::Format, &["ordered", "enumerate", "1."], "+ …", Action::Prefix("+ ")),
+                command(
+                    "strikethrough",
+                    "Strikethrough",
+                    Group::Format,
+                    &["strike", "cross out", "delete"],
+                    "#strike[ … ]",
+                    wrap("#strike[", "]"),
+                ),
+                command("highlight", "Highlight", Group::Format, &["mark", "marker"], "#highlight[ … ]", wrap("#highlight[", "]")),
+                command("underline", "Underline", Group::Format, &["underscore"], "#underline[ … ]", wrap("#underline[", "]")),
+                command("link", "Link", Group::Format, &["url", "web", "hyperlink"], "#link(\"…\")[ ]", wrap("#link(\"", "\")[]")),
+                command("quote", "Quote", Group::Format, &["citation", "said"], "#quote[ … ]", wrap("#quote[", "]")),
+                command("subscript", "Subscript", Group::Format, &["sub", "lower"], "#sub[ … ]", wrap("#sub[", "]")),
+                command(
+                    "superscript",
+                    "Superscript",
+                    Group::Format,
+                    &["super", "sup", "power", "raise"],
+                    "#super[ … ]",
+                    wrap("#super[", "]"),
+                ),
+                command(
+                    "colored-text",
+                    "Colored Text",
+                    Group::Format,
+                    &["color", "colour", "red", "fill"],
+                    "#text(fill: red)[ … ]",
+                    wrap("#text(fill: red)[", "]"),
+                ),
+                command(
+                    "typst-function",
+                    "Typst Function",
+                    Group::Format,
+                    &["typst", "function", "box", "call"],
+                    "#name( … )[ … ]",
+                    wrap("#box(stroke: 0.5pt, inset: 2pt)[", "]"),
+                ),
                 command(
                     "make-template",
                     "Make Template",
@@ -339,7 +383,7 @@ impl Outliner {
                 let length = link.len();
                 (link, length)
             }
-            Action::Attach | Action::Task(_) | Action::MakeTemplate | Action::Template(_) => (String::new(), 0),
+            Action::Attach | Action::Task(_) | Action::MakeTemplate | Action::Template(_) | Action::Prefix(_) => (String::new(), 0),
             Action::Drawing => {
                 let fence = kastalia_ink::Drawing::new().fence();
                 let length = fence.len();
@@ -352,6 +396,9 @@ impl Outliner {
             editor.set_selected_range(slash.start + caret..slash.start + caret, cx);
         });
         self.editor_changed(cx);
+        if let Action::Prefix(prefix) = command.action {
+            self.set_prefix(prefix, window, cx);
+        }
         if command.action == Action::Attach {
             window.dispatch_action(Box::new(AttachToBlock), cx);
         }

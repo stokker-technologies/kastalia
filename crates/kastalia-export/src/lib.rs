@@ -25,7 +25,7 @@ pub mod template;
 
 /* === Re-Exports === */
 
-pub use document::{Diagram, Diagrams, Document};
+pub use document::{Diagram, Diagrams, Document, Snippets};
 pub use error::{Error, Result};
 pub use template::Template;
 
@@ -64,8 +64,9 @@ const FONTS: [&[u8]; 5] = [
 /// The built-in helpers and default page style every export imports before its template.
 const HELPERS: &str = include_str!("kastalia.typ");
 
-/// Compiles before the export gives up on swapping in fallbacks.
-const ATTEMPTS: usize = 4;
+/// Compiles before the export gives up on swapping in fallbacks; Typst reports some errors only once
+/// earlier ones are gone, so a page with several kinds of failure takes a few rounds.
+const ATTEMPTS: usize = 8;
 
 /* === Macros === */
 
@@ -193,15 +194,16 @@ impl Prepared {
     /// The Typst document of `pages`, each with its depth in the exported tree, in the order given
     /// (see [`document::write_pages`]), with its attached images read from `blobs` and its D2
     /// diagrams taken from `diagrams` (see [`document::diagram_sources_of`]); a diagram missing
-    /// there is printed as its source.
-    pub fn new(graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, diagrams: &Diagrams) -> Result<Self> {
-        Ok(Self::without_images(graph, pages, diagrams)?.read_images(blobs))
+    /// there is printed as its source. Typst code runs only in the `snippets` given (see
+    /// [`document::snippet_sources_of`]).
+    pub fn new(graph: &Graph, pages: &[(NodeId, usize)], blobs: &dyn BlobStore, diagrams: &Diagrams, snippets: &Snippets) -> Result<Self> {
+        Ok(Self::without_images(graph, pages, diagrams, snippets)?.read_images(blobs))
     }
 
     /// The document alone, as `new` makes it, for `read_images` to finish where reading files may
     /// take a while, off the thread that holds the graph.
-    pub fn without_images(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams) -> Result<Self> {
-        let document = document::write_pages(graph, pages, diagrams).ok_or(Error::NoPage)?;
+    pub fn without_images(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Result<Self> {
+        let document = document::write_pages(graph, pages, diagrams, snippets).ok_or(Error::NoPage)?;
         Ok(Self { document, images: Vec::new() })
     }
 
@@ -346,7 +348,7 @@ mod tests {
     fn export_page(
         graph: &Graph, page: NodeId, blobs: &dyn BlobStore, standard: Standard, template: &Template, diagrams: &Diagrams,
     ) -> Result<Vec<u8>> {
-        Exporter::new().export(&Prepared::new(graph, &[(page, 0)], blobs, diagrams)?, template, standard)
+        Exporter::new().export(&Prepared::new(graph, &[(page, 0)], blobs, diagrams, &Snippets::new())?, template, standard)
     }
 
     /// A page with every kind of block content, including a broken formula and a missing image.
@@ -369,6 +371,9 @@ mod tests {
             "",
             "Lines\nbreak here.",
             DRAWING,
+            "= Formatting",
+            "+ #strike[old] #highlight[*new*] #underline[u] #link(\"https://example.com\")[site] #quote[said] H#sub[2]O #text(fill: blue)[blue]",
+            "+ #box(stroke: red)[boxed] and #nope(x)[y] and $#calc.pow(2, 3)$ and #not-run[z]",
         ];
         for content in contents {
             let id = NodeId::generate();
@@ -491,14 +496,14 @@ mod tests {
             ids.push(page);
         }
         let pages = [(ids[0], 0), (ids[1], 1), (ids[2], 2)];
-        let document = document::write_pages(&graph, &pages, &Diagrams::new()).unwrap();
+        let document = document::write_pages(&graph, &pages, &Diagrams::new(), &Snippets::new()).unwrap();
         assert!(document.source.contains("#show: template.with(title: \"Projects\", properties: ())"));
         assert!(document.source.contains("#section(title: \"Projects/Acme\", properties: (), depth: 1)"));
         assert!(document.source.contains("#section(title: \"Projects/Acme/Q1\", properties: (), depth: 2)"));
         assert!(!document.source.contains("\"parent\""), "the parent link is bookkeeping, not a property to print");
         let kickoff = document.source.find("Kickoff").unwrap();
         assert!(document.source.find("Overview").unwrap() < kickoff && kickoff < document.source.find("Plan").unwrap());
-        let prepared = Prepared::new(&graph, &pages, &Memory::default(), &Diagrams::new()).unwrap();
+        let prepared = Prepared::new(&graph, &pages, &Memory::default(), &Diagrams::new(), &Snippets::new()).unwrap();
         let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
     }
@@ -510,6 +515,27 @@ mod tests {
         0x60, 0x60, 0x60, 0xF8, 0x0F, 0x00, 0x01, 0x04, 0x01, 0x00, 0x5F, 0xE5, 0xC3, 0x4B, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
         0xAE, 0x42, 0x60, 0x82,
     ];
+
+    #[::core::prelude::v1::test]
+    fn formatting_exports_and_only_sandboxed_snippets_run() {
+        let blobs = Memory::default();
+        let (graph, page) = graph(&blobs);
+        let sources = document::snippet_sources_of(&graph, &[page]);
+        assert_eq!(sources, ["$#panic()$", "#box(stroke: red)[boxed]", "#nope(x)[y]", "$#calc.pow(2, 3)$", "#not-run[z]"]);
+        let snippets = Snippets::from(["#box(stroke: red)[boxed]".to_owned(), "#nope(x)[y]".to_owned(), "$#calc.pow(2, 3)$".to_owned()]);
+        let prepared = Prepared::new(&graph, &[(page, 0)], &blobs, &Diagrams::new(), &snippets).unwrap();
+        let source = &prepared.document.source;
+        assert!(source.contains("#heading(level: 1, outlined: false)[#\"Formatting\"]"));
+        assert!(source.contains("#\"1. \"#strike(\"old\")"));
+        assert!(source.contains("#\"2. \"#box(stroke: red)[boxed]"));
+        assert!(source.contains("#strong(highlight(fill: rgb(\"#fffd11a1\"), \"new\"))"));
+        assert!(source.contains("#link(\"https://example.com\", \"site\")"));
+        assert!(source.contains("#sub(\"2\")"));
+        assert!(source.contains("#raw(\"#not-run[z]\")"), "a snippet not typeset in the sandbox prints as its source");
+        assert!(source.contains("#raw(\"$#panic()$\")"));
+        let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::Pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"), "the failing call falls back to its source");
+    }
 
     #[::core::prelude::v1::test]
     fn pages_export_to_pdf() {

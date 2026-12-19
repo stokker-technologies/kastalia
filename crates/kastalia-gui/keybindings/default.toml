@@ -83,6 +83,12 @@
 "shift-up" = "SelectUp"
 "shift-down" = "SelectDown"
 "secondary-v" = "PasteOutline"
+"secondary-b" = "ToggleBold"
+"secondary-i" = "ToggleItalic"
+"secondary-u" = "ToggleUnderline"
+"secondary-shift-s" = "ToggleStrikethrough"
+"secondary-shift-h" = "ToggleHighlight"
+"secondary-shift-k" = "InsertLink"
 
 [Search]
 "up" = "SearchUp"

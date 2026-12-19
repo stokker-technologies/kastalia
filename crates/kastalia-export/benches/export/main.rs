@@ -61,7 +61,7 @@ fn export(criterion: &mut Criterion) {
     group.bench_function("pdf", |bencher| {
         bencher.iter(|| {
             black_box(
-                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new())
+                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new(), &kastalia_export::Snippets::new())
                     .and_then(|prepared| exporter.export(&prepared, &Template::default(), Standard::Pdf)),
             )
         })
@@ -69,7 +69,7 @@ fn export(criterion: &mut Criterion) {
     group.bench_function("pdf_a", |bencher| {
         bencher.iter(|| {
             black_box(
-                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new())
+                Prepared::new(graph, &[(page, 0)], &blobs, &Diagrams::new(), &kastalia_export::Snippets::new())
                     .and_then(|prepared| exporter.export(&prepared, &Template::default(), Standard::PdfA)),
             )
         })

@@ -65,9 +65,12 @@ property line takes `tags: a, b` and `description: …`.
 ## Markup
 
 `kastalia_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,
-`_emph_`, `` `raw` `` and `$math$`, plus `[[Page]]` links and `#tag` / `#[[Multi Word]]`
-tags. `#` always starts a tag; Typst code mode is not supported and `\#` writes a literal
-hash. [Storage](storage.md#inline-markup) explains the choice.
+`_emph_`, `` `raw` `` and `$math$`, `[[Page]]` links, `#tag` / `#[[Multi Word]]` tags, and
+Typst function calls, a name directly followed by `[` or `(`. Strike, underline, highlight,
+coloured text, links, quotes and sub and superscripts are read into run styles; any other call
+is a `Typst` run of its source, which the app typesets in the sandbox (see [Math](#math)). A
+block opening with `= ` is a heading and with `+ ` a numbered item (`markup::prefix`). `\#`
+writes a literal hash. [Storage](storage.md#inline-markup) lists the forms and explains the choice.
 
 Blocks reference other blocks by id as Logseq writes it: `((id))` shows the referenced block's text
 (`Graph::ref_text`), and a block whose whole text is `{{embed ((id))}}` or `{{embed [[Page]]}}` shows
@@ -158,8 +161,14 @@ drawing takes about 0.9 ms, outlining it 0.13 ms and copying it at 2x about 47 m
 
 `kastalia-math` lays out each formula with Typst and rasterizes it to a coverage mask at the
 window's scale. A space after the opening and before the closing `$` makes display math, as in
-Typst, which the view centres on a line of its own. Formulas are math only: an unescaped `#` is
-refused, so a formula cannot run code, read files or fetch packages, and always finishes. The
+Typst, which the view centres on a line of its own. In the app's process formulas are math only:
+an unescaped `#` is refused there, so typesetting one always finishes. Formulas that use code and
+Typst function calls go to `kastalia_math::snippet` instead, which typesets them in a worker, the
+app's own executable started with `--render-typst`, in a world with no files, packages, network
+or clock. The worker is stopped after 3 seconds, and it arms the app's global allocator
+(`snippet::Limited`, which only reads one atomic per allocation until armed) so an allocation
+past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per source, size,
+scale and ink; the GUI's `snippet` module asks for missing ones off the UI thread. The
 `Formulas` cache keys on source, size and scale, and the GUI's `Math` keeps the tinted image per
 theme colour, so a frame that draws a block again only looks both up; a new window scale or the
 cache limit hands the old images back to the window. Formulas are set 1.2 times the text size so
@@ -314,7 +323,9 @@ unchanged.
 | `diagram` | Asking `kastalia-diagram` for diagrams off the UI thread and keeping their images at the window's scale |
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
-| `text` | Rendering markup to styled runs, or words and formula images, and mapping clicks back to source offsets |
+| `text` | Rendering markup to styled runs, or words, formula and snippet images, and mapping clicks back to source offsets |
+| `snippet` | Asking `kastalia-math`'s sandboxed worker for Typst snippet images off the UI thread and keeping them at the window's scale |
+| `format` | Formatting while editing: the shortcuts and the toolbar over a selection, block markup from slash commands, and Markdown habits converted as typed |
 | `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |

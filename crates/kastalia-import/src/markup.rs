@@ -8,8 +8,10 @@
  */
 
 // Converts Markdown inline markup, as Logseq writes it, to Kastalia markup: `**strong**` becomes
-// `*strong*`, `*emphasis*` becomes `_emphasis_`, `$$math$$` becomes `$math$`, and characters that
-// are markup in Kastalia but literal in Markdown are escaped. Links and tags pass through as written.
+// `*strong*`, `*emphasis*` becomes `_emphasis_`, `~~gone~~` `#strike[gone]`, `==marked==`
+// `#highlight[marked]`, `[label](url)` `#link("url")[label]`, `$$math$$` becomes `$math$`, a
+// leading `## heading` becomes `== heading`, and characters that are markup in Kastalia but literal
+// in Markdown are escaped. Page links and tags pass through as written.
 
 /* === Modules === */
 
@@ -18,6 +20,7 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::fmt::Write as _;
 
 // Third Party Imports
 
@@ -48,7 +51,17 @@ const TAG_TRAILING: &[char] = &['.', ',', '!', '?', ';', ':', ')', '"', '\''];
 /// The Kastalia markup for Markdown `text`.
 pub fn from_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    convert(text, &mut out);
+    let hashes = text.len() - text.trim_start_matches('#').len();
+    let mut rest = text;
+    if (1..=6).contains(&hashes) && text[hashes..].starts_with(' ') {
+        out.push_str(&"=".repeat(hashes));
+        out.push(' ');
+        rest = text[hashes..].trim_start();
+    } else if kastalia_domain::markup::prefix(text).is_some() {
+        // Block Markup in Kastalia That Is Plain Text in Markdown.
+        out.push('\\');
+    }
+    convert(rest, &mut out);
     out
 }
 
@@ -97,19 +110,28 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
                 out.push_str(&rest[..width]);
                 width
             }
-            None => {
-                literal('[', out);
-                1
-            }
+            None => match labelled(rest) {
+                Some((label, url, width)) => {
+                    let _ = write!(out, "#link({url:?})[");
+                    convert(label, out);
+                    out.push(']');
+                    width
+                }
+                None => {
+                    literal('[', out);
+                    1
+                }
+            },
         },
         '#' if previous.is_none_or(char::is_whitespace) => tag(rest, out),
         '*' | '_' => emphasis(rest, previous, out),
         '~' | '=' if after.starts_with(c) => {
             let marker = if c == '~' { "~~" } else { "==" };
             match closing(&rest[2..], marker) {
-                // Kastalia Has No Strikethrough or Highlight; the Text Stays.
                 Some(end) => {
+                    out.push_str(if c == '~' { "#strike[" } else { "#highlight[" });
                     convert(&rest[2..2 + end], out);
+                    out.push(']');
                     end + 4
                 }
                 None => {
@@ -118,8 +140,11 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
                 }
             }
         }
-        // A `#` Inside a Word Is Literal in Kastalia, as in Logseq.
+        // A `#` Inside a Word Is Literal in Kastalia, as in Logseq, Unless It Would Start a Typst Call.
         '#' => {
+            if kastalia_domain::markup::call(rest, 0).is_some() {
+                out.push('\\');
+            }
             out.push('#');
             1
         }
@@ -167,7 +192,8 @@ fn tag(rest: &str, out: &mut String) -> usize {
         out.push_str(&rest[..1 + width]);
         return 1 + width;
     }
-    let word = rest[1..].find(char::is_whitespace).map_or(&rest[1..], |end| &rest[1..1 + end]);
+    // A Bracket or Parenthesis Ends the Tag, So It Cannot Read as a Typst Call.
+    let word = rest[1..].find(|c: char| c.is_whitespace() || c == '[' || c == '(').map_or(&rest[1..], |end| &rest[1..1 + end]);
     let word = word.trim_end_matches(TAG_TRAILING);
     if word.is_empty() {
         literal('#', out);
@@ -244,6 +270,22 @@ fn closing(text: &str, delimiter: &str) -> Option<usize> {
     None
 }
 
+/// A Markdown link `[label](url)` at the start of `text`: its label, address and width. Only a
+/// web or mail address counts, so a bracket that merely precedes parentheses stays text.
+fn labelled(text: &str) -> Option<(&str, &str, usize)> {
+    let label_end = text.find(']')?;
+    let label = &text[1..label_end];
+    let after = text[label_end + 1..].strip_prefix('(')?;
+    let url_end = after.find(')')?;
+    let url = after[..url_end].split(" \"").next()?.trim();
+    let web = ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme));
+    (web && !label.is_empty() && !label.contains('[') && !url.contains(char::is_whitespace)).then_some((
+        label,
+        url,
+        label_end + 2 + url_end + 1,
+    ))
+}
+
 /// The width of a `[[link]]` at the start of `text`, counting nested links.
 fn link(text: &str) -> Option<usize> {
     if !text.starts_with("[[") {
@@ -290,7 +332,7 @@ mod tests {
     fn emphasis_becomes_kastalia_markup() {
         converts("**bold** and *it* and _it_", "*bold* and _it_ and _it_");
         converts("__bold__ with **nested _emphasis_**", "*bold* with *nested _emphasis_*");
-        converts("~~gone~~ and ==marked==", "gone and marked");
+        converts("~~gone~~ and ==*marked*==", "#strike[gone] and #highlight[_marked_]");
     }
 
     #[test]
@@ -299,8 +341,12 @@ mod tests {
         converts("snake_case stays", "snake_case stays");
         converts("an _open marker", "an \\_open marker");
         converts("\\*escaped\\*", "\\*escaped\\*");
-        converts("# not a tag", "\\# not a tag");
+        converts("# a heading", "= a heading");
+        converts("a # not a tag", "a \\# not a tag");
         converts("issue#42", "issue#42");
+        converts("a#b(c)", "a\\#b(c)");
+        converts("= not a heading", "\\= not a heading");
+        converts("#rust[1] here", "#rust\\[1] here");
     }
 
     #[test]
@@ -308,6 +354,16 @@ mod tests {
         converts("`a*b` and $$x^2$$", "`a*b` and $x^2$");
         converts("see [[Page *x*]], #tag. and #[[Two Words]]", "see [[Page *x*]], #tag. and #[[Two Words]]");
         converts("**bold [[with ** link]]**", "*bold [[with ** link]]*");
+    }
+
+    #[test]
+    fn headings_and_web_links_become_typst_forms() {
+        converts("## Plans for *now*", "== Plans for _now_");
+        converts(
+            "see [the **docs**](https://a.b/c \"title\") or [x](notes.md)",
+            "see #link(\"https://a.b/c\")[the *docs*] or \\[x](notes.md)",
+        );
+        assert_eq!(kastalia_domain::markup::plain(&from_markdown("[site](https://a.b)")), "site");
     }
 
     #[test]
