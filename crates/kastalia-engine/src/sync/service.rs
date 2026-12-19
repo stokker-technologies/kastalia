@@ -299,9 +299,7 @@ impl SyncService for HostService {
                 workspace.apply_remote(&envelopes)?;
                 let mut acks = Vec::with_capacity(envelopes.len());
                 for envelope in &envelopes {
-                    let seq = workspace.store().sequence_of(envelope.device, envelope.counter)?.ok_or_else(|| {
-                        crate::Error::Sync(format!("operation {}:{} was not sequenced", envelope.device, envelope.counter))
-                    })?;
+                    let Some(seq) = workspace.store().sequence_of(envelope.device, envelope.counter)? else { continue };
                     acks.push(pb::Ack {
                         device: envelope.device.to_string(),
                         counter: envelope.counter,

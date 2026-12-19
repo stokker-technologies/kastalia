@@ -71,27 +71,6 @@ pub fn role_from_pb(role: i32) -> Option<Role> {
     }
 }
 
-/// Envelopes for a snapshot's operations, logged by the replica that starts from them under an id
-/// derived from the graph and the head, with sequence number 0: already in the graph, never pushed.
-pub fn snapshot_envelopes(graph: NodeId, head: i64, ops: impl IntoIterator<Item = kastalia_protocol::model::v1::Op>) -> Vec<Envelope> {
-    let origin = NodeId::derive(graph, &format!("snapshot-{head}"));
-    ops.into_iter()
-        .zip(1..)
-        .map(|(op, counter)| Envelope {
-            device: origin,
-            counter,
-            hlc: 0,
-            at: 0,
-            actor: crate::sync::PRINCIPAL.into(),
-            cause: "edit".into(),
-            edit: "snapshot".into(),
-            batch: 1,
-            op,
-            server_seq: Some(0),
-        })
-        .collect()
-}
-
 /// The snapshot operations of a graph, encoded.
 pub fn snapshot_ops(graph: &kastalia_domain::Graph) -> Vec<kastalia_protocol::model::v1::Op> {
     kastalia_domain::snapshot(graph).iter().map(encode_op).collect()

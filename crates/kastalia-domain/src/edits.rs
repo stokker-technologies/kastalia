@@ -115,6 +115,7 @@ edits! {
     EditBlocks,
     CollapseBlocks,
     InsertFiles,
+    Publish,
 }
 
 /* === Type Aliases === */
@@ -384,9 +385,13 @@ pub struct Patch {
     pub ops: Vec<Op>,
 }
 
-/// Puts nodes into the states given, for a replica whose pending local operations must be replayed
-/// after operations sequenced before them. It lowers to no operations: what it stands for is in the
-/// change log already, as the remote and pending operations it reorders.
+/// Atomically publish the affected slots of a resolved merge, including changes of visibility.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Publish {
+    pub nodes: Vec<Settled>,
+}
+
+/// Retained for previously recorded Harmos transactions.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Rebase {
     pub nodes: Vec<Settled>,
@@ -399,7 +404,7 @@ pub struct Settled {
     pub slot: Slot,
 }
 
-/// Creates one node, live, replacing a tombstone with the same id.
+/// Supplies the identity and defaults for a new node.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct CreateNode {
     pub id: NodeId,
@@ -520,6 +525,9 @@ impl Edit {
     /// node an operation names, the whole subtree a delete or undelete moved, and every node a
     /// rebase settled. A parent whose children changed is not among them, as children are no row.
     pub fn touched(&self, after: &Graph) -> Vec<NodeId> {
+        if let Self::Publish(publish) = self {
+            return publish.nodes.iter().map(|s| s.id).collect();
+        }
         if let Self::Rebase(rebase) = self {
             return rebase.nodes.iter().map(|settled| settled.id).collect();
         }
@@ -548,8 +556,8 @@ impl CatalogCodec for Edit {
 
 impl Lower for CreatePage {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
-        graph.require_absent(self.page)?;
-        graph.require_absent(self.block)?;
+        graph.require_free(self.page)?;
+        graph.require_free(self.block)?;
         if self.page == self.block {
             return Err(Error::NodeTaken(self.block));
         }
@@ -589,7 +597,7 @@ impl Lower for CreatePage {
 
 impl Lower for InsertBlock {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
-        graph.require_absent(self.block)?;
+        graph.require_free(self.block)?;
         graph.require(self.parent)?;
         check_order(self.block, &self.order)
     }
@@ -851,7 +859,7 @@ impl Lower for InsertFiles {
         let mut blocks = std::collections::HashSet::new();
         let mut files = std::collections::HashSet::new();
         for new in &self.blocks {
-            graph.require_absent(new.block)?;
+            graph.require_free(new.block)?;
             check_order(new.block, &new.order)?;
             if !blocks.insert(new.block) {
                 return Err(Error::NodeTaken(new.block));
@@ -917,8 +925,8 @@ impl Lower for ArrangePages {
             if page.journal.is_some() {
                 return Err(Error::NotNamespaced(page.page));
             }
-            graph.require_absent(page.page)?;
-            graph.require_absent(page.block)?;
+            graph.require_free(page.page)?;
+            graph.require_free(page.block)?;
             if page.page == page.block {
                 return Err(Error::NodeTaken(page.block));
             }
@@ -1110,7 +1118,7 @@ impl Lower for ImportPage {
     fn check(&self, graph: &Graph) -> Result<(), Error> {
         match &self.create {
             Some(page) => {
-                graph.require_absent(self.page)?;
+                graph.require_free(self.page)?;
                 if page.title.trim().is_empty() {
                     return Err(Error::EmptyTitle);
                 }
@@ -1133,7 +1141,7 @@ impl Lower for ImportPage {
         }
         let mut placed = std::collections::HashSet::from([self.page]);
         for block in &self.blocks {
-            graph.require_absent(block.id)?;
+            graph.require_free(block.id)?;
             if !placed.contains(&block.parent) {
                 return Err(Error::UnknownNode(block.parent));
             }
@@ -1176,7 +1184,7 @@ impl Lower for PasteBlocks {
         graph.require_block(self.block)?;
         let mut placed = std::collections::HashSet::new();
         for block in &self.blocks {
-            graph.require_absent(block.id)?;
+            graph.require_free(block.id)?;
             if !placed.contains(&block.parent) {
                 graph.require(block.parent)?;
             }
@@ -1205,6 +1213,18 @@ impl Lower for PasteBlocks {
     }
 }
 
+impl Lower for Publish {
+    fn check(&self, _: &Graph) -> Result<(), Error> {
+        Ok(())
+    }
+    fn ops(&self) -> Vec<Op> {
+        Vec::new()
+    }
+    fn apply_to(&self, graph: &mut Graph) {
+        publish(&self.nodes, graph);
+    }
+}
+
 impl Lower for Rebase {
     fn check(&self, _: &Graph) -> Result<(), Error> {
         Ok(())
@@ -1215,15 +1235,19 @@ impl Lower for Rebase {
     }
 
     fn apply_to(&self, graph: &mut Graph) {
-        for Settled { id, slot } in &self.nodes {
-            graph.nodes.remove(id);
-            graph.tombstones.remove(id);
-            match slot {
-                Slot::Live(node) => graph.nodes.insert(*id, node.clone()),
-                Slot::Deleted(node) => graph.tombstones.insert(*id, node.clone()),
-                Slot::Absent => None,
-            };
-        }
+        publish(&self.nodes, graph);
+    }
+}
+
+fn publish(nodes: &[Settled], graph: &mut Graph) {
+    for Settled { id, slot } in nodes {
+        graph.nodes.remove(id);
+        graph.tombstones.remove(id);
+        match slot {
+            Slot::Live(node) => graph.nodes.insert(*id, node.clone()),
+            Slot::Deleted(node) => graph.tombstones.insert(*id, node.clone()),
+            Slot::Absent => None,
+        };
     }
 }
 
@@ -1273,11 +1297,9 @@ impl Op {
     pub fn apply(&self, graph: &mut Graph) {
         match self {
             Self::Create(op) => {
-                if graph.require_absent(op.id).is_err() {
+                if graph.require_free(op.id).is_err() {
                     return;
                 }
-                // Creating a Tombstoned Id Again Replaces the Tombstone, as a Redo After an Undo Does.
-                graph.tombstones.remove(&op.id);
                 let node = Node {
                     kind: op.kind,
                     name: op.title.clone(),
@@ -1383,8 +1405,7 @@ pub fn catalog() -> StateCatalog<Graph, Edit> {
     StateCatalog::new().transaction(Edit::ENTRY, wrap, project)
 }
 
-/// Operations that build `graph` from nothing, tombstones included, so a new replica can start
-/// from them: every live node in tree order with its fold, properties and files, then every deleted
+/// Operations that describe `graph` from nothing, tombstones included, for export: every live node in tree order with its fold, properties and files, then every deleted
 /// subtree, created and deleted again so it keeps its shape and the root it was deleted with.
 pub fn snapshot(graph: &Graph) -> Vec<Op> {
     fn emit(graph: &Graph, id: NodeId, node: &Node, ops: &mut Vec<Op>) {
@@ -1462,7 +1483,7 @@ pub fn invert(ops: &[Op], before: &Graph) -> Vec<Op> {
     let mut changed: HashMap<NodeId, Node> = HashMap::new();
     let mut inverse = Vec::with_capacity(ops.len());
     for op in ops {
-        let node = changed.get(&op.node()).or_else(|| before.node(op.node())).cloned();
+        let node = changed.get(&op.node()).or_else(|| before.node(op.node())).or_else(|| before.tombstone(op.node())).cloned();
         let undo = match (op, node) {
             (Op::Create(op), _) => Op::Delete(DeleteNode { node: op.id }),
             (Op::Delete(op), _) => Op::Undelete(UndeleteNode { node: op.node }),

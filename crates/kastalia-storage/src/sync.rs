@@ -34,7 +34,11 @@ use kastalia_protocol::model::v1 as proto;
 /* === Constants === */
 
 /// The columns [`envelope`] reads, in its order.
-const COLUMNS: &str = "device, counter, hlc, at, actor, cause, edit, batch, payload, server_seq";
+const COLUMNS: &str = "c.device,c.counter,c.hlc,c.at,c.actor,c.cause,c.edit,c.batch,c.payload";
+const OUTBOX: &str = "FROM changes c WHERE c.provisional=0 AND NOT EXISTS
+    (SELECT 1 FROM sync_acks a WHERE a.link=1 AND a.device=c.device AND a.counter=c.counter)
+    AND NOT EXISTS (SELECT 1 FROM sync_refusals r WHERE r.link=1 AND r.device=c.device AND r.counter=c.counter)
+    AND NOT EXISTS (SELECT 1 FROM sync_state WHERE key='role' AND value='host')";
 
 /* === Structs === */
 
@@ -96,15 +100,13 @@ impl Store {
     /// sequenced now, in log order. Returns the head.
     pub fn start_hosting(&mut self) -> Result<i64> {
         let transaction = self.connection.transaction()?;
-        let mut head = self.head;
-        let unsent: Vec<i64> = {
-            let mut statement = transaction.prepare("SELECT seq FROM changes WHERE server_seq IS NULL ORDER BY seq")?;
-            statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        for seq in unsent {
-            head += 1;
-            transaction.execute("UPDATE changes SET server_seq = ?2 WHERE seq = ?1", params![seq, head])?;
-        }
+        transaction.execute(
+            "INSERT INTO host_receipts(device,counter)
+            SELECT device,counter FROM changes c WHERE provisional=0 AND NOT EXISTS
+            (SELECT 1 FROM host_receipts h WHERE h.device=c.device AND h.counter=c.counter) ORDER BY seq",
+            [],
+        )?;
+        let head = host_head(&transaction)?;
         transaction
             .execute("INSERT INTO sync_state (key, value) VALUES ('role', 'host') ON CONFLICT (key) DO UPDATE SET value = 'host'", [])?;
         transaction.commit()?;
@@ -116,58 +118,43 @@ impl Store {
     pub fn stop_hosting(&mut self) -> Result<()> {
         self.connection.execute("DELETE FROM sync_state WHERE key = 'role'", [])?;
         self.hosting = false;
+        self.head = link_head(&self.connection)?;
         Ok(())
     }
 
     /// A replica's cursor: every sequenced operation up to it is in the log.
     pub fn cursor(&self) -> Result<i64> {
-        Ok(self.sync_value("cursor")?.and_then(|value| value.parse().ok()).unwrap_or(0))
+        Ok(self.connection.query_row("SELECT cursor FROM sync_links WHERE link=1", [], |r| r.get(0))?)
     }
 
-    /// Moves the cursor forward to `cursor`; it never goes back.
-    pub fn advance(&mut self, cursor: i64) -> Result<()> {
-        let transaction = self.connection.transaction()?;
-        advance(&transaction, cursor)?;
-        transaction.commit()?;
-        self.head = self.head.max(cursor);
-        Ok(())
-    }
-
-    /// This replica's operations the host has not sequenced yet, oldest first: the outbox.
     pub fn unsent(&self, limit: usize) -> Result<Vec<Envelope>> {
-        let mut statement =
-            self.connection.prepare(&format!("SELECT {COLUMNS} FROM changes WHERE server_seq IS NULL ORDER BY seq LIMIT ?1"))?;
-        let rows = statement.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], envelope)?;
-        collect(rows)
+        self.unsent_after(0, limit).map(|(ops, _)| ops)
     }
 
-    /// The operations that are pending relative to sequence number `seq`: unsent, or sequenced after
-    /// it. A remote write at `seq` to a field one of them writes loses to it once both are applied
-    /// in sequence order.
-    pub fn pending_after(&self, seq: i64) -> Result<Vec<Envelope>> {
-        let mut statement =
-            self.connection.prepare(&format!("SELECT {COLUMNS} FROM changes WHERE server_seq IS NULL OR server_seq > ?1 ORDER BY seq"))?;
-        let rows = statement.query_map([seq], envelope)?;
-        collect(rows)
-    }
-
-    /// Every logged operation in the order that defines a replica's graph: the snapshot it started
-    /// from, then the sequenced log, then its unsent operations in the order it made them.
-    pub fn replay_order(&self) -> Result<Vec<Envelope>> {
-        let mut statement =
-            self.connection.prepare(&format!("SELECT {COLUMNS} FROM changes ORDER BY server_seq IS NULL, server_seq, seq"))?;
-        let rows = statement.query_map([], envelope)?;
-        collect(rows)
+    /// Continue one pass over the outbox even if an earlier push received partial acks.
+    pub fn unsent_after(&self, after: i64, limit: usize) -> Result<(Vec<Envelope>, i64)> {
+        let mut statement = self.connection.prepare(&format!("SELECT {COLUMNS},NULL,seq {OUTBOX} AND seq>?1 ORDER BY seq LIMIT ?2"))?;
+        let mut last = after;
+        let ops = collect(statement.query_map(params![after, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            last = row.get(10)?;
+            envelope(row)
+        })?)?;
+        Ok((ops, last))
     }
 
     /// Records the sequence numbers the host gave this replica's operations.
     pub fn acknowledge(&mut self, acks: &[(NodeId, i64, i64)]) -> Result<()> {
         let transaction = self.connection.transaction()?;
         for (device, counter, seq) in acks {
-            transaction.execute(
-                "UPDATE changes SET server_seq = ?3 WHERE device = ?1 AND counter = ?2",
-                params![device.to_string(), counter, seq],
-            )?;
+            if !transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM changes WHERE device=?1 AND counter=?2)",
+                params![device.to_string(), counter],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(crate::Error::Conflict(*device, *counter));
+            }
+            validate_receipt(&transaction, *device, *counter, *seq)?;
+            receipt(&transaction, *device, *counter, *seq)?;
         }
         transaction.commit()?;
         // The Head Moves Only Once the Acknowledgements Are Stored.
@@ -177,32 +164,21 @@ impl Store {
 
     /// Sequenced operations after `after`, in sequence order, at most `limit`.
     pub fn sequenced_after(&self, after: i64, limit: usize) -> Result<Vec<Envelope>> {
-        sequenced_after(&self.connection, after, limit)
+        sequenced_after(&self.connection, after, limit, self.hosting)
     }
 
-    /// The sequence number of the operation `(device, counter)`, if it has one.
+    /// The receipt for `(device, counter)` on this store's active log, if any.
     pub fn sequence_of(&self, device: NodeId, counter: i64) -> Result<Option<i64>> {
-        Ok(self
-            .connection
-            .query_row("SELECT server_seq FROM changes WHERE device = ?1 AND counter = ?2", params![device.to_string(), counter], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .flatten())
+        let sql = if self.hosting {
+            "SELECT server_seq FROM host_receipts WHERE device=?1 AND counter=?2"
+        } else {
+            "SELECT server_seq FROM sync_acks WHERE link=1 AND device=?1 AND counter=?2"
+        };
+        Ok(self.connection.query_row(sql, params![device.to_string(), counter], |row| row.get(0)).optional()?)
     }
 
-    /// Whether the log holds the operation `(device, counter)` and the host has not sequenced it yet:
-    /// one of this replica's own, in its outbox.
     pub fn is_unsent(&self, device: NodeId, counter: i64) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT 1 FROM changes WHERE device = ?1 AND counter = ?2 AND server_seq IS NULL",
-                params![device.to_string(), counter],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+        Ok(!self.hosting && self.contains(device, counter)? && self.sequence_of(device, counter)?.is_none())
     }
 
     /// Whether the log already holds the operation `(device, counter)`.
@@ -212,12 +188,6 @@ impl Store {
             .query_row("SELECT 1 FROM changes WHERE device = ?1 AND counter = ?2", params![device.to_string(), counter], |_| Ok(()))
             .optional()?
             .is_some())
-    }
-
-    /// Logs remote operations that change nothing in the graph, such as writes that lose to pending
-    /// local ones, so the log stays complete.
-    pub fn record(&mut self, remote: &[Envelope]) -> Result<()> {
-        self.log_only(remote)
     }
 
     /// Gives an empty graph the id of the graph it is about to replicate, so derived ids such as
@@ -231,36 +201,26 @@ impl Store {
             return Err(crate::Error::NotEmpty);
         }
         self.connection.execute("UPDATE meta SET value = ?1 WHERE key = 'graph_id'", [id.to_string()])?;
+        self.connection.execute("UPDATE sync_links SET graph=?1", [id.to_string()])?;
         self.graph_id = id;
         Ok(())
     }
 
-    /// Where the sequenced log last put `node`: the parent and order key of its latest sequenced
-    /// create or place, which is where it stands once its pending moves are taken back.
-    pub fn sequenced_place(&self, node: NodeId) -> Result<Option<(NodeId, String)>> {
-        let payload: Option<Vec<u8>> = self
-            .connection
-            .query_row(
-                "SELECT payload FROM changes WHERE node = ?1 AND op IN ('create', 'place') AND server_seq IS NOT NULL
-                 ORDER BY server_seq DESC, seq DESC LIMIT 1",
-                [node.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(payload) = payload else { return Ok(None) };
-        Ok(match decode_op(&kastalia_protocol::decode(&payload)?) {
-            Some(Op::Create(op)) => op.parent.map(|parent| (parent, op.order)),
-            Some(Op::Place(op)) => Some((op.parent, op.order)),
-            _ => None,
-        })
-    }
-
     /// One value of the sync state, such as the remote a replica follows.
     pub fn sync_value(&self, key: &str) -> Result<Option<String>> {
+        if let Some(column) = link_column(key) {
+            return Ok(self
+                .connection
+                .query_row(&format!("SELECT nullif({column},'') FROM sync_links WHERE link=1"), [], |row| row.get(0))?);
+        }
         Ok(self.connection.query_row("SELECT value FROM sync_state WHERE key = ?1", [key], |row| row.get(0)).optional()?)
     }
 
     pub fn set_sync_value(&mut self, key: &str, value: &str) -> Result<()> {
+        if let Some(column) = link_column(key) {
+            self.connection.execute(&format!("UPDATE sync_links SET {column}=?1 WHERE link=1"), [value])?;
+            return Ok(());
+        }
         self.connection.execute(
             "INSERT INTO sync_state (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             params![key, value],
@@ -279,7 +239,7 @@ impl Log {
 
     /// The latest sequence number.
     pub fn head(&self) -> Result<i64> {
-        Ok(self.connection.query_row("SELECT COALESCE(MAX(server_seq), 0) FROM changes", [], |row| row.get(0))?)
+        host_head(&self.connection)
     }
 
     /// A number that changes whenever the writer commits; cheap enough to poll.
@@ -289,12 +249,12 @@ impl Log {
 
     /// Sequenced operations after `after`, in sequence order, at most `limit`.
     pub fn sequenced_after(&self, after: i64, limit: usize) -> Result<Vec<Envelope>> {
-        sequenced_after(&self.connection, after, limit)
+        sequenced_after(&self.connection, after, limit, true)
     }
 
     /// Whether the log holds operations the host has not sequenced: a replica's outbox.
     pub fn has_unsent(&self) -> Result<bool> {
-        Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM changes WHERE server_seq IS NULL)", [], |row| row.get(0))?)
+        Ok(self.connection.query_row(&format!("SELECT EXISTS (SELECT 1 {OUTBOX})"), [], |row| row.get(0))?)
     }
 }
 
@@ -368,19 +328,69 @@ pub fn decode_op(op: &proto::Op) -> Option<Op> {
 
 /* === Private Functions === */
 
-/// Moves the replica's cursor to `cursor` unless it is already past it.
-pub(crate) fn advance(transaction: &Transaction<'_>, cursor: i64) -> Result<()> {
-    transaction.execute(
-        "INSERT INTO sync_state (key, value) VALUES ('cursor', ?1)
-         ON CONFLICT (key) DO UPDATE SET value = CASE WHEN CAST(sync_state.value AS INTEGER) < CAST(excluded.value AS INTEGER)
-         THEN excluded.value ELSE sync_state.value END",
-        [cursor.to_string()],
+fn link_column(key: &str) -> Option<&'static str> {
+    match key {
+        "remote_server" => Some("server"),
+        "remote_host_name" => Some("host_name"),
+        "remote_role" => Some("role"),
+        _ => None,
+    }
+}
+
+pub(crate) fn host_head(connection: &Connection) -> Result<i64> {
+    Ok(connection.query_row("SELECT coalesce(max(server_seq),0) FROM host_receipts", [], |r| r.get(0))?)
+}
+
+pub(crate) fn link_head(connection: &Connection) -> Result<i64> {
+    Ok(connection.query_row("SELECT coalesce(max(server_seq),0) FROM sync_acks WHERE link=1", [], |r| r.get(0))?)
+}
+
+/// A receipt fixes both the identity and the sequence within this log generation.
+pub(crate) fn validate_receipt(db: &Connection, device: NodeId, counter: i64, seq: i64) -> Result<()> {
+    if seq <= 0
+        || db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_acks WHERE link=1 AND device=?1 AND counter=?2 AND server_seq<>?3)
+             OR EXISTS(SELECT 1 FROM sync_acks WHERE link=1 AND server_seq=?3 AND (device<>?1 OR counter<>?2))",
+            params![device.to_string(), counter, seq],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(crate::Error::Conflict(device, counter));
+    }
+    Ok(())
+}
+
+pub(crate) fn receipt(tx: &Transaction<'_>, device: NodeId, counter: i64, seq: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_acks VALUES(1,?1,?2,?3) ON CONFLICT(link,device,counter) DO NOTHING",
+        params![device.to_string(), counter, seq],
     )?;
     Ok(())
 }
 
-fn sequenced_after(connection: &Connection, after: i64, limit: usize) -> Result<Vec<Envelope>> {
-    let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM changes WHERE server_seq > ?1 ORDER BY server_seq LIMIT ?2"))?;
+pub(crate) fn contiguous(connection: &Connection, received: &std::collections::BTreeSet<i64>) -> Result<i64> {
+    let mut cursor: i64 = connection.query_row("SELECT cursor FROM sync_links WHERE link=1", [], |r| r.get(0))?;
+    let mut known = connection.prepare("SELECT EXISTS(SELECT 1 FROM sync_acks WHERE link=1 AND server_seq=?1)")?;
+    while let Some(next) = cursor.checked_add(1) {
+        if !received.contains(&next) && !known.query_row([next], |r| r.get::<_, bool>(0))? {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(cursor)
+}
+
+pub(crate) fn due(connection: &Connection, limit: i64) -> Result<Vec<Envelope>> {
+    let mut statement = connection.prepare(&format!("SELECT {COLUMNS},NULL FROM deferred c WHERE hlc<=?1 ORDER BY hlc"))?;
+    collect(statement.query_map([limit], envelope)?)
+}
+
+fn sequenced_after(connection: &Connection, after: i64, limit: usize, host: bool) -> Result<Vec<Envelope>> {
+    let source = if host { "host_receipts r WHERE" } else { "sync_acks r WHERE r.link=1 AND" };
+    let mut statement = connection.prepare(&format!(
+        "SELECT {COLUMNS},r.server_seq FROM changes c JOIN {source}
+        c.device=r.device AND c.counter=r.counter AND r.server_seq>?1 ORDER BY r.server_seq LIMIT ?2"
+    ))?;
     let rows = statement.query_map(params![after, i64::try_from(limit).unwrap_or(i64::MAX)], envelope)?;
     collect(rows)
 }
@@ -423,6 +433,14 @@ mod tests {
     use super::*;
     use crate::{Cause, Context};
     use kastalia_domain::{CreatePage, Edit, EditBlock, Graph};
+
+    impl Store {
+        fn record_for_test(&mut self, rows: &[Envelope]) {
+            let batch = self.prepare_remote(rows, crate::store::now()).unwrap();
+            let graph = self.merge().projection().graph;
+            self.persist(&graph, &batch).unwrap();
+        }
+    }
 
     fn commit(store: &mut Store, graph: &mut Graph, edit: impl Into<Edit>) {
         let edit = edit.into();
@@ -488,7 +506,9 @@ mod tests {
         );
         store
             .connection
-            .execute_batch("CREATE TRIGGER full BEFORE UPDATE ON changes WHEN NEW.counter = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON sync_acks WHEN NEW.counter = 2 BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            )
             .unwrap();
         let device = store.device_id();
         assert!(store.acknowledge(&[(device, 1, 5), (device, 2, 6)]).is_err());
@@ -518,8 +538,8 @@ mod tests {
         let sent = host.sequenced_after(0, 10).unwrap();
 
         let mut replica = Store::open_in_memory().unwrap();
-        replica.record(&sent).unwrap();
-        replica.record(&sent).unwrap();
+        replica.record_for_test(&sent);
+        replica.record_for_test(&sent);
         assert_eq!(replica.cursor().unwrap(), 2);
         assert!(replica.contains(sent[0].device, sent[0].counter).unwrap());
         assert!(replica.unsent(10).unwrap().is_empty());
@@ -533,8 +553,8 @@ mod tests {
             envelope.device = NodeId::generate();
             envelope.server_seq = None;
         }
-        host.record(&pushed).unwrap();
-        host.record(&pushed).unwrap();
+        host.record_for_test(&pushed);
+        host.record_for_test(&pushed);
         assert_eq!(host.head(), 4);
     }
 
@@ -556,10 +576,12 @@ mod tests {
         let unsent = store.unsent(10).unwrap();
         store.acknowledge(&[(unsent[0].device, unsent[0].counter, 7)]).unwrap();
         assert_eq!(store.unsent(10).unwrap().len(), 1);
-        assert_eq!(store.pending_after(6).unwrap().len(), 2);
-        assert_eq!(store.pending_after(7).unwrap().len(), 1);
-        store.advance(7).unwrap();
-        store.advance(3).unwrap();
-        assert_eq!(store.cursor().unwrap(), 7);
+        assert_eq!(store.sequence_of(unsent[0].device, unsent[0].counter).unwrap(), Some(7));
+        assert!(store.acknowledge(&[(unsent[0].device, unsent[0].counter, 8)]).is_err());
+        assert!(store.acknowledge(&[(unsent[1].device, unsent[1].counter, 7)]).is_err());
+        assert_eq!(store.head(), 7);
+        assert_eq!(store.cursor().unwrap(), 0, "a push ack cannot bridge a gap");
+        store.record_for_test(&[Envelope { server_seq: Some(1), ..unsent[1].clone() }]);
+        assert_eq!(store.cursor().unwrap(), 1);
     }
 }

@@ -39,6 +39,8 @@ use tree::History;
 
 /* === Type Aliases === */
 
+/// None is a skipped movement. Some(None) applied to a previously unplaced node.
+pub type Inverses = BTreeMap<(Tree, Version), Option<Option<Version>>>;
 pub type Ledger = BTreeMap<Field, Version>;
 
 /* === Structs === */
@@ -59,6 +61,7 @@ struct Registers {
     // Keep explicit writes separate from birth defaults. An earlier birth can expose a
     // previously masked write or change which fields are legal for the node.
     candidates: BTreeMap<NodeId, Ledger>,
+    children: BTreeMap<NodeId, BTreeSet<NodeId>>,
     owners: BTreeMap<FileId, Version>,
 }
 
@@ -66,8 +69,11 @@ struct Registers {
 /// waiting writes and skipped moves, and can be read by version with Merge::operation.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Delta {
+    pub nodes: BTreeSet<NodeId>,
+    pub subtrees: BTreeSet<NodeId>,
     pub accepted: Vec<Version>,
     pub fields: BTreeMap<Field, Option<Version>>,
+    pub inverses: Inverses,
     pub history: BTreeMap<(Tree, Version), Option<Movement>>,
     pub replay: BTreeMap<Tree, Replay>,
     pub conflicting_births: BTreeSet<NodeId>,
@@ -108,6 +114,23 @@ pub enum MergeError {
 /* === Implementations === */
 
 impl Field {
+    /// The register checked by a personal compensation. A birth is undone by deleting.
+    pub fn target(op: &Op) -> Self {
+        let id = op.node();
+        match op {
+            Op::Create(_) | Op::Delete(_) | Op::Undelete(_) => Self::Deleted(id),
+            Op::Place(_) => Self::Place(id),
+            Op::Text(_) => Self::Text(id),
+            Op::Title(_) => Self::Title(id),
+            Op::Fold(_) => Self::Fold(id),
+            Op::File(write) => Self::File(write.file),
+            Op::Value(write) => {
+                let (key, member) = property_parts(write);
+                Self::Value(id, key.into(), member.into())
+            }
+        }
+    }
+
     fn property(write: &SetValue) -> Option<Self> {
         let (key, member) = property_parts(write);
         if key == PARENT && member.is_empty() {
@@ -177,6 +200,27 @@ impl Registers {
         if self.ledger.get(&field).copied() == winner {
             return;
         }
+        let old = self.ledger.get(&field).copied();
+        for v in old.into_iter().chain(winner) {
+            let op = &self.ops[&v];
+            let node = op.node();
+            delta.nodes.insert(node);
+            if matches!(field, Field::Birth(_) | Field::Place(_) | Field::Deleted(_)) {
+                delta.subtrees.insert(node);
+            }
+            if matches!(field, Field::Place(_))
+                && let Some((_, movement)) = Movement::of(op)
+                && let Some(parent) = movement.parent
+            {
+                delta.nodes.insert(parent);
+                let children = self.children.entry(parent).or_default();
+                if Some(v) == winner {
+                    children.insert(node);
+                } else {
+                    children.remove(&node);
+                }
+            }
+        }
         if let Some(version) = winner {
             self.ledger.insert(field.clone(), version);
         } else {
@@ -210,6 +254,11 @@ impl Merge {
         &self.trees[tree as usize].rows
     }
 
+    /// Restore the most recent contiguous suffix of inverses in version order.
+    pub fn warm(&mut self, tree: Tree, entries: Vec<(Version, Option<Option<Version>>)>) {
+        self.trees[tree as usize].warm(entries);
+    }
+
     pub fn window_len(&self, tree: Tree) -> usize {
         self.trees[tree as usize].window_len()
     }
@@ -220,10 +269,13 @@ impl Merge {
         clock: Hlc, now_ms: i64, operations: impl IntoIterator<Item = (Version, Op)>, fields: impl IntoIterator<Item = (Field, Version)>,
         history: impl IntoIterator<Item = ((Tree, Version), Movement)>,
     ) -> Result<Self, ClockError> {
-        clock.check(now_ms)?;
+        // Durable, already accepted operations remain valid after a wall-clock correction.
+        if now_ms < 0 {
+            return Err(ClockError::Negative(now_ms));
+        }
         let mut merge = Self { clock, ..Self::default() };
         for (version, op) in operations {
-            merge.clock.observe(version.hlc, now_ms)?;
+            merge.clock = merge.clock.max(version.hlc);
             merge.ids.insert((version.device, version.counter), version);
             merge.registers.index(version, op);
         }
@@ -234,6 +286,9 @@ impl Merge {
             match &field {
                 Field::Place(node) => {
                     merge.trees[Tree::Outline as usize].edges.insert(*node, version);
+                    if let Some(parent) = merge.history(Tree::Outline)[&version].parent {
+                        merge.registers.children.entry(parent).or_default().insert(*node);
+                    }
                 }
                 Field::Value(node, key, member) if key == PARENT && member.is_empty() => {
                     merge.trees[Tree::Namespace as usize].edges.insert(*node, version);
@@ -244,6 +299,9 @@ impl Merge {
         }
         for tree in &mut merge.trees {
             tree.resume();
+        }
+        if let Err(problem) = merge.clock.check(now_ms) {
+            eprintln!("restored graph clock: {problem}");
         }
         Ok(merge)
     }
@@ -314,7 +372,7 @@ impl Merge {
         for tree in [Tree::Outline, Tree::Namespace] {
             if let Some(replay) = delta.replay.get_mut(&tree) {
                 let history = &mut self.trees[tree as usize];
-                for node in history.replay(tree, &self.registers, replay) {
+                for node in history.replay(tree, &self.registers, replay, &mut delta.inverses) {
                     self.registers.set(tree.field(node), history.edges.get(&node).copied(), &mut delta);
                 }
             }

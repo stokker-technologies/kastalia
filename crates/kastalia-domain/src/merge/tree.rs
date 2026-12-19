@@ -161,7 +161,19 @@ impl History {
         self.through = self.rows.keys().next_back().copied();
     }
 
-    pub fn replay(&mut self, tree: Tree, registers: &Registers, replay: &mut Replay) -> BTreeSet<NodeId> {
+    pub fn warm(&mut self, entries: Vec<(Version, Option<Option<Version>>)>) {
+        if let Some((first, _)) = entries.first() {
+            self.through = self.rows.range(..*first).next_back().map(|(v, _)| *v);
+        }
+        for (version, previous) in entries {
+            self.window.push_back(Inverse {
+                version,
+                applied: previous.map(|old| (self.rows[&version].node, old)),
+            });
+        }
+    }
+
+    pub fn replay(&mut self, tree: Tree, registers: &Registers, replay: &mut Replay, inverses: &mut super::Inverses) -> BTreeSet<NodeId> {
         let mut touched = BTreeSet::new();
         let Some(mut from) = replay.from else { return touched };
         if self.through.is_some_and(|last| from <= last) {
@@ -198,6 +210,7 @@ impl History {
             if self.window.len() == WINDOW {
                 self.through = self.window.pop_front().map(|entry| entry.version);
             }
+            inverses.insert((tree, version), applied.map(|(_, old)| old));
             self.window.push_back(Inverse { version, applied });
         }
         touched

@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 // Third Party Imports
 
 // Local Imports
-use super::{Field, Merge, Tree};
-use crate::{File, Graph, Index, Kind, Node, NodeId, Op, Stamp};
+use super::{Delta, Field, Merge, Tree};
+use crate::{File, Graph, Index, Kind, Node, NodeId, Op, Publish, Settled, Slot, Stamp, namespace::PARENT};
 
 /* === Constants === */
 
@@ -62,6 +62,129 @@ impl Projection {
 }
 
 impl Merge {
+    fn parent(&self, id: NodeId) -> Option<NodeId> {
+        let version = self.ledger().get(&Field::Place(id))?;
+        self.history(Tree::Outline)[version].parent
+    }
+
+    fn deleted(&self, id: NodeId) -> bool {
+        self.ledger().get(&Field::Deleted(id)).is_some_and(|v| matches!(self.operation(*v), Some(Op::Delete(_))))
+    }
+
+    /// The outline root and the nearest explicit deletion, also for hidden blocks.
+    pub fn location(&self, id: NodeId) -> (Option<NodeId>, Option<NodeId>) {
+        let mut current = id;
+        let mut root = None;
+        loop {
+            if root.is_none() && self.deleted(current) {
+                root = Some(current);
+            }
+            let Some(parent) = self.parent(current) else { break };
+            current = parent;
+        }
+        let page = self.registers.birth(current).filter(|b| b.kind == Kind::Page).map(|_| current);
+        (page, root)
+    }
+
+    /// Revisit only changed registers, old and new parents, and descendants of structural changes.
+    pub fn affected(&self, delta: &Delta) -> BTreeSet<NodeId> {
+        let mut ids = delta.nodes.clone();
+        let mut stack: Vec<_> = delta.subtrees.iter().copied().collect();
+        let mut visited = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            ids.insert(id);
+            if let Some(parent) = self.parent(id) {
+                ids.insert(parent);
+            }
+            if let Some(children) = self.registers.children.get(&id) {
+                stack.extend(children);
+            }
+        }
+        ids
+    }
+
+    pub fn stamp(&self, id: NodeId) -> Option<Stamp> {
+        let created_at = self.ledger().get(&Field::Birth(id))?.hlc.physical_ms();
+        let fixed = [Field::Deleted(id), Field::Place(id), Field::Value(id, PARENT.into(), String::new())];
+        let updated_at = self.registers.candidates[&id]
+            .keys()
+            .chain(&fixed)
+            .filter_map(|field| self.ledger().get(field))
+            .filter(|v| self.registers.ops[v].node() == id)
+            .map(|v| v.hlc.physical_ms())
+            .max()
+            .unwrap_or(created_at);
+        Some(Stamp { created_at, updated_at })
+    }
+
+    /// Construct one row from its own candidates. A file can have candidates on several owners.
+    pub fn row(&self, id: NodeId) -> Option<(Node, Stamp)> {
+        let birth = self.registers.birth(id)?;
+        let mut node = match birth.kind {
+            Kind::Page => Node::page(&birth.title, birth.journal),
+            Kind::Block => Node {
+                content: birth.content.clone(),
+                ..Node::default()
+            },
+        };
+        let stamp = self.stamp(id)?;
+        let fixed = [Field::Deleted(id), Field::Place(id), Field::Value(id, PARENT.into(), String::new())];
+        for field in self.registers.candidates[&id].keys().chain(&fixed) {
+            let Some(&version) = self.ledger().get(field) else { continue };
+            let op = &self.registers.ops[&version];
+            if op.node() != id {
+                continue;
+            }
+
+            match (field, op) {
+                (Field::Place(_), _) => {
+                    let movement = &self.history(Tree::Outline)[&version];
+                    node.parent = movement.parent;
+                    node.order.clone_from(&movement.order);
+                }
+                (_, Op::Text(write)) => node.content.clone_from(&write.text),
+                (_, Op::Fold(write)) => node.collapsed = write.collapsed,
+                (_, Op::Title(write)) => node.name.clone_from(&write.title),
+                (Field::Value(_, key, member), Op::Value(write)) => {
+                    if let Some(value) = &write.value {
+                        let name = if member.is_empty() { key.clone() } else { format!("{key}/{member}") };
+                        node.properties.insert(name, value.clone());
+                    }
+                }
+                (_, Op::File(write)) => {
+                    if let Some(file) = &write.entry {
+                        node.put_file(File { id: write.file, ..file.clone() });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(children) = self.registers.children.get(&id) {
+            node.children.extend(children.iter().copied().filter(|child| !self.deleted(*child)));
+            let order = |child: &NodeId| &self.history(Tree::Outline)[&self.ledger()[&Field::Place(*child)]].order;
+            node.children.sort_by(|a, b| order(a).cmp(order(b)).then(a.cmp(b)));
+        }
+        Some((node, stamp))
+    }
+
+    pub fn publish(&self, ids: &BTreeSet<NodeId>) -> Publish {
+        let nodes = ids
+            .iter()
+            .map(|&id| {
+                let slot = match (self.row(id), self.location(id)) {
+                    (Some((node, _)), (_, Some(_))) => Slot::Deleted(node),
+                    (Some((node, _)), (Some(_), None)) => Slot::Live(node),
+                    _ => Slot::Absent,
+                };
+                Settled { id, slot }
+            })
+            .collect();
+        Publish { nodes }
+    }
+
     /// Materialization is optional. Merging and saving a batch only require the delta.
     pub fn projection(&self) -> Projection {
         let mut nodes = BTreeMap::new();
