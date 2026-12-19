@@ -293,6 +293,53 @@ version = "0.11.8"
 backend = "cargo:cargo-packager"
 specifiers = ["0.11.8"]
 
+[[tools.cmake]]
+version = "4.2.8"
+backend = "aqua:Kitware/CMake"
+specifiers = ["4.2.8"]
+
+[tools.cmake."platforms.linux-arm64"]
+checksum = "sha256:a7f1974cc46ac494a0e02833f9ecaff394aafdc2729fbe751e829dbbe322c313"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544489667"
+
+[tools.cmake."platforms.linux-arm64-musl"]
+checksum = "sha256:a7f1974cc46ac494a0e02833f9ecaff394aafdc2729fbe751e829dbbe322c313"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544489667"
+
+[tools.cmake."platforms.linux-x64"]
+checksum = "sha256:fdc99bf2cc077f3a7dc783bc1a064fcb3d1deb806add09a355814ccff6e40914"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544490052"
+
+[tools.cmake."platforms.linux-x64-musl"]
+checksum = "sha256:fdc99bf2cc077f3a7dc783bc1a064fcb3d1deb806add09a355814ccff6e40914"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544490052"
+
+[tools.cmake."platforms.macos-arm64"]
+checksum = "sha256:e1c46a8a27153a15a0c24eece25e3d54e71396828c904a15e4ea0fa899fab861"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-macos-universal.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544490632"
+
+[tools.cmake."platforms.macos-x64"]
+checksum = "sha256:e1c46a8a27153a15a0c24eece25e3d54e71396828c904a15e4ea0fa899fab861"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-macos-universal.tar.gz"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544490632"
+
+[tools.cmake."platforms.windows-x64"]
+checksum = "sha256:d33720a4e03114ae7c964c184e88f68a640be419f973bf4fb685f0900d1864ee"
+checksum_source = "mise-versions"
+url = "https://github.com/Kitware/CMake/releases/download/v4.2.8/cmake-4.2.8-windows-x86_64.zip"
+url_api = "https://api.github.com/repos/Kitware/CMake/releases/assets/544493468"
+
 [[tools.git-cliff]]
 version = "2.14.2"
 backend = "aqua:orhun/git-cliff"
