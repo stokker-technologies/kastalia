@@ -1063,6 +1063,12 @@ pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).size(ui(size)).flex_shrink_0().text_color(color)
 }
 
+/// What stands between two steps of a breadcrumb: the toolbar's, the namespace path above a page
+/// title and a zoomed block's trail all use it, so a `/` inside a title never reads as a step.
+pub fn crumb_separator(palette: &Palette) -> Svg {
+    icon("chevron-right", palette.faint, 12.)
+}
+
 /// A small mono caption in the technical-label register.
 /// A small caption, shown as written: interface captions are in Title Case.
 pub fn label(text: &str, palette: &Palette) -> Div {

@@ -36,7 +36,7 @@ use kastalia_domain::{
     DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
     SetCollapsed, SetProperty,
 };
-use kastalia_domain::{metadata, task};
+use kastalia_domain::{metadata, namespace, task};
 use kastalia_runtime::{Workspace, files_folder, journal};
 use kastalia_storage::{ChangeRecord, Store};
 
@@ -469,21 +469,37 @@ impl<'w> Graph<'w> {
     // --- Editing ---
 
     /// Creates a page titled `title` with `blocks` as its outline, in one edit; a page with no
-    /// blocks gets one empty block, as in the app. Fails when a page has the title already.
+    /// blocks gets one empty block, as in the app. A namespaced title such as `Projects/Acme` files
+    /// the page under `Projects`, which is created first when missing. Fails when a page has the
+    /// title already.
     pub fn create_page(&mut self, title: &str, blocks: &[Outline]) -> Result<NodeId> {
-        let title = title.trim();
+        let title = namespace::canonical(title);
         if title.is_empty() {
             return Err(Error::Invalid("a page needs a title".into()));
+        }
+        if self.view(|graph| graph.index.find_page(&title)).is_some() {
+            return Err(Error::Refused(kastalia_domain::Error::TitleTaken(title)));
         }
         let page = NodeId::generate();
         let empty = [Outline::default()];
         let blocks = if blocks.is_empty() { &empty[..] } else { blocks };
         let mut imported = Vec::new();
         flatten(page, blocks, None, &mut imported)?;
+        let mut properties = Vec::new();
+        if let Some(above) = namespace::parent_title(&title) {
+            let (workspace, principal) = self.writer()?;
+            let parent = workspace.page_as(principal, &above)?;
+            if self.view(|graph| graph.node(parent).is_some_and(|node| node.journal.is_none())) {
+                properties.push(Entry {
+                    key: namespace::PARENT.to_owned(),
+                    value: namespace::parent_property(parent),
+                });
+            }
+        }
         self.commit(ImportPage {
             page,
-            create: Some(NewPage { title: title.to_owned(), journal: None }),
-            properties: Vec::new(),
+            create: Some(NewPage { title, journal: None }),
+            properties,
             blocks: imported,
         })?;
         Ok(page)

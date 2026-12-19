@@ -30,7 +30,7 @@ use crate::error::Error;
 use crate::graph::{Graph, Kind, NodeId, Property};
 use crate::markup::{self, ReferenceKind, normalize};
 use crate::metadata::{TAGS, property_tags, tag_key};
-use crate::namespace::{SEPARATOR, parts};
+use crate::namespace::{SEPARATOR, canonical, parts};
 
 /* === Constants === */
 
@@ -40,6 +40,8 @@ const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*'
 /* === Public Functions === */
 
 /// The edit that renames `page` to `title` and rewrites everything naming it or the pages under it.
+/// Titles are stored [canonical](canonical). Filing the page under the namespace its new title
+/// names is the workspace's part, since that may create pages.
 pub fn rename(graph: &Graph, page: NodeId, title: &str) -> Result<RenamePage, Error> {
     let node = graph.require(page)?;
     if node.kind != Kind::Page {
@@ -48,7 +50,8 @@ pub fn rename(graph: &Graph, page: NodeId, title: &str) -> Result<RenamePage, Er
     if node.journal.is_some() {
         return Err(Error::JournalTitle(page));
     }
-    let title = title.trim();
+    let title = canonical(title);
+    let title = title.as_str();
     if title.is_empty() {
         return Err(Error::EmptyTitle);
     }

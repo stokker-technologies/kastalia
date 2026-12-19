@@ -286,9 +286,12 @@ impl Graph {
 
 /// A readable identifier for a page title: lowercase letters and digits, every other run of
 /// characters a single `-`, with `/` kept between namespace levels, such as `projects/kastalia-v2`.
+/// The levels are the title's [namespace parts](crate::namespace::parts), so a title that is no
+/// namespace, such as a URL, is one level.
 pub fn slug(title: &str) -> String {
-    title
-        .split('/')
+    crate::namespace::parts(title)
+        .unwrap_or_else(|| vec![title])
+        .into_iter()
         .map(|level| {
             let mut out = String::new();
             for word in level.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()) {
@@ -301,7 +304,7 @@ pub fn slug(title: &str) -> String {
         })
         .filter(|level| !level.is_empty())
         .collect::<Vec<_>>()
-        .join("/")
+        .join(&crate::namespace::SEPARATOR.to_string())
 }
 
 /// The key a tag is matched by: normalized, without a leading `#`.
@@ -467,6 +470,7 @@ mod tests {
         assert_eq!(slug("Kastalia Roadmap 2027!"), "kastalia-roadmap-2027");
         assert_eq!(slug(" Projects / Café Notes "), "projects/café-notes");
         assert_eq!(slug("!!!"), "");
+        assert_eq!(slug("https://example.com"), "https-example-com");
     }
 
     #[test]
