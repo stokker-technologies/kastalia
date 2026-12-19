@@ -63,6 +63,9 @@ gpui_kit::actions!(
         GoProperties,
         GoTasks,
         GoGraph,
+        GoBack,
+        GoForward,
+        ShowShortcuts,
         About,
         CheckForUpdates
     ]
@@ -138,6 +141,9 @@ impl Menus {
                 ])),
             ]),
             Menu::new("Go").items([
+                MenuItem::action("Back", GoBack),
+                MenuItem::action("Forward", GoForward),
+                MenuItem::separator(),
                 MenuItem::action("Search…", FocusSearch),
                 MenuItem::separator(),
                 MenuItem::action("Journals", GoJournals),
@@ -148,6 +154,7 @@ impl Menus {
                 MenuItem::action("Graph View", GoGraph),
             ]),
             Menu::new("Help").items([
+                MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action(concat!("About ", crate::product!()), About),

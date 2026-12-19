@@ -42,6 +42,18 @@ type Table = BTreeMap<String, BTreeMap<String, String>>;
 
 /* === Structs === */
 
+/// One binding in effect, for the shortcuts sheet: its context table, keys and command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub context: String,
+    pub keys: String,
+    pub command: String,
+}
+
+/// The bindings in effect, defaults and the user's together.
+#[derive(Default)]
+pub struct Shortcuts(pub Vec<Shortcut>);
+
 /// What went wrong reading the keybindings, for the window to show.
 #[derive(Default)]
 pub struct Problems(pub Vec<String>);
@@ -53,6 +65,8 @@ pub struct Problems(pub Vec<String>);
 /* === Implementations === */
 
 impl Global for Problems {}
+
+impl Global for Shortcuts {}
 
 /* === Public Functions === */
 
@@ -73,6 +87,7 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
         }
     }
     let mut bindings = Vec::new();
+    let mut shown = Vec::new();
     for (context, keys) in &table {
         let predicate = match predicate(context) {
             Ok(predicate) => predicate,
@@ -90,7 +105,14 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
                 }
             };
             match KeyBinding::load(keystrokes, action, predicate.clone(), false, None, cx) {
-                Ok(binding) => bindings.push(binding),
+                Ok(binding) => {
+                    bindings.push(binding);
+                    shown.push(Shortcut {
+                        context: context.clone(),
+                        keys: keystrokes.clone(),
+                        command: command.clone(),
+                    });
+                }
                 Err(_) => problems.push(format!("Cannot read the keys {keystrokes:?}")),
             }
         }
@@ -100,6 +122,7 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
         tracing::warn!(%problem, "keybindings");
     }
     cx.set_global(Problems(problems));
+    cx.set_global(Shortcuts(shown));
 }
 
 /* === Private Functions === */

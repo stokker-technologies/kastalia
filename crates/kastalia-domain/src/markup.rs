@@ -18,6 +18,9 @@
 // A block whose text opens with three backticks is a fenced raw block, as Typst writes them: the
 // rest of the first line names its language, and the lines up to a closing fence are its body,
 // read as raw text. A `d2` block is drawn as a diagram, any other as code.
+//
+// A web address written out, `https://…` or `http://…` after a space or an opening bracket, is a
+// link to it, up to the next space; punctuation that ends a sentence is left out of it.
 
 /* === Modules === */
 
@@ -97,7 +100,12 @@ pub struct Fence<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineKind {
     Plain,
-    Reference { title: String, kind: ReferenceKind },
+    Reference {
+        title: String,
+        kind: ReferenceKind,
+    },
+    /// A web address, which opens in the browser.
+    Url(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +228,7 @@ impl<'a> Parser<'a> {
                 true
             }
             '#' => self.tag(rest),
+            'h' => self.url(rest),
             '*' => {
                 if self.style.strong {
                     self.toggle('*', 1);
@@ -249,6 +258,30 @@ impl<'a> Parser<'a> {
             }
             _ => false,
         }
+    }
+
+    fn url(&mut self, rest: &'a str) -> bool {
+        if !self.previous().is_none_or(|previous| previous.is_whitespace() || matches!(previous, '(' | '<' | '"' | '\'')) {
+            return false;
+        }
+        if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+            return false;
+        }
+        let mut end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        while let Some(last) = rest[..end].chars().next_back() {
+            let unbalanced = last == ')' && rest[..end].matches('(').count() < rest[..end].matches(')').count();
+            if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>') || unbalanced {
+                end -= last.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let address = &rest[..end];
+        if address.trim_start_matches("https://").trim_start_matches("http://").is_empty() {
+            return false;
+        }
+        self.push(address.to_owned(), self.style, InlineKind::Url(address.to_owned()), self.cursor + end);
+        true
     }
 
     fn tag(&mut self, rest: &'a str) -> bool {
@@ -341,7 +374,7 @@ pub fn references(text: &str) -> Vec<Reference> {
                 span: inline.source,
                 kind,
             }),
-            InlineKind::Plain => None,
+            InlineKind::Plain | InlineKind::Url(_) => None,
         })
         .collect()
 }
@@ -392,6 +425,23 @@ fn closes(text: &str, marker: char, word_boundary: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_addresses_are_links_without_trailing_punctuation() {
+        let urls = |text: &str| -> Vec<String> {
+            parse(text)
+                .into_iter()
+                .filter_map(|inline| match inline.kind {
+                    InlineKind::Url(url) => Some(url),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(urls("see https://example.com/a_b*c."), ["https://example.com/a_b*c"]);
+        assert_eq!(urls("(at https://en.wikipedia.org/wiki/Rust_(language)) ok"), ["https://en.wikipedia.org/wiki/Rust_(language)"]);
+        assert_eq!(urls("xhttps://no `https://raw` https:// http://a.b"), ["http://a.b"]);
+        assert_eq!(plain("go to https://a.b/_x_ now"), "go to https://a.b/_x_ now");
+    }
 
     fn titles(text: &str) -> Vec<(String, ReferenceKind)> {
         references(text).into_iter().map(|reference| (reference.title, reference.kind)).collect()

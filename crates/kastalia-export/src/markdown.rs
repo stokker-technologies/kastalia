@@ -172,7 +172,7 @@ pub fn to_markdown(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for inline in markup::parse(text) {
         let body = match &inline.kind {
-            InlineKind::Reference { .. } => text[inline.source.clone()].to_owned(),
+            InlineKind::Reference { .. } | InlineKind::Url(_) => text[inline.source.clone()].to_owned(),
             InlineKind::Plain if inline.style.raw => raw(&inline.text),
             InlineKind::Plain if inline.style.math => format!("${}$", inline.text),
             InlineKind::Plain => escape(&inline.text, out.chars().next_back()),

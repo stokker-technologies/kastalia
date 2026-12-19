@@ -380,6 +380,7 @@ fn inline(inline: &Inline, out: &mut Document) {
         let mut expression = match &inline.kind {
             InlineKind::Reference { kind: ReferenceKind::Tag, .. } => format!("tag({})", string(line)),
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
+            InlineKind::Url(url) => format!("link({}, {})", string(url), string(line)),
             InlineKind::Plain => string(line),
         };
         if inline.style.emph {

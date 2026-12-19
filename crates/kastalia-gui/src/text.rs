@@ -50,6 +50,7 @@ struct Piece {
     display: Range<usize>,
     source: Range<usize>,
     reference: Option<String>,
+    url: Option<String>,
 
     /// Bytes of source before the displayed text starts, such as an opening backtick.
     lead: usize,
@@ -78,6 +79,7 @@ pub enum Segment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
     Reference(String),
+    Url(String),
     Caret(usize),
 }
 
@@ -104,6 +106,10 @@ impl Rendered {
             if inline.style.emph || inline.style.math {
                 font.style = FontStyle::Italic;
             }
+            let url = match &inline.kind {
+                InlineKind::Url(url) => Some(url.clone()),
+                _ => None,
+            };
             let (color, background, reference) = match &inline.kind {
                 InlineKind::Reference { title, kind } => {
                     let color = match kind {
@@ -112,6 +118,7 @@ impl Rendered {
                     };
                     (color, None, Some(title.clone()))
                 }
+                InlineKind::Url(_) => (palette.link, None, None),
                 InlineKind::Plain if inline.style.raw => (palette.ink, Some(palette.plate), None),
                 InlineKind::Plain if inline.style.math => (palette.accent, None, None),
                 InlineKind::Plain => (palette.ink, None, None),
@@ -122,13 +129,18 @@ impl Rendered {
                 font,
                 color,
                 background_color: background,
-                underline: None,
+                underline: url.is_some().then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(palette.link.opacity(0.5)),
+                    wavy: false,
+                }),
                 strikethrough: None,
             });
             out.pieces.push(Piece {
                 display: start..out.text.len(),
                 source: inline.source.clone(),
                 reference,
+                url,
                 lead,
             });
         }
@@ -157,6 +169,7 @@ impl Rendered {
                     display: from - range.start..to - range.start,
                     source: piece.source.clone(),
                     reference: piece.reference.clone(),
+                    url: piece.url.clone(),
                     lead: piece.lead + from - piece.display.start,
                 });
             }
@@ -192,6 +205,11 @@ impl Rendered {
                 return Hit::Reference(title.clone());
             }
             return Hit::Caret(piece.source.end);
+        }
+        if let Some(url) = &piece.url
+            && piece.display.contains(&display)
+        {
+            return Hit::Url(url.clone());
         }
         let offset = display.saturating_sub(piece.display.start);
         Hit::Caret((piece.source.start + piece.lead + offset).min(piece.source.end))

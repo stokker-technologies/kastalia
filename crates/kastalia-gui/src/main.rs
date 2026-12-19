@@ -61,6 +61,7 @@ mod service;
 mod settings;
 mod settings_dialog;
 mod share;
+mod shortcuts;
 mod sidebar;
 mod slash;
 mod syntax;
