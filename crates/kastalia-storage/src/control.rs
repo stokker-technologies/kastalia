@@ -32,7 +32,7 @@ use crate::store::now;
 /* === Constants === */
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 const V1: &str = "
 CREATE TABLE accounts (
@@ -113,6 +113,16 @@ CREATE TABLE shares (
 );
 ";
 
+/// Version 3: agents paired with the app's server over MCP, one bearer token each.
+const V3: &str = "
+CREATE TABLE agent_tokens (
+    principal TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+";
+
 /* === Structs === */
 
 /// The server's control database.
@@ -139,6 +149,15 @@ pub struct Device {
     pub name: String,
     pub created_at: i64,
     pub last_used_at: i64,
+}
+
+/// An agent paired over MCP: the principal its edits are logged under and its token's hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentToken {
+    pub principal: String,
+    pub token_hash: String,
+    pub read_only: bool,
+    pub created_at: i64,
 }
 
 /// What a redeemed code grants.
@@ -282,7 +301,7 @@ impl Control {
         if found > VERSION {
             return Err(crate::Error::NeedsMigration { found, supported: VERSION });
         }
-        for (version, step) in [(1, V1), (2, V2)] {
+        for (version, step) in [(1, V1), (2, V2), (3, V3)] {
             if found < version {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(step)?;
@@ -395,6 +414,45 @@ impl Control {
         transaction.execute("UPDATE codes SET used_at = ?2 WHERE hash = ?1", params![hash, at])?;
         transaction.commit()?;
         Ok(Some(Grant { kind, account, name, operator }))
+    }
+
+    // --- Agents ---
+
+    /// Pairs the agent `principal` with the token whose hash is `token_hash`, replacing the token
+    /// it had.
+    pub fn set_agent_token(&mut self, principal: &str, token_hash: &str, read_only: bool) -> Result<AgentToken> {
+        let created_at = now();
+        self.connection.execute(
+            "INSERT INTO agent_tokens (principal, token_hash, read_only, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (principal) DO UPDATE SET token_hash = ?2, read_only = ?3, created_at = ?4",
+            params![principal, token_hash, read_only, created_at],
+        )?;
+        Ok(AgentToken {
+            principal: principal.to_owned(),
+            token_hash: token_hash.to_owned(),
+            read_only,
+            created_at,
+        })
+    }
+
+    /// Every paired agent, by principal.
+    pub fn agent_tokens(&self) -> Result<Vec<AgentToken>> {
+        let mut statement =
+            self.connection.prepare("SELECT principal, token_hash, read_only, created_at FROM agent_tokens ORDER BY principal")?;
+        let rows = statement.query_map([], |row| {
+            Ok(AgentToken {
+                principal: row.get(0)?,
+                token_hash: row.get(1)?,
+                read_only: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forgets the agent `principal`'s token; false when it had none.
+    pub fn remove_agent_token(&mut self, principal: &str) -> Result<bool> {
+        Ok(self.connection.execute("DELETE FROM agent_tokens WHERE principal = ?1", params![principal])? > 0)
     }
 
     // --- Devices ---
@@ -1037,5 +1095,18 @@ mod tests {
         let record = control.graph("g1").unwrap().unwrap();
         assert_eq!(record.folder, "", "an older graph keeps the folder named by its id");
         assert_eq!(control.role("g1", "a1").unwrap(), Some(Role::Owner));
+    }
+
+    #[test]
+    fn an_agent_has_one_token_until_it_is_unpaired() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.set_agent_token("agent:claude-code", "h1", false).unwrap();
+        control.set_agent_token("agent:claude-code", "h2", true).unwrap();
+        let tokens = control.agent_tokens().unwrap();
+        assert_eq!(tokens.len(), 1, "pairing again replaces the token");
+        assert_eq!((tokens[0].token_hash.as_str(), tokens[0].read_only), ("h2", true));
+        assert!(control.remove_agent_token("agent:claude-code").unwrap());
+        assert!(!control.remove_agent_token("agent:claude-code").unwrap());
+        assert!(control.agent_tokens().unwrap().is_empty());
     }
 }

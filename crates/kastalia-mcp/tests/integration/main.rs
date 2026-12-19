@@ -398,3 +398,124 @@ async fn agents_track_tasks_and_their_time() {
     assert_eq!(all["tasks"][0]["log"][0]["principal"], "agent:mcp");
     assert!(agent.call("set_task_status", json!({ "id": block, "status": "someday" })).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_serves_mcp_to_paired_agents_on_the_graph_it_offers() {
+    use kastalia_server::{Config, Server};
+
+    let server = Server::open(Config::memory("test")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serving = server.clone();
+    tokio::spawn(async move { serving.serve_on(listener, std::future::pending()).await });
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_owned();
+    let (host, database) = std::thread::spawn(move || {
+        let graph = Graph::create(&path).unwrap();
+        let database = graph.path().unwrap().to_owned();
+        (Host::spawn(graph).unwrap().0, database)
+    })
+    .join()
+    .unwrap();
+    let mut attached = server.attach(host, Some(&database), &format!("http://{address}"), None, true).unwrap();
+    assert_eq!(server.mcp_url().as_deref(), Some(format!("http://{address}/mcp").as_str()));
+
+    // Only a Paired Agent's Token Opens a Session, and Its Edits Are Its Own.
+    let token = server.pair_agent("agent:claude-code", false).unwrap();
+    assert!(server.pair_agent("claude-code", false).is_err(), "agents are named agent:<name>");
+    assert_eq!(rpc(address, None, None, &initialize()).await.status, 401);
+    assert_eq!(rpc(address, Some("kst_wrong"), None, &initialize()).await.status, 401);
+    let session = open_session(address, &token).await;
+    let none = call(address, &token, &session, "create_page", json!({ "title": "Plans" })).await;
+    assert!(none.contains("no graph is open"), "{none}");
+    server.offer_to_agents(&mut attached);
+    let created = call(address, &token, &session, "create_page", json!({ "title": "Plans", "blocks": [{ "content": "ship it" }] })).await;
+    assert!(!created.contains("\"isError\":true"), "{created}");
+    let mut client = served_client(&folder).await;
+    assert!(client.page("Plans").await.unwrap().is_some());
+    let actors: Vec<_> = client.changes_since(0).await.unwrap().into_iter().map(|change| change.actor).collect();
+    assert!(actors.iter().all(|actor| actor == "agent:claude-code"), "{actors:?}");
+
+    // Another Agent's Token Cannot Use This Session; a Read-Only Agent Gets Only Reading Tools.
+    let reader = server.pair_agent("agent:reader", true).unwrap();
+    assert_eq!(rpc(address, Some(&reader), Some(&session), &tools_list()).await.status, 404);
+    let reading = open_session(address, &reader).await;
+    let tools = rpc(address, Some(&reader), Some(&reading), &tools_list()).await.body;
+    assert!(tools.contains("\"search\"") && !tools.contains("create_page"), "{tools}");
+
+    // Closing the Graph Withdraws It, and Unpairing Stops the Token at Once.
+    drop(attached);
+    let closed = call(address, &token, &session, "search", json!({ "query": "ship" })).await;
+    assert!(closed.contains("no graph is open"), "{closed}");
+    assert!(server.unpair_agent("agent:claude-code").unwrap());
+    assert_eq!(rpc(address, Some(&token), Some(&session), &tools_list()).await.status, 401);
+    assert_eq!(server.paired_agents().unwrap().iter().map(|agent| agent.principal.as_str()).collect::<Vec<_>>(), ["agent:reader"]);
+}
+
+/// One HTTP exchange with `/mcp`.
+struct Reply {
+    status: u16,
+    session: Option<String>,
+    body: String,
+}
+
+fn initialize() -> String {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } }
+    })
+    .to_string()
+}
+
+fn tools_list() -> String {
+    json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string()
+}
+
+async fn served_client(folder: &TempDir) -> Client {
+    Client::builder().principal("agent:check").connect_to_graph(folder.path()).await.unwrap()
+}
+
+/// Initializes an MCP session with `token` and returns its id.
+async fn open_session(address: std::net::SocketAddr, token: &str) -> String {
+    let opened = rpc(address, Some(token), None, &initialize()).await;
+    assert_eq!(opened.status, 200, "{}", opened.body);
+    let session = opened.session.expect("a session id");
+    let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string();
+    assert_eq!(rpc(address, Some(token), Some(&session), &initialized).await.status, 202);
+    session
+}
+
+/// Calls a tool and returns the response body.
+async fn call(address: std::net::SocketAddr, token: &str, session: &str, name: &str, arguments: Value) -> String {
+    let request = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    let reply = rpc(address, Some(token), Some(session), &request.to_string()).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    reply.body
+}
+
+async fn rpc(address: std::net::SocketAddr, token: Option<&str>, session: Option<&str>, body: &str) -> Reply {
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\nContent-Length: {}\r\nConnection: close\r\n",
+        address.port(),
+        body.len()
+    );
+    if let Some(token) = token {
+        request.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if let Some(session) = session {
+        request.push_str(&format!("Mcp-Session-Id: {session}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let response = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).unwrap_or(0);
+    let session = head.lines().find_map(|line| {
+        line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("mcp-session-id")).map(|(_, value)| value.trim().to_owned())
+    });
+    Reply { status, session, body: body.to_owned() }
+}

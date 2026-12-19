@@ -6186,6 +6186,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
@@ -6245,6 +6246,7 @@ dependencies = [
  "http",
  "kastalia-domain",
  "kastalia-engine",
+ "kastalia-mcp",
  "kastalia-protocol",
  "kastalia-runtime",
  "kastalia-storage",
@@ -6255,6 +6257,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tonic",
  "tonic-web",
  "tower",

@@ -12,7 +12,8 @@
 //! [`GraphTools`] offers MCP tools and resources over a [`kastalia::Client`], so agents reach the
 //! graph the app has open, or one `kastalia-serve` serves, through the graph service: every edit is
 //! the server's principal's, shows in the app at once and undoes on its own. Serve it over stdio
-//! with [`serve_stdio`] or streamable HTTP with [`HttpServer`]. See `docs/mcp.md`.
+//! with [`serve_stdio`] or streamable HTTP with [`HttpServer`], or mount [`AgentRoutes`] on a server
+//! of your own so each agent's bearer token picks its principal and scope. See `docs/mcp.md`.
 
 /* === Modules === */
 
@@ -23,8 +24,8 @@ pub mod views;
 /* === Imports === */
 
 // Local Imports
-pub use http::HttpServer;
-pub use tools::{GraphTools, Scope};
+pub use http::{Agent, AgentRoutes, Gate, HttpServer};
+pub use tools::{GraphTools, Scope, Target};
 
 /// The principal agents act as unless the server is given another.
 pub const DEFAULT_PRINCIPAL: &str = "agent:mcp";

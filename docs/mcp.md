@@ -4,10 +4,35 @@
 It is a client of the [graph service](sdk.md), like the SDKs, so it reaches the graph the app has
 open, or one `kastalia-serve` serves, and never opens SQLite itself.
 
+The app serves MCP itself: the server it embeds answers streamable HTTP at `/mcp` on the same
+loopback listener as the graph service, so there is one server and nothing extra to start. The
+`kastalia-mcp` command stays for agents that only start commands, and for graphs `kastalia-serve`
+serves.
+
 ```
- agent (Claude, an IDE, ...) ──MCP──▶ kastalia-mcp ──gRPC──▶ graph service ──▶ workspace
-            stdio or streamable HTTP      principal agent:mcp     app or kastalia-serve
+ agent ──MCP over HTTP, agent token──▶ app's server /mcp ──▶ graph service ──▶ open workspace
+ agent ──MCP over stdio──▶ kastalia-mcp ──gRPC, endpoint file──▶ graph service ──▶ workspace
 ```
+
+## The App's Endpoint
+
+While the app runs, its server listens on `http://127.0.0.1:47630` (another free port when that one
+is taken) and answers MCP at `/mcp`. Each agent is paired with a bearer token of its own, made in
+View > Panels > Agent Edits > Pair an Agent and kept hashed in the server's `control.db`. The token
+names the agent's principal, so `agent:claude-code` edits as Claude Code wherever it connects
+from, and each agent has its own MCP sessions: one agent's session id is nothing to another.
+Pairing the same agent again replaces its token, and Unpair stops it at once.
+
+Agents reach the graph the app has open and follow it when the person switches graphs; with no
+graph open, tools answer that none is. Their calls queue on the app like any SDK call, so the
+first write still asks the person (see [Asking the Person](#asking-the-person)). The endpoint
+refuses requests without a paired agent's token, requests that name a host other than a loopback
+one (DNS rebinding) and requests with a browser `Origin`. The token matters even on loopback: Share
+from This PC opens a tunnel to the same server, and calls through it arrive from loopback too.
+
+`kastalia_mcp::AgentRoutes` is the route itself, behind a `Gate` that admits tokens and names the
+graph; `kastalia-server` mounts it with `Server::pair_agent`, `unpair_agent`, `paired_agents`,
+`offer_to_agents` and `mcp_url`.
 
 ## Running It
 
@@ -30,11 +55,14 @@ A client configuration for stdio is the command and its arguments, for example i
 
 ### Pairing From the App
 
-View > Panels > Agent Edits shows how to pair an agent with the open graph, with a Copy button on
-each snippet: a `claude mcp add` command for Claude Code and an `mcpServers` block for Claude
-Desktop, Cursor and most other agents. Both name the graph's folder and the `kastalia-mcp` installed
-beside the app, so the agent needs nothing on its `PATH`. The steps stay in the panel until an
-agent edits, then fold behind Pair Another Agent.
+View > Panels > Agent Edits shows how to pair an agent, with a Copy button on each snippet. Token
+for Claude Code (`agent:claude-code`) or Token for Another Agent (`agent:assistant`) makes a token
+and shows, once, a `claude mcp add --transport http` command and an `mcpServers` block with
+`"type": "http"`, the URL and an `Authorization` header, for Cursor and other agents that take a
+URL. Paired Agents lists the agents with tokens, each with Unpair. For Claude Desktop and other
+agents that only start commands, the panel also shows an `mcpServers` block that starts the
+`kastalia-mcp` installed beside the app for the open graph's folder, so the agent needs nothing on
+its `PATH`. The steps stay in the panel until an agent edits, then fold behind Pair Another Agent.
 
 `--graph` finds the service from `graph.db.endpoint` (see [SDKs](sdk.md#discovery-and-authentication)).
 `--principal` names the agent (`agent:mcp` by default, such as `agent:claude`), `--read-only`
@@ -79,8 +107,9 @@ A scope is what a principal may do on one graph:
 | `read` | Every reading tool and resource |
 | `write` | `read`, plus creating, editing, moving and deleting blocks and pages, properties, favorites, undo and redo of its own edits |
 
-v0 sets the scope per server (`--read-only` gives `read`) and serves one graph per process, so a
-scope is per graph by construction. The graph service will enforce scopes itself once grants live
+`kastalia-mcp` sets the scope per process (`--read-only` gives `read`) and serves one graph, so a
+scope is per graph by construction. On the app's endpoint the scope belongs to the agent's token
+(`Server::pair_agent(principal, read_only)`), and the per-graph approval decides its writes. The graph service will enforce scopes itself once grants live
 in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot widen its own.
 
 ## Tools
@@ -145,5 +174,8 @@ named by title is looked up first, and `get_journal` and `append_blocks` first f
 - Grants in graph settings enforced by the service, so approvals travel with the graph.
 - Reverting all of one agent's edits since a point, and diffs in Agent Edits.
 - Several graphs per server, one tool argument choosing among the granted graphs.
-- Remote graphs through `kastalia-server` with OAuth for streamable HTTP.
+- Remote graphs through `kastalia-server` with OAuth for streamable HTTP; deployments mount the
+  same route today but pair no agents, so it refuses every request.
+- A name field for agent tokens beyond Claude Code and Another Agent, and read-only tokens from the
+  panel.
 - Prompts (daily review, summarize page) once the tools settle.

@@ -34,6 +34,7 @@ use crate::views::{
 use kastalia::proto;
 use kastalia::{Client, Date, TaskStatus};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /* === Constants === */
 
@@ -49,7 +50,7 @@ append_blocks call with a nested outline over many insert_block calls.";
 /* === Enums === */
 
 /// What a server's tools may do to its graph.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// Reading tools and resources only.
     Read,
@@ -63,9 +64,32 @@ pub enum Scope {
 /// The MCP server for one graph: tools and resources over a graph-service client.
 #[derive(Clone)]
 pub struct GraphTools {
-    client: Client,
+    source: Source,
     scope: Scope,
     tool_router: ToolRouter<Self>,
+}
+
+/// Where the tools' graph-service client comes from.
+#[derive(Clone)]
+enum Source {
+    /// One client for one graph, for the life of the server.
+    Fixed(Box<Client>),
+    /// Whichever graph a server offers agents at the time of each call.
+    Follow(Arc<Follow>),
+}
+
+/// A client for the graph a server offers agents, made again whenever that graph changes.
+struct Follow {
+    principal: String,
+    target: Box<dyn Fn() -> Option<Target> + Send + Sync>,
+    current: Mutex<Option<(Target, Client)>>,
+}
+
+/// A graph on a graph service: the service's address and the graph's bearer token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub url: String,
+    pub token: String,
 }
 
 /* --- Arguments --- */
@@ -316,11 +340,26 @@ type Answer<T> = Result<Json<T>, String>;
 impl GraphTools {
     /// Tools for the graph `client` reaches, limited to `scope`.
     pub fn new(client: Client, scope: Scope) -> Self {
+        Self::with_source(Source::Fixed(Box::new(client)), scope)
+    }
+
+    /// Tools that act as `principal` on whichever graph a server offers agents: `target` names that
+    /// graph at each call, or gives `None` while no graph is offered.
+    pub fn following(principal: impl Into<String>, scope: Scope, target: impl Fn() -> Option<Target> + Send + Sync + 'static) -> Self {
+        let follow = Follow {
+            principal: principal.into(),
+            target: Box::new(target),
+            current: Mutex::new(None),
+        };
+        Self::with_source(Source::Follow(Arc::new(follow)), scope)
+    }
+
+    fn with_source(source: Source, scope: Scope) -> Self {
         let mut tool_router = Self::read_tools();
         if scope == Scope::Write {
             tool_router.merge(Self::write_tools());
         }
-        Self { client, scope, tool_router }
+        Self { source, scope, tool_router }
     }
 
     pub fn scope(&self) -> Scope {
@@ -332,13 +371,16 @@ impl GraphTools {
         self.tool_router.list_all().into_iter().map(|tool| tool.name.into_owned()).collect()
     }
 
-    fn client(&self) -> Client {
-        self.client.clone()
+    fn client(&self) -> Result<Client, String> {
+        match &self.source {
+            Source::Fixed(client) => Ok(Client::clone(client)),
+            Source::Follow(follow) => follow.client(),
+        }
     }
 
     /// A page id from an id, a title or an identifier, looked up at once and taken in that order.
     async fn resolve(&self, page: &str) -> Result<String, String> {
-        let (mut by_id, mut by_title, mut by_identifier) = (self.client(), self.client(), self.client());
+        let (mut by_id, mut by_title, mut by_identifier) = (self.client()?, self.client()?, self.client()?);
         let (id, title, identifier) = tokio::join!(by_id.page_by_id(page), by_title.page(page), by_identifier.page_by_identifier(page));
         let found = not_an_id(id)?.or(title.map_err(fail)?).or(identifier.map_err(fail)?);
         found.map(|page| page.id).ok_or_else(|| format!("no page is titled, has the id or has the identifier {page:?}"))
@@ -346,11 +388,30 @@ impl GraphTools {
 
     /// The journal page of `date`, if that day has one.
     async fn journal_page(&self, date: &Date) -> Result<Option<String>, String> {
-        Ok(self.client().journal_page(*date).await.map_err(fail)?.map(|page| page.id))
+        Ok(self.client()?.journal_page(*date).await.map_err(fail)?.map(|page| page.id))
     }
 
     async fn page_view(&self, id: &str) -> Result<PageView, String> {
-        Ok(PageView::from_message(self.client().tree(id).await.map_err(fail)?))
+        Ok(PageView::from_message(self.client()?.tree(id).await.map_err(fail)?))
+    }
+}
+
+impl Follow {
+    fn client(&self) -> Result<Client, String> {
+        let target = (self.target)().ok_or_else(|| "no graph is open in Kastalia; open one and try again".to_owned())?;
+        let mut current = self.current.lock().expect("graph client lock");
+        if let Some((known, client)) = current.as_ref()
+            && *known == target
+        {
+            return Ok(client.clone());
+        }
+        let client = Client::builder()
+            .principal(self.principal.clone())
+            .token(target.token.clone())
+            .connect_lazily_to_url(target.url.clone())
+            .map_err(fail)?;
+        *current = Some((target, client.clone()));
+        Ok(client)
     }
 }
 
@@ -359,7 +420,7 @@ impl GraphTools {
     /// Finds pages by title, then blocks by text.
     #[tool(annotations(read_only_hint = true))]
     async fn search(&self, Parameters(args): Parameters<SearchArgs>) -> Answer<Hits> {
-        let hits = self.client().search(&args.query, args.limit.unwrap_or(20)).await.map_err(fail)?;
+        let hits = self.client()?.search(&args.query, args.limit.unwrap_or(20)).await.map_err(fail)?;
         Ok(Json(Hits {
             hits: hits.into_iter().map(HitView::from).collect(),
         }))
@@ -394,7 +455,7 @@ impl GraphTools {
             descending: args.descending,
             limit: 0,
         };
-        let pages = self.client().query_pages(query).await.map_err(fail)?;
+        let pages = self.client()?.query_pages(query).await.map_err(fail)?;
         let pages = pages
             .into_iter()
             .filter(|page| args.journals || page.journal.is_none())
@@ -415,7 +476,7 @@ impl GraphTools {
     /// Reads one block with its page, parent and position.
     #[tool(annotations(read_only_hint = true))]
     async fn get_block(&self, Parameters(args): Parameters<IdArgs>) -> Answer<BlockDetail> {
-        match self.client().block(&args.id).await.map_err(fail)? {
+        match self.client()?.block(&args.id).await.map_err(fail)? {
             Some(block) => Ok(Json(block.into())),
             None => Err(format!("no block has the id {:?}", args.id)),
         }
@@ -424,7 +485,7 @@ impl GraphTools {
     /// Lists the most recent journal days.
     #[tool(annotations(read_only_hint = true))]
     async fn list_journals(&self, Parameters(args): Parameters<ListJournalsArgs>) -> Answer<Pages> {
-        let mut journals = self.client().journals().await.map_err(fail)?;
+        let mut journals = self.client()?.journals().await.map_err(fail)?;
         journals.sort_by(|left, right| {
             let key = |page: &kastalia::PageInfo| page.journal.as_ref().map(|date| (date.year, date.month, date.day));
             key(right).cmp(&key(left))
@@ -450,7 +511,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = true))]
     async fn get_backlinks(&self, Parameters(args): Parameters<BacklinksArgs>) -> Answer<Backlinks> {
         let page = self.resolve(&args.page).await?;
-        let mut client = self.client();
+        let mut client = self.client()?;
         let linked = client.backlinks(&page).await.map_err(fail)?.into_iter().map(BacklinkGroup::from).collect();
         let unlinked = match args.unlinked {
             true => Some(client.unlinked_references(&page).await.map_err(fail)?.into_iter().map(BacklinkGroup::from).collect()),
@@ -462,7 +523,7 @@ impl GraphTools {
     /// Lists tags, from block text and page or block tags, with how many pages and blocks carry each.
     #[tool(annotations(read_only_hint = true))]
     async fn list_tags(&self) -> Answer<Tags> {
-        let tags = self.client().tags().await.map_err(fail)?;
+        let tags = self.client()?.tags().await.map_err(fail)?;
         Ok(Json(Tags {
             tags: tags.into_iter().map(TagView::from).collect(),
         }))
@@ -471,7 +532,7 @@ impl GraphTools {
     /// Lists the pages and blocks carrying a tag.
     #[tool(annotations(read_only_hint = true))]
     async fn get_tagged(&self, Parameters(args): Parameters<TagArgs>) -> Answer<Tagged> {
-        let mut client = self.client();
+        let mut client = self.client()?;
         let blocks = client.tagged(&args.tag).await.map_err(fail)?;
         let pages = client.tagged_pages(&args.tag).await.map_err(fail)?;
         Ok(Json(Tagged {
@@ -487,7 +548,7 @@ impl GraphTools {
             None => vec![TaskStatus::Todo, TaskStatus::Doing],
             Some(names) => names.iter().map(|name| task_status(Some(name))).collect::<Result<Vec<_>, _>>()?,
         };
-        let blocks = self.client().tasks(&statuses).await.map_err(fail)?;
+        let blocks = self.client()?.tasks(&statuses).await.map_err(fail)?;
         let now = now_ms();
         Ok(Json(Tasks {
             tasks: blocks.into_iter().filter_map(|block| TaskView::of(block, now)).collect(),
@@ -501,7 +562,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = false))]
     async fn create_page(&self, Parameters(args): Parameters<CreatePageArgs>) -> Answer<Created> {
         let blocks = args.blocks.iter().map(OutlineInput::outline).collect::<Result<Vec<_>, _>>()?;
-        let id = self.client().create_page(&args.title, &blocks).await.map_err(fail)?;
+        let id = self.client()?.create_page(&args.title, &blocks).await.map_err(fail)?;
         Ok(Json(Created { id }))
     }
 
@@ -511,9 +572,9 @@ impl GraphTools {
         let blocks = args.blocks.iter().map(OutlineInput::outline).collect::<Result<Vec<_>, _>>()?;
         let page = match &args.page {
             Some(page) => self.resolve(page).await?,
-            None => self.client().journal(today()).await.map_err(fail)?,
+            None => self.client()?.journal(today()).await.map_err(fail)?,
         };
-        let ids = self.client().append_outline(&page, &blocks).await.map_err(fail)?;
+        let ids = self.client()?.append_outline(&page, &blocks).await.map_err(fail)?;
         Ok(Json(Appended { page, blocks: ids }))
     }
 
@@ -521,7 +582,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = false))]
     async fn insert_block(&self, Parameters(args): Parameters<InsertArgs>) -> Answer<Created> {
         let position = args.position.position()?;
-        let id = self.client().insert_block(&args.parent, position, &args.content).await.map_err(fail)?;
+        let id = self.client()?.insert_block(&args.parent, position, &args.content).await.map_err(fail)?;
         Ok(Json(Created { id }))
     }
 
@@ -531,7 +592,7 @@ impl GraphTools {
         if args.content.is_none() && args.collapsed.is_none() {
             return Err("give content, collapsed or both".into());
         }
-        let mut client = self.client();
+        let mut client = self.client()?;
         match &args.content {
             // Text and fold change together, as one edit and one undo step.
             Some(content) => client.edit_block(&args.id, content, args.collapsed).await.map_err(fail)?,
@@ -544,21 +605,21 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
     async fn move_block(&self, Parameters(args): Parameters<MoveArgs>) -> Answer<Changed> {
         let position = args.position.position()?;
-        self.client().move_block(&args.id, &args.parent, position).await.map_err(fail)?;
+        self.client()?.move_block(&args.id, &args.parent, position).await.map_err(fail)?;
         Ok(Json(Changed { id: args.id }))
     }
 
     /// Deletes a block and its children; undo brings them back.
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn delete_block(&self, Parameters(args): Parameters<IdArgs>) -> Answer<Changed> {
-        self.client().delete_block(&args.id).await.map_err(fail)?;
+        self.client()?.delete_block(&args.id).await.map_err(fail)?;
         Ok(Json(Changed { id: args.id }))
     }
 
     /// Sets a typed property on a page or block, or removes it with a null value.
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_property(&self, Parameters(args): Parameters<PropertyArgs>) -> Answer<Changed> {
-        let mut client = self.client();
+        let mut client = self.client()?;
         match views::value_from_json(&args.value)? {
             Some(value) => client.set_property(&args.node, &args.key, value).await.map_err(fail)?,
             None => client.remove_property(&args.node, &args.key).await.map_err(fail)?,
@@ -570,7 +631,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_description(&self, Parameters(args): Parameters<DescriptionArgs>) -> Answer<Changed> {
         let id = self.resolve(&args.page).await?;
-        self.client().set_description(&id, &args.description).await.map_err(fail)?;
+        self.client()?.set_description(&id, &args.description).await.map_err(fail)?;
         Ok(Json(Changed { id }))
     }
 
@@ -578,7 +639,7 @@ impl GraphTools {
     /// them with update_block.
     #[tool(annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true))]
     async fn set_tags(&self, Parameters(args): Parameters<TagsArgs>) -> Answer<Changed> {
-        let mut client = self.client();
+        let mut client = self.client()?;
         let id = match not_an_id(client.block(&args.node).await)? {
             Some(block) => block.id,
             None => self.resolve(&args.node).await?,
@@ -593,7 +654,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true))]
     async fn set_task_status(&self, Parameters(args): Parameters<TaskStatusArgs>) -> Answer<Changed> {
         let status = task_status(args.status.as_deref())?;
-        self.client().set_task_status(&args.id, status).await.map_err(fail)?;
+        self.client()?.set_task_status(&args.id, status).await.map_err(fail)?;
         Ok(Json(Changed { id: args.id }))
     }
 
@@ -601,7 +662,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = true))]
     async fn undo(&self) -> Answer<History> {
         Ok(Json(History {
-            changed: self.client().undo().await.map_err(fail)?,
+            changed: self.client()?.undo().await.map_err(fail)?,
         }))
     }
 
@@ -609,7 +670,7 @@ impl GraphTools {
     #[tool(annotations(read_only_hint = false, destructive_hint = true))]
     async fn redo(&self) -> Answer<History> {
         Ok(Json(History {
-            changed: self.client().redo().await.map_err(fail)?,
+            changed: self.client()?.redo().await.map_err(fail)?,
         }))
     }
 }
@@ -626,7 +687,7 @@ impl ServerHandler for GraphTools {
     async fn list_resources(
         &self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let pages = self.client().pages().await.map_err(internal)?;
+        let pages = self.client().map_err(|message| ErrorData::internal_error(message, None))?.pages().await.map_err(internal)?;
         let mut resources = vec![
             Resource::new(TODAY, "Today's Journal")
                 .with_description("Today's journal page as a Markdown outline")
@@ -661,7 +722,7 @@ impl ServerHandler for GraphTools {
         let Some(id) = id else {
             return Err(ErrorData::resource_not_found(format!("no resource {uri}"), None));
         };
-        let page = match self.client().tree(&id).await {
+        let page = match self.client().map_err(|message| ErrorData::internal_error(message, None))?.tree(&id).await {
             Ok(page) => PageView::from_message(page),
             Err(error) if error.code() == Some(kastalia::Code::NotFound) => {
                 return Err(ErrorData::resource_not_found(format!("no page {id}"), None));

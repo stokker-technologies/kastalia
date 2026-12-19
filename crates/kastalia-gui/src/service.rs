@@ -43,6 +43,10 @@ use kastalia_server::{Attached, Config, Server};
 /// Set to any value to keep the app from serving its graph.
 const DISABLE: &str = "KASTALIA_NO_SERVICE";
 
+/// The loopback port the app's server tries first, so the MCP address agents are given stays the
+/// same between runs. When another program holds it, the system picks a free port instead.
+const PREFERRED_PORT: u16 = 47_630;
+
 /// How long a device signed in to this PC's server may go unused before its token stops working.
 const DEVICE_IDLE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
@@ -89,13 +93,15 @@ impl Outliner {
             }
         };
         let (host, mut jobs) = Host::channel();
-        let attached = match embedded.server.attach(host, Some(&database), &embedded.url, None, true) {
+        let mut attached = match embedded.server.attach(host, Some(&database), &embedded.url, None, true) {
             Ok(attached) => attached,
             Err(error) => {
                 tracing::warn!(%error, "cannot serve the graph to agents");
                 return;
             }
         };
+        // Agents Paired Over MCP Reach Whichever Graph the App Has Open.
+        embedded.server.offer_to_agents(&mut attached);
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(job) = jobs.next().await {
                 let ran = this.update_in(cx, |this, window, cx| this.admit(job, window, cx));
@@ -267,6 +273,31 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Pairs `principal` with the app's server and keeps its new token to show, replacing the
+    /// token it had.
+    pub(crate) fn pair_agent(&mut self, principal: &str, cx: &mut Context<Self>) {
+        let paired = embedded(&self.data_dir, &self.library())
+            .and_then(|embedded| embedded.server.pair_agent(principal, false).map_err(|error| error.to_string()));
+        match paired {
+            Ok(token) => self.agent_token = Some((principal.to_owned(), token)),
+            Err(error) => self.status = Some(format!("Cannot pair the agent: {error}").into()),
+        }
+        cx.notify();
+    }
+
+    /// Unpairs `principal`: its token stops working at once.
+    pub(crate) fn unpair_agent(&mut self, principal: &str, cx: &mut Context<Self>) {
+        let unpaired = embedded(&self.data_dir, &self.library())
+            .and_then(|embedded| embedded.server.unpair_agent(principal).map_err(|error| error.to_string()));
+        if let Err(error) = unpaired {
+            self.status = Some(format!("Cannot unpair the agent: {error}").into());
+        }
+        if self.agent_token.as_ref().is_some_and(|(paired, _)| paired == principal) {
+            self.agent_token = None;
+        }
+        cx.notify();
+    }
+
     fn remember_approvals(&mut self) {
         let approved = self.agents.approved().clone();
         match approved.is_empty() {
@@ -343,7 +374,15 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         open_graphs: false,
     };
     let server = Server::open(config).map_err(|error| error.to_string())?;
-    let listener = runtime.block_on(tokio::net::TcpListener::bind(server.config().address)).map_err(|error| error.to_string())?;
+    let preferred = SocketAddr::from((Ipv4Addr::LOCALHOST, PREFERRED_PORT));
+    let listener = runtime
+        .block_on(async {
+            match tokio::net::TcpListener::bind(preferred).await {
+                Ok(listener) => Ok(listener),
+                Err(_) => tokio::net::TcpListener::bind(server.config().address).await,
+            }
+        })
+        .map_err(|error| error.to_string())?;
     let url = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
     let serving = server.clone();
     runtime.spawn(async move {
