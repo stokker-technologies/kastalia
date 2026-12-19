@@ -45,7 +45,7 @@ CRATE = "kastalia-gui"
 CRATE_DIR = Path("crates") / CRATE
 # Command-line tools shipped beside the app, by crate and binary: the headless graph service and the
 # MCP server for agents.
-TOOLS = [("kastalia-engine", "kastalia-serve"), ("kastalia-mcp", "kastalia-mcp")]
+TOOLS = [("kastalia-server", "kastalia-serve"), ("kastalia-mcp", "kastalia-mcp")]
 # Programs only Windows ships beside the app: the helper that swaps a staged update into the install
 # folder once the app has exited (docs/updates.md).
 WINDOWS_TOOLS = [("kastalia-update-helper", "kastalia-update-helper")]
