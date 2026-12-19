@@ -35,7 +35,7 @@ use kastalia_blobs::BlobStore;
 use kastalia_domain::markup::{self, InlineKind, Style};
 use kastalia_domain::metadata::TAGS;
 use kastalia_domain::outline::{self, TextBlock};
-use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, SCHEDULED, STATUS, Status};
+use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, REPEAT, Repeat, SCHEDULED, STATUS, Status};
 use kastalia_domain::{Graph, Node, NodeId, Property, PropertyKind};
 use time::OffsetDateTime;
 use time::macros::format_description;
@@ -242,9 +242,12 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
     }
     first.push_str(&to_markdown(&node.content));
     lines.push(first);
+    // A Repeat Rides on Each Date, as Logseq Writes It: `SCHEDULED: <2026-12-19 Sat .+1d>`.
+    let repeat =
+        node.properties.get(REPEAT).and_then(|property| Repeat::parse(&property.value)).map(|repeat| format!(" {}", repeat.to_text()));
     for (key, marker) in [(SCHEDULED, "SCHEDULED"), (DEADLINE, "DEADLINE")] {
         if let Some(date) = node.properties.get(key).and_then(|property| stamp(&property.value)) {
-            lines.push(format!("{marker}: <{date}>"));
+            lines.push(format!("{marker}: <{date}{}>", repeat.as_deref().unwrap_or_default()));
         }
     }
     let clocks: Vec<String> = node
@@ -284,7 +287,7 @@ fn properties(graph: &Graph, node: &Node) -> Vec<(String, String)> {
     let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, property) in &node.properties {
         let (base, member) = key.split_once('/').map_or((key.as_str(), None), |(base, member)| (base, Some(member)));
-        if matches!(base, SCHEDULED | DEADLINE | LOGBOOK) {
+        if matches!(base, SCHEDULED | DEADLINE | LOGBOOK | REPEAT) {
             continue;
         }
         let value = match (base, member) {

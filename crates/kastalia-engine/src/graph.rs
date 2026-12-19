@@ -595,7 +595,9 @@ impl<'w> Graph<'w> {
         let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
         let now = i64::try_from(now).unwrap_or(i64::MAX);
         let principal = self.principal.clone();
-        let edit = self.view(|graph| task::set_status(graph, block, status, now, &principal, NodeId::generate()))?;
+        let today = kastalia_runtime::journal::today();
+        let today = format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day());
+        let edit = self.view(|graph| task::set_status(graph, block, status, now, &principal, NodeId::generate(), &today))?;
         self.commit(edit)
     }
 

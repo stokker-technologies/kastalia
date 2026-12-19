@@ -10,7 +10,9 @@
 // Tasks: a block becomes a task when it has a `status` property. Status, priority, the scheduled and
 // deadline dates and the time log are ordinary typed properties, so a task syncs, imports, undoes and
 // queries like any other property. Each time log entry is one member of the multi-valued `logbook`
-// property, so two devices that each log time keep both entries.
+// property, so two devices that each log time keep both entries. A task with a `repeat` property,
+// such as `.+1w`, comes back instead of closing: marking it done moves its dates on and leaves it
+// to do, as Logseq's repeaters do.
 
 /* === Modules === */
 
@@ -42,6 +44,9 @@ pub const SCHEDULED: &str = "scheduled";
 /// The date a task is due.
 pub const DEADLINE: &str = "deadline";
 
+/// How a task repeats, as Logseq writes it: `+1w`, `++1w` or `.+1w`; see [`Repeat`].
+pub const REPEAT: &str = "repeat";
+
 /// The multi-valued property holding a task's time log: one [`Clock`] per member, keyed
 /// `logbook/<entry id>`.
 pub const LOGBOOK: &str = "logbook";
@@ -64,11 +69,28 @@ pub struct Clock {
     pub principal: String,
 }
 
+/// How often a task comes back, and from when its next date counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Repeat {
+    pub from: RepeatFrom,
+    pub count: u32,
+    pub unit: Unit,
+}
+
+/// A calendar date, as task dates are written: `YYYY-MM-DD`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Day {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+
 /// A task as its block's properties describe it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub status: Status,
     pub priority: Option<Priority>,
+    pub repeat: Option<Repeat>,
     /// `YYYY-MM-DD`.
     pub scheduled: Option<String>,
     /// `YYYY-MM-DD`.
@@ -86,6 +108,26 @@ pub enum Status {
     Doing,
     Done,
     Canceled,
+}
+
+/// Where a repeating task's next date counts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepeatFrom {
+    /// `+`: the current date, moved on once.
+    Date,
+    /// `++`: the current date, moved on until it lies after today.
+    Catch,
+    /// `.+`: the day it was done.
+    Done,
+}
+
+/// The step a task repeats by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Day,
+    Week,
+    Month,
+    Year,
 }
 
 /// How urgent a task is, from Logseq 2's scale; Logseq's `[#A]`, `[#B]` and `[#C]` read as high,
@@ -259,6 +301,147 @@ impl Clock {
     }
 }
 
+impl Repeat {
+    /// Reads `+1d`, `++2w` or `.+1m`; units are `d`, `w`, `m` and `y`, and `h` reads as a day.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (from, rest) = if let Some(rest) = text.strip_prefix(".+") {
+            (RepeatFrom::Done, rest)
+        } else if let Some(rest) = text.strip_prefix("++") {
+            (RepeatFrom::Catch, rest)
+        } else {
+            (RepeatFrom::Date, text.strip_prefix('+')?)
+        };
+        let unit = match rest.chars().last()? {
+            'd' | 'h' => Unit::Day,
+            'w' => Unit::Week,
+            'm' => Unit::Month,
+            'y' => Unit::Year,
+            _ => return None,
+        };
+        let count: u32 = rest[..rest.len() - 1].parse().ok().filter(|count| *count > 0)?;
+        Some(Self { from, count, unit })
+    }
+
+    /// The repeat as written: `.+1w`.
+    pub fn to_text(self) -> String {
+        let from = match self.from {
+            RepeatFrom::Date => "+",
+            RepeatFrom::Catch => "++",
+            RepeatFrom::Done => ".+",
+        };
+        let unit = match self.unit {
+            Unit::Day => 'd',
+            Unit::Week => 'w',
+            Unit::Month => 'm',
+            Unit::Year => 'y',
+        };
+        format!("{from}{}{unit}", self.count)
+    }
+
+    /// The repeat in words: `Every Day`, `Every 2 Weeks`.
+    pub fn label(self) -> String {
+        let unit = match self.unit {
+            Unit::Day => "Day",
+            Unit::Week => "Week",
+            Unit::Month => "Month",
+            Unit::Year => "Year",
+        };
+        match self.count {
+            1 => format!("Every {unit}"),
+            count => format!("Every {count} {unit}s"),
+        }
+    }
+
+    /// The date after `date` for a task done on `today`.
+    pub fn next(self, date: Day, today: Day) -> Day {
+        match self.from {
+            RepeatFrom::Date => self.step(date),
+            RepeatFrom::Done => self.step(today),
+            RepeatFrom::Catch => {
+                let mut next = self.step(date);
+                // Each Step Moves at Least a Day, So This Ends; the Cap Guards Against Absurd Dates.
+                for _ in 0..100_000 {
+                    if next > today {
+                        break;
+                    }
+                    next = self.step(next);
+                }
+                next
+            }
+        }
+    }
+
+    fn step(self, date: Day) -> Day {
+        let count = i64::from(self.count);
+        match self.unit {
+            Unit::Day => date.add_days(count),
+            Unit::Week => date.add_days(count * 7),
+            Unit::Month => date.add_months(count),
+            Unit::Year => date.add_months(count * 12),
+        }
+    }
+}
+
+impl Day {
+    /// Reads `YYYY-MM-DD`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.trim().splitn(3, '-');
+        let year = parts.next()?.parse().ok()?;
+        let month = parts.next()?.parse().ok().filter(|month| (1..=12).contains(month))?;
+        let day = parts.next()?.parse().ok().filter(|day| *day >= 1 && *day <= days_in_month(year, month))?;
+        Some(Self { year, month, day })
+    }
+
+    pub fn to_text(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    pub fn add_days(self, days: i64) -> Self {
+        Self::from_ordinal(self.ordinal() + days)
+    }
+
+    /// The same day `months` later, or the month's last day when it is shorter.
+    pub fn add_months(self, months: i64) -> Self {
+        let index = i64::from(self.year) * 12 + i64::from(self.month) - 1 + months;
+        let year = i32::try_from(index.div_euclid(12)).unwrap_or(self.year);
+        let month = u32::try_from(index.rem_euclid(12)).unwrap_or(0) + 1;
+        Self {
+            year,
+            month,
+            day: self.day.min(days_in_month(year, month)),
+        }
+    }
+
+    /// Days since 1970-01-01, counted on the proleptic Gregorian calendar in 400-year eras.
+    fn ordinal(self) -> i64 {
+        let year = i64::from(self.year) - i64::from(self.month <= 2);
+        let era = year.div_euclid(400);
+        let year_of_era = year - era * 400;
+        let month = i64::from(self.month);
+        let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + i64::from(self.day) - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        era * 146_097 + day_of_era - 719_468
+    }
+
+    fn from_ordinal(days: i64) -> Self {
+        let days = days + 719_468;
+        let era = days.div_euclid(146_097);
+        let day_of_era = days - era * 146_097;
+        let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        Self {
+            year: i32::try_from(year).unwrap_or(i32::MAX),
+            month: u32::try_from(month).unwrap_or(1),
+            day: u32::try_from(day).unwrap_or(1),
+        }
+    }
+}
+
 impl Task {
     /// The task `node` is, when it has a status.
     pub fn of(node: &Node) -> Option<Self> {
@@ -277,6 +460,7 @@ impl Task {
         Some(Self {
             status,
             priority: text(PRIORITY).as_deref().and_then(Priority::parse),
+            repeat: text(REPEAT).as_deref().and_then(Repeat::parse),
             scheduled: text(SCHEDULED),
             deadline: text(DEADLINE),
             clocks,
@@ -323,9 +507,10 @@ impl Graph {
 
 /// The edit that moves `node` to `status`, or makes it a plain block again with `None`, as one undoable
 /// step. Entering Doing starts a clock for `principal` under the new entry id `entry`; leaving Doing
-/// stops every running clock at `now`. Removing the status keeps the time log and the dates.
+/// stops every running clock at `now`. Removing the status keeps the time log and the dates. A
+/// repeating task with a date that is marked done stays to do, its dates moved on from `today`.
 pub fn set_status(
-    graph: &Graph, node: NodeId, status: Option<Status>, now: i64, principal: &str, entry: NodeId,
+    graph: &Graph, node: NodeId, status: Option<Status>, now: i64, principal: &str, entry: NodeId, today: &str,
 ) -> Result<SetProperties, Error> {
     let block = graph.require(node)?;
     if block.kind != Kind::Block {
@@ -333,6 +518,28 @@ pub fn set_status(
     }
     let task = Task::of(block);
     let before = task.as_ref().map(|task| task.status);
+    let mut moved = Vec::new();
+    let mut status = status;
+    if status == Some(Status::Done)
+        && let Some(task) = &task
+        && let Some(repeat) = task.repeat
+        && let Some(today) = Day::parse(today)
+    {
+        for (key, date) in [(SCHEDULED, &task.scheduled), (DEADLINE, &task.deadline)] {
+            if let Some(date) = date.as_deref().and_then(Day::parse) {
+                moved.push(PropertyChange {
+                    key: key.to_owned(),
+                    value: Some(Property {
+                        kind: PropertyKind::Date,
+                        value: repeat.next(date, today).to_text(),
+                    }),
+                });
+            }
+        }
+        if !moved.is_empty() {
+            status = Some(Status::Todo);
+        }
+    }
     let mut changes = vec![PropertyChange {
         key: STATUS.to_owned(),
         value: status.map(|status| Property {
@@ -359,7 +566,30 @@ pub fn set_status(
             value: Some(Clock::started(now, principal).to_property()),
         });
     }
+    changes.extend(moved);
     Ok(SetProperties { node, changes })
+}
+
+/// The edit that sets a task's repeat, or stops it repeating with `None`.
+pub fn set_repeat(node: NodeId, repeat: Option<Repeat>) -> SetProperties {
+    let value = repeat.map(|repeat| Property {
+        kind: PropertyKind::Text,
+        value: repeat.to_text(),
+    });
+    SetProperties {
+        node,
+        changes: vec![PropertyChange { key: REPEAT.to_owned(), value }],
+    }
+}
+
+/// The days in `month` of `year`.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// The edit that sets or clears a task's priority.
@@ -430,13 +660,58 @@ mod tests {
     }
 
     #[test]
+    fn dates_step_by_days_months_and_years() {
+        let day = |text: &str| Day::parse(text).unwrap();
+        assert_eq!(day("2024-02-28").add_days(1), day("2024-02-29"));
+        assert_eq!(day("2024-12-31").add_days(1), day("2025-01-01"));
+        assert_eq!(day("2024-03-01").add_days(-1), day("2024-02-29"));
+        assert_eq!(day("1969-12-31").add_days(1), day("1970-01-01"));
+        assert_eq!(day("2024-01-31").add_months(1), day("2024-02-29"), "a shorter month ends on its last day");
+        assert_eq!(day("2024-11-15").add_months(3), day("2025-02-15"));
+        assert_eq!(Day::parse("2023-02-29"), None);
+    }
+
+    #[test]
+    fn repeats_parse_and_move_dates_on() {
+        let day = |text: &str| Day::parse(text).unwrap();
+        let today = day("2026-12-19");
+        for text in ["+1d", "++2w", ".+1m", "+1y"] {
+            assert_eq!(Repeat::parse(text).unwrap().to_text(), text);
+        }
+        assert_eq!(Repeat::parse("+0d"), None);
+        assert_eq!(Repeat::parse("1d"), None);
+        assert_eq!(Repeat::parse("++2w").unwrap().label(), "Every 2 Weeks");
+        assert_eq!(Repeat::parse("+1w").unwrap().next(day("2026-12-01"), today), day("2026-12-08"), "+ moves on once");
+        assert_eq!(Repeat::parse("++1w").unwrap().next(day("2026-12-01"), today), day("2026-12-22"), "++ moves past today");
+        assert_eq!(Repeat::parse(".+1w").unwrap().next(day("2026-12-01"), today), day("2026-12-26"), ".+ counts from today");
+    }
+
+    #[test]
+    fn done_on_a_repeating_task_moves_its_dates_and_keeps_it_open() {
+        let mut graph = graph();
+        let edit = set_status(&graph, NodeId(2), Some(Status::Todo), 0, "local", NodeId(10), "2026-12-19").unwrap();
+        apply(&mut graph, edit);
+        apply(&mut graph, set_date(NodeId(2), SCHEDULED, Some("2026-12-19")));
+        apply(&mut graph, set_repeat(NodeId(2), Repeat::parse(".+1d")));
+        let edit = set_status(&graph, NodeId(2), Some(Status::Done), 0, "local", NodeId(11), "2026-12-19").unwrap();
+        apply(&mut graph, edit);
+        let task = Task::of(graph.node(NodeId(2)).unwrap()).unwrap();
+        assert_eq!(task.status, Status::Todo);
+        assert_eq!(task.scheduled.as_deref(), Some("2026-12-20"));
+        apply(&mut graph, set_repeat(NodeId(2), None));
+        let edit = set_status(&graph, NodeId(2), Some(Status::Done), 0, "local", NodeId(12), "2026-12-20").unwrap();
+        apply(&mut graph, edit);
+        assert_eq!(Task::of(graph.node(NodeId(2)).unwrap()).unwrap().status, Status::Done, "without a repeat it closes");
+    }
+
+    #[test]
     fn doing_starts_a_clock_and_done_stops_it() {
         let mut graph = graph();
-        let todo = set_status(&graph, NodeId(2), Some(Status::Todo), 1_000, "local", NodeId(10)).unwrap();
+        let todo = set_status(&graph, NodeId(2), Some(Status::Todo), 1_000, "local", NodeId(10), "2026-12-19").unwrap();
         assert_eq!(todo.changes.len(), 1);
         apply(&mut graph, todo);
 
-        let edit = set_status(&graph, NodeId(2), Some(Status::Doing), 2_000, "local", NodeId(11)).unwrap();
+        let edit = set_status(&graph, NodeId(2), Some(Status::Doing), 2_000, "local", NodeId(11), "2026-12-19").unwrap();
         apply(&mut graph, edit);
         let task = Task::of(graph.node(NodeId(2)).unwrap()).unwrap();
         assert_eq!(task.status, Status::Doing);
@@ -444,9 +719,9 @@ mod tests {
         assert_eq!(task.total(5_000), 3_000);
 
         // Doing Again Keeps the Clock It Has.
-        assert_eq!(set_status(&graph, NodeId(2), Some(Status::Doing), 3_000, "local", NodeId(12)).unwrap().changes.len(), 1);
+        assert_eq!(set_status(&graph, NodeId(2), Some(Status::Doing), 3_000, "local", NodeId(12), "2026-12-19").unwrap().changes.len(), 1);
 
-        let edit = set_status(&graph, NodeId(2), Some(Status::Done), 62_000, "local", NodeId(13)).unwrap();
+        let edit = set_status(&graph, NodeId(2), Some(Status::Done), 62_000, "local", NodeId(13), "2026-12-19").unwrap();
         apply(&mut graph, edit);
         let task = Task::of(graph.node(NodeId(2)).unwrap()).unwrap();
         assert_eq!(task.status, Status::Done);
@@ -458,9 +733,9 @@ mod tests {
     #[test]
     fn removing_the_status_stops_the_clock_and_keeps_the_log() {
         let mut graph = graph();
-        let edit = set_status(&graph, NodeId(2), Some(Status::Doing), 0, "agent:mcp", NodeId(10)).unwrap();
+        let edit = set_status(&graph, NodeId(2), Some(Status::Doing), 0, "agent:mcp", NodeId(10), "2026-12-19").unwrap();
         apply(&mut graph, edit);
-        let edit = set_status(&graph, NodeId(2), None, 500, "local", NodeId(11)).unwrap();
+        let edit = set_status(&graph, NodeId(2), None, 500, "local", NodeId(11), "2026-12-19").unwrap();
         apply(&mut graph, edit);
         let node = graph.node(NodeId(2)).unwrap();
         assert!(Task::of(node).is_none());
@@ -505,7 +780,7 @@ mod tests {
     #[test]
     fn tasks_list_in_outline_order() {
         let mut graph = graph();
-        let edit = set_status(&graph, NodeId(2), Some(Status::Todo), 0, "local", NodeId(10)).unwrap();
+        let edit = set_status(&graph, NodeId(2), Some(Status::Todo), 0, "local", NodeId(10), "2026-12-19").unwrap();
         apply(&mut graph, edit);
         apply(&mut graph, set_priority(NodeId(2), Some(Priority::High)));
         apply(&mut graph, set_date(NodeId(2), DEADLINE, Some("2026-12-24")));
