@@ -16,17 +16,14 @@ audit trail it can hand to an auditor. It builds on the operation log of
 - **Restoring is editing.** Restoring a block, a page or the whole graph to an earlier point
   commits the forward operations that put the changed fields back, as one `Edit`. It enters the
   undo history, syncs, and is attributed like any other edit, so a restore can itself be undone.
-- **A named version is a marker in the log**, not a copy: a name, a message, an author and the
-  position in the sequence it stands for. Comparing and rolling back materialize states from the
-  nearest checkpoint on demand.
+- **A named version pins the author's exact operation set.** A late operation can sort before
+  it without changing it. See [History and Audit](sync.md#history-and-audit).
 - **History is compacted by default.** Full detail for 30 days, then merged into sessions, then
   only checkpoints and named versions after a year, so a graph stays small. Sync and undo keep
   everything they need. Named versions are always kept.
 - **Compliance is an optional feature, off by default** (decided 2026-12-13), for organizations
-  that need it. When an instance turns it on, the server keeps a hash chain over every sequenced
-  operation and every audit event, signs its head periodically, and replicas verify it as they
-  pull, so history cannot be rewritten without every replica noticing. It also adds retention
-  policies, legal holds and an export an auditor can verify offline.
+  that need it. Each server chains its own receipts and audit events. Replicas verify signed
+  heads as they pull. Compliance adds retention policies, legal holds and offline verification.
 - **A basic access log is always on**, kept 90 days: sign-ins, shares, role changes, links,
   ownership transfers and every read under the `org-reader` role, because members are promised
   that such reads are visible. Erasure is always available, because privacy law does not depend
@@ -53,29 +50,24 @@ audit trail it can hand to an auditor. It builds on the operation log of
 
 ### How It Works
 
-- A node's history is the rows of `changes` for that node, in sequence order. A new index on
-  `changes(node, seq)` makes that a range read. Rows from one commit share a `batch`, so the UI
-  shows one entry per commit.
-- Operations carry only new values. The value before an operation is the value of the previous
-  operation on the same field of the same node, which the same index finds. A field's first
-  operation is its `create`.
+- Order history by HLC, device and counter. Index `changes(node, hlc, device, counter)` and
+  group commits by `(device, batch)`. Compare projected states for diffs, since even a later
+  move can be skipped.
 - A **text diff** is computed when shown, word by word with a permissive diff crate such as
   `similar` (MIT or Apache-2.0). A **structural diff** of a page compares the trees at two points
   by node id: created, deleted, moved (parent or order key changed), edited.
-- **The state at a point in time** is the nearest checkpoint before it plus the operations after
-  the checkpoint, replayed with the same deterministic rules sync uses. A checkpoint is a
+- **The state at a point in time** comes from a compatible checkpoint and the missing
+  operations, replayed with the same deterministic rules sync uses. A checkpoint is a
   compressed snapshot of the graph tagged with the position it stands for. Checkpoints are written
   every 10,000 operations and at every named version, on a background task.
-- From Phase 2 a block's text is a Loro document, which keeps its own history. Text at a point in
+- Once Loro lands, each block keeps its own text history. Text at a point in
   time can come from Loro directly, which is faster than replaying text operations, as long as
   that part of its history has not been trimmed.
 - **Restore** compares the current state with the target state for the chosen scope and builds an
   `Edit::Patch` of the operations that differ, the same kind of patch undo already uses. Nodes
   deleted since the target point come back through `undelete`. Nodes created since are deleted.
   The patch goes through the workspace like every other edit.
-- Positions: a local graph uses its local `seq`. A remote graph uses `server_seq` for everything
-  that is sequenced, which is the same on every replica, and shows pending local changes after
-  it.
+- Local `seq` tracks database changes. Each server's receipt numbers track delivery only.
 
 ## Named Versions
 
@@ -87,13 +79,11 @@ A named version marks a state of the whole graph or of one page:
 | `scope` | The graph, or a page id |
 | `name`, `message` | Set by the author, such as "Q4 Review Sent to Client" |
 | `author`, `created` | Who and when |
-| `position` | The sequence position it stands for |
+| `position` | The exact operation manifest and baseline |
 | `checkpoint` | The checkpoint written for it, so opening it never replays from far back |
 
-- Creating one is an operation (`version`) in the log, so it syncs, appears in history and in the
-  audit trail, and on a remote graph its position is fixed by the server's order. Local changes
-  still in the outbox are sequenced before it, so the version includes everything its author
-  saw.
+- A `version` operation names the set the author saw, including pending local edits.
+  A replica missing part of that set fetches it before opening the version.
 - **Open** shows the graph or page as it was, read-only.
 - **Compare** diffs two versions, or a version and now, with the structural and text diffs above.
 - **Roll back** restores the scope to the version, as one restore edit. Nothing after the version
@@ -120,8 +110,7 @@ Turning it off needs an operator, is itself recorded, and ends the chain without
 
 Two streams, both on the server:
 
-1. **Content changes:** every sequenced operation, with its actor, device, client clock,
-   server-received time and sequence number. This is the operation log itself.
+1. **Content changes:** each local receipt, with original signer, uploader, time and number.
 2. **Access and administration events,** in `control.db`: sign-ins and device registrations,
    shares, role changes, links created, used and revoked, ownership transfers, policy changes,
    reads by `org-reader` with their stated reason, restores and rollbacks, version creation and
@@ -132,19 +121,15 @@ its owner controls the file and can rewrite it. Compliance needs a server.
 
 ### Tamper Evidence
 
-- **Hash chain.** When the server sequences an operation, it stores
-  `chain = SHA-256(previous chain || seq || op_id || actor || device || received_at || SHA-256(payload))`.
-  Audit events get their own chain in `control.db` the same way. Changing, removing or reordering
-  any entry breaks every chain value after it.
+- **Hash chain.** Each server chains [its own receipts](sync.md#history-and-audit) and keeps
+  a separate chain for administration events. Heads on different servers can differ.
 - **Signed heads.** Every hour, and whenever a named version is created, the server signs the
   current chain head of each changed graph and of the audit stream with its ed25519 key, and
   stores the signature. A deployment can also write the signed heads to a bucket with object lock
   (WORM), or have them timestamped by an RFC 3161 timestamp authority, so even the server's
   operator cannot replace them later.
-- **Replicas verify.** The sync client recomputes the chain for every operation it pulls and
-  checks the signed heads it receives. A server that rewrote history would be caught by the next
-  device that syncs, which shows "This graph's history on the server changed" and refuses to
-  apply the rewritten tail.
+- **Replicas verify.** Check each server's receipts against its own pinned heads, including
+  duplicate operations seen elsewhere. Stop that link on a mismatch.
 - **Payload hashes** make the chain work for E2EE graphs too: the server chains the ciphertext's
   hash, and clients check it against the ciphertext they decrypt.
 
@@ -172,9 +157,8 @@ be stricter:
 | Access log | 90 days | Organization policy, for example 10 years | How long access and administration events are kept |
 | Legal hold | Not available | Off until set | While on, nothing in scope is thinned, purged or erased, and versions cannot be deleted |
 
-Compaction never removes what sync needs: the server keeps every operation after the oldest
-checkpoint that a registered device still needs (sync.md, "Server storage"), and a device's
-local undo history is per session and unaffected.
+[Sync retention](sync.md#snapshots-and-retention) takes precedence over these targets.
+A receipt cursor cannot authorize dropping history needed for relay or late move replay.
 
 - **Thinning keeps the chain**, when compliance is on. When payloads are dropped or merged, the chain entries stay, with
   the payload hash, so the chain still verifies. The export marks those entries as compacted.
@@ -216,7 +200,7 @@ local undo history is per session and unaffected.
 
 ## Speed and Size
 
-**Edit path.** Nothing here runs on the edit path except maintaining the new `changes(node, seq)`
+**Edit path.** Nothing here runs on the edit path except maintaining the new `changes(node, hlc, device, counter)`
 index, which is one more B-tree insert per operation in a transaction that already happens.
 Checkpoints, chain verification and history queries run on background tasks or on demand. The
 desktop edit benchmarks gate the index: no more than 3% on edit latency.
@@ -232,18 +216,17 @@ desktop edit benchmarks gate the index: no more than 3% on edit latency.
 | Pull with chain verification | Within 10% of pull without it |
 
 **Storage.** A typical operation is 150 to 400 bytes with its row, and committed edits, not
-keystrokes, produce operations, so a heavy writer adds a few hundred kilobytes a day. Phase 2's
+keystrokes, produce operations, so a heavy writer adds a few hundred kilobytes a day. Future
 Loro text updates are more frequent but small, and session thinning merges them. Checkpoints are
 compressed snapshots, roughly the size of the graph file divided by five, written every 10,000
 operations, with old ones thinned to one per day and then one per month. The chain adds 32 bytes
 per operation on the server. A graph with a year of heavy use stays in the tens to low hundreds
 of megabytes before thinning. With the default compaction, a graph's history settles at roughly
-its own size plus monthly checkpoints, whatever its age. The compliance feature is the only thing
-that keeps the log growing with time, which is why it is opt-in.
+its own size plus monthly checkpoints, whatever its age. These estimates exclude any archive required for replay and relay.
 
 ## Phasing
 
-- **Now, with no sync:** the `changes(node, seq)` index, block and page history, diffs, restore,
+- **Local history** includes the node history index, block and page history, diffs, restore,
   deleted items, local checkpoints and named versions. All local, so they help single users
   immediately.
 - **Phase 1:** checkpoints on the server for bootstrapping and old history, history fetched on

@@ -1,6 +1,6 @@
 # Remote Graphs and Collaboration
 
-Status: design. Nothing here is implemented. [sync.md](sync.md) decides the sync model and
+Status: design. [sync.md](sync.md) decides the sync model and
 [server-deployment.md](server-deployment.md) how the server runs. This document decides what a
 remote graph is on a person's machine, how people edit one together in real time, how they share
 it by link, and what Kastalia takes from the Dokime sync engine.
@@ -17,11 +17,8 @@ it by link, and what Kastalia takes from the Dokime sync engine.
 - **Links are capabilities issued by the server.** A link names a graph, a role (viewer or
   editor), an expiry and whether sign-in is required, and can be revoked. For an
   encrypted graph, the key travels in the URL fragment, which never reaches the server.
-- **Dokime and Kastalia share primitives, not engines.** Dokime syncs through a plain shared store
-  with no server, which suits its sealed, append-only records. Kastalia needs a sequencer for
-  live editing and access control. The hybrid logical clock, the field-version merge rule, the
-  store transport contract and the resident sync service pattern should move into harmos so that
-  both products use one implementation.
+- **Servers relay operations.** Each link has its own permissions and receipts.
+  [Sync](sync.md#decision) defines convergence and its limits when servers disagree.
 
 ## Remote Graphs in the Library
 
@@ -37,16 +34,9 @@ A remote graph's folder is the same as a local graph's:
 
 The differences are in rows, not in files:
 
-- `sync_state` holds the server URL, the graph id on the server, `last_seq` (the highest sequence
-  number applied) and the outbox cursor. A local graph has no row there.
-- The change log is the outbox. A change whose `server_seq` is `NULL` has not been acknowledged
-  yet. Nothing else marks pending work, so a crash or a forced quit loses nothing.
-- The registry entry's `remote` names the server and account. Its `auth` should become `oidc` or
-  `token`, because the server never takes a password (server-deployment.md, "Authentication").
-  The refresh token stays in the OS keychain as it does today.
-- The device id lives in per-installation app state, never in `graph.db` (sync.md, Phase 0, item
-  1), so copying a graph folder to another machine cannot make two devices share an identity.
-  A copied remote graph notices that its device id is not registered and joins as a new device.
+- The registry lists the graph's links. Keep credentials and signing keys outside the graph.
+- Each link has its own cursor and outbox of operations missing a receipt there, including
+  eligible operations from other links. See [Servers and Relays](sync.md#servers-and-relays).
 
 Blob bytes are fetched on demand. A graph, a page or a block can be pinned for offline use, which
 prefetches its blobs and exempts them from eviction. Everything else is fetched when a block that
@@ -59,10 +49,8 @@ offline, and the block shows a placeholder that says so.
 | Action | What happens |
 | --- | --- |
 | Join a remote graph (from the server's list, or from a link) | Pick a library folder, download the newest snapshot, pull the tail from its sequence number, register the device. The graph opens as soon as the snapshot is applied, while the tail streams in |
-| Publish a local graph | Create the graph on the server, upload a snapshot as sequence 0, fill `sync_state`. The graph id stays the same, so links and references inside it keep working |
-| Leave or lose access | The replica stays, read-only, with a banner: "You no longer have access to this graph. Keep a local copy?" Keeping it detaches it: `sync_state` is cleared and unsynced changes stay in the copy |
-| Server gone or graph deleted on the server | Same as losing access, with a message that says which |
-| Detach on purpose | Same as keeping a local copy. The graph id is regenerated, so the copy can never be mistaken for the remote graph if it is published again |
+| Publish a local graph | Keep the graph id and transfer the baseline and signed history to the authorized server |
+| Leave, detach or lose access | Stop that link and keep other links and unsent work. Offer a separate local copy with a fresh graph id for an independent fork |
 
 ### Offline and Reconnection
 
@@ -76,11 +64,8 @@ through states that the window shows in one place, next to the graph name:
 | Offline | "Offline: 12 changes waiting", with the time of the last sync |
 | Needs attention | "Sign in again", "Update Kastalia to sync" or "Access removed", each with its action |
 
-On reconnect the engine pushes the outbox in order, then pulls from `last_seq`, then resumes the
-live stream. The rules in sync.md ("Pending local operations") keep this deterministic: a remote
-write to a field that a pending local operation also writes is skipped, because the local one will
-be sequenced later and win. A device that was away longer than the server's retained log
-bootstraps from a snapshot and replays its own outbox on top.
+On reconnect resume each link from its contiguous cursor. Pending writes compete by version
+like any other write. A snapshot must preserve local work and its original identity.
 
 Large outboxes are pushed in batches and the server acknowledges each batch, so a connection that
 drops halfway resumes where it stopped. Pushes are idempotent by `op_id`, so a batch that was
@@ -89,14 +74,14 @@ applied but not acknowledged is simply acknowledged again.
 ### Conflict UX
 
 Most concurrent edits merge without anyone noticing: different blocks, different properties,
-different tags on one block, and (from Phase 2) different characters in one block. The cases that
+different tags on one block, and (with Loro) different characters in one block. The cases that
 lose or move something are shown, never silent:
 
 | Case | What the user sees |
 | --- | --- |
-| Phase 1 only: two people replaced the same block's text | The losing version is kept. The block shows a small marker, "Also edited by Ana at 14:02", with a diff and "Restore Mine" |
+| Before Loro, two people replaced the same block's text | The losing version is kept. The block shows a small marker, "Also edited by Ana at 14:02", with a diff and "Restore Mine" |
 | Someone deleted a block you edited offline | The delete wins, and the edit is kept with it. "Undelete" in the page's history brings the block back with your edit |
-| Someone deleted the parent of a block you added or moved offline | The block is reattached at the end of the nearest live ancestor, flagged "Moved Here Because Its Parent Was Deleted" |
+| Someone deleted the parent of a block you added or moved offline | The block stays hidden under that parent. Deleted Items offers recovery |
 | A move that would make a cycle | It is skipped, and the mover sees "This Move Conflicted With Another and Was Undone" |
 | Two pages created offline with the same title | Both are kept, and the page list offers "Merge Pages" |
 
@@ -108,22 +93,21 @@ operations. This doubles as the review surface for agent edits.
 
 ### Transport
 
-`Sync.Subscribe(graph, since_seq)` is one server stream per open remote graph. It carries
-sequenced operations, acknowledgements and other people's presence. Pushes and presence updates
-go up as unary calls on the same HTTP/2 connection, so the protocol also works over gRPC-Web,
-for deployments behind edges that break native gRPC
+`Subscribe` streams receipts and presence per open link. Push responses carry acknowledgements.
+Pushes and presence updates use unary calls over HTTP/2, which also works over gRPC-Web
+behind edges that break native gRPC
 ([server-deployment.md](server-deployment.md#deployment-shape)).
 A unary push on an open connection costs about the same as a message on a bidirectional stream. Graphs that are in the library but not open keep no stream, and sync by
 pulling every few minutes and whenever they are opened.
 
 ### Text in One Block
 
-From Phase 2 a block's text is a Loro text document:
+With text merge a block's text is a Loro text document:
 
 - `graph.db` keeps the Loro document's state per block (`text_state BLOB`) next to the plain
   `content` column. `content` stays the source for rendering, search, references and agents,
   and is rewritten from the Loro state after every merge.
-- The `text` operation gains a variant that carries a Loro update instead of the whole text.
+- A new operation carries a Loro update for the block.
   Updates from one block's edits are batched every 50 ms while typing, which keeps the operation
   count and the log small.
 - The Loro peer id comes from the device id, so two devices never collide.
@@ -148,7 +132,7 @@ Presence is short-lived and never logged:
 - Agents (MCP servers, SDK scripts, later plugins) appear the same way, in their own colour and
   name. They send whole edits rather than keystrokes, so their cursor is the block they last
   changed and each change flashes; the app derives this from the change log, so agents send no
-  presence messages (see [MCP](mcp.md#presence-and-agent-activity)).
+  presence messages (see [MCP](mcp.md#presence-and-agent-edits)).
 
 ### Latency Targets
 
@@ -157,7 +141,7 @@ Speed is the product, so these are gates in `server:bench` and the client benchm
 | Path | Target |
 | --- | --- |
 | Local keystroke to repaint, online or offline | Under one frame (16 ms), never touching the network |
-| Push to sequenced and fanned out, inside the server | p99 under 5 ms per batch |
+| Push to stored and fanned out, inside the server | p99 under 5 ms per batch |
 | Keystroke on one device to repaint on another, same region | p50 under 150 ms, p95 under 300 ms, including the 50 ms batch |
 | Presence update to another device | p95 under 200 ms |
 | Reconnect and catch up on 1,000 operations | Under 1 s to live |
@@ -253,54 +237,34 @@ Dokime's sync, as built on its `dev` branch (PRs 853, 857, 858 and 860), works l
 
 | Concern | Dokime | Kastalia |
 | --- | --- | --- |
-| Ordering | Hybrid logical clocks, no coordinator | Server sequence numbers; clocks only for display |
+| Ordering | Hybrid logical clocks, no coordinator | Field versions and [ordered move replay](sync.md#tree-moves) |
 | Unit of change | A field's newest value (state-based) | A field operation in a log (operation-based) |
 | Data shape | Mostly immutable archives plus a few mutable fields | A tree under constant concurrent editing |
 | Latency | Rounds every few seconds or more | Live, tens of milliseconds |
 | Access control | Whatever the store enforces | Per-graph roles, links, organization policy |
 | Infrastructure | Any store a plugin can reach | `kastalia-server` |
 
-The field ledger is the right tool for Dokime and the wrong one for Kastalia's tree. Without a
-sequencer, concurrent moves need clock-ordered undo and replay to stay free of cycles, text needs
-a CRDT regardless, and per-graph roles and links need something that can refuse a write. Those
-are exactly what sync.md rejected the coordinator-free option for. So Kastalia keeps the server
-order for its graph log, and aligns with Dokime below that line.
+Kastalia uses Dokime's field comparison for ordinary properties. It also retains operations
+for structural replay and relay across servers.
 
 ### What Moves Into Harmos
 
-Harmos already gives both products a controllable clock, managed state with undo history, and
-resident services with status and restart. Five pieces should join it, so that Dokime, Kastalia
-and later apps share one implementation:
+Start in [Kastalia's domain](sync.md#workspace-and-undo). These are candidates for later reuse.
 
-| Piece | Where it is today | In harmos |
+| Piece | Where it is today | Possible shared contract |
 | --- | --- | --- |
-| 1. Hybrid logical clock | Dokime's ledger, and Kastalia's `hlc` on each operation, written separately | One `Hlc` type and generator in harmos, driven by harmos's clock source, so simulations and tests stay deterministic and both products encode timestamps the same way |
-| 2. Field-version merge | Dokime's `sync/ledger.rs` (highest clock wins, host id breaks ties) | A small generic module: keyed field versions, merge, and a compact protobuf encoding. Dokime's ledger becomes its first user. Kastalia uses it for state with no tree and no access control: settings that follow a person across devices, and the graph registry |
+| 1. Hybrid logical clock | Each product issues and observes stamps | Clock arithmetic with a supplied time source |
+| 2. Field-version merge | Each product defines its own field keys | Generic maximum by version |
 | 3. Store transport | Dokime's `dokime.plugin.v1.Sync` service (`Write`, `Read`, `List`, `Rename`, `Delete`) and its Fabric plugin | The contract moves to harmos's protocol and plugin layer, with filesystem and S3 backends built in. Kastalia's blob store and backups use it, so any store a harmos plugin offers (Dokime's OneLake plugin, for example) serves Kastalia too, with no second implementation |
-| 4. Touched keys and remote principals for managed state | Harmos already serves committed history by position and keeps undo per principal, which Kastalia's `Workspace` uses. But Kastalia still diffs a SQLite mirror to find what an edit touched, and has no convention for changes that came from elsewhere | Each committed transaction reports the keys it touched, so Kastalia can drop the mirror diff, and a documented remote-principal convention marks transactions applied from sync as observable but never undoable locally. With these, harmos is a complete sync-ready state layer |
+| 4. Touched keys and remote principals | Kastalia already commits remote changes under `sync` outside personal undo | A shared convention for reporting touched fields and remote changes |
 | 5. Sync status | Dokime's `SyncStatus` in its backend overview | A shared status message (state, pending changes, last sync, the error that needs attention) for resident sync services, so both apps show sync the same way and tests assert on one shape |
 
-What stays in Kastalia: the server sequencer, its operation semantics and validation, Loro text,
-links, roles and E2EE keys. Those are specific to a live, shared tree. Pieces 1, 3 and 4 are the
-ones Kastalia needs for Phase 1, so they come first. Piece 4 is the largest and should be designed
-together with the harmos maintainers' view of managed state.
-
-One more option comes from Dokime and is worth keeping open: a **serverless mode** for a graph
-that one person syncs between their own devices through a store (a folder in a cloud drive, S3 or
-OneLake). Single-writer-at-a-time use is safe with a store-based log, but concurrent offline
-edits on two devices would need the coordinator-free rules above. Recommendation: do not build it
-now. The personal deployment with the static token covers that person with one small container,
-and keeps one sync path to test.
+Graph rules, links, roles and encryption keys stay in Kastalia. A shared store without a
+server remains a possible later transport.
 
 ## Phasing
 
-These slot into the phases of sync.md:
-
-- **Phase 1:** remote graphs in the library, join and publish, the outbox, offline states, the
-  conflict markers, pinned and evicted blobs, and harmos pieces 1, 3 and 4.
-- **Phase 2:** `Subscribe`, Loro text per block, presence, live cursors and the latency gates.
-- **Phase 3:** links, link policy, deep links and the landing page.
-- **Phase 4:** links for encrypted graphs, with the key in the fragment.
+Follow the [sync rollout](sync.md#phased-plan) for per-link status, conflicts and live text.
 
 ## Open Questions
 

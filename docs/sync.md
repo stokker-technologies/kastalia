@@ -1,267 +1,455 @@
 # Sync
 
-Status: design. Phase 0 shipped as storage schema version 3 (see
-[storage.md](storage.md#sync-readiness)). Sequencing, remote apply and replicas are implemented for
-hosting a graph from the desktop ([embedded-engine.md](embedded-engine.md#implemented-so-far));
-`kastalia-server` and Loro text are not. This document decides how a Kastalia graph syncs between
-devices, people and agents, and what storage must change now so that sync is not blocked later.
+A graph can sync through several servers. Each device edits one local graph and keeps working
+offline. Servers store and relay operations. Each server numbers its own receipts so a client
+can resume a download. **Receipt order has no part in deciding the graph.**
+
+This is the design for the next sync format. The current implementation still follows one host.
+See [Storage Migration](#storage-migration) for the cutover.
 
 ## Decision
 
-Kastalia syncs an **operation log ordered by a server**. Each client keeps SQLite as its source
-of truth and records every committed `Edit` as a field-level operation. The server gives each
-operation a sequence number per graph and stores the log. Every replica applies operations in
-that order with the same deterministic rules, so all replicas converge.
+Replicas with the same graph baseline, merge rules and set of valid operations produce the same
+graph, including hidden content, regardless of delivery order, duplicates or route. Compare
+logical state, including query results and field versions. Local row numbers, caches, receipt
+logs, undo stacks and presence can differ.
 
-Block text is the one place where a CRDT pays for itself. Phase 2 stores each block's text as a
-small Loro text document, so concurrent typing in the same block merges instead of overwriting.
-Everything else (tree position, properties, flags, deletes) is last-writer-wins per field, in
-server order.
+For example, a phone syncs with A, a laptop with B and a desktop with both. The desktop pulls
+the phone's edit from A and pushes it unchanged to B. It carries the laptop's edit back the
+same way. A can record the two edits in the opposite order from B. Both edits survive if they
+touch different fields. On the same title, the greater field version wins everywhere.
 
-This is a hybrid, and the server is a sequencer, not an authority. It never needs to read an
-operation to order it, which keeps end-to-end encryption possible.
+All participants eventually get the union if every operation has a permitted path to each
+participant, the links keep retrying, and the history, dependencies and keys remain available.
+**If B refuses an author that A accepts, B and devices reached only through B can diverge from
+A indefinitely.** Equal accepted sets still converge. Even a shared move can have a different
+effect in different sets. A bridge keeps accepted work and reports the refusal on B. It neither
+retracts work from A nor resubmits it under its own name.
 
-## Options Considered
+## Current Implementation
 
-| Option | Verdict |
+- [Storage](storage.md#changes) writes schema **6**. `changes.seq` is local. A hosting store
+  numbers unnumbered rows in local order at `start_hosting` and numbers new ones on commit.
+  A replica has one `server_seq` per row and one `sync_state.cursor`. `replay_order` puts
+  snapshot rows at zero, positive receipts next and unsent rows last. In `store.rs`,
+  `log_remote` already saves the maximum of the local and received clocks.
+- `Workspace::apply_remote` handles echoes and duplicates. Its fast path protects pending field
+  writes, including local writes acknowledged beyond the incoming position. The runtime
+  treats `place`, `delete` and `undelete` as moves. It replays the entire log and commits
+  the difference as a `Rebase` if a local move is pending or if a pending create meets an
+  incoming move. Remote edits run as
+  `sync` outside personal undo. `Op::apply` can skip a missing parent or cycle and a create can
+  replace a tombstone. These rules depend on the order of application.
+- `kastalia-engine::sync` contains both the service and the replica loop. `Host` dispatches
+  jobs to the graph owner. `kastalia-transport` carries calls. [The server](server.md) already
+  exists and hosts a workspace over the same `graph.db`, including when the desktop runs a
+  server through an iroh tunnel. `kastalia-registry` lists signed-in accounts in `[[server]]`
+  but each graph still has one optional `remote`.
+- `GetSnapshot` returns plain operations and a head. `snapshot_envelopes` invents a device
+  from the graph and head, sets HLC and sequence to zero and numbers the snapshot operations.
+  The replica advances to the head and follows `Subscribe`. This loses the original versions.
+  File operations, tag members and presence exist. Loro text is planned.
+
+## Operation Identity and Clocks
+
+Keep the graph UUID across links. Within it, `(device, counter)` identifies one immutable
+operation. Allocate a strictly increasing positive counter for each operation, including each
+part of an edit. Group history by `(device, batch)`. A batch starts at its first counter.
+Transport may split a batch. A batch number conveys no ordering across devices.
+
+Use a hybrid logical clock (HLC) packed into a nonnegative SQLite integer with Unix milliseconds
+above 16 logical bits. Persist the high-water mark with the log. Use checked arithmetic.
+
+- On receiving a new valid operation, including a losing write, observe
+  `last = max(last, received)`. Keep its original stamp. A duplicate needs no tick.
+- On issuing each operation use `last = max(now_ms << 16, last + 1)` and stamp it with `last`.
+  This also handles wall clock rollback and carries a full logical counter into the next
+  millisecond. Stop issuing and report a clock error on overflow. Reserve the stamp and counter
+  before signing. Serialize issuance with receive and recover both high-water marks on restart.
+- Compare versions lexicographically by **(HLC, device UUID bytes)**, larger first for a winner.
+  A device must never reuse a stamp. Use counter as the final deterministic tie-break for
+  distinct operations from a misbehaving or legacy writer and report the violation. Receipt
+  times, `at`, account names and local `seq` never break ties.
+- Start with a five-minute allowance ahead of the receiver's UTC clock. Check the physical part
+  before observation. Durably quarantine farther-future envelopes separately, warn with device
+  and offset, and retry at the threshold and after clock correction. A server defers admission
+  without an ack. A pulling client may pass the receipt only once it has durably queued the
+  exact bytes for retry. Do not advance the clock, project, relay or clamp that stamp. Apply the
+  same check to restored clocks and baselines. Accept old timestamps without a lower cutoff.
+  Skew affects when a write is ready. Making a local time check a permanent conflict decision
+  would split replicas. An extreme future value can remain blocked for years.
+
+## Field Versions
+
+Keep an indexed ledger keyed by entity, field and, for properties, key and member. Store the
+winning version and operation id even for an absent value. A greater version replaces the winner
+even if the value is equal. A lesser one stays in history and can still travel to another server.
+Taking a maximum is associative, commutative and idempotent. Only the structural and text rules
+below need more than this comparison.
+
+| Operation | Unit and rule |
 | --- | --- |
-| Change log, per-field LWW, hybrid logical clocks, no server order | Works peer-to-peer, but every replica must keep per-field clocks and tree moves need Kleppmann-style undo and replay to stay cycle-free. All that cost buys a peer-to-peer mode we do not need. |
-| One CRDT document per graph (Loro or Automerge) | It converges with no extra work, and Loro has a movable tree. But SQLite turns into a projection of the document, the harmos edit history is duplicated, every query needs a derived index, and one ever-growing document per graph makes catch-up for agents and partial loading harder. |
-| **Server-ordered log, LWW per field, Loro text per block** | **Chosen.** It keeps SQLite and `Edit` as the model, makes tree conflicts trivial (first in order wins, cycles are skipped), and uses a CRDT only where people actually type at the same time. |
+| `create` | Create once per node id. The least version among creates supplies kind, journal day, initial name or content and initial placement. Identical retries do nothing. Flag conflicting births and recompute from that canonical birth if an earlier one arrives. |
+| `title`, `fold`, `text` | One last-writer-wins (LWW) register per field per node. Use the create's defaults at its version. Text uses this rule until the Loro transition. |
+| `value` | One register per `(node, key, member)`. Split `key/member` at the first slash as storage does. The empty member denotes a scalar. An absent value is a versioned removal. The page `parent` property follows the tree rule. |
+| `place` | One parent and fractional order key together. Keep the structural history, including skipped moves. |
+| `delete`, `undelete` | One boolean register per node, initially live. Only an explicit undelete clears a delete. Repeating a create never clears it. |
+| `file` | One whole register per file id, containing owner, hash, size, name and MIME type or a detach tombstone. The earliest put fixes the owner. Ignore conflicting owners deterministically. Move a file by detaching and attaching with a new id. |
 
-We pick Loro over Automerge for block text: it is MIT, fast, has compact updates and shallow
-snapshots, and lotype (MIT) already uses it for an outliner. Flowie's MIT `treeloom` and
-`midrank` crates are worth evaluating for tree helpers and order keys. Its GPL app code stays
-read-only.
+A set such as `tags` is the collection of live members. Two distinct additions survive. An add
+and remove of the same member resolve by version. There is no whole-set overwrite. An operation
+can precede its create, including a detach before the first put. Keep it indexed by dependency,
+then reconsider all affected writes once the identity is known. Validate types against the
+canonical birth. Never discard a write because the current projection lacks a live row.
 
-## Operations
+### Deletes and Visibility
 
-Sync works on operations, not on whole-node snapshots. Each committed `Edit` turns into one or
-more operations that touch single fields:
+Keep the full outline, including hidden edges, for move validation. Hide a block if it or any
+outline ancestor is tombstoned. Deleting a page hides its outline. Other pages filed under it
+remain pages, shown at the namespace root while their parent is hidden. Derive `deleted_with`
+from the nearest explicitly deleted outline ancestor including self. Preserve independent nested
+deletes. Recompute visibility after moves and restores.
 
-| `op` | Field | Rule |
-| --- | --- | --- |
-| `create` | node exists, with its kind and page fields (the journal day is set only here) | Idempotent by id, replaces a tombstone |
-| `place` | parent and order key | LWW, cycle check |
-| `text` | block content | LWW in phase 1. Phase 2 adds a Loro update variant |
-| `title`, `fold` | one field | LWW |
-| `value` | one `(node, key, member)` | LWW, `None` is a tombstone |
-| `delete` / `undelete` | tombstone | See deletes |
-| file put and delete (with the `files` table) | file row | LWW, blob fetched lazily |
+A delete hides even a later text edit. The edit and attached file rows survive and reappear on
+undelete. An insert or move into a deleted subtree stays at its requested position, hidden and
+listed for recovery in Deleted Items. Moving a live descendant out makes it visible again.
+This avoids inventing a new parent from whichever ancestors happened to be live at delivery.
+References to hidden pages remain in the text and resolve again when the target returns.
 
-These are the `kastalia.model.v1.Op` variants in `proto/kastalia/model/v1/op.proto`, logged in
-the `changes` table. Sync adds variants. It never changes existing ones.
+Keep distinct page ids on equal normalized sibling names. Use the lowest id for ambiguous
+lookup, disambiguate the others by id in the UI and offer an explicit merge. Keep derived
+journal ids for new days. For legacy duplicate days choose the lowest live id for lookup and
+preserve both outlines until merged. Rebuild paths, page membership, references, tags from
+text and search indexes from the projection. For shared metadata derive creation time from the
+birth stamp and update time from the greatest contributing stamp, with the same maximum over
+a page's blocks. Keep local write and receipt times separate.
 
-Every operation carries an envelope: `graph`, `op_id = (device, counter)` (globally unique, so a
-retried push is idempotent), `hlc` (for display, audit and offline ordering hints, never for
-conflict resolution once sequenced), `actor` (a user, or `agent:<name>`), and the protobuf
-payload. Derived tables, such as `refs`, never sync. Each replica recomputes them.
+## Tree Moves
 
-Schema version 3 already fixed the two parts of the original edit model that could not sync:
+Use the undo, do and redo algorithm of [Kleppmann et al.](https://martin.kleppmann.com/papers/move-op.pdf)
+for the structural history only. The reference result is obtained by sorting the canonical
+initial placements and all moves by increasing version. Run it separately for the outline and
+for page namespace links. `ArrangePages` lowers a parent change to `value(parent)`, including
+clearing it to make a root. A scalar winner alone could leave a namespace cycle.
 
-- **Positional indices.** Siblings are ordered by a base-62 fractional `order_key`, with ties
-  broken by node id, instead of an integer position.
-- **Undo as a snapshot.** Undo now logs forward operations for only the fields it reverts, so it
-  never overwrites a concurrent remote change. Local undo history stays per device and per
-  session, through Harmos.
+1. Start with the known node identities as roots. A block without a usable placement waits
+   outside the visible outline. Keep unresolved edges for missing identities. When one arrives,
+   replay from the earliest affected edge. Enforce page, journal and block parent constraints.
+2. For each valid placement record the old edge and order key. Skip a self-parent or a parent
+   below the child, retaining a no-op entry. Otherwise replace the edge. Sort siblings by
+   `(order_key, node_id)`. A rebalance emits ordinary placements.
+3. For a late move undo the newer suffix in reverse, apply the move, then redo the suffix in
+   order, checking cycles again and replacing the saved edges. Include previously skipped
+   moves. This is internal computation with no undo entries or new network operations.
 
-## Conflict Semantics
+Suppose X and Y are siblings. Version 10 puts X under Y and 12 puts Y under X. A replica
+receiving 12 first must take it back when 10 arrives. Both finish with X under Y. If 11 then
+moves X back to the page, replay makes 12 valid again. Keeping just the last successful edge
+would lose that move.
 
-Replicas apply operations in server sequence order. "Later" below means a higher sequence
-number.
+With parent walks of height h, replaying k newer moves costs O((k + 1) × h) for cycle checks
+plus index and projection work. Coalesce a batch at its earliest affected position. Keep an
+initial window of 4,096 structural entries with inverses in memory. Persist ordered history
+and periodic checkpoints. Invalidate checkpoints at and after an insertion. Outside the window,
+rebuild from a valid checkpoint strictly before the change, or from the common baseline. Run in
+bounded background chunks, catch up intervening edits and publish through the workspace only
+against the matching revision. A crash must leave the rebuild resumable. The window bounds
+memory for inverses. Worst-case work still spans the entire structural log.
 
-**Text inside a block.** Phase 1: the later `text` wins, and the log keeps the losing version
-so the UI can show that a block was overwritten and offer to restore it. Phase 2: the block holds
-a Loro text document and operations carry Loro updates, so concurrent inserts and deletes merge
-character by character. Inline syntax (links, tags) is parsed from the merged text, so references
-stay consistent.
+[Loro's movable tree](https://www.loro.dev/blog/movable-tree) also implements ordered move
+replay. Adopting it would require mapping existing node ids, fractional keys, page properties
+and undo to another tree history. Deterministically cutting a cycle at read time would converge
+with a fixed edge priority, but can strand a node at the root instead of preserving its previous
+parent. Every reader and index would need the same repaired tree. Keep one domain projection.
 
-**Moves and reparenting.** A later `place` on the same node wins. Before a replica applies a
-`place`, it checks whether the new parent is the node itself or one of its descendants. If so,
-the operation is skipped on every replica, because every replica sees the same order. So if A is
-moved under B and B under A at the same time, the first move wins and the second is a no-op.
-Concurrent inserts at the same spot can get equal order keys, and the node id breaks the tie. If
-keys grow too long, a client rebalances them with ordinary `place` operations.
+## Block Text
 
-**Properties.** LWW per `(node, key)`. Two different keys on the same node never conflict.
-Multi-valued properties (tags, node references) are stored as one value per member key
-(`tags/<id>`), so concurrent adds of different tags both survive. Removing a tag is a tombstone
-on that member.
+Until Loro ships, retain losing replacements with author and version. Show a diff and restore a
+chosen value through a new text edit. For concurrent typing use one Loro text document per
+block. Introduce a graph format transition with a single agreed seed snapshot per block from
+the winning text at a fixed cut. Ship the same seed bytes and document identity to all replicas.
+Independent insertion of the seed on each device would duplicate text.
 
-**Deletes.** A delete is a tombstone, never a row removal, so a later operation on a deleted node
-still has something to resolve against. A deleted subtree keeps its shape: only its root leaves
-its parent, and every node in it records the root in `deleted_with`, so an `undelete` brings back
-exactly what that one delete took. A `create` over a tombstone with the same id replaces the
-tombstone. Redo relies on this locally, and remotely it means that the latest create in sequence
-order wins.
-- Delete against a concurrent edit of the same node: the delete wins, but the edit stays in the
-  log and an `Undelete` brings it back with the edit applied.
-- Delete against a concurrent insert or move into the deleted subtree: no content is lost. The
-  new node is reattached at the end of its nearest live ancestor and flagged for review.
-- Pages: deleting a page tombstones it and its blocks. References to it stay as text and show
-  as unresolved.
+Add an operation carrying a Loro update and seed id. Buffer missing dependencies, import updates
+idempotently and derive block content and inline references from merged text. Preserve document
+state and dependencies in checkpoints. New blocks start with one seed from their creation.
+Gate writers at cutover. Keep late legacy replacements for explicit import as fresh edits and
+never mix whole-string overwrites into an active document. Undo targets local text changes and
+restore generates a new delta against the current text.
 
-**Pending local operations.** A client applies its own operations at once and queues them. When
-remote operations arrive, it skips a remote field write that a pending local operation also
-writes, because the local one will be sequenced later and win anyway. It re-checks pending
-`place` operations for cycles. When the server acknowledges an operation, the client records its
-sequence number. Text merges in Loro need no special handling.
+## Workspace and Undo
 
-## `kastalia-server`
+Start with `Hlc`, version comparison, field keys and the pure merge planner in
+`kastalia-domain`. Pass in the wall time. Dokime's `host/sync/ledger.rs` compares clock and
+host per field and its sync clock observes a maximum before issuing. It publishes its own
+winning fields. Kastalia must relay other writers' operations and retain losing moves. Once
+both products agree on clock units, overflow, tie tests and the generic maximum operation,
+extract those primitives into Harmos. Keep graph rules in Kastalia. No Harmos release is a
+prerequisite.
 
-A single binary that syncs many graphs for many users and devices.
-[server-deployment.md](server-deployment.md) covers how it ships as a container image, its volume
-layout, tenancy and admin roles, authentication, backups and upgrades.
-[embedded-engine.md](embedded-engine.md) covers the engine it shares with the desktop app, and
-hosting a graph from a desktop for peers.
-[versioning.md](versioning.md) covers history, named versions, restore and the audit log.
+`kastalia-runtime` serializes local and remote work through the workspace and composes Harmos
+history with `kastalia-storage`. Storage owns SQLite, ledger lookups and persistence. The engine
+owns links, authentication and transfer. The GUI presents status and conflicts.
 
-**Crates.**
-- `kastalia-protocol` (it already exists and holds the `model.v1` messages): add
-  `proto/kastalia/sync/v1/` for the gRPC services, generated through the harmos protobuf/tonic
-  stack so they match the org's other services.
-- `kastalia-sync`: the client engine (outbox, pull, rebase, blob fetcher). Used by
-  `kastalia-runtime`, `kastalia-mcp` and tests.
-- `kastalia-server`: the service and its storage. It never depends on `kastalia-gui`.
+- Prepare local operations, versions and signatures once per commit. Validate local intent.
+  Apply the same merge rules locally and on receipt. Every graph change goes through a
+  workspace `Edit`. Commit the resolved difference for `apply_remote` under `sync` outside
+  personal undo. Log original envelopes once, including losers, with no new local operations
+  for the projection. A duplicate may still prove a receipt on another link.
+- Remove the pending-local override and the server-order `Rebase` replay. An unacknowledged
+  write can lose immediately. Keep structural replay and a way to apply its computed difference
+  atomically, since a sequence of ordinary `place` calls can hit transient cycles.
+- Persist accepted envelopes, clock, ledger, projection, receipts and pull progress together
+  in SQLite. For deferred work persist the inbox and rebuild position before advancing.
+  Harmos commits in memory first today. On storage failure block further publication and
+  acknowledgements, retry the exact prepared work or reload durable state and resume. Never
+  send from unsaved memory.
+- Personal undo and redo issue fresh forward compensations for the affected fields. Check
+  that the targeted operation still owns each field or effective edge before issuing. Skip
+  changed fields and show conflicts. A user can explicitly restore over them. Replicas apply
+  the emitted writes without repeating that local guard. Redo of creation uses `undelete`.
+  An unseen concurrent write still competes normally.
 
-**Protocol (tonic gRPC).**
-- `Auth`: device login and token refresh.
-- `Graphs`: list, create, share and archive a graph, and register a device for a graph.
-- `Sync.Push(ops) -> acks`: idempotent by `op_id`, and returns the assigned sequence numbers.
-- `Sync.Pull(graph, since_seq) -> stream ops`: catch-up in pages.
-- `Sync.Subscribe(graph, since_seq) -> stream`: a server stream for real time. It carries new
-  operations, acknowledgements and other devices' presence. Pushes and presence updates go up as
-  unary calls, so the protocol works over gRPC-Web through proxies that break native gRPC
-  ([server-deployment.md](server-deployment.md#deployment-shape)).
-- `Snapshots.Get / Put`: bootstrap a new device without replaying the whole log.
-- `Blobs.Has / UploadUrl / DownloadUrl`: presigned URLs for S3, or proxied bytes for the
-  filesystem backend.
+## Servers and Relays
 
-**Auth.** Users sign in with OIDC (the org identity provider when one exists), using the device
-authorization flow for desktop and headless clients. Each device gets its own refresh token, so
-one lost laptop can be revoked alone. Access tokens are scoped to a graph with a role: `owner`,
-`editor` or `viewer`. Agents get their own scoped tokens, which can be read-only. A self-hosted
-single-user mode accepts a static token.
+Each link binds a graph id to a stable server identity, its receipt log generation and a local
+account. Pin the server identity on enrollment. A URL can change. Scope progress to the link,
+including the account so permissions cannot leak between sessions. A restore that loses
+receipts starts a new generation and requires reconciliation.
 
-**Multi-device and multi-graph.** The graph is the unit of sync, with its own log, sequence space
-and keys. A device registers once per graph and keeps a cursor (`last_seq`). Several users on one
-graph is the same mechanism as several devices, with per-graph roles and per-operation actors for
-attribution.
+1. A server stores each accepted original once and assigns the next receipt number in that
+   graph's log in the same transaction. Retrying the same id and bytes returns the same receipt.
+   A server that materializes plaintext uses the same workspace merge as a client.
+2. Each link independently pulls pages after its durable contiguous cursor and subscribes from
+   there. Store the source receipt even for duplicates. Fill gaps with `Pull`. Neither the
+   advertised head nor a push ack can advance past a gap. For example, an ack for 42 leaves a
+   cursor of 40 alone until 41 is accounted for.
+3. For each destination select eligible operations missing an ack there, regardless of author,
+   origin or winner. Upload dependencies and push in bounded batches. An ack on A says nothing
+   about B. A returning duplicate stops at the id check. Back off transient failures per link
+   and park refusals with their reasons until policy changes. Keep other operations flowing.
+4. An owner explicitly authorizes sharing the graph and its history with another destination.
+   Require permission to export from the source and write to the destination. Signing in to
+   two accounts alone grants no bridge. Unlinking one leaves other links and unsent work
+   intact. Direct server mirroring can later use the same protocol.
 
-**Offline-first catch-up.** A client works fully offline and queues its outbox in SQLite. On
-reconnect it pushes the outbox, then pulls from `last_seq`. A device that has been away longer
-than the retained log window bootstraps from the newest snapshot and then pulls the tail.
+### Snapshots and Retention
 
-**Server storage.** One SQLite file per graph (an append-only `ops` table of `seq`, `op_id`
-unique, `device`, `actor`, `hlc`, `received_at` and `payload`, plus `snapshots`), and one control
-database for users, devices, graphs, roles and tokens. Per-graph files keep graphs isolated,
-make backup and deletion trivial, and match the client's storage. If hosting ever needs it, the
-storage sits behind a trait so that Postgres can replace it. Compaction keeps the log after the
-oldest live snapshot that devices still need, and drops older history only when the graph's
-retention policy allows it.
+Initially keep the full log and bootstrap by paged transfer of originals. A later verified
+snapshot binds the graph, merge format, baseline, exact operation membership and source receipt
+cut. Include field winners and tombstones, structural history or retrievable segments, unresolved
+dependencies, clock maximum and text state. A new client also needs the originals to relay to
+an empty server. Fetch missing segments before claiming full coverage. Merge local operations
+by id when catching up. A source snapshot grants no receipts on other links.
+
+Do not prune a tombstone, old move or losing write on the strength of a cursor or elapsed time.
+An offline device can still bring an older operation. Require a recoverable archive or an
+explicit common baseline transition that fences old writers before destructive compaction.
+Pin data needed for restore, outstanding links, named versions and audit holds.
+
+## Identity and Permissions
+
+Today the server authenticates a device token and checks a local account role. The push service
+rewrites most actor strings to `peer:<name>` and preserves `agent:` labels. Neither proves
+authorship after relay. Separate the original signer from the authenticated uploader.
+
+- Give each writer a device signing key held outside the graph in protected installation
+  storage. Bind its public key and device UUID to a graph enrollment approved by the owner.
+  Rotate to a fresh device id on key replacement, copy or rollback that could reuse counters.
+  Keep historical public keys. Use separate identities for agents and transport.
+- Use [Ed25519](https://www.rfc-editor.org/info/rfc8032/) over a versioned, domain-separated
+  byte string. Define fixed-width integers and length-prefixed byte fields in a fixed order.
+  Cover graph and baseline, device, counter, HLC, key id, actor, `at`, cause, edit, batch,
+  payload type and exact payload bytes, including any encryption metadata and blob references.
+  Exclude route, receipt, uploader and server time. Store and forward the signed bytes verbatim.
+  Never rely on protobuf reserialization. Verify at every hop and before projection.
+- Each server independently checks the uploader's graph role and relay grant and the original
+  key's write authorization. A viewer cannot push. Map a known key to a local account only by
+  explicit binding. Show an authorized but unmapped author by key fingerprint. Hold unknown
+  keys for enrollment without accepting, observing or forwarding their writes. Reject bad
+  signatures and revoked writers for new admissions. Keep existing receipts and distinguish
+  late offline refusals from data loss. A signed display name grants no authority.
+- Conflicting signed bytes for one operation id are an integrity fault. Quarantine the evidence,
+  stop sync for the affected graph and reconcile against a trusted baseline. Never silently
+  choose the first arrival. Convergence assumes unique immutable ids and valid keys.
+
+## Protocol
+
+Extend [`kastalia.sync.v1`](../proto/kastalia/sync/v1/sync.proto) additively. Keep existing
+fields, tags, RPCs and meanings for legacy sessions. Reserve no existing zero value for new
+semantics. Use new fields or parallel methods where legacy messages cannot express the result.
+
+| Surface | Addition |
+| --- | --- |
+| `Hello` | Negotiate graph id, baseline, merge format, signed envelopes, server identity, receipt generation and capabilities. |
+| Enrollment and push | Add key enrollment and a signed envelope carrying original bytes and signature. Return a per-id receipt, duplicate receipt, deferral or refusal with reason. |
+| `Pull` and `Subscribe` | Return originals with separate source receipts, generation, head and optional audit proofs. Support resuming after the contiguous cursor. |
+| Snapshot and blobs | Add a paged manifest and history segment fetch, plus blob existence checks. Keep `GetBlob` and `PutBlob` for small objects. |
+| Model | Add new `Op` alternatives for text updates and version markers with fresh tags in [`op.proto`](../proto/kastalia/model/v1/op.proto). |
+
+An upgraded graph refuses legacy sync calls that cannot prove compatibility. An upgraded client
+must also refuse an old server for that graph. A missing capability or unknown required op
+pauses that link with an upgrade message. Never drop a variant or downgrade signatures.
+Use unary requests and server streaming only for gRPC-Web. `Pull` is paged unary, `Subscribe`
+streams operations and ephemeral presence, and `Push` and `Present` are unary. Batch typing
+updates over 50 to 100 ms and use Loro cursors for live selections. Presence expires per link
+and never enters history. See [collaboration.md](collaboration.md).
+
+When implementing, regenerate checked-in bindings and run `mise run check`, which includes
+`generate --check` and the `breaking` task running `buf breaking` against `main` by default.
+Test the capability gates separately. Wire compatibility alone cannot enforce the merge rules.
+
+## History and Audit
+
+Display graph history in version order. A late operation can appear earlier in that view.
+A named version records the exact set seen by its author, including local pending edits, using
+a signed manifest of per-device counter ranges with holes and a checkpoint digest. Pin the
+baseline and merge format too. Exclude the marker itself. A maximum HLC or server head alone
+cannot identify that set. Fetch missing operations before opening it, or report an incomplete
+version. Restore computes a scoped diff and commits a fresh workspace edit.
+
+For [optional audit](versioning.md#tamper-evidence), chain each server's receipts in local
+receipt order. Hash an unambiguous encoding of the previous hash, server, generation, graph,
+receipt number, receipt time, uploader and signed envelope digest. Keep a separate administration
+chain. Sign heads periodically and at version creation. Verify continuity against a pinned head
+per server, including receipts for known operations. Archive or witness heads independently to
+detect conflicting views. Different servers normally have different heads. A receipt proves
+what that server recorded, never the completeness of global history.
 
 ## Blobs and Files
 
-The `files` table that is being built (content-addressed rows that point to blobs on the local
-filesystem or in S3-compatible storage) syncs as follows:
+Store bytes by hash outside SQLite. Today the replica fetches referenced blobs during join and
+before applying streamed attachments. For each destination check for the hash, fetch missing
+bytes from an authorized source, verify them and upload before pushing the put. Require the
+destination to confirm availability before accepting the reference. A missing blob blocks that
+put on that link. Never turn it into a detach. Use filesystem storage or later presigned S3
+transfers. Allow lazy downloads for viewing, offline pins and eviction of replaceable cache
+entries. Keep the last local copy needed for relay. Garbage collection must account for
+retained operations, restores, snapshots and outstanding transfers.
 
-- File rows are metadata (`hash`, name, MIME type, size, the node that owns it) and sync as
-  ordinary operations. Blob bytes never go into the log.
-- Both the client and the server use the same `BlobStore` trait as the local store, with
-  filesystem and S3 backends. When the server is backed by S3, clients upload and download
-  directly through presigned URLs, and the server only signs them.
-- The client uploads a blob before it pushes the operation that references it (`Blobs.Has`
-  skips the upload if the server already has it). The server rejects a file put whose blob it
-  does not have.
-- Blobs are fetched lazily when a block that shows them is rendered. A user can pin a page or a
-  graph for offline use, which prefetches its blobs. A local LRU cache evicts unpinned blobs.
-- The server garbage-collects a blob once no live file row in any snapshot or retained log
-  references it.
+## End-to-End Encryption
 
-## End-to-End Encryption (Optional, Per Graph)
+Keep encryption optional per graph. Wrap a graph key per authorized device with a separate
+X25519 encryption key. Use [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
+with fresh nonces for payloads, snapshots and blobs. Sign the ciphertext and bind routing
+metadata as authenticated data. Keep graph, operation id, HLC, key epoch and ciphertext blob
+hashes visible. Reuse the stored ciphertext for relay and deduplication. Equality and traffic
+patterns can still leak. Rotate keys for future writes on revocation. Prior access cannot be
+taken back.
 
-- Each graph has a symmetric key (XChaCha20-Poly1305), wrapped for each device's X25519 public
-  key. A new device is approved by an existing one, which wraps the key for it.
-- Operation payloads and snapshots are encrypted. The envelope (`graph`, `op_id`, `device`,
-  `hlc`) stays in plaintext, so the server can still order, deduplicate and route operations.
-- Blobs are encrypted with a key derived from their plaintext hash, so identical files still
-  deduplicate. The cost is that someone who has the same file can confirm that the graph holds
-  it. The server stores blobs under the ciphertext hash.
-- Revoking a device rotates the graph key. New operations use the new key. Old ones stay
-  readable to the devices that remain.
-- The cost of E2EE: no server-side search, no server-side agents and no web viewer for that
-  graph. That is why it is opt-in, and why validation already runs on the clients.
+An encrypted graph requires a server mode that stores opaque envelopes and snapshots. Only
+authorized clients validate plaintext and merge it. Disable server-side search, agents and
+plaintext web views for that graph. Keep key distribution separate from link credentials.
 
-## Real-Time Collaboration
+## Agents and MCP
 
-[collaboration.md](collaboration.md) details remote graphs as offline replicas, live editing,
-presence, latency targets and link sharing.
+Local agents use the workspace under their own principal. A headless replica can sync with
+its own scoped credentials, signing identity and, if authorized, wrapped graph key. Preserve
+`agent:<name>` for display and group review and revert by verified author. A server-side agent
+on a plaintext graph follows the same edit and signing rules. A relay never impersonates it.
 
-Real time is the same log delivered sooner. `Subscribe` streams operations as they are
-sequenced, and Loro text updates are small enough to send on each keystroke batch (every
-50–100 ms). Presence (who is viewing which page, the cursor in a block, the selection) goes over
-the same stream as short-lived messages that are never logged. Remote cursors in a block use
-Loro cursors, so they stay anchored while the text changes.
+## Storage Migration
 
-## Agents and `kastalia-mcp`
+Use **schema 7**. Version 5 removed peer tables and version 6 changed page names. Both are
+already pinned in `crates/kastalia-storage/storage.lock` and have immutable fixtures. Separate
+the schema upgrade from enabling the new merge rules so an offline replica can open safely.
 
-- An agent is just another actor. `kastalia-mcp` commits `Edit`s through the workspace like the
-  GUI does, so agent changes go into the local log, sync, show attribution (`agent:<name>`) and
-  can be reviewed or reverted per actor.
-- When the agent runs next to the desktop app, it uses the local workspace and needs no server.
-- When the agent runs headless, `kastalia-mcp --replica` keeps its own local replica and syncs
-  it through the server with an agent token. This works for E2EE graphs too, because the replica
-  holds a wrapped key like any other device.
-- Later, for graphs without E2EE, the server can host an MCP endpoint that applies operations
-  as a server-side device, so cloud agents do not need a replica.
+1. **Back up first.** Stop sync writers and take the existing `VACUUM INTO` backup beside each
+   on-disk database before migration. Fail closed on backup error. Include every server and
+   desktop-hosted `graph.db`. Preserve the registry, control data and blob folders separately.
+   Apply the existing steps through v6 and add v7 transactionally. Bump `schema::VERSION`,
+   `user_version` and `meta.schema_version` together. `GraphLayout` implements Harmos
+   `StorageLayout` using that constant. Keep minimum 3 and append the new fingerprint to
+   `storage.lock`. No change to the Harmos trait is needed.
+2. **Separate progress from content.** Keep `changes.seq`, original ids, clocks, payloads and
+   provenance. Add signed bytes, the field ledger, structural history, baseline and deferred
+   work. Add `sync_links(link, server, generation, account, graph, cursor, role)` and
+   `sync_acks(link, device, counter, server_seq)` unique by link and operation, indexed
+   uniquely by link and positive receipt. Hosts keep a separate receipt table unique by
+   generation and operation and by generation and number. Replace `changes.server_seq` and
+   `changes_unsent` after copying and checking counts. Preserve a migration map for recovery.
+3. **Recover the one old link.** Match `sync_state.remote_server`, role, registry account and
+   graph UUID with the authenticated server. Import positive sequence values as acks only for
+   that link and copy the stored contiguous `cursor` independently. Null rows stay pending.
+   On a host preserve positive numbers as its own receipts, never as acks from another server.
+   Zero denotes synthetic snapshot rows. Exclude them from receipts and relay. If provenance
+   is ambiguous, including a stopped host or a missing remote id, stage the mapping and
+   reconcile before enabling sync. A new link starts with no acks and cursor zero.
+4. **Establish one baseline.** Freeze legacy writes at a recorded cut on the original host,
+   or locally for an unshared graph. Complete v6 namespace upkeep once through the workspace.
+   Replay original `changes` to backfill field winners, removals and structural entries.
+   Compare the result with the old visible and tombstoned graph. Server order, redo of a
+   create and old subtree deletes can disagree with HLC replay. Preserve the old result with
+   explicit reviewed forward corrections through the workspace before sealing the baseline.
+   Include missing pre-log state as a documented seed. Require a verified comparison or stop.
+   Preserve the old history for audit. An owner signs the baseline and its inventory of
+   legacy bytes as an import. Never claim old authors signed them.
+5. **Reconcile replicas.** A joined replica's synthetic rows cannot establish that inventory.
+   Fetch the common baseline and required originals from the host. Match old ids before
+   importing pending work, accounting for historical actor rewriting. Preserve unmatched
+   offline edits and blobs for reviewed reissue as fresh signed edits with source provenance.
+   Do not silently discard or independently restamp them. If history or the host is missing,
+   keep the local graph recoverable and require explicit reconciliation before linking.
+   Initialize the clock above or at all validated stamps. Retain legacy receipt mappings for
+   the matching generation only. Bootstrap new servers from the same approved baseline.
+6. **Convert the registry.** Coordinate with the separate `graphs.toml` change. Read the old
+   optional remote as zero or one entry in the graph's list. Preserve `[[server]]` accounts,
+   stopped graphs and keychain references. Write atomically and make conversion repeatable
+   across crashes between SQLite and TOML. Verify identities before starting each link.
+   A graph can host and follow simultaneously. Replace single-remote checks such as namespace
+   upkeep with an explicit baseline migration state.
+7. **Verify and recover.** Migrate copies of v4, v5 and v6, exercise the existing v3 path and
+   add `v7.db` with its `SHA256SUMS` entry. Compare fresh and migrated fingerprints, backups,
+   graph state, receipt gaps, next local edit and reopen. Test interrupted conversion, a
+   snapshot-only join, pending edits and server databases. Roll back before resuming writes
+   by restoring matched backups. After new writes, preserve them for reconciliation before
+   any restore. Never open a rewritten graph with an older binary.
+
+## Convergence Tests
+
+Extend `crates/kastalia-runtime/tests/integration/sync.rs` beyond its single-host shuffles.
+Use a seeded property harness with N workspaces, M independent servers, a controllable clock
+and a queue of messages. Generate valid local edits through the workspace. Partition the links,
+change routes, reorder, duplicate and drop messages and acks, restart processes and bootstrap
+from different receipt cuts. Include a topology with only one bridge and a loop with two.
+Heal partitions, retry fairly and drain to quiescence. Record the seed and shrink failures.
+
+- Compare each replica with a simple reference fold of its accepted set from scratch. Compare
+  canonical nodes, hidden edges, sibling order, metadata, property and file tombstones, ledger,
+  text and derived indexes. Assert acyclicity, unique placement, no echo growth, no cursor
+  gaps and no remote entry in personal undo. Check the result again after reopen.
+- Exercise tied clocks, rollback, overflow, future quarantine and release, duplicate creates,
+  missing parents, reversed file and member writes, nested deletes, undo after remote edits,
+  opposing moves, page cycles and a move older than 4,096 entries. Compare checkpoint replay
+  with full replay. Test missing blobs, mismatched signatures and old protocol clients.
+- With common permissions assert union delivery and identical projections. With differing
+  ACLs compare equal sets only, assert refusal and attribution, then grant access and verify
+  catch-up. Inject disk failure before receipt commit and a crash after commit before ack.
+  Measure replay work, memory, backlog drain and edit latency on large histories.
 
 ## Phased Plan
 
-**Phase 0: storage. Done in schema version 3**, except for the items marked as open. These were
-cheap to do early and would have been costly to retrofit:
-1. Store `graph_id` (UUIDv7) in `meta`. Every node, file and operation id is globally unique,
-   never a local integer. *Open:* `device_id` is in `meta` too for now, so a copied database file
-   carries the same device id. Before Phase 1, move the device id to per-installation app state
-   and keep only the graph id in the file.
-2. Order siblings by an `order_key TEXT` instead of integer `position`, and have edits carry
-   order keys instead of `index: u32`.
-3. Make deletes soft: `deleted_at` and `deleted_with` on nodes, and `NULL` tombstones on
-   properties. Queries filter tombstones out. *Open:* file tombstones come with the `files`
-   table.
-4. Shape the change log for sync: `op_id (device, counter) UNIQUE`, `hlc`, `actor`, a
-   field-level protobuf `payload`, and a nullable `server_seq`. Log field-level operations, not
-   node snapshots, and have undo write forward compensating operations.
-5. Add a `sync_state` table (server URL, `last_seq`, outbox cursor), empty until sync exists.
-6. Store multi-valued properties as one row per member, so set adds merge. *Open:* only the
-   storage shape exists, and no property in the app is multi-valued yet.
-7. Keep `refs` and other indices derived and never logged.
-8. Keep blob bytes out of SQLite and the log. File rows hold only the hash and metadata.
-9. Derive a journal page's id from the graph id and the date (UUIDv5), so two offline devices
-   that each open today's journal create the same node instead of two. Journal pages created
-   before version 3 keep their UUIDv7, so the first sync of an old graph from two devices can
-   meet two pages for the same day. Phase 1 resolves this by `journal_day`: it keeps the page
-   with the lower id and moves the other page's blocks under it as ordinary operations.
+1. Ship the domain reference fold, clock checks and shuffled tests. Compare with existing
+   single-host behavior in tests without changing stored graphs.
+2. Ship v7 storage, backups, fixtures and restartable backfill behind a compatibility gate.
+   For graphs awaiting cutover, reconstruct the single-host view from the migrated receipts
+   and keep legacy sync available until the agreed freeze.
+3. Enable signed operations, enrollment and verified baseline conversion on one upgraded
+   server. Exercise restore and recovery before enabling another link.
+4. Enable the registry list, independent cursors, relay, blob transfer and per-link errors.
+   Gate rollout on the multi-server harness and measured replay cost.
+5. Add named versions and optional receipt verification. Roll out Loro text separately with
+   a seed transition and live cursors. Add encrypted relay only after opaque storage and key
+   recovery are tested.
 
-**Phase 1: single user, several devices.** The sync services in `kastalia-protocol`,
-`kastalia-sync`, the device id moved out of the graph file, and a
-`kastalia-server` MVP: Push and Pull, snapshots, LWW text, blob presigning and the static-token
-self-host mode. A test harness that replays shuffled concurrent histories to check that replicas
-converge.
+## Risks
 
-**Phase 2: real time and text merge.** `Subscribe`, Loro text per block, presence and remote
-cursors.
-
-**Phase 3: sharing and agents.** OIDC login, per-graph roles, agent tokens, the
-`kastalia-mcp --replica` mode, and per-actor review and revert.
-
-**Phase 4: E2EE.** Device keys, wrapped graph keys, encrypted payloads, snapshots and blobs, and
-key rotation.
-
-## Open Questions
-
-- Whether harmos's gRPC layer should host `kastalia-server` services directly or only supply the
-  protobuf codegen. This depends on the harmos version pinned at that point.
-- How long to retain the log on the server by default (full history, or a window such as 90 days
-  plus snapshots).
-- How to resolve two different pages created offline with the same title. Recommendation: keep
-  both and offer a merge, because page titles are not ids.
+- Five minutes of clock skew and 4,096 inverse entries are starting budgets. Measure real
+  clock errors and replay latency. Bounded skew still lets a fast writer dominate briefly.
+- Retaining original operations increases disk use. An automatic pruning horizon is unsafe
+  until archive retrieval and old-writer fencing have been demonstrated.
+- Legacy imports depend on a trustworthy common copy. Test real upgrades before automating
+  conflict review. A missing original signature cannot be recovered.
+- A new link can expose the whole history. Review enrollment, revocation, export permissions,
+  key recovery and the exact signed encoding before rollout. A server can withhold operations
+  even when every received signature verifies.

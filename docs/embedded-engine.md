@@ -10,15 +10,15 @@ server.
 
 ## Decision
 
-- **One engine, two shells.** A new `kastalia-engine` crate holds everything that is not a window
+- **One engine, two shells.** The `kastalia-engine` crate holds everything that is not a window
   or a listener: the library of graphs, each graph's workspace, the op log, the sync client, the
-  sequencer, authentication of peers, and the permission model. The desktop app is a thin GPUI
+  receipt log, authentication of peers, and the permission model. The desktop app is a thin GPUI
   layer over it, and `kastalia-server` is a thin headless binary over it.
 - **The edit path stays in-process.** The GUI calls the engine as a Rust library on the same
   thread it does today. There is no socket, no serialization and no task hop between a keystroke
-  and the repaint. Sync, sequencing for peers and fan-out run on background tasks that observe
+  and the repaint. Sync and fan-out run on background tasks that observe
   committed changes, so they can never slow typing down, and benchmarks gate that.
-- **Any desktop can host.** "Share From This PC" makes the app the sequencer for that graph and
+- **Any desktop can host.** "Share From This PC" makes the app one relay for that graph and
   exposes the same sync API that `kastalia-server` serves, to peers only. Others join with an
   invite and get a remote graph in their library, with a full local replica.
 - **Peers connect by key, not by address.** The transport is iroh (QUIC, MIT or Apache-2.0,
@@ -27,7 +27,7 @@ server.
 - **Invites are a second way to sign in**, next to OIDC and local accounts, and map to the same
   per-graph roles: Owner, Editor, Viewer.
 - **A hosted graph can move.** It can be promoted to a `kastalia-server` with its full history, or
-  handed to another peer as host, because every up-to-date replica holds the sequenced log.
+  handed to another peer using [the same signed history](sync.md#servers-and-relays).
 
 ## Crates
 
@@ -38,26 +38,13 @@ touches storage directly. The engine grows from it:
 | Crate | Owns | Used by |
 | --- | --- | --- |
 | `kastalia-runtime` | One graph's `Workspace`: harmos state, the store, the blob store, undo. Unchanged | The engine |
-| `kastalia-sync` | The replica side of sync: outbox, pull, `Subscribe`, rebase of pending operations, blob fetching | The engine |
-| `kastalia-engine` (new) | The `Engine`: the graph library and registry, opening and closing workspaces, attaching sync to remote graphs, the `Sequencer` for graphs it hosts, the sync service implementation, peer and account authentication, the permission model (`Policy`), audit | The desktop app, `kastalia-server`, `kastalia-mcp`, tests |
-| `kastalia-transport` (new) | Carrying the sync service: TCP with gRPC and gRPC-Web for servers, iroh for peers. No graph logic | The engine's hosts and clients |
+| `kastalia-engine` | Graph jobs, link outboxes, subscriptions, blob fetching and the shared sync service | The desktop app, `kastalia-server`, tests |
+| `kastalia-transport` | Carrying the sync service: TCP with gRPC and gRPC-Web for servers, iroh for peers. No graph logic | The engine's hosts and clients |
 | `kastalia-server` | Configuration, listeners, health, metrics, backups, the CLI. No sync logic of its own | Deployments |
 | `kastalia-gui` | Views and view state over an `Engine` handle | The desktop app |
 
-The sync service (`Push`, `Pull`, `Subscribe`, `Snapshots`, `Blobs`, `Graphs`) is written once, in
-the engine, against two traits: a `SequencedLog` that assigns sequence numbers and stores
-operations, and a `Policy` that decides who may do what. The server and the desktop differ only
-in which implementations they plug in:
-
-| | `kastalia-server` | A desktop that hosts |
-| --- | --- | --- |
-| `SequencedLog` | A log-only `log.db` per graph, because the server need not materialize graphs (and cannot for E2EE ones) | The host's own `graph.db`: its change log already has a nullable `server_seq`, so sequencing a change is filling that column in the transaction that logs it |
-| `Policy` | Access lists, organizations and server roles from `control.db` | The graph's access list kept in its own `graph.db`, with the host as owner. No organizations |
-| Who signs in | OIDC or local accounts | Invite keys (and, later, OIDC accounts if the host wants) |
-| Transport | TCP: gRPC and gRPC-Web | iroh |
-
-This is one engine with one set of tests. The convergence harness that replays shuffled
-concurrent histories (sync.md, Phase 1) runs against both `SequencedLog` implementations.
+Both hosts use `graph.db`. Each keeps its own receipts and checks its own permissions.
+[Sync](sync.md#decision) defines the merge rules and the convergence tests for both.
 
 ## The Edit Path and Speed
 
@@ -67,19 +54,19 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
   harmos checks and commits the transaction, the in-memory graph changes, the store logs it, and
   the GUI repaints. The engine adds no lock, channel or allocation to that call.
 - **Sync observes, it does not intercept.** `Workspace` already reads committed history from
-  harmos by position. The sync client and the sequencer read the same feed on a background task
+  harmos by position. The sync client and host read the same feed on a background task
   and push or fan out from there. A slow network or a slow peer fills the outbox, never the edit
   path.
 - **Remote operations** are applied by the background task as a harmos transaction under a
   remote principal, so they never enter local undo, and the GUI is notified to repaint the pages
   they touched, as it already is for its own edits.
-- **Hosting** adds one integer per change (the sequence number) inside a transaction that
+- **Hosting** records a local receipt inside a transaction that
   already happens, and fan-out happens after commit.
 - **Benchmarks.** The existing desktop benchmarks keep running against the engine unchanged, and
   gain variants that run the same edits with sync attached to a busy remote graph and with the
   graph hosted for three connected peers. The gate: those variants stay within 5% of the local
   baseline on edit latency, and the local baseline itself does not regress. `server:bench`
-  covers the sequencer and fan-out.
+  covers receipt logging and fan-out.
 
 ## Hosting From the Desktop
 
@@ -87,7 +74,7 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
 
 1. The owner chooses "Share From This PC" on a local graph. The app becomes the graph's host:
    its iroh endpoint starts (if it is not already running for another hosted graph), the graph
-   gets a sequence space, and the existing change log is sequenced from 1.
+   gets a local receipt log for the history it serves.
 2. The owner creates an invite with a role (viewer or editor), an expiry and a number of uses:
 
    ```
@@ -116,20 +103,9 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
 
 ### When the Host Is Offline
 
-The host is the sequencer, so new operations from peers are acknowledged only while it is
-online. Everyone keeps working offline against their replica, and the outboxes drain when the
-host returns, with the conflict rules of sync.md. Each peer's window shows "Waiting for Dana's
-PC" instead of "Offline". This is the honest limit of hosting from a desktop, and the reason to
-offer moving the graph:
-
-- **Promote to a server.** The owner chooses "Move to Server", signs in to a `kastalia-server`,
-  and the host uploads its snapshot and the full sequenced log, keeping the sequence numbers. The
-  host then tells every peer the graph's new remote. Peers who joined by invite keep their roles
-  on the server as invite identities until they link an account.
-- **Hand over hosting.** The owner picks another peer whose replica is up to date. That peer
-  already holds every sequenced operation, so it continues the sequence from the last number, and
-  the old host becomes a peer. The handover is an operation in the log, so every replica agrees on
-  who hosts from which sequence number on.
+Only that link waits for the PC. Other authorized links continue to sync.
+Promotion or handover transfers the baseline and original operations to a new host.
+Verify permissions there and start a separate cursor. See [Servers and Relays](sync.md#servers-and-relays).
 
 ### Security
 
@@ -195,8 +171,7 @@ administrator has no business setting someone's theme.
   the engine's `config.toml`, because it decides where graphs live, and the engine reads the old
   key once and migrates it.
 - `graphs.toml` (the registry) becomes engine state: the engine owns the list of graphs, their
-  folders and remotes. The file and its format can stay as they are, read and written only by the
-  engine, and remote secrets stay in the OS keychain.
+  folders and remotes. The engine reads the new link list and keeps secrets in the OS keychain.
 - New instance settings (sync, hosting, relays) go into `config.toml` from the start.
 
 ## What Changes in the Current Desktop Code
@@ -207,50 +182,21 @@ The desktop code is being written in the MVP thread, so these are its changes to
    move the graph list, open, close and import entry points from the GUI into it. The GUI keeps
    all view state and holds an `Engine` handle. No behaviour changes, and the benchmarks must not
    move.
-2. Move the device id out of `graph.db` into the engine's per-installation state as an ed25519
-   key (sync.md, Phase 0, item 1).
-3. The registry's `remote` grows a kind: a server URL with an account, or a peer host with its
-   endpoint id. Its `auth` becomes `oidc`, `local` or `invite` instead of `password`.
+2. Keep the [signing key](sync.md#identity-and-permissions) outside the graph file.
+3. Migrate the registry to a list of links per graph.
 4. Instance settings move behind the engine as described under Settings: the `library` key leaves
    `settings.toml` for `config.toml`, the registry becomes engine state, and the Settings dialog
    gains a Sharing page (relays, whether this PC may host) backed by the engine.
 
-The `Edit` model, harmos usage, storage schema and the rule that every change is an `Edit`
-committed through the workspace stay as they are.
-
-## Phasing
-
-These fit into the phases of sync.md:
-
-- **Phase 1:** the engine split with the benchmark gate, `SequencedLog` with both
-  implementations, and sync between one user's devices through a server.
-- **Phase 2** (real time) adds hosting from the desktop: the iroh transport, invites, the access
-  list in `graph.db`, LAN and internet joining, relay settings, and `kastalia-server relay`.
-  Hosting depends on `Subscribe` and Loro text, because people who join a session expect to type
-  together.
-- **Phase 3:** promote to a server, hand over hosting, and linking invite identities to accounts.
+Every graph change remains an `Edit` committed through the workspace.
+See the [sync rollout](sync.md#phased-plan) for storage and protocol changes.
 
 ## Implemented So Far
 
-Hosting from the desktop came ahead of the server, on the same op log:
+The [current implementation](sync.md#current-implementation) still sequences one host's log
+and rebases pending structural changes. The desktop runs a server through an iroh tunnel.
+Schema 5 removed the graph's peer and invite tables. The server checks account roles.
 
-- **Sequencing.** A hosted graph's store is its own sequencer: `start_hosting` numbers the
-  existing log from 1 in `seq` order, and every later commit fills `server_seq` in the same
-  transaction. Remote operations are logged with their original envelopes (device, counter,
-  clock, actor) and are idempotent on `(device, counter)`.
-- **Replicas.** A joiner receives a snapshot (sequence 0) and the log, adopts the host's graph
-  id, and keeps unsent operations as rows with `server_seq IS NULL`. Remote operations commit
-  through the workspace under the `sync` principal, so they never enter anyone's undo. Field
-  writes are last writer wins in sequence order with pending local writes on top; when local
-  structural changes are pending, the replica replays the log in sequence order and commits the
-  difference as one `rebase` edit, so every replica converges (property-tested over shuffled
-  concurrent histories, cycles included).
-- **Transport.** `kastalia-transport` runs gRPC (`kastalia.sync.v1.SyncService`) over iroh QUIC
-  streams dialled by public key, with n0 relays and DNS lookup by default. The protocol keeps to
-  unary calls and one server stream, as gRPC-Web needs.
-- **Access.** `peers` and `invites` tables in `graph.db`; invites hold only the SHA-256 of their
-  secret, expire after 7 days by default and can be single use. Viewers cannot push; pushed
-  operations are attributed to `peer:<name>`.
 - **App.** File > Join Shared Graph…, the Share dialog's Share From This PC (people, roles,
   invites, revoke, Stop Sharing), a status line in the top bar ("Shared · 2 Others Here",
   "Waiting for Dana's PC"), and peers' cursors through the agents' presence. The device key is

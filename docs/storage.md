@@ -235,8 +235,11 @@ under the old parent or a `text` with the old content.
 | `payload` | BLOB | `kastalia.model.v1.Op`, protobuf, with the operation's new values |
 | `server_seq` | INTEGER NULL | The host's sequence number. A hosting store fills it when it logs; a replica fills it when the host acknowledges or sends the row; `NULL` means not yet sequenced (a replica's outbox, or a graph that was never shared). Snapshot rows a replica starts from have `0` |
 
+These are schema 6 semantics. The [proposed migration](sync.md#storage-migration) moves
+receipts and cursors to each link. [Field versions](sync.md#field-versions) decide conflicts.
+
 To follow a graph live, remember the last `seq` you processed and poll
-`SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `batch`
+`SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `(device, batch)`
 came from one commit. The `refs` table and other derived indexes are never logged.
 
 The version 2 log, which listed touched nodes per commit, is kept unchanged as `legacy_changes`.
@@ -249,19 +252,11 @@ Key-value state for sync. Keys in use:
 | --- | --- |
 | `role` | `host` while this graph is shared from this PC |
 | `cursor` | On a replica, the last host sequence number applied |
-| `remote` | On a replica, the host's endpoint id (public key) |
-| `remote_addresses` | Last known direct addresses and relay of the host |
+| `remote_server` | The URL of the server this replica follows |
 | `remote_host_name` | The host's display name, such as "Dana's PC" |
 | `remote_role` | This device's role on the host: `viewer`, `editor` or `owner` |
 
-### `peers` and `invites`
-
-A shared graph's access list. `peers` holds each admitted device key (`key`), its display
-`name`, `role` (`viewer`, `editor` or `owner`), the `invite` it joined with and `joined_at`.
-`invites` holds `id`, the SHA-256 `secret_hash` (never the secret), `role` (`viewer` or
-`editor`), `created_at`, `expires_at`, `uses_left` (NULL for unlimited) and `revoked_at`.
-Revoking an invite also removes the peers it admitted. Both tables are created when missing and
-stay empty for a graph that was never shared.
+Version 5 removed the peer and invite tables and the old endpoint keys.
 
 ## Page Namespaces
 
@@ -439,22 +434,20 @@ released revision of `Edit` is kept as a `Superseded` shape registered with
 
 ## Sync Readiness
 
-Version 3 applies phase 0 of [the sync design](sync.md). It differs from that design in these ways,
-which the design should take on:
+The [current sync implementation](sync.md#current-implementation) uses one host. The following
+notes describe the stored format before the proposed migration.
 
-- **Device ID in the graph file.** `device_id` is stored in `meta`, as the design says. A copied
-  database file therefore carries the same device ID. Before sync ships, the device ID should move to
-  per-installation app state, with `meta` keeping only the graph ID.
+- **Device ID in the graph file.** `claim_device` changes `meta.device_id` when it detects a
+  different file identity. This does not authenticate the writer.
 - **Operation set.** The log has `create`, `place`, `text`, `title`, `fold`, `value`, `delete` and
-  `undelete`. There is no `SetJournal`, because the journal day is set only at creation.
+  `undelete`, plus `file` since version 4. There is no `SetJournal`, because the journal day is set only at creation.
 - **Create over a tombstone.** Creating a node whose ID is a tombstone replaces the tombstone. That is
   how a redo brings back a block its undo deleted, since the history re-applies the original edit.
 - **Tombstone shape.** A deleted subtree keeps its shape: only its root leaves its parent's children,
   and `deleted_with` records the root, so an `undelete` brings back exactly what one delete took.
 - **Undo.** The history still undoes locally through Harmos, with an inverse that is now a patch of
   forward operations rather than a node snapshot. Undo history stays per device and per session.
-- **Multi-valued properties.** Only the storage shape exists (`member`, nullable values). No
-  property is multi-valued in the app yet.
+- **Multi-valued properties.** Tags use one member row per tag with a null value for removal.
 - **Journal IDs.** Only journal pages created from version 3 on derive their ID. Existing journal
   pages keep their UUIDv7 rather than being re-keyed, since every reference, property and log entry
   points at them.
