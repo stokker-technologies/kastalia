@@ -83,6 +83,10 @@ pub struct Settings {
     /// How the app looks for new releases.
     #[serde(skip_serializing_if = "Updates::is_default")]
     pub updates: Updates,
+
+    /// Whether the welcome guide was offered, which happens once, on the first launch.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub welcomed: bool,
 }
 
 /// The `[updates]` table.

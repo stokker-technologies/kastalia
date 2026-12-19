@@ -457,6 +457,7 @@ impl Outliner {
         };
         this.apply_theme(window, cx);
         this.adopt_all_tags();
+        this.welcome_once(cx);
         this.serve(window, cx);
         this.connect_peers(window, cx);
         this.sync_servers(window, cx);
@@ -1831,6 +1832,7 @@ impl Render for Outliner {
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
             .on_action(cx.listener(|this, _: &crate::palette::OpenCommandPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::welcome::ShowWelcome, window, cx| this.show_welcome(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
@@ -2663,6 +2665,31 @@ mod tests {
         assert_eq!(after.status, Status::Todo, "done on a repeating task leaves it to do");
         let next = kastalia_domain::task::Day::parse(&today).unwrap().add_days(7).to_text();
         assert_eq!(after.scheduled, Some(next));
+    }
+
+    #[gpui_kit::test]
+    fn the_welcome_guide_opens_once_on_a_fresh_graph_and_from_help(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let config = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, cx| {
+            this.config_dir = Some(config.path().to_owned());
+            this.welcome_once(cx);
+        });
+        let guide = outliner.read_with(cx, |this, _| {
+            let guide = this.workspace.index().find_page(crate::welcome::TITLE).expect("the first launch writes the guide");
+            assert_eq!(this.route, Route::Page(guide), "and opens it");
+            assert!(this.settings.welcomed);
+            assert!(this.workspace.read(|graph| graph.node(guide).unwrap().children.len()) >= 6);
+            guide
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Journals, window, cx)));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::welcome::ShowWelcome), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(guide), "Help > Welcome Guide opens the same page"));
+        outliner.update(cx, |this, cx| {
+            this.route = Route::Journals;
+            this.welcome_once(cx);
+            assert_eq!(this.route, Route::Journals, "the guide is offered only once");
+        });
     }
 
     #[gpui_kit::test]
