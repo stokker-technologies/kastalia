@@ -24,7 +24,7 @@ use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
 
 // Local Imports
 use kastalia_domain::edits::Entry;
-use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, SCHEDULED, STATUS, Status, strip_marker};
+use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, REPEAT, Repeat, SCHEDULED, STATUS, Status, strip_marker};
 use kastalia_domain::{NodeId, Property, PropertyKind};
 
 /* === Constants === */
@@ -82,6 +82,12 @@ pub fn from_markdown(text: &str, source: &str) -> Parsed {
                     key: key.to_owned(),
                     value: Property { kind: PropertyKind::Date, value: date },
                 });
+                // A Repeater in the Stamp, Such as `.+1d`, Makes the Task Repeat.
+                if let Some(repeat) = stamp_repeat(&trimmed[at + marker.len()..])
+                    && !properties.iter().any(|entry| entry.key == REPEAT)
+                {
+                    properties.push(text_entry(REPEAT, &repeat.to_text()));
+                }
                 planned = true;
             }
         }
@@ -195,6 +201,13 @@ fn stamp_ms(text: &str) -> Option<i64> {
 }
 
 /// An Org timestamp's date as `YYYY-MM-DD`.
+/// The repeater inside a stamp, such as the `.+1w` of `<2024-01-05 Fri .+1w>`.
+fn stamp_repeat(text: &str) -> Option<Repeat> {
+    let inner = text.trim().strip_prefix(['[', '<'])?;
+    let inner = &inner[..inner.find([']', '>'])?];
+    inner.split_whitespace().skip(1).find_map(Repeat::parse)
+}
+
 fn stamp_date(text: &str) -> Option<String> {
     let (date, _) = stamp(text)?;
     Some(format!("{:04}-{:02}-{:02}", date.year(), u8::from(date.month()), date.day()))
@@ -244,6 +257,9 @@ mod tests {
         let clock = Clock::parse(&clock.value.value).unwrap();
         assert_eq!(clock.end.unwrap() - clock.start, 30 * 60 * 1000);
         assert_eq!(from_markdown(text, "abc"), parsed, "ids are stable");
+        assert_eq!(value(&parsed, REPEAT), None);
+        let repeating = from_markdown("TODO water plants\nSCHEDULED: <2024-01-05 Fri .+3d>", "abc");
+        assert_eq!(value(&repeating, REPEAT), Some(".+3d"), "a stamp's repeater makes the task repeat");
     }
 
     #[test]

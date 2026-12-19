@@ -212,8 +212,9 @@ impl Outliner {
         if self.editing == Some(block) {
             self.commit_text(window, cx);
         }
-        let edit =
-            self.workspace.read(|graph| task::set_status(graph, block, status, now_ms(), LOCAL, NodeId::generate()).map_err(Into::into));
+        let edit = self
+            .workspace
+            .read(|graph| task::set_status(graph, block, status, now_ms(), LOCAL, NodeId::generate(), &today_text()).map_err(Into::into));
         let result = match self.report(edit) {
             Some(edit) => self.workspace.apply(edit),
             None => return,
@@ -259,6 +260,21 @@ impl Outliner {
         cx.notify();
     }
 
+    /// Makes a task repeat, or stop repeating with `None`. A repeating task without a date is
+    /// scheduled for today, since a repeat moves its dates on.
+    pub(crate) fn set_task_repeat(&mut self, block: NodeId, repeat: Option<task::Repeat>, cx: &mut Context<Self>) {
+        let undated = self
+            .workspace
+            .read(|graph| graph.node(block).and_then(Task::of).is_some_and(|task| task.scheduled.is_none() && task.deadline.is_none()));
+        let mut edit = task::set_repeat(block, repeat);
+        if repeat.is_some() && undated {
+            edit.changes.extend(task::set_date(block, SCHEDULED, Some(&today_text())).changes);
+        }
+        let result = self.workspace.apply(edit);
+        self.report(result);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_logbook(&mut self, block: NodeId, cx: &mut Context<Self>) {
         if !self.tasks.logbooks.remove(&block) {
             self.tasks.logbooks.insert(block);
@@ -277,9 +293,9 @@ impl Outliner {
             return;
         }
         let rest = rest.to_owned();
-        let edit = self
-            .workspace
-            .read(|graph| task::set_status(graph, block, Some(status), now_ms(), LOCAL, NodeId::generate()).map_err(Into::into));
+        let edit = self.workspace.read(|graph| {
+            task::set_status(graph, block, Some(status), now_ms(), LOCAL, NodeId::generate(), &today_text()).map_err(Into::into)
+        });
         if let Some(edit) = self.report(edit) {
             let result = self.workspace.apply(edit);
             self.report(result);
@@ -331,6 +347,9 @@ impl Outliner {
             let overdue = !task.status.closed() && date.as_str() < today.as_str();
             let chip = TaskChip::new(("deadline", key(block)), "calendar-clock", date.clone());
             chips.push(if overdue { chip.color(palette.danger) } else { chip }.into_any_element());
+        }
+        if let Some(repeat) = task.repeat {
+            chips.push(TaskChip::new(("repeat", key(block)), "repeat", repeat.label()).into_any_element());
         }
         if !task.clocks.is_empty() {
             let chip = TaskChip::new(("clock", key(block)), "timer", format_duration(total))
@@ -508,6 +527,15 @@ fn task_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, c
             outliner.update(cx, |this, cx| this.set_task_date(block, date_key, days, cx)).ok();
         }));
     }
+    popup = popup.separator().label("Repeat");
+    let repeats = ["+1d", "+1w", "+1m", "+1y"].map(|step| task::Repeat::parse(&format!(".{step}")));
+    for repeat in repeats.into_iter().chain([None]) {
+        let outliner = outliner.clone();
+        let name = repeat.map_or_else(|| "No Repeat".to_owned(), task::Repeat::label);
+        popup = popup.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
+            outliner.update(cx, |this, cx| this.set_task_repeat(block, repeat, cx)).ok();
+        }));
+    }
     let outliner = outliner.clone();
     popup.separator().item(PopupMenuItem::new("Remove Task").on_click(move |_, window, cx| {
         outliner.update(cx, |this, cx| this.set_task_status(block, None, window, cx)).ok();
@@ -515,7 +543,7 @@ fn task_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, c
 }
 
 /// Today as `YYYY-MM-DD` in the local time zone, for comparing with deadlines.
-fn today_text() -> String {
+pub(crate) fn today_text() -> String {
     let date = kastalia_runtime::journal::today();
     format!("{:04}-{:02}-{:02}", date.year(), u8::from(date.month()), date.day())
 }

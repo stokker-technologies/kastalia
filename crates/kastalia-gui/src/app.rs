@@ -2644,6 +2644,28 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn repeating_tasks_come_back_with_their_dates_moved_on(cx: &mut TestAppContext) {
+        use kastalia_domain::task::{Repeat, Status, Task};
+        let (window, outliner) = open(cx);
+        let block = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            this.workspace.read(|graph| graph.node(notes).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.set_task_status(block, Some(Status::Todo), window, cx)));
+        act(window, cx, |_, cx| outliner.update(cx, |this, cx| this.set_task_repeat(block, Repeat::parse(".+1w"), cx)));
+        let task = |cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| Task::of(graph.node(block).unwrap()).unwrap()))
+        };
+        let today = crate::tasks::today_text();
+        assert_eq!(task(cx).scheduled.as_deref(), Some(today.as_str()), "a repeat needs a date, so it schedules today");
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.set_task_status(block, Some(Status::Done), window, cx)));
+        let after = task(cx);
+        assert_eq!(after.status, Status::Todo, "done on a repeating task leaves it to do");
+        let next = kastalia_domain::task::Day::parse(&today).unwrap().add_days(7).to_text();
+        assert_eq!(after.scheduled, Some(next));
+    }
+
+    #[gpui_kit::test]
     fn search_opens_pages_blocks_and_new_pages(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let (odyssey, notes, block) = outliner.update(cx, |this, _| {

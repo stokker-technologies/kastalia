@@ -14,6 +14,7 @@ the GUI, the graph service, the SDKs, MCP and future plugins.
 | `priority` | text | `urgent`, `high`, `medium`, `low` |
 | `scheduled` | date | `YYYY-MM-DD`, when the task is planned for |
 | `deadline` | date | `YYYY-MM-DD`, when it is due |
+| `repeat` | text | Logseq's repeater: `+1w` moves the dates on once, `++1w` past today, `.+1w` from the day it was done; units `d`, `w`, `m`, `y` |
 | `logbook/<entry>` | clock | One time log entry per member |
 
 Only blocks are tasks; a page's `status` property is an ordinary property. Logseq's `LATER` and
@@ -45,6 +46,8 @@ status together with the clock it started or stopped:
 - Entering Doing starts a new entry for the caller's principal, unless one is already running.
 - Leaving Doing, for any status or none, stops every running entry at that moment.
 - Removing the status keeps the time log and the dates, so time stays on record.
+- Marking a task with a `repeat` and a date done keeps it Todo and moves its scheduled and deadline
+  dates on, as Logseq's repeaters do. A month step on the 31st lands on a shorter month's last day.
 
 The entry id and the time are chosen by the caller and carried in the edit, so applying an edit is
 deterministic, as undo, redo and sync require.
@@ -59,9 +62,9 @@ deterministic, as undo, redo and sync require.
 - The slash commands `/todo`, `/doing`, `/done` and `/canceled` set a status.
 - The marker before a task's text moves it Todo, Doing, Done and back to Todo on a click. A
   right-click offers every status, the priorities, scheduling and deadlines for today or tomorrow,
-  and Remove Task.
+  a repeat (every day, week, month or year; a task without a date is scheduled today), and Remove Task.
 - Chips under the text show the priority, the dates (an open task past its deadline in the danger
-  colour) and the logged time, which ticks while the clock runs; a click on it opens the time log.
+  colour), the repeat and the logged time, which ticks while the clock runs; a click on it opens the time log.
   Done and Canceled tasks fade.
 - Go > Tasks (Alt+6), also in the sidebar, lists tasks across the graph, Doing first, filtered by
   Open, a status or All. Each task is its own block, editable in place, under its page's title.
@@ -72,7 +75,8 @@ The Logseq reader maps the database's status, priority, scheduled and deadline p
 values, and rebuilds the time log from Logseq's status history: each stretch in Doing becomes an
 entry, still running if the block is still Doing. Text that carries Markdown task syntax, from
 graphs converted from Markdown files, is read too: the leading marker, a `[#A]` priority,
-`SCHEDULED:` and `DEADLINE:` lines and the `:LOGBOOK:` drawer's `CLOCK:` lines. Imported entries
+`SCHEDULED:` and `DEADLINE:` lines with their repeaters (`<2024-01-05 Fri .+1w>`) and the
+`:LOGBOOK:` drawer's `CLOCK:` lines; Markdown export writes repeaters back the same way. Imported entries
 are attributed to `import:logseq` and keyed by the block and start time, so importing again adds
 nothing twice.
 
