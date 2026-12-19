@@ -19,6 +19,7 @@ pub mod fixture;
 pub mod graph;
 pub mod index;
 pub mod markup;
+pub mod merge;
 pub mod metadata;
 pub mod namespace;
 pub mod order;

@@ -200,7 +200,7 @@ impl Index {
         self.index(graph, ids);
     }
 
-    fn index(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
+    pub(crate) fn index(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
         for id in ids {
             self.forget(id);
             let Some(node) = graph.node(id) else { continue };
