@@ -12,6 +12,7 @@
 /* === Modules === */
 
 mod logseq;
+mod markdown;
 
 /* === Re-Exports === */
 

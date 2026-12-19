@@ -72,7 +72,9 @@ mix of Logseq and VS Code conventions, and a binding in `keybindings/user.toml` 
 keys (`""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart
 after editing; a binding that cannot be read is named in the status bar.
 
-Import a Logseq graph from File > Import > Logseq Graph. File > New Graph, Open Graph and Manage Graphs
+Import a Logseq DB graph from File > Import > Logseq DB Graph, and a Logseq file graph, an Obsidian
+vault or any folder of Markdown notes from File > Import > Markdown Folder. File > Export writes pages
+as PDF or Markdown, and Graph as Markdown writes the whole graph as a folder Logseq and Obsidian open. File > New Graph, Open Graph and Manage Graphs
 add, open and forget graphs; a graph can carry a sync remote, whose password or token is kept in
 the system keychain.
 

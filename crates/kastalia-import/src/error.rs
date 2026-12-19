@@ -45,6 +45,9 @@ pub enum Error {
     #[error("the Logseq graph is damaged: {0}")]
     Corrupt(String),
 
+    #[error("{0} holds no Markdown files")]
+    NotMarkdown(PathBuf),
+
     #[error("transit: {0}")]
     Transit(String),
 

@@ -37,6 +37,7 @@ gpui_kit::actions!(
         ConnectToServer,
         ManageGraphs,
         ImportLogseq,
+        ImportMarkdown,
         RestoreBackup,
         ShowBackups,
         ExportPdf,
@@ -93,7 +94,10 @@ impl Menus {
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
-            MenuItem::submenu(Menu::new("Import").items([MenuItem::action("Logseq Graph…", ImportLogseq)])),
+            MenuItem::submenu(Menu::new("Import").items([
+                MenuItem::action("Logseq DB Graph…", ImportLogseq),
+                MenuItem::action("Markdown Folder (Logseq, Obsidian)…", ImportMarkdown),
+            ])),
             MenuItem::submenu(Menu::new("Export").items([
                 MenuItem::action("Pages as PDF…", ExportPdf),
                 MenuItem::action("Pages as Markdown…", ExportMarkdown),
