@@ -322,7 +322,8 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         return;
     }
     let out = &mut *writer.out;
-    let empty = node.content.trim().is_empty();
+    // A File Block Prints as Its File, Below, Not as the Fence That Names It.
+    let empty = node.content.trim().is_empty() || kastalia_domain::file_block::is_file_block(&node.content);
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
     if !empty || !node.files.is_empty() {
         if depth > 0 {

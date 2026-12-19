@@ -61,6 +61,7 @@ const COPY_SCALE: f32 = 2.;
 pub enum Fenced {
     Diagram(String),
     Drawing(String),
+    File,
     Code { language: String, body: String },
 }
 
@@ -75,6 +76,7 @@ impl Fenced {
         Some(match fence.language {
             D2 => Self::Diagram(fence.body.to_owned()),
             kastalia_ink::LANGUAGE => Self::Drawing(fence.body.to_owned()),
+            kastalia_domain::file_block::LANGUAGE => Self::File,
             language => Self::Code {
                 language: language.to_owned(),
                 body: fence.body.to_owned(),
@@ -85,8 +87,9 @@ impl Fenced {
 
 impl Outliner {
     /// A fenced block that is not being edited.
-    pub(crate) fn render_fenced(&self, id: NodeId, fenced: Fenced, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_fenced(&self, id: NodeId, host: Option<NodeId>, fenced: Fenced, cx: &mut Context<Self>) -> AnyElement {
         match fenced {
+            Fenced::File => self.render_file_block(id, host, cx),
             Fenced::Diagram(source) => self.render_diagram(id, source, cx),
             Fenced::Drawing(body) => self.render_drawing(id, body, cx),
             Fenced::Code { language, body } => self.render_code(id, language, body, cx),
@@ -166,16 +169,11 @@ impl Outliner {
     }
 
     fn render_diagram(&self, id: NodeId, source: String, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.palette;
         let shown = match self.diagrams.state(&source, cx) {
             State::Ready(shown) => self.diagram_image(&shown, cx).into_any_element(),
             State::Pending => placeholder("Drawing the diagram…", cx).into_any_element(),
-            State::Failed(message) => v_stack()
-                .w_full()
-                .gap_1()
-                .child(code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx))
-                .child(div().text_size(ui(13.)).text_color(palette.danger).child(message))
-                .into_any_element(),
+            // The Error Card Under the Block Says What Failed and How to Fix It.
+            State::Failed(_) => code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(),
         };
         let (copied, menu_source, outliner) = (source.clone(), source.clone(), cx.entity().downgrade());
         let content = div()

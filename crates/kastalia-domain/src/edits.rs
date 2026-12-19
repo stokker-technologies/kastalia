@@ -114,6 +114,7 @@ edits! {
     ConvertTags,
     EditBlocks,
     CollapseBlocks,
+    InsertFiles,
 }
 
 /* === Type Aliases === */
@@ -297,6 +298,23 @@ pub struct SetProperties {
 pub struct PropertyChange {
     pub key: String,
     pub value: Option<Property>,
+}
+
+/// Adds a file block for each file under `parent` as one step, as pasting or dropping files does:
+/// each block's text is the `file` fence naming its blob, and it holds that file's row. See
+/// [`crate::file_block`].
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct InsertFiles {
+    pub parent: NodeId,
+    pub blocks: Vec<NewFile>,
+}
+
+/// One file block `InsertFiles` adds.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct NewFile {
+    pub block: NodeId,
+    pub order: String,
+    pub file: File,
 }
 
 /// Attaches a file whose bytes are already in the blob store to a live node.
@@ -824,6 +842,54 @@ impl Lower for AttachFile {
             file: self.file.id,
             entry: Some(self.file.clone()),
         })]
+    }
+}
+
+impl Lower for InsertFiles {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require(self.parent)?;
+        let mut blocks = std::collections::HashSet::new();
+        let mut files = std::collections::HashSet::new();
+        for new in &self.blocks {
+            graph.require_absent(new.block)?;
+            check_order(new.block, &new.order)?;
+            if !blocks.insert(new.block) {
+                return Err(Error::NodeTaken(new.block));
+            }
+            if !files.insert(new.file.id) {
+                return Err(Error::FileTaken(new.file.id));
+            }
+            AttachFile {
+                node: self.parent,
+                file: new.file.clone(),
+            }
+            .check(graph)?;
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.blocks
+            .iter()
+            .flat_map(|new| {
+                [
+                    Op::Create(CreateNode {
+                        id: new.block,
+                        kind: Kind::Block,
+                        parent: Some(self.parent),
+                        order: new.order.clone(),
+                        title: String::new(),
+                        content: crate::file_block::fence(&new.file.hash),
+                        journal: None,
+                    }),
+                    Op::File(SetFile {
+                        node: new.block,
+                        file: new.file.id,
+                        entry: Some(new.file.clone()),
+                    }),
+                ]
+            })
+            .collect()
     }
 }
 
@@ -1721,6 +1787,31 @@ mod tests {
         assert_eq!(graph.node(NodeId(3)).unwrap().file(FileId(7)), Some(&file), "undoing a detach brings the row back");
         commit(&mut graph, undo);
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn dropped_files_become_child_file_blocks_in_one_step() {
+        let mut graph = page();
+        let file = |id: u128, name: &str| File {
+            id: FileId(id),
+            hash: format!("{:064x}", id),
+            name: name.into(),
+            mime: "image/png".into(),
+            size: 42,
+        };
+        let before = graph.clone();
+        let edit = crate::file_block::insert(&graph, NodeId(3), vec![file(7, "a.png"), file(8, "b.png")]).unwrap();
+        let blocks: Vec<NodeId> = edit.blocks.iter().map(|new| new.block).collect();
+        let undo = commit(&mut graph, edit);
+        assert_eq!(graph.node(NodeId(3)).unwrap().children, blocks, "the files come in order, under the block");
+        let first = graph.node(blocks[0]).unwrap();
+        assert_eq!(crate::file_block::file_of(first), Some(&file(7, "a.png")));
+        assert_eq!(graph.file_owner(FileId(8)), Some(blocks[1]));
+        let taken = crate::file_block::insert(&graph, NodeId(3), vec![file(7, "a.png")]).unwrap();
+        assert_eq!(Edit::from(taken).check(&graph), Err(Error::FileTaken(FileId(7))));
+        commit(&mut graph, undo);
+        assert_eq!(graph.nodes, before.nodes, "one undo takes all the files back");
+        assert!(blocks.iter().all(|block| graph.tombstone(*block).is_some()));
     }
 
     #[test]

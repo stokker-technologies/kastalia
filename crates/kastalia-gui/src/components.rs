@@ -17,6 +17,7 @@
 
 // Standard Library Imports
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 // Third Party Imports
@@ -205,6 +206,41 @@ pub struct Chip {
     text: SharedString,
     count: usize,
     on_click: Option<Handler>,
+}
+
+/// What went wrong with a block that cannot be shown as written, such as a diagram that does not
+/// draw, a formula that does not typeset, a drawing with lines this version cannot read or media
+/// with no codec: a title, the error itself, numbered steps that tell the reader how to fix the
+/// block, and buttons for the fixes the app can do, such as Edit Source. It sits under the block,
+/// where attachments sit.
+#[derive(IntoElement)]
+pub struct BlockError {
+    id: ElementId,
+    title: SharedString,
+    detail: Option<SharedString>,
+    steps: Vec<SharedString>,
+    actions: Vec<AnyElement>,
+}
+
+/// One tile of a `Masonry`: its element, and how tall it is at a given column width, so the tiles
+/// can be shared out between the columns before they are laid out.
+pub struct Tile {
+    build: Box<dyn FnOnce(f32) -> AnyElement>,
+    height: Box<dyn Fn(f32) -> f32>,
+}
+
+/// Tiles of different heights, such as attached images and files, in columns of one width. Tiles
+/// fill the columns across first: each goes to the shortest column, the leftmost on a tie, so
+/// they read left to right and top to bottom. The column count follows the width the masonry
+/// had when it was last laid out, which `width` keeps between frames.
+#[derive(IntoElement)]
+pub struct Masonry {
+    id: ElementId,
+    width: Rc<Cell<f32>>,
+    min_column: f32,
+    max_column: f32,
+    gap: f32,
+    tiles: Vec<Tile>,
 }
 
 /// Adds behaviour to an element, such as a drag handle on a bullet.
@@ -631,6 +667,160 @@ impl RenderOnce for Chip {
     }
 }
 
+impl BlockError {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            detail: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// The error as the parser or decoder gave it, shown in the monospace font.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// The next step of the fix, a sentence the reader can follow.
+    pub fn step(mut self, step: impl Into<SharedString>) -> Self {
+        self.steps.push(step.into());
+        self
+    }
+
+    /// A button for a fix the app can do, such as Edit Source or Delete Block.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for BlockError {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let numbered = self.steps.len() > 1;
+        h_stack()
+            .id(self.id)
+            .items_start()
+            .w_full()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .rounded_md()
+            .border_1()
+            .border_color(palette.danger.opacity(0.45))
+            .bg(palette.danger.opacity(0.06))
+            .text_size(ui(13.))
+            .child(div().pt(px(2.)).child(icon("circle-alert", palette.danger, 16.)))
+            .child(
+                v_stack()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(palette.ink).child(self.title))
+                    .when_some(self.detail, |card, detail| {
+                        card.child(
+                            div()
+                                .px_2()
+                                .py_1p5()
+                                .rounded(px(3.))
+                                .bg(palette.plate)
+                                .font_family(MONO)
+                                .text_size(ui(12.))
+                                .text_color(palette.danger)
+                                .child(detail),
+                        )
+                    })
+                    .when(!self.steps.is_empty(), |card| {
+                        card.child(v_stack().gap_1().text_color(palette.muted).children(self.steps.into_iter().enumerate().map(
+                            |(index, step)| {
+                                let marker = if numbered { format!("{}.", index + 1) } else { "•".to_owned() };
+                                h_stack()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(div().w(ui(16.)).flex_shrink_0().text_color(palette.faint).child(marker))
+                                    .child(div().flex_1().min_w_0().child(step))
+                            },
+                        )))
+                    })
+                    .when(!self.actions.is_empty(), |card| card.child(h_stack().flex_wrap().gap_2().pt_1().children(self.actions))),
+            )
+    }
+}
+
+impl Tile {
+    /// A tile built for the width of its column, such as an image sized to fill it, and
+    /// `height(width)` tall when its column is `width` wide.
+    pub fn sized(build: impl FnOnce(f32) -> AnyElement + 'static, height: impl Fn(f32) -> f32 + 'static) -> Self {
+        Self {
+            build: Box::new(build),
+            height: Box::new(height),
+        }
+    }
+}
+
+impl Masonry {
+    /// Columns at least `min_column` and at most `max_column` wide, `gap` apart; `width` keeps the
+    /// laid-out width between frames, so the owner keeps one per place the masonry is shown.
+    pub fn new(id: impl Into<ElementId>, width: Rc<Cell<f32>>, min_column: f32, max_column: f32, gap: f32) -> Self {
+        Self {
+            id: id.into(),
+            width,
+            min_column,
+            max_column,
+            gap,
+            tiles: Vec::new(),
+        }
+    }
+
+    pub fn tiles(mut self, tiles: impl IntoIterator<Item = Tile>) -> Self {
+        self.tiles.extend(tiles);
+        self
+    }
+}
+
+impl RenderOnce for Masonry {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // Before the First Layout the Width Is Unknown: Guess a Column's Worth, Then Lay Out Again.
+        let known = self.width.get();
+        let width = if known > 0. { known } else { self.max_column };
+        let (columns, column) = masonry_columns(width, self.min_column, self.max_column, self.gap, self.tiles.len());
+        let heights: Vec<f32> = self.tiles.iter().map(|tile| (tile.height)(column) + self.gap).collect();
+        let placed = masonry_place(&heights, columns);
+        let mut tiles: Vec<Option<AnyElement>> = self.tiles.into_iter().map(|tile| Some((tile.build)(column))).collect();
+        let measured = self.width.clone();
+        h_stack()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .items_start()
+            .gap(px(self.gap))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let width = bounds.size.width.as_f32();
+                        if (measured.get() - width).abs() > 0.5 {
+                            measured.set(width);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(placed.into_iter().map(|indices| {
+                v_stack()
+                    .w(px(column))
+                    .flex_shrink_0()
+                    .gap(px(self.gap))
+                    .children(indices.into_iter().filter_map(|index| tiles[index].take()))
+            }))
+    }
+}
+
 impl BlockRow {
     pub fn new(id: impl Into<ElementId>, depth: usize, body: impl IntoElement) -> Self {
         Self {
@@ -687,8 +877,7 @@ impl RenderOnce for BlockRow {
         let parent = self.has_children;
         let collapsed = parent && self.collapsed;
         let toggle = self.on_toggle;
-        let guides = (0..self.depth)
-            .map(|level| div().absolute().top_0().bottom_0().left(px(level as f32 * INDENT + ARROW + BULLET / 2.)).w_px().bg(palette.rule));
+        let guides = indent_guides(self.depth, &palette);
         let arrow =
             div().id("arrow").w(px(ARROW)).h(line_px(cx) * self.line_scale).flex().items_center().justify_center().flex_shrink_0().when(
                 parent,
@@ -1058,6 +1247,37 @@ pub fn matches_words(query: &str, fields: &[&str]) -> bool {
     query.split_whitespace().all(|word| haystack.contains(&word.to_lowercase()))
 }
 
+/// How many columns a masonry `width` wide shows, and how wide each is: as many as fit at least
+/// `min` wide with `gap` between them, never more than there are `tiles`, each at most `max` wide.
+pub fn masonry_columns(width: f32, min: f32, max: f32, gap: f32, tiles: usize) -> (usize, f32) {
+    let fit = ((width + gap) / (min + gap)).floor().max(1.) as usize;
+    let columns = fit.min(tiles.max(1));
+    let column = ((width - gap * (columns - 1) as f32) / columns as f32).min(max).max(1.);
+    (columns, column)
+}
+
+/// Shares tiles of these `heights` out between `columns`, across first: each tile goes to the
+/// column that is shortest so far, the leftmost on a tie. Returns the tile indices per column.
+pub fn masonry_place(heights: &[f32], columns: usize) -> Vec<Vec<usize>> {
+    let columns = columns.max(1);
+    let mut placed = vec![Vec::new(); columns];
+    let mut tall = vec![0f32; columns];
+    for (index, height) in heights.iter().enumerate() {
+        let shortest = (0..columns).fold(0, |best, column| if tall[column] < tall[best] - 0.01 { column } else { best });
+        placed[shortest].push(index);
+        tall[shortest] += height;
+    }
+    placed
+}
+
+/// The nesting guides of a row `depth` levels deep: a line under each ancestor's bullet. Rows
+/// that are not drawn by `BlockRow`, such as a gallery of file blocks, draw them to line up.
+pub fn indent_guides(depth: usize, palette: &Palette) -> Vec<Div> {
+    (0..depth)
+        .map(|level| div().absolute().top_0().bottom_0().left(px(level as f32 * INDENT + ARROW + BULLET / 2.)).w_px().bg(palette.rule))
+        .collect()
+}
+
 /// A Lucide icon from the bundled assets, tinted.
 pub fn icon(name: &str, color: Hsla, size: f32) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).size(ui(size)).flex_shrink_0().text_color(color)
@@ -1116,3 +1336,29 @@ fn table_cell(width: Option<f32>, end: bool) -> Div {
 }
 
 /* === Tests === */
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn masonry_fits_columns_to_the_width_and_the_tiles() {
+        // Three 200-wide columns fit 640 with 12 between them; two tiles need only two.
+        assert_eq!(masonry_columns(640., 200., 480., 12., 9).0, 3);
+        assert_eq!(masonry_columns(640., 200., 480., 12., 2), (2, 314.));
+        // One tile stays at most the widest column, and a narrow masonry still has one column.
+        assert_eq!(masonry_columns(1000., 200., 480., 12., 1), (1, 480.));
+        assert_eq!(masonry_columns(120., 200., 480., 12., 4), (1, 120.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn masonry_fills_across_first_then_the_shortest_column() {
+        // The first row reads left to right; the fourth tile goes under the shortest, the second.
+        assert_eq!(masonry_place(&[300., 100., 200., 50.], 3), vec![vec![0], vec![1, 3], vec![2]]);
+        // Equal tiles wrap row by row.
+        assert_eq!(masonry_place(&[10.; 5], 2), vec![vec![0, 2, 4], vec![1, 3]]);
+        assert_eq!(masonry_place(&[], 0), vec![Vec::<usize>::new()]);
+    }
+}

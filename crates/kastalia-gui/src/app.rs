@@ -239,6 +239,10 @@ pub struct Outliner {
     pub(crate) preview_task: Option<Task<()>>,
     pub(crate) last_preview: RefCell<Option<Shown>>,
 
+    /// The attachments of each block as last laid out, by the embed it is shown in and the block,
+    /// and the pixel size of each attached image, read once per blob.
+    pub(crate) attachments: crate::files::Attachments,
+
     /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
     pub(crate) slash: Option<crate::slash::Slash>,
     pub(crate) slash_dismissed: Option<usize>,
@@ -441,6 +445,7 @@ impl Outliner {
             preview: None,
             preview_task: None,
             last_preview: RefCell::default(),
+            attachments: crate::files::Attachments::default(),
             slash: None,
             slash_dismissed: None,
             completion: None,
@@ -965,27 +970,63 @@ impl Outliner {
 
     /* --- Commands --- */
 
-    /// Attaches the files at `paths` to `block`, each as its own edit, and reports how many came in.
+    /// Adds the files at `paths` as file blocks under `block`, in one undoable edit, and reports how
+    /// many came in. Several files show as a gallery.
     pub(crate) fn attach_paths(&mut self, block: NodeId, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         self.commit_text(window, cx);
-        let files: Vec<_> = paths.iter().filter(|path| path.is_file()).collect();
-        let mut attached = 0;
-        for path in &files {
-            match self.workspace.attach_path(block, path) {
-                Ok(_) => attached += 1,
-                Err(error) => {
-                    self.status = Some(format!("Cannot attach {}: {error}", path.display()).into());
-                    cx.notify();
-                    return;
-                }
-            }
+        let files: Vec<&PathBuf> = paths.iter().filter(|path| path.is_file()).collect();
+        if files.is_empty() {
+            self.inform("Folders are not added; drop the files in them instead.".to_owned());
+            return cx.notify();
         }
-        self.inform(match (attached, files.len() < paths.len()) {
-            (1, false) => "Attached 1 file.".to_owned(),
-            (count, false) => format!("Attached {count} files."),
-            (count, true) => format!("Attached {count} files; folders are not attached."),
+        let added = self.workspace.add_file_paths(block, &files).map(|blocks| blocks.len());
+        let Some(added) = self.report(added) else { return cx.notify() };
+        self.collapse_open(block);
+        self.inform(match (added, files.len() < paths.len()) {
+            (1, false) => "Added 1 file.".to_owned(),
+            (count, false) => format!("Added {count} files."),
+            (count, true) => format!("Added {count} files; folders are not added."),
         });
         cx.notify();
+    }
+
+    /// Adds the image on the clipboard as a file block under `block`; false when it holds none.
+    pub(crate) fn paste_image(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let image = cx.read_from_clipboard().and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some((image.bytes.clone(), format!("{:?}", image.format).to_lowercase())),
+                _ => None,
+            })
+        });
+        let Some((bytes, extension)) = image else { return false };
+        self.commit_text(window, cx);
+        let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+        let now = time::OffsetDateTime::now_utc().to_offset(offset);
+        let name = format!(
+            "Pasted Image {}-{:02}-{:02} {:02}.{:02}.{:02}.{extension}",
+            now.year(),
+            u8::from(now.month()),
+            now.day(),
+            now.hour(),
+            now.minute(),
+            now.second()
+        );
+        let added = self.workspace.add_files(block, &[(name, bytes)]);
+        if self.report(added).is_some() {
+            self.collapse_open(block);
+            self.inform("Added the image.".to_owned());
+        }
+        cx.notify();
+        true
+    }
+
+    /// Opens a collapsed block, so files just added under it show.
+    fn collapse_open(&mut self, block: NodeId) {
+        let collapsed = self.workspace.read(|graph| graph.node(block).is_some_and(|node| node.collapsed));
+        if collapsed {
+            let result = self.workspace.apply(kastalia_domain::SetCollapsed { block, collapsed: false });
+            self.report(result);
+        }
     }
 
     /// Opens a file with the system's default app, under its own name. With no app registered for its
@@ -3360,30 +3401,40 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn attached_files_show_under_their_block_and_detach(cx: &mut TestAppContext) {
+    fn dropped_files_become_file_blocks_that_delete_and_undo(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
-        let path = std::env::temp_dir().join(format!("kastalia-attach-{}.txt", std::process::id()));
-        std::fs::write(&path, b"attached bytes").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let paths: Vec<std::path::PathBuf> = ["notes.txt", "data.csv"].iter().map(|name| folder.path().join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, format!("bytes of {}", path.display())).unwrap();
+        }
         let block = outliner.update(cx, |this, _| {
             let today = this.workspace.today().unwrap();
             this.workspace.read(|graph| graph.node(today).unwrap().children[0])
         });
-        act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.attach_paths(block, std::slice::from_ref(&path), window, cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.attach_paths(block, &paths, window, cx)));
+        let children = outliner.read_with(cx, |this, _| {
+            assert_eq!(this.notice.as_deref(), Some("Added 2 files."));
+            this.workspace.read(|graph| {
+                assert!(graph.node(block).unwrap().files.is_empty(), "the block itself holds no file");
+                let children = graph.node(block).unwrap().children.clone();
+                let names: Vec<String> = children
+                    .iter()
+                    .map(|child| kastalia_domain::file_block::file_of(graph.node(*child).unwrap()).unwrap().name.clone())
+                    .collect();
+                assert_eq!(names, ["notes.txt", "data.csv"], "each file is a child block, in the order dropped");
+                children
+            })
         });
-        std::fs::remove_file(&path).ok();
-        let file = outliner.read_with(cx, |this, _| {
-            assert_eq!(this.notice.as_deref(), Some("Attached 1 file."));
-            let file = this.workspace.read(|graph| graph.node(block).unwrap().files[0].clone());
-            assert_eq!(this.workspace.blobs().get(&file.hash).unwrap(), b"attached bytes", "the bytes are in the blob store");
-            file
+        outliner.read_with(cx, |this, _| {
+            let file = this.workspace.read(|graph| graph.node(children[0]).unwrap().files[0].clone());
+            assert_eq!(this.workspace.blobs().get(&file.hash).unwrap(), format!("bytes of {}", paths[0].display()).as_bytes());
         });
-        outliner.update(cx, |this, cx| this.detach(block, file.id, cx));
-        cx.run_until_parked();
-        outliner.read_with(cx, |this, _| assert!(this.workspace.read(|graph| graph.node(block).unwrap().files.is_empty())));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.delete_block(children[1], window, cx)));
+        outliner.read_with(cx, |this, _| assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().children.len()), 1));
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
         outliner.read_with(cx, |this, _| {
-            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().files.clone()), vec![file], "undo brings the file back");
+            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().children.clone()), children, "undo brings the file back");
         });
     }
 
@@ -3437,7 +3488,12 @@ mod tests {
             outliner.update(cx, |this, cx| this.attach_paths(block, std::slice::from_ref(&path), window, cx));
         });
         std::fs::remove_file(&path).ok();
-        let file = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().files[0].clone()));
+        let file = outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| {
+                let child = graph.node(block).unwrap().children[0];
+                graph.node(child).unwrap().files[0].clone()
+            })
+        });
         let name = file.name.clone();
         for (result, status) in [(Opening::Failed, Some(format!("The system could not open {name}."))), (Opening::Done, None)] {
             let asked = Arc::new(AtomicBool::new(false));

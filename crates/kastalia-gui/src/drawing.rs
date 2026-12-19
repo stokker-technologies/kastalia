@@ -122,6 +122,9 @@ type Shape = (Vec<(f32, f32)>, Colour, f32);
 pub struct Inked {
     pub drawing: Drawing,
     shapes: Vec<Option<Shape>>,
+
+    /// The lines of the fence body that did not read, counted from 1, so the block can say so.
+    pub unread: Vec<usize>,
 }
 
 /// Drawings at rest, outlined once per text and kept while they are shown, and the pictures on
@@ -213,8 +216,12 @@ pub enum Brush {
 
 impl Inked {
     fn new(drawing: Drawing) -> Self {
+        Self::with_unread(drawing, Vec::new())
+    }
+
+    fn with_unread(drawing: Drawing, unread: Vec<usize>) -> Self {
         let shapes = drawing.items.iter().map(item_shape).collect();
-        Self { drawing, shapes }
+        Self { drawing, shapes, unread }
     }
 }
 
@@ -228,7 +235,8 @@ impl Inks {
         if inked.len() >= CACHE_LIMIT {
             inked.clear();
         }
-        let made = Rc::new(Inked::new(Drawing::parse(body)));
+        let (drawing, unread) = Drawing::read(body);
+        let made = Rc::new(Inked::with_unread(drawing, unread));
         inked.insert(body.to_owned(), made.clone());
         made
     }
@@ -453,6 +461,7 @@ impl Outliner {
             sketch.inked = Rc::new(Inked {
                 drawing,
                 shapes: sketch.inked.shapes.clone(),
+                unread: Vec::new(),
             });
             cx.notify();
             return;
@@ -474,7 +483,7 @@ impl Outliner {
             let mut shapes = sketch.inked.shapes.clone();
             shapes[moving.index] = item_shape(&item);
             drawing.items[moving.index] = item;
-            sketch.inked = Rc::new(Inked { drawing, shapes });
+            sketch.inked = Rc::new(Inked { drawing, shapes, unread: Vec::new() });
             cx.notify();
             return;
         }

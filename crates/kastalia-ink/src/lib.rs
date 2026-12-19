@@ -179,31 +179,37 @@ impl Drawing {
     /// Reads the body of a drawing fence. Lines that do not read are skipped, so a hand-edited or
     /// newer drawing still shows what this version understands.
     pub fn parse(body: &str) -> Self {
+        Self::read(body).0
+    }
+
+    /// Reads the body of a drawing fence like `parse`, and also says which lines were skipped
+    /// because they did not read, counted from 1 within the body.
+    pub fn read(body: &str) -> (Self, Vec<usize>) {
         let mut drawing = Self::new();
-        for line in body.lines() {
+        let mut unread = Vec::new();
+        for (index, line) in body.lines().enumerate() {
             let mut words = line.split_whitespace();
-            match words.next() {
+            let read = match words.next() {
                 Some("size") => {
                     let mut number = || words.next().and_then(|word| word.parse::<f32>().ok()).filter(|value| value.is_finite());
-                    if let (Some(width), Some(height)) = (number(), number()) {
-                        drawing.width = width.clamp(1., 100_000.);
-                        drawing.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                    match (number(), number()) {
+                        (Some(width), Some(height)) => {
+                            drawing.width = width.clamp(1., 100_000.);
+                            drawing.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                            true
+                        }
+                        _ => false,
                     }
                 }
-                Some("image") => {
-                    if let Some(picture) = Picture::parse(words) {
-                        drawing.items.push(Item::Picture(picture));
-                    }
-                }
-                Some(tool) => {
-                    if let Some(stroke) = Stroke::parse(tool, words) {
-                        drawing.items.push(Item::Stroke(stroke));
-                    }
-                }
-                None => {}
+                Some("image") => Picture::parse(words).map(|picture| drawing.items.push(Item::Picture(picture))).is_some(),
+                Some(tool) => Stroke::parse(tool, words).map(|stroke| drawing.items.push(Item::Stroke(stroke))).is_some(),
+                None => true,
+            };
+            if !read {
+                unread.push(index + 1);
             }
         }
-        drawing
+        (drawing, unread)
     }
 
     /// The fence body that reads back as this drawing.
@@ -787,6 +793,14 @@ mod tests {
         assert_eq!(read.strokes().count(), 1);
         assert_eq!(read.strokes().next().unwrap().points[2].pressure, 1.);
         assert_eq!(Drawing::parse(""), Drawing::new());
+    }
+
+    #[::core::prelude::v1::test]
+    fn reading_names_the_lines_it_skipped() {
+        let (read, unread) = Drawing::read("size 400 300\nbrush ink 2 1,1\n\npen ink 2 1,1 3,4\nsize wide\n");
+        assert_eq!(read.strokes().count(), 1);
+        assert_eq!(unread, vec![2, 5]);
+        assert!(Drawing::read(&Drawing::new().body()).1.is_empty());
     }
 
     #[::core::prelude::v1::test]

@@ -811,6 +811,39 @@ impl Workspace {
         self.attach(node, &name, &bytes)
     }
 
+    /// Adds a file block for each file, given as its name and bytes, under `parent`, after its
+    /// children, as one undoable edit; returns the new blocks in order. See
+    /// [`kastalia_domain::file_block`].
+    pub fn add_files(&mut self, parent: NodeId, files: &[(String, Vec<u8>)]) -> Result<Vec<NodeId>> {
+        let mut rows = Vec::with_capacity(files.len());
+        for (name, bytes) in files {
+            rows.push(File {
+                id: FileId::generate(),
+                hash: self.blobs.put(bytes)?,
+                name: name.clone(),
+                mime: mime(name).to_owned(),
+                size: bytes.len() as u64,
+            });
+        }
+        let edit = self.read(|graph| kastalia_domain::file_block::insert(graph, parent, rows))?;
+        let blocks = edit.blocks.iter().map(|new| new.block).collect();
+        self.apply(edit)?;
+        Ok(blocks)
+    }
+
+    /// Adds a file block for each file at `paths` under `parent`, under its file name, like
+    /// [`Workspace::add_files`].
+    pub fn add_file_paths(&mut self, parent: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = path.as_ref();
+            let bytes = std::fs::read(path).map_err(kastalia_blobs::Error::from)?;
+            let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
+            files.push((name, bytes));
+        }
+        self.add_files(parent, &files)
+    }
+
     /// Detaches the file from `node`. The blob stays, so an undo brings the file back.
     pub fn detach(&mut self, node: NodeId, file: FileId) -> Result<()> {
         self.apply(DetachFile { node, file })

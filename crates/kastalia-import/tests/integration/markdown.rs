@@ -46,7 +46,10 @@ fn imports_a_markdown_folder_with_its_files_once() {
     let rust = graph.node(graph.find_page("Rust").unwrap()).unwrap();
     let first = graph.node(rust.children[0]).unwrap();
     assert_eq!(first.content, "Ownership");
-    assert_eq!(first.files[0].name, "own.png");
+    // The Embedded Image Becomes a File Block After the Block's Own Children.
+    let image = graph.node(*first.children.last().unwrap()).unwrap();
+    assert_eq!(kastalia_domain::file_block::file_of(image).unwrap().name, "own.png");
+    assert!(first.files.is_empty());
     assert_eq!(graph.node(rust.children[1]).unwrap().properties["status"].value, "done");
     let ideas = graph.node(graph.find_page("Ideas").unwrap()).unwrap();
     let big = graph.node(ideas.children[0]).unwrap();

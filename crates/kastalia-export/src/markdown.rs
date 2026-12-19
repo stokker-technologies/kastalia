@@ -274,7 +274,11 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
             Priority::Low => "[#C] ",
         });
     }
-    first.push_str(&to_markdown(&node.content));
+    // A File Block Is Written as Its File Link Alone, Which Logseq Reads as an Embedded File.
+    let file_block = kastalia_domain::file_block::is_file_block(&node.content);
+    if !file_block {
+        first.push_str(&to_markdown(&node.content));
+    }
     lines.push(first);
     // A Repeat Rides on Each Date, as Logseq Writes It: `SCHEDULED: <2026-12-19 Sat .+1d>`.
     let repeat =
@@ -300,7 +304,16 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
         let link = format!("{up}{}", assets.link(&file.hash, &file.name));
         let link = link.replace(' ', "%20");
         let bang = if file.mime.starts_with("image/") { "!" } else { "" };
-        lines.push(format!("{bang}[{}]({link})", file.name.replace(['[', ']'], "")));
+        let written = format!("{bang}[{}]({link})", file.name.replace(['[', ']'], ""));
+        match (file_block, lines.as_mut_slice()) {
+            (true, [first]) => {
+                if !first.is_empty() && !first.ends_with(' ') {
+                    first.push(' ');
+                }
+                first.push_str(&written);
+            }
+            _ => lines.push(written),
+        }
     }
     let mut properties: Vec<(String, String)> =
         properties(graph, node).into_iter().filter(|(key, _)| key != STATUS && key != PRIORITY && key != "id").collect();

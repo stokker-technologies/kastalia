@@ -27,7 +27,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -36,14 +36,15 @@ use gpui_kit::*;
 use crate::agents::Identity;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
 use crate::components::{
-    BlockRow, Card, Disclosure, HoverTools, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
+    BlockRow, Card, Disclosure, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
 };
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::page_list::tag_pill;
+use crate::problem::Problem;
 use crate::text::{self, Body, Hit, Rendered, Segment};
-use crate::theme::{LINE_HEIGHT, MONO, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
+use crate::theme::{LINE_HEIGHT, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
@@ -472,7 +473,7 @@ impl Outliner {
                     .on_click(cx.listener(move |this, _, window, cx| this.append_block(page, window, cx))),
             );
         }
-        v_stack().id(("outline", key(page))).children(visible.into_iter().map(|(id, depth)| self.render_block(id, depth, cx)))
+        v_stack().id(("outline", key(page))).children(self.render_rows(visible, &[], cx))
     }
 
     /// One block: its text, or the editor while it is being edited, in the block chrome.
@@ -521,7 +522,10 @@ impl Outliner {
                 && node.files.is_empty()
                 && node.properties.is_empty();
             let template = node.properties.get(kastalia_domain::template::TEMPLATE).map(|name| name.value.clone());
-            Some((rendered, !node.children.is_empty(), node.collapsed, node.files.clone(), spacer, Task::of(node), template, number, scale))
+            // A File Block's Own File Is Its Body; Any Other File Rows Show Under It.
+            let own = kastalia_domain::file_block::source(&node.content);
+            let files: Vec<File> = node.files.iter().filter(|file| Some(file.hash.as_str()) != own).cloned().collect();
+            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, Task::of(node), template, number, scale))
         });
         let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale)) = shown else {
             return div().into_any_element();
@@ -534,9 +538,10 @@ impl Outliner {
         let marks = self.find_marks(id, cx);
         let rendered = rendered.map(|rendered| rendered.map(|(body, scale, heading)| (body.mark(&marks), scale, heading)));
         let reveals = self.find_reveals(id, cx);
+        let problems = self.block_problems(id, &rendered, cx);
         let text = match rendered {
             Some(Ok((rendered, scale, heading))) => self.render_text(id, rendered, scale, heading, cx).into_any_element(),
-            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
+            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, host, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
             None => {
                 // The Slash Palette and the Link List Open Under the Editor, Painted Above the Blocks That Follow.
@@ -591,7 +596,8 @@ impl Outliner {
             .when_some(badge, |body, badge| body.child(badge))
             .when_some(chips, |body, chips| body.child(div().pl(px(22.)).child(chips)))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
-            .when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)))
+            .when(!files.is_empty(), |body| body.child(self.render_files(id, host, files, cx)))
+            .when(!problems.is_empty(), |body| body.child(self.render_problems(id, problems, cx)))
             .when_some(referrers, |body, referrers| body.child(referrers));
         let palette = self.palette;
         // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
@@ -642,71 +648,41 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// A block's attached files: images shown inline, each file as a chip that opens it with the
-    /// system's default app, offers Open and Download on right-click, and detaches from its cross.
-    fn render_files(&self, block: NodeId, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
-        v_stack().items_start().gap_1().pt_1().pb_1().children(files.into_iter().map(|file| {
-            let path = self.workspace.blobs().local_path(&file.hash).ok();
-            let image = file.mime.starts_with("image/") && file.mime != "image/svg+xml";
-            let id = file.id;
-            let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
-            let outliner = cx.entity().downgrade();
-            let image_outliner = outliner.clone();
-            let chip = h_stack()
-                .id(SharedString::from(format!("file-{id}")))
-                .group("file")
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .bg(palette.plate)
-                .text_size(ui(13.))
-                .cursor_pointer()
-                .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
-                .child(
-                    div()
-                        .max_w(px(360.))
-                        .truncate()
-                        .text_color(if path.is_some() { palette.ink } else { palette.faint })
-                        .child(file.name.clone()),
-                )
-                .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
-                .child(
-                    div()
-                        .id("detach")
-                        .opacity(0.)
-                        .group_hover("file", |cross| cross.opacity(1.))
-                        .child(icon("x", palette.muted, 12.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.detach(block, id, cx);
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
-                .context_menu(move |popup, _, _| file_menu(popup, &outliner, block, &menu));
-            v_stack()
-                .items_start()
-                .gap_1()
-                .when_some(path.filter(|_| image), |stack, path| {
-                    stack.child(
-                        div()
-                            .id(SharedString::from(format!("image-{id}")))
-                            .child(
-                                HoverTools::new(
-                                    SharedString::from(format!("image-tools-{id}")),
-                                    img(path).max_w(px(480.)).max_h(px(360.)).rounded_md(),
-                                )
-                                .tool(
-                                    ToolButton::new("copy", "copy")
-                                        .on_click(cx.listener(move |this, _, _, cx| this.copy_file(&copied, cx))),
-                                ),
-                            )
-                            .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, block, &image_menu)),
-                    )
-                })
-                .child(chip)
-        }))
+    /// What keeps a block at rest from showing as written, each shown as an error card under it.
+    /// A block being edited shows none: its editor and preview say what is wrong as it is typed.
+    fn block_problems(&self, id: NodeId, rendered: &Option<Result<(Body, f32, bool), AtRest>>, cx: &mut Context<Self>) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        match rendered {
+            Some(Ok((Body::Segments(segments), _, _))) => {
+                let messages: Vec<String> = segments
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        Segment::Failed { message, .. } => Some(message.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if !messages.is_empty() {
+                    problems.push(Problem::formulas(&messages));
+                }
+            }
+            Some(Err(AtRest::Fenced(Fenced::Diagram(source)))) => {
+                if let crate::diagram::State::Failed(message) = self.diagrams.state(source, cx) {
+                    problems.push(Problem::diagram(message));
+                }
+            }
+            Some(Err(AtRest::Fenced(Fenced::File))) => {
+                let file = self.workspace.read(|graph| graph.node(id).and_then(kastalia_domain::file_block::file_of).cloned());
+                problems.extend(self.file_problem(file.as_ref()));
+            }
+            Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) => {
+                let inked = self.inks.get(body);
+                if !inked.unread.is_empty() {
+                    problems.push(Problem::drawing(&inked.unread));
+                }
+            }
+            _ => {}
+        }
+        problems
     }
 
     /// The block editor, its text placed exactly where the rendered text sits, at the size and weight
@@ -919,7 +895,7 @@ impl Outliner {
             }
             (title, shown)
         });
-        let rows: Vec<_> = shown.into_iter().map(|(block, depth)| self.render_block(block, depth, cx)).collect();
+        let rows = self.render_rows(shown, &[], cx);
         Card::new(("group", key(source)), title).on_title(self.opener(source, cx)).children(rows).into_any_element()
     }
 
@@ -1005,47 +981,6 @@ pub fn column() -> Div {
 }
 
 /* === Private Functions === */
-
-/// An attached file's right-click menu: Open, Download, Copy for images, and Delete, which detaches
-/// it as an undoable edit; its blob is freed the next time the graph opens.
-fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, file: &File) -> PopupMenu {
-    let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
-    let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
-    popup
-        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
-            open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
-        }))
-        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
-            download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
-        }))
-        .when(crate::clipboard::is_image(&file.mime), |popup| {
-            popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
-                copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
-            }))
-        })
-        .separator()
-        .item(PopupMenuItem::new("Delete").on_click(move |_, _, cx| {
-            delete.update(cx, |this, cx| this.detach(block, id, cx)).ok();
-        }))
-}
-
-/// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.
-fn size_text(size: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if size < 1024 {
-        return format!("{size} B");
-    }
-    let mut value = size as f64 / 1024.;
-    let mut unit = 0;
-    while value >= 1024. && unit + 1 < UNITS.len() {
-        value /= 1024.;
-        unit += 1;
-    }
-    match value < 10. {
-        true => format!("{value:.1} {}", UNITS[unit]),
-        false => format!("{value:.0} {}", UNITS[unit]),
-    }
-}
 
 fn status_text(status: SharedString) -> Div {
     div().flex_1().truncate().child(status)

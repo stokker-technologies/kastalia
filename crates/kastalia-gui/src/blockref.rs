@@ -119,9 +119,7 @@ impl Outliner {
             None if rows.is_empty() => {
                 div().text_size(text_px(cx)).line_height(line_px(cx)).text_color(palette.faint).child("Empty Page").into_any_element()
             }
-            None => {
-                v_stack().children(rows.into_iter().map(|(row, depth)| self.render_block_in(row, depth, &inner, cx))).into_any_element()
-            }
+            None => v_stack().children(self.render_rows(rows, &inner, cx)).into_any_element(),
         };
         v_stack()
             .id(("embed", key(host)))
@@ -206,7 +204,7 @@ impl Outliner {
             .pb_1()
             .gap_2()
             .children(groups.into_iter().map(|(page, title, rows)| {
-                let rows: Vec<AnyElement> = rows.into_iter().map(|(row, depth)| self.render_block_in(row, depth, &inner, cx)).collect();
+                let rows: Vec<AnyElement> = self.render_rows(rows, &inner, cx);
                 Card::new(SharedString::from(format!("referrers-{block}-{page}")), title).on_title(self.opener(page, cx)).children(rows)
             }))
             .into_any_element()
