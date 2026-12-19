@@ -12,9 +12,12 @@
 // indented) with its inline markup, formulas and attached files.
 //
 // Block text is written as Typst string literals inside `#` expressions, never as markup, so no
-// character a person typed can turn into Typst syntax. Formulas are the exception, written as
-// Typst math, and attached images may still fail to load, so each records a fallback that the
-// exporter swaps in when compiling reports an error inside it.
+// character a person typed can turn into Typst syntax. Formulas and Typst function calls are the
+// exceptions, written as Typst. A formula or call that runs Typst code is written only when the
+// caller typeset it in the sandbox first and passes it in `Snippets` (see [`snippet_sources_of`]);
+// otherwise it prints as its source. Formulas, calls and attached images may still fail to
+// compile, so each records a fallback that the exporter swaps in when compiling reports an error
+// inside it.
 
 /* === Modules === */
 
@@ -23,7 +26,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -31,7 +34,7 @@ use std::ops::Range;
 
 // Local Imports
 use kastalia_domain::graph::FAVORITE;
-use kastalia_domain::markup::{self, Embed, Inline, InlineKind, ReferenceKind, fence, parse};
+use kastalia_domain::markup::{self, Embed, Inline, InlineKind, PrefixKind, ReferenceKind, fence, parse, prefix};
 use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
@@ -53,6 +56,10 @@ pub const DIAGRAM: &str = "d2";
 /// Drawn diagrams by their D2 source. The exporter cannot draw D2 itself (it may end the process),
 /// so the caller draws the page's diagrams, named by [`diagram_sources`], and passes them in.
 pub type Diagrams = HashMap<String, Diagram>;
+
+/// Typst snippets, as [`snippet_sources_of`] names them, that typeset in the sandbox within its
+/// limits, so the export may run them.
+pub type Snippets = HashSet<String>;
 
 /* === Structs === */
 
@@ -134,14 +141,14 @@ pub fn write(graph: &Graph, page: NodeId) -> Option<Document> {
 /// The Typst document for `page` with the drawn `diagrams` in place of their source, or `None`
 /// when the graph has no such page. A diagram missing from `diagrams` is written as code.
 pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Document> {
-    write_pages(graph, &[(page, 0)], diagrams)
+    write_pages(graph, &[(page, 0)], diagrams, &Snippets::new())
 }
 
 /// One Typst document for several pages, each given with its depth in the exported tree (0 for a
 /// page whose parent is not exported). The first page titles the document through the template;
 /// each later one starts with the `section` helper, its title set by its depth, then its blocks.
-/// `None` when the graph has none of the pages.
-pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams) -> Option<Document> {
+/// `None` when the graph has none of the pages. Typst code runs only in the `snippets` given.
+pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Option<Document> {
     let pages: Vec<_> = pages.iter().filter_map(|&(page, depth)| Some((graph.node(page)?, depth))).collect();
     let (first, _) = pages.first()?;
     let mut out = Document {
@@ -166,9 +173,8 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
                 properties(node)
             );
         }
-        for &child in &node.children {
-            block(graph, child, 0, diagrams, &mut Vec::new(), &mut out);
-        }
+        let mut writer = Writer { graph, diagrams, snippets, embedding: Vec::new(), out: &mut out };
+        writer.children(&node.children, 0);
     }
     Some(out)
 }
@@ -223,13 +229,74 @@ pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
     out
 }
 
+/// The Typst snippets of `pages` that run code, in order without repeats: each Typst function call
+/// this does not write as styled text, as written, and each formula that uses code, between its
+/// dollar signs. Typeset them in the sandbox before [`write_pages`] and pass the ones that worked.
+pub fn snippet_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
+    fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
+        let Some(node) = graph.node(id) else { return };
+        if fence(&node.content).is_none() {
+            for inline in parse(&node.content) {
+                if let Some(source) = snippet_source(&inline)
+                    && !out.contains(&source)
+                {
+                    out.push(source);
+                }
+            }
+        }
+        for &child in &node.children {
+            walk(graph, child, out);
+        }
+    }
+    let mut out = Vec::new();
+    for &page in pages {
+        for &child in graph.node(page).map(|node| node.children.as_slice()).unwrap_or_default() {
+            walk(graph, child, &mut out);
+        }
+    }
+    out
+}
+
+/// The snippet `inline` runs in the sandbox, if it runs Typst code.
+pub fn snippet_source(inline: &Inline) -> Option<String> {
+    match inline.kind {
+        InlineKind::Typst => Some(inline.text.clone()),
+        _ if inline.style.math && has_code(&inline.text) => Some(format!("${}$", inline.text)),
+        _ => None,
+    }
+}
+
 /* === Private Functions === */
+
+/// What writing the blocks of a document reads.
+struct Writer<'a> {
+    graph: &'a Graph,
+    diagrams: &'a Diagrams,
+    snippets: &'a Snippets,
+
+    /// The embeds being written, so one that embeds itself stops.
+    embedding: Vec<NodeId>,
+    out: &'a mut Document,
+}
+
+impl Writer<'_> {
+    /// Sibling blocks in order, numbering each run of numbered items from one.
+    fn children(&mut self, children: &[NodeId], depth: usize) {
+        let mut number = 0;
+        for &child in children {
+            let numbered = self.graph.node(child).and_then(|node| prefix(&node.content)).is_some_and(|prefix| prefix.kind == PrefixKind::Numbered);
+            number = if numbered { number + 1 } else { 0 };
+            block(self, child, depth, number);
+        }
+    }
+}
 
 /// One block as a paragraph, indented by `depth` when nested, then its files and children under it.
 /// Blocks are a way of writing, not part of the text, so paper shows no bullets or guides.
 /// A block reference shows the referenced block's text, and an embed the embedded block or page in
-/// its place; `embedding` holds the embeds being written, so one that embeds itself stops.
-fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, embedding: &mut Vec<NodeId>, out: &mut Document) {
+/// its place; the writer's `embedding` holds the embeds being written, so one that embeds itself stops.
+fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
+    let (graph, diagrams, snippets) = (writer.graph, writer.diagrams, writer.snippets);
     let Some(node) = graph.node(id) else { return };
     if let Some(embed) = markup::embed(&node.content) {
         let targets: Vec<NodeId> = match embed {
@@ -238,20 +305,16 @@ fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, embedding
                 graph.find_page(&title).and_then(|page| graph.node(page)).map(|page| page.children.clone()).unwrap_or_default()
             }
         };
-        if !embedding.contains(&id) {
-            embedding.push(id);
-            for target in targets {
-                if !embedding.contains(&target) {
-                    self::block(graph, target, depth, diagrams, embedding, out);
-                }
-            }
-            embedding.pop();
+        if !writer.embedding.contains(&id) {
+            writer.embedding.push(id);
+            let targets: Vec<NodeId> = targets.into_iter().filter(|target| !writer.embedding.contains(target)).collect();
+            writer.children(&targets, depth);
+            writer.embedding.pop();
         }
-        for &child in &node.children {
-            self::block(graph, child, depth + 1, diagrams, embedding, out);
-        }
+        writer.children(&node.children, depth + 1);
         return;
     }
+    let out = &mut *writer.out;
     let empty = node.content.trim().is_empty();
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
     if !empty || !node.files.is_empty() {
@@ -266,11 +329,24 @@ fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, embedding
                     None => out.source.push_str(&code(fence.language, fence.body)),
                 },
                 None => {
+                    let heading = prefix(&node.content).and_then(|prefix| match prefix.kind {
+                        PrefixKind::Heading(level) => Some(level),
+                        PrefixKind::Numbered => None,
+                    });
+                    if let Some(level) = heading {
+                        let _ = write!(out.source, "#heading(level: {level}, outlined: false)[");
+                    }
+                    if number > 0 {
+                        let _ = write!(out.source, "#{}", string(&format!("{number}. ")));
+                    }
                     for mut inline in parse(&node.content) {
                         if let InlineKind::BlockRef(target) = inline.kind {
                             inline.text = graph.ref_text(target).unwrap_or_else(|| "Missing Block".to_owned());
                         }
-                        self::inline(&inline, out);
+                        self::inline(&inline, snippets, out);
+                    }
+                    if heading.is_some() {
+                        out.source.push(']');
                     }
                 }
             }
@@ -301,9 +377,8 @@ fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, embedding
             out.source.push_str("]\n\n");
         }
     }
-    for &child in &node.children {
-        self::block(graph, child, depth + 1, diagrams, embedding, out);
-    }
+    let children = node.children.clone();
+    writer.children(&children, depth + 1);
 }
 
 /// A drawing block in its stacking order: its pictures, and each run of strokes between them as
@@ -376,10 +451,24 @@ fn code(language: &str, body: &str) -> String {
 }
 
 /// One styled run of block text.
-fn inline(inline: &Inline, out: &mut Document) {
+fn inline(inline: &Inline, snippets: &Snippets, out: &mut Document) {
+    if let Some(snippet) = snippet_source(inline) {
+        let raw = format!("#raw({})", string(if inline.style.math { &snippet } else { &inline.text }));
+        if !snippets.contains(&snippet) {
+            out.source.push_str(&raw);
+            return;
+        }
+        let start = out.source.len();
+        out.source.push_str(&snippet);
+        out.fallbacks.push(Fallback {
+            range: start..out.source.len(),
+            text: raw,
+        });
+        return;
+    }
     if inline.style.math {
         let raw = format!("#raw({})", string(&format!("${}$", inline.text)));
-        if has_code(&inline.text) || inline.text.trim().is_empty() {
+        if inline.text.trim().is_empty() {
             out.source.push_str(&raw);
             return;
         }
@@ -406,14 +495,30 @@ fn inline(inline: &Inline, out: &mut Document) {
         let mut expression = match &inline.kind {
             InlineKind::Reference { kind: ReferenceKind::Tag, .. } => format!("tag({})", string(line)),
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
-            InlineKind::Url(url) => format!("link({}, {})", string(url), string(line)),
+            InlineKind::Url(url) | InlineKind::Link(url) => format!("link({}, {})", string(url), string(line)),
             InlineKind::BlockRef(_) => format!("reference({})", string(line)),
-            InlineKind::Plain => string(line),
+            InlineKind::Plain | InlineKind::Typst => string(line),
         };
-        if inline.style.emph {
+        let style = inline.style;
+        if let Some(script) = style.script {
+            expression = format!("{}({expression})", script.function());
+        }
+        if let Some(color) = style.fill {
+            expression = format!("text(fill: {}, {expression})", color.typst());
+        }
+        if style.strike {
+            expression = format!("strike({expression})");
+        }
+        if style.underline {
+            expression = format!("underline({expression})");
+        }
+        if let Some(color) = style.highlight {
+            expression = format!("highlight(fill: {}, {expression})", color.typst());
+        }
+        if style.emph {
             expression = format!("emph({expression})");
         }
-        if inline.style.strong {
+        if style.strong {
             expression = format!("strong({expression})");
         }
         let _ = write!(out.source, "#{expression}");

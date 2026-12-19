@@ -6164,6 +6164,8 @@ name = "kastalia-math"
 version = "0.1.4"
 dependencies = [
  "criterion",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "typst",
  "typst-layout",

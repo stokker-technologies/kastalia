@@ -43,6 +43,18 @@ pub enum Error {
 
     #[error("{0}")]
     Typst(String),
+
+    #[error("Typst took longer than {} seconds and was stopped", crate::snippet::TIME_LIMIT.as_secs())]
+    Timeout,
+
+    #[error("Typst stopped before it finished, most likely past its memory limit of {} MB", crate::snippet::MEMORY_LIMIT / (1024 * 1024))]
+    Stopped,
+
+    #[error("the result is too large to show")]
+    TooLarge,
+
+    #[error("cannot start Typst: {0}")]
+    Worker(String),
 }
 
 /* === Traits === */

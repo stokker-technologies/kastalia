@@ -146,7 +146,7 @@ fn imports_pages_outlines_and_properties_once() {
 
     let report = import_logseq(&mut workspace, directory.path()).unwrap();
     assert_eq!((report.created, report.blocks), (3, 6), "{report:?}");
-    assert_eq!(report.skipped.get("headings"), Some(&1));
+    assert_eq!(report.skipped.get("headings"), None, "headings come over as Typst headings");
 
     let graph = workspace.read(kastalia_domain::Graph::clone);
     let rust = graph.find_page("Rust").unwrap();
@@ -167,6 +167,7 @@ fn imports_pages_outlines_and_properties_once() {
     assert_eq!(graph.node(borrowing).unwrap().properties["favorite"].value, "true", "Logseq favorites stay favorites");
     assert!(graph.find_page("$$$favorites").is_none(), "hidden pages stay out");
     let day = graph.find_page("Dec 12th, 2026").unwrap();
+    assert_eq!(graph.node(graph.node(day).unwrap().children[0]).unwrap().content, "== journal note");
     assert_eq!(day, NodeId::derive(workspace.store().graph_id(), "journal/20261212"), "a journal day has the id Kastalia gives it");
     assert!(stored(&workspace));
 

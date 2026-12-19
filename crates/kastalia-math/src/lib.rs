@@ -12,12 +12,14 @@
 // source, size and scale, so a block is typeset once and drawing it again costs a lookup. The mask
 // carries no colour: the view tints it, so a theme change never typesets again.
 //
-// Formulas are math only. Typst's `#` code mode is refused, so a formula cannot loop, read files or
-// fetch packages, and typesetting one always ends.
+// Formulas typeset here are math only. Typst's `#` code mode is refused in this process, so a formula
+// cannot loop or allocate without end; one that uses code is typeset by a sandboxed worker instead,
+// through [`snippet`], as are the Typst function calls written in block text.
 
 /* === Modules === */
 
 pub mod error;
+pub mod snippet;
 
 /* === Re-Exports === */
 
@@ -260,7 +262,7 @@ pub fn is_display(source: &str) -> bool {
 /* === Private Functions === */
 
 /// Whether a formula enters Typst code mode with an unescaped `#`.
-fn has_code(source: &str) -> bool {
+pub fn has_code(source: &str) -> bool {
     let mut chars = source.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -285,7 +287,7 @@ fn document(source: &str, size: f32) -> String {
 }
 
 /// The baseline of the first line in `frame`, from the page's top.
-fn baseline(frame: &Frame, offset: Point) -> Option<Abs> {
+pub(crate) fn baseline(frame: &Frame, offset: Point) -> Option<Abs> {
     for (position, item) in frame.items() {
         let FrameItem::Group(group) = item else { continue };
         let at = offset + *position;

@@ -11,9 +11,17 @@
 // the graph's own references, `[[Page]]` links and `#tag` / `#[[Multi Word]]` tags.
 //
 // Typst uses `#` to enter code mode. Block text is notes, not a Typst document, and tags are how an
-// outliner files them, so `#` followed by a word is a tag here and code mode is not supported. A
-// backslash escapes any marker, so `\#` writes a literal hash and `\*` a literal star. Raw and math
-// spans are atomic: nothing inside them is markup or a reference.
+// outliner files them, so the character after the name decides: `#name[…]` or `#name(…)`, a name
+// directly followed by a bracket or parenthesis, is a Typst function call, while a bare `#name` and
+// `#[[Multi Word]]` are tags. A few calls are read here and drawn as styled text: `strong`, `emph`,
+// `strike`, `underline`, `highlight`, `link`, `quote`, `sub`, `super` and `text(fill: …)`, with their
+// content read as markup again. Any other call, or one of those with arguments this does not read,
+// is a [`InlineKind::Typst`] run of its source, which the app typesets with Typst in a sandbox.
+// A backslash escapes any marker, so `\#` writes a literal hash and `\*` a literal star. Raw and
+// math spans are atomic: nothing inside them is markup or a reference.
+//
+// A block may open with Typst's block markup: `= ` to `====== ` make it a heading of that level,
+// and `+ ` an item of a numbered list. [`prefix`] reads it and [`parse`] leaves it out of the runs.
 //
 // A block whose text opens with three backticks is a fenced raw block, as Typst writes them: the
 // rest of the first line names its language, and the lines up to a closing fence are its body,
@@ -27,6 +35,32 @@
 // braces are markers, so the reference inside reads like any other and a page embed is a link.
 
 /* === Modules === */
+
+/// Subscript and superscript letters, so `#sub[2]` draws as `₂` in a run of text.
+pub mod script {
+    #[rustfmt::skip]
+    const SUPER: &[(char, char)] = &[
+        ('0', '⁰'), ('1', '¹'), ('2', '²'), ('3', '³'), ('4', '⁴'), ('5', '⁵'), ('6', '⁶'), ('7', '⁷'), ('8', '⁸'), ('9', '⁹'),
+        ('+', '⁺'), ('-', '⁻'), ('=', '⁼'), ('(', '⁽'), (')', '⁾'), ('a', 'ᵃ'), ('b', 'ᵇ'), ('c', 'ᶜ'), ('d', 'ᵈ'), ('e', 'ᵉ'),
+        ('f', 'ᶠ'), ('g', 'ᵍ'), ('h', 'ʰ'), ('i', 'ⁱ'), ('j', 'ʲ'), ('k', 'ᵏ'), ('l', 'ˡ'), ('m', 'ᵐ'), ('n', 'ⁿ'), ('o', 'ᵒ'),
+        ('p', 'ᵖ'), ('r', 'ʳ'), ('s', 'ˢ'), ('t', 'ᵗ'), ('u', 'ᵘ'), ('v', 'ᵛ'), ('w', 'ʷ'), ('x', 'ˣ'), ('y', 'ʸ'), ('z', 'ᶻ'),
+        ('A', 'ᴬ'), ('B', 'ᴮ'), ('D', 'ᴰ'), ('E', 'ᴱ'), ('G', 'ᴳ'), ('H', 'ᴴ'), ('I', 'ᴵ'), ('J', 'ᴶ'), ('K', 'ᴷ'), ('L', 'ᴸ'),
+        ('M', 'ᴹ'), ('N', 'ᴺ'), ('O', 'ᴼ'), ('P', 'ᴾ'), ('R', 'ᴿ'), ('T', 'ᵀ'), ('U', 'ᵁ'), ('V', 'ⱽ'), ('W', 'ᵂ'), (' ', ' '),
+    ];
+    #[rustfmt::skip]
+    const SUB: &[(char, char)] = &[
+        ('0', '₀'), ('1', '₁'), ('2', '₂'), ('3', '₃'), ('4', '₄'), ('5', '₅'), ('6', '₆'), ('7', '₇'), ('8', '₈'), ('9', '₉'),
+        ('+', '₊'), ('-', '₋'), ('=', '₌'), ('(', '₍'), (')', '₎'), ('a', 'ₐ'), ('e', 'ₑ'), ('h', 'ₕ'), ('i', 'ᵢ'), ('j', 'ⱼ'),
+        ('k', 'ₖ'), ('l', 'ₗ'), ('m', 'ₘ'), ('n', 'ₙ'), ('o', 'ₒ'), ('p', 'ₚ'), ('r', 'ᵣ'), ('s', 'ₛ'), ('t', 'ₜ'), ('u', 'ᵤ'),
+        ('v', 'ᵥ'), ('x', 'ₓ'), (' ', ' '),
+    ];
+
+    /// `text` in superscript (`raised`) or subscript letters, or `None` when one has no such letter.
+    pub fn map(text: &str, raised: bool) -> Option<String> {
+        let table = if raised { SUPER } else { SUB };
+        text.chars().map(|c| table.iter().find(|(plain, _)| *plain == c).map(|(_, mapped)| *mapped)).collect()
+    }
+}
 
 /* === Re-Exports === */
 
@@ -43,7 +77,7 @@ use crate::graph::NodeId;
 /* === Constants === */
 
 /// Characters a backslash makes literal.
-const ESCAPABLE: &[char] = &['\\', '*', '_', '`', '$', '#', '['];
+const ESCAPABLE: &[char] = &['\\', '*', '_', '`', '$', '#', '[', ']', '=', '+', '~'];
 
 /// What opens an embed; `}}` closes it.
 const EMBED: &str = "{{embed ";
@@ -54,20 +88,63 @@ const ID_LEN: usize = 36;
 /// Characters that end a bare `#tag`.
 const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
 
+/// The Typst functions drawn as styled text, offered first when a `#` name is typed.
+pub const NATIVE: &[&str] = &["strike", "highlight", "underline", "link", "quote", "sub", "super", "text", "strong", "emph"];
+
+/// The colour Typst highlights with when no fill is given.
+pub const HIGHLIGHT: Color = Color([0xff, 0xfd, 0x11, 0xa1]);
+
+/// Typst's named colours.
+const NAMED: &[(&str, [u8; 3])] = &[
+    ("black", [0x00, 0x00, 0x00]),
+    ("gray", [0xaa, 0xaa, 0xaa]),
+    ("silver", [0xdd, 0xdd, 0xdd]),
+    ("white", [0xff, 0xff, 0xff]),
+    ("navy", [0x00, 0x1f, 0x3f]),
+    ("blue", [0x00, 0x74, 0xd9]),
+    ("aqua", [0x7f, 0xdb, 0xff]),
+    ("teal", [0x39, 0xcc, 0xcc]),
+    ("eastern", [0x23, 0x9d, 0xad]),
+    ("purple", [0xb1, 0x0d, 0xc9]),
+    ("fuchsia", [0xf0, 0x12, 0xbe]),
+    ("maroon", [0x85, 0x14, 0x4b]),
+    ("red", [0xff, 0x41, 0x36]),
+    ("orange", [0xff, 0x85, 0x1b]),
+    ("yellow", [0xff, 0xdc, 0x00]),
+    ("olive", [0x3d, 0x99, 0x70]),
+    ("green", [0x2e, 0xcc, 0x40]),
+    ("lime", [0x01, 0xff, 0x70]),
+];
+
 /* === Macros === */
 
 /* === Type Aliases === */
 
 /* === Structs === */
 
-/// How a run of text is styled. Strong and emphasis nest; raw and math stand alone.
+/// How a run of text is styled. Everything but raw and math nests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     pub strong: bool,
     pub emph: bool,
     pub raw: bool,
     pub math: bool,
+    pub strike: bool,
+    pub underline: bool,
+
+    /// The background of highlighted text.
+    pub highlight: Option<Color>,
+
+    /// The colour of text written with `text(fill: …)`.
+    pub fill: Option<Color>,
+
+    /// Set lower or higher than the line, with `sub` or `super`.
+    pub script: Option<Script>,
 }
+
+/// An sRGB colour with alpha, as Typst writes `rgb("#rrggbbaa")`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Color(pub [u8; 4]);
 
 /// One displayed run of a block: its text with markers removed, its style and its source bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +183,28 @@ pub struct Fence<'a> {
     pub closed: bool,
 }
 
+/// The block markup a block opens with, and how many bytes it takes with its space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prefix {
+    pub kind: PrefixKind,
+    pub len: usize,
+}
+
+/// A Typst function call written in block text: `#name(args)[body]…`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call<'a> {
+    pub name: &'a str,
+
+    /// The text between the parentheses, when the call has them.
+    pub args: Option<&'a str>,
+
+    /// The bytes of each trailing content block, between its brackets, in the text the call was read from.
+    pub bodies: Vec<Range<usize>>,
+
+    /// The bytes after the call's last bracket or parenthesis.
+    pub end: usize,
+}
+
 /// One block reference found in block text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockRef {
@@ -138,8 +237,12 @@ pub enum InlineKind {
         title: String,
         kind: ReferenceKind,
     },
-    /// A web address, which opens in the browser.
+    /// A web address written out, which opens in the browser.
     Url(String),
+    /// Text that links to a web address, written `#link("url")[text]`.
+    Link(String),
+    /// A Typst function call this does not draw as text, as written: the app typesets it with Typst.
+    Typst,
     /// A reference to one block, shown as that block's text. The run's text is the id until a view
     /// replaces it.
     BlockRef(NodeId),
@@ -151,38 +254,129 @@ pub enum ReferenceKind {
     Tag,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrefixKind {
+    /// `=` to `======`: a heading of level one to six.
+    Heading(u8),
+    /// `+`: an item of a numbered list.
+    Numbered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Script {
+    Sub,
+    Super,
+}
+
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Color {
+    /// The colour a Typst expression names: a named colour such as `red`, `rgb("#f80")`,
+    /// `rgb("#ff8800")`, `rgb("#ff880080")` or `rgb(255, 136, 0)`.
+    pub fn parse(expression: &str) -> Option<Self> {
+        let expression = expression.trim();
+        if let Some((_, [red, green, blue])) = NAMED.iter().find(|(name, _)| *name == expression) {
+            return Some(Self([*red, *green, *blue, 0xff]));
+        }
+        let inner = expression.strip_prefix("rgb(")?.strip_suffix(')')?.trim();
+        if let Some(hex) = inner.strip_prefix('"').and_then(|inner| inner.strip_suffix('"')) {
+            return Self::hex(hex.strip_prefix('#').unwrap_or(hex));
+        }
+        let channels: Vec<u8> = inner.split(',').map(|part| part.trim().parse::<u8>()).collect::<Result<_, _>>().ok()?;
+        match channels[..] {
+            [red, green, blue] => Some(Self([red, green, blue, 0xff])),
+            [red, green, blue, alpha] => Some(Self([red, green, blue, alpha])),
+            _ => None,
+        }
+    }
+
+    fn hex(hex: &str) -> Option<Self> {
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let digit = |index: usize| u8::from_str_radix(&hex[index..=index], 16).ok();
+        let pair = |index: usize| u8::from_str_radix(&hex[index..index + 2], 16).ok();
+        match hex.len() {
+            3 | 4 => {
+                let mut channels = [0xff; 4];
+                for (index, channel) in channels.iter_mut().enumerate().take(hex.len()) {
+                    *channel = digit(index)? * 17;
+                }
+                Some(Self(channels))
+            }
+            6 | 8 => {
+                let mut channels = [0xff; 4];
+                for (index, channel) in channels.iter_mut().enumerate().take(hex.len() / 2) {
+                    *channel = pair(index * 2)?;
+                }
+                Some(Self(channels))
+            }
+            _ => None,
+        }
+    }
+
+    /// The colour as a Typst expression, `rgb("#rrggbbaa")`.
+    pub fn typst(self) -> String {
+        let [red, green, blue, alpha] = self.0;
+        format!("rgb(\"#{red:02x}{green:02x}{blue:02x}{alpha:02x}\")")
+    }
+}
+
+impl Script {
+    /// The Typst function that sets text this way.
+    pub fn function(self) -> &'static str {
+        match self {
+            Self::Sub => "sub",
+            Self::Super => "super",
+        }
+    }
+}
 
 /// The tokenizer's position and open styles.
 struct Parser<'a> {
     text: &'a str,
     cursor: usize,
+
+    /// Where reading stops: the text's end, or the closing bracket of the call body being read.
+    end: usize,
     style: Style,
+
+    /// The address of the `link` whose text is being read.
+    href: Option<String>,
     out: Vec<Inline>,
     pending: String,
     pending_start: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, start: usize) -> Self {
         Self {
             text,
-            cursor: 0,
+            cursor: start,
+            end: text.len(),
             style: Style::default(),
+            href: None,
             out: Vec::new(),
             pending: String::new(),
-            pending_start: 0,
+            pending_start: start,
         }
     }
 
     fn rest(&self) -> &'a str {
-        &self.text[self.cursor..]
+        &self.text[self.cursor..self.end]
     }
 
     fn previous(&self) -> Option<char> {
         self.text[..self.cursor].chars().next_back()
+    }
+
+    fn plain_kind(&self) -> InlineKind {
+        match &self.href {
+            Some(href) => InlineKind::Link(href.clone()),
+            None => InlineKind::Plain,
+        }
     }
 
     /// Ends the plain run being collected, so a style change or reference starts a new one.
@@ -191,7 +385,7 @@ impl<'a> Parser<'a> {
             self.out.push(Inline {
                 text: std::mem::take(&mut self.pending),
                 style: self.style,
-                kind: InlineKind::Plain,
+                kind: self.plain_kind(),
                 source: self.pending_start..self.cursor,
             });
         }
@@ -210,6 +404,18 @@ impl<'a> Parser<'a> {
         self.pending_start = end;
     }
 
+    /// A run shown though not written, such as the quotation marks around a `quote`: it takes no
+    /// source, so a click on it lands at `at`.
+    fn shown(&mut self, text: &str, at: usize) {
+        self.flush();
+        self.out.push(Inline {
+            text: text.to_owned(),
+            style: self.style,
+            kind: self.plain_kind(),
+            source: at..at,
+        });
+    }
+
     fn toggle(&mut self, marker: char, width: usize) {
         self.flush();
         match marker {
@@ -221,6 +427,12 @@ impl<'a> Parser<'a> {
     }
 
     fn run(mut self) -> Vec<Inline> {
+        self.read();
+        self.out
+    }
+
+    /// Reads up to `self.end`, then ends the last plain run.
+    fn read(&mut self) {
         while let Some(c) = self.rest().chars().next() {
             if self.step(c) {
                 continue;
@@ -229,7 +441,6 @@ impl<'a> Parser<'a> {
             self.cursor += c.len_utf8();
         }
         self.flush();
-        self.out
     }
 
     /// Consumes markup at the cursor; returns false when `c` is plain text.
@@ -264,7 +475,7 @@ impl<'a> Parser<'a> {
                 self.push(title.to_owned(), self.style, kind, self.cursor + width);
                 true
             }
-            '#' => self.tag(rest),
+            '#' => self.call() || self.tag(rest),
             'h' => self.url(rest),
             '(' => {
                 let Some(id) = block_id(rest) else { return false };
@@ -301,6 +512,83 @@ impl<'a> Parser<'a> {
             }
             _ => false,
         }
+    }
+
+    /// A Typst call at the cursor: drawn as styled text when it is one this reads, otherwise one
+    /// [`InlineKind::Typst`] run of its source.
+    fn call(&mut self) -> bool {
+        let Some(call) = call(&self.text[..self.end], self.cursor) else { return false };
+        let start = self.cursor;
+        if self.native(&call) {
+            return true;
+        }
+        let source = self.text[start..call.end].to_owned();
+        self.push(source, Style::default(), InlineKind::Typst, call.end);
+        true
+    }
+
+    /// Draws `call` as styled text when it is one this reads; false leaves the cursor where it was.
+    fn native(&mut self, call: &Call) -> bool {
+        let args = call.args.map(str::trim).unwrap_or_default();
+        let mut style = self.style;
+        let mut href = self.href.clone();
+        let mut quote = false;
+        match (call.name, call.bodies.len()) {
+            ("strong", 1) if args.is_empty() => style.strong = true,
+            ("emph", 1) if args.is_empty() => style.emph = true,
+            ("strike", 1) if args.is_empty() => style.strike = true,
+            ("underline", 1) if args.is_empty() => style.underline = true,
+            ("quote", 1) if args.is_empty() => quote = true,
+            ("highlight", 1) if args.is_empty() => style.highlight = Some(HIGHLIGHT),
+            ("highlight", 1) => match fill(args) {
+                Some(color) => style.highlight = Some(color),
+                None => return false,
+            },
+            ("text", 1) => match fill(args) {
+                Some(color) => style.fill = Some(color),
+                None => return false,
+            },
+            ("sub" | "super", 1) if args.is_empty() => {
+                let body = &self.text[call.bodies[0].clone()];
+                // Only Plain Words Are Drawn Lower or Higher; Markup Inside Is Left to Typst.
+                if body.is_empty() || body.contains(['\\', '*', '_', '`', '$', '#', '[']) || script::map(body, call.name == "super").is_none() {
+                    return false;
+                }
+                style.script = Some(if call.name == "sub" { Script::Sub } else { Script::Super });
+            }
+            ("link", 0 | 1) => {
+                let Some(url) = string_literal(args) else { return false };
+                if url.is_empty() {
+                    return false;
+                }
+                href = Some(url.clone());
+                if call.bodies.is_empty() {
+                    self.push(url.clone(), self.style, InlineKind::Link(url), call.end);
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+        let body = call.bodies[0].clone();
+        self.flush();
+        let (saved_style, saved_href, saved_end) = (self.style, std::mem::replace(&mut self.href, href), self.end);
+        self.style = style;
+        if quote {
+            self.shown("\u{201c}", body.start);
+        }
+        self.cursor = body.start;
+        self.pending_start = body.start;
+        self.end = body.end;
+        self.read();
+        if quote {
+            self.shown("\u{201d}", body.end);
+        }
+        self.style = saved_style;
+        self.href = saved_href;
+        self.end = saved_end;
+        self.cursor = call.end;
+        self.pending_start = call.end;
+        true
     }
 
     fn url(&mut self, rest: &'a str) -> bool {
@@ -385,7 +673,97 @@ pub fn parse(text: &str) -> Vec<Inline> {
             source: start..start + fence.body.len(),
         }];
     }
-    Parser::new(text).run()
+    let start = prefix(text).map_or(0, |prefix| prefix.len);
+    Parser::new(text, start).run()
+}
+
+/// The block markup `text` opens with: `= ` to `====== ` for a heading, `+ ` for a numbered item.
+pub fn prefix(text: &str) -> Option<Prefix> {
+    let equals = text.len() - text.trim_start_matches('=').len();
+    if (1..=6).contains(&equals) && text[equals..].starts_with(' ') {
+        return Some(Prefix {
+            kind: PrefixKind::Heading(equals as u8),
+            len: equals + 1,
+        });
+    }
+    text.starts_with("+ ").then_some(Prefix {
+        kind: PrefixKind::Numbered,
+        len: 2,
+    })
+}
+
+/// The Typst function call starting with the `#` at byte `at` of `text`: a name directly followed by
+/// a parenthesized argument list, content blocks in brackets, or both. `None` when the name is not
+/// followed by one, or a bracket is never closed, so the text stays a tag or plain text.
+pub fn call(text: &str, at: usize) -> Option<Call<'_>> {
+    let rest = text.get(at..)?.strip_prefix('#')?;
+    let mut name_end = 0;
+    for (index, c) in rest.char_indices() {
+        let valid = if index == 0 {
+            c.is_alphabetic() || c == '_'
+        } else {
+            c.is_alphanumeric() || matches!(c, '_' | '-') || (c == '.' && rest[index + 1..].starts_with(|next: char| next.is_alphabetic()))
+        };
+        if !valid {
+            break;
+        }
+        name_end = index + c.len_utf8();
+    }
+    if name_end == 0 {
+        return None;
+    }
+    let name = &rest[..name_end];
+    let mut cursor = at + 1 + name_end;
+    let mut args = None;
+    if text[cursor..].starts_with('(') {
+        let close = scan(text, cursor, ')')?;
+        args = Some(&text[cursor + 1..close]);
+        cursor = close + 1;
+    }
+    let mut bodies = Vec::new();
+    while text[cursor..].starts_with('[') {
+        let close = scan(text, cursor, ']')?;
+        bodies.push(cursor + 1..close);
+        cursor = close + 1;
+    }
+    (args.is_some() || !bodies.is_empty()).then_some(Call { name, args, bodies, end: cursor })
+}
+
+/// Text with Markdown habits written in Kastalia's form: `**strong**` as `*strong*`, `~~gone~~` as
+/// `#strike[gone]`, `==marked==` as `#highlight[marked]` and `[label](https://…)` as
+/// `#link("https://…")[label]`. Raw and math spans, references and calls are left as written.
+pub fn from_habits(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while cursor < text.len() {
+        if let Some((end, replacement)) = habit(text, cursor) {
+            out.push_str(&replacement);
+            cursor = end;
+            continue;
+        }
+        let skip = skip_atomic(text, cursor);
+        out.push_str(&text[cursor..skip]);
+        cursor = skip;
+    }
+    out
+}
+
+/// The Markdown habit that ends at byte `caret` of `text`, just typed: the bytes it spans and the
+/// Kastalia form that replaces them.
+pub fn habit_before(text: &str, caret: usize) -> Option<(Range<usize>, String)> {
+    let line_start = text[..caret].rfind('\n').map_or(0, |index| index + 1);
+    let mut cursor = line_start;
+    while cursor < caret {
+        if let Some((end, replacement)) = habit(text, cursor) {
+            if end == caret {
+                return Some((cursor..end, replacement));
+            }
+            cursor = end;
+            continue;
+        }
+        cursor = skip_atomic(text, cursor);
+    }
+    None
 }
 
 /// The blobs `text` references as `blob:<hash>` words, such as the pictures on a drawing, so
@@ -436,11 +814,10 @@ pub fn references(text: &str) -> Vec<Reference> {
                 span: inline.source,
                 kind,
             }),
-            InlineKind::Plain | InlineKind::Url(_) | InlineKind::BlockRef(_) => None,
+            InlineKind::Plain | InlineKind::Url(_) | InlineKind::Link(_) | InlineKind::Typst | InlineKind::BlockRef(_) => None,
         })
         .collect()
 }
-
 /// Every block reference in `text`, embeds included, in order of appearance.
 pub fn block_refs(text: &str) -> Vec<BlockRef> {
     parse(text)
@@ -484,6 +861,7 @@ pub fn page_embed(title: &str) -> String {
     format!("{EMBED}[[{title}]]}}}}")
 }
 
+
 /// The text a reader sees: markers removed, references shown by their label.
 pub fn plain(text: &str) -> String {
     parse(text).into_iter().map(|inline| inline.text).collect()
@@ -495,6 +873,134 @@ pub fn normalize(title: &str) -> String {
 }
 
 /* === Private Functions === */
+
+/// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
+/// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
+/// it is markup: escapes, raw and math spans are skipped. Brackets of every kind must balance.
+fn scan(text: &str, open: usize, close: char) -> Option<usize> {
+    let mut stack = vec![close];
+    let mut index = open + 1;
+    let bytes = text.as_bytes();
+    while index < text.len() {
+        let c = text[index..].chars().next()?;
+        let markup = stack.last() == Some(&']');
+        match c {
+            '\\' if markup => {
+                index += 1 + text[index + 1..].chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            '`' | '$' if markup => {
+                let end = text[index + 1..].find(c)?;
+                index += end + 2;
+                continue;
+            }
+            '"' if !markup => {
+                let mut at = index + 1;
+                loop {
+                    match *bytes.get(at)? {
+                        b'\\' => at += 2,
+                        b'"' => break,
+                        _ => at += 1,
+                    }
+                }
+                index = at + 1;
+                continue;
+            }
+            '(' if !markup => stack.push(')'),
+            '{' if !markup => stack.push('}'),
+            '[' => stack.push(']'),
+            ')' | '}' | ']' => {
+                if stack.pop() != Some(c) {
+                    return None;
+                }
+                if stack.is_empty() {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+        index += c.len_utf8();
+    }
+    None
+}
+
+/// The colour of a `fill: …` argument list, the only argument `text` and `highlight` are drawn with.
+fn fill(args: &str) -> Option<Color> {
+    Color::parse(args.trim().strip_prefix("fill")?.trim_start().strip_prefix(':')?)
+}
+
+/// The value of a Typst string literal that is the whole of `text`.
+fn string_literal(text: &str) -> Option<String> {
+    let inner = text.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                escaped @ ('\\' | '"') => out.push(escaped),
+                _ => return None,
+            },
+            '"' => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// Where plain reading continues after the byte at `cursor`: past a whole raw or math span, an
+/// escape, a reference or a call, so habits are never read inside one.
+fn skip_atomic(text: &str, cursor: usize) -> usize {
+    let rest = &text[cursor..];
+    let c = rest.chars().next().unwrap_or_default();
+    let next = cursor + c.len_utf8();
+    match c {
+        '\\' => next + rest[1..].chars().next().map_or(0, char::len_utf8),
+        '`' | '$' => rest[1..].find(c).map_or(next, |end| cursor + end + 2),
+        '[' => bracketed(rest).map_or(next, |(_, width)| cursor + width),
+        '#' => call(text, cursor).map_or(next, |call| call.end),
+        _ => next,
+    }
+}
+
+/// A Markdown habit starting at byte `start` of `text`: where it ends and its Kastalia form.
+fn habit(text: &str, start: usize) -> Option<(usize, String)> {
+    let rest = &text[start..];
+    let previous = text[..start].chars().next_back();
+    if previous == Some('\\') {
+        return None;
+    }
+    for (marker, open, close) in [("**", "*", "*"), ("~~", "#strike[", "]"), ("==", "#highlight[", "]")] {
+        let Some(after) = rest.strip_prefix(marker) else { continue };
+        // A Tripled Marker Is Not This Habit.
+        if after.starts_with(&marker[..1]) || previous == marker.chars().next() {
+            continue;
+        }
+        let end = after.find(marker)?;
+        let inner = &after[..end];
+        let valid = !inner.is_empty()
+            && !inner.contains('\n')
+            && !inner.starts_with(char::is_whitespace)
+            && !inner.ends_with(char::is_whitespace)
+            && !inner.contains(&marker[..1]);
+        return valid.then(|| (start + marker.len() * 2 + end, format!("{open}{}{close}", from_habits(inner))));
+    }
+    if rest.starts_with('[') && !rest.starts_with("[[") && previous != Some('[') && previous != Some('#') {
+        let label_end = rest.find(']')?;
+        let label = &rest[1..label_end];
+        let after = rest[label_end + 1..].strip_prefix('(')?;
+        let url_end = after.find(')')?;
+        let url = &after[..url_end];
+        let valid = !label.is_empty()
+            && !label.contains(['[', '\n'])
+            && !url.is_empty()
+            && !url.contains(char::is_whitespace)
+            && !url.contains(['"', '\\', '(']);
+        return valid.then(|| (start + label_end + 2 + url_end + 1, format!("#link(\"{url}\")[{}]", from_habits(label))));
+    }
+    None
+}
 
 /// A `[[title]]` at the start of `text`: its trimmed title and the bytes it spans.
 fn bracketed(text: &str) -> Option<(&str, usize)> {
@@ -581,27 +1087,24 @@ mod tests {
 
     const STRONG: Style = Style {
         strong: true,
-        emph: false,
-        raw: false,
-        math: false,
+        ..PLAIN
     };
-    const EMPH: Style = Style {
-        strong: false,
-        emph: true,
-        raw: false,
-        math: false,
-    };
+    const EMPH: Style = Style { emph: true, ..PLAIN };
     const BOTH: Style = Style {
         strong: true,
         emph: true,
-        raw: false,
-        math: false,
+        ..PLAIN
     };
     const PLAIN: Style = Style {
         strong: false,
         emph: false,
         raw: false,
         math: false,
+        strike: false,
+        underline: false,
+        highlight: None,
+        fill: None,
+        script: None,
     };
 
     #[test]
@@ -721,5 +1224,110 @@ mod tests {
         assert_eq!(&text[found[0].span.clone()], "[[Rust]]");
         assert_eq!(&text[found[1].span.clone()], "#gpui");
         assert_eq!(plain(text), "see Rust and #gpui now");
+    }
+
+    #[test]
+    fn headings_and_numbered_items_open_a_block() {
+        assert_eq!(prefix("== Plans"), Some(Prefix { kind: PrefixKind::Heading(2), len: 3 }));
+        assert_eq!(prefix("+ first"), Some(Prefix { kind: PrefixKind::Numbered, len: 2 }));
+        assert_eq!(prefix("==no space"), None);
+        assert_eq!(prefix("======= seven"), None);
+        assert_eq!(prefix("a = b"), None);
+        assert_eq!(plain("= *Big* idea"), "Big idea");
+        assert_eq!(parse("= Title")[0].source, 2..7);
+        assert_eq!(plain(r"\= not a heading"), "= not a heading");
+    }
+
+    #[test]
+    fn a_name_followed_by_a_bracket_is_a_call_and_a_bare_name_a_tag() {
+        assert_eq!(titles("#rust and #[[Machine Learning]] and #highlight"), vec![
+            ("rust".to_owned(), ReferenceKind::Tag),
+            ("Machine Learning".to_owned(), ReferenceKind::Tag),
+            ("highlight".to_owned(), ReferenceKind::Tag),
+        ]);
+        assert!(titles("#strike[old] #text(fill: red)[warn] #rust[1]").is_empty());
+        assert_eq!(titles("#rust [1]"), vec![("rust".to_owned(), ReferenceKind::Tag)]);
+        // An Unclosed Call Is Still a Tag While It Is Being Typed.
+        assert_eq!(titles("#strike[old"), vec![("strike".to_owned(), ReferenceKind::Tag)]);
+        assert_eq!(plain(r"\#strike[x]"), "#strike[x]");
+    }
+
+    #[test]
+    fn calls_balance_brackets_strings_and_raw_spans() {
+        let text = r#"see #box(stroke: (paint: red), inset: 2pt)[a [b] `]` \] "q"]! after"#;
+        let found = call(text, 4).unwrap();
+        assert_eq!(found.name, "box");
+        assert_eq!(found.args, Some("stroke: (paint: red), inset: 2pt"));
+        assert_eq!(&text[found.end..], "! after");
+        assert_eq!(&text[found.bodies[0].clone()], r#"a [b] `]` \] "q""#);
+        let text = r#"#f("a)b")[x][y]"#;
+        assert_eq!(call(text, 0).unwrap().bodies.len(), 2);
+        assert_eq!(call("#calc.pow(2, 3)", 0).unwrap().name, "calc.pow");
+        assert!(call("#f(a]", 0).is_none());
+        assert!(call("#f", 0).is_none());
+        assert!(call("#(1)", 0).is_none());
+    }
+
+    #[test]
+    fn native_calls_draw_styled_text_with_markup_inside() {
+        let runs = parse("a #strike[old *bold*] b");
+        assert_eq!(runs[1].text, "old ");
+        assert!(runs[1].style.strike && !runs[1].style.strong);
+        assert_eq!(runs[2].text, "bold");
+        assert!(runs[2].style.strike && runs[2].style.strong);
+        assert_eq!(runs[3].text, " b");
+        assert_eq!(runs[3].style, PLAIN);
+        assert_eq!(plain("#highlight[x] #underline[y] #emph[z] #strong[w]"), "x y z w");
+        assert_eq!(parse("#highlight[x]")[0].style.highlight, Some(HIGHLIGHT));
+        assert_eq!(parse("#highlight(fill: rgb(\"#00ff00\"))[x]")[0].style.highlight, Some(Color([0, 255, 0, 255])));
+        assert_eq!(parse("#text(fill: red)[x]")[0].style.fill, Some(Color([0xff, 0x41, 0x36, 0xff])));
+        assert_eq!(titles("#strike[see [[Rust]]]"), vec![("Rust".to_owned(), ReferenceKind::Link)]);
+    }
+
+    #[test]
+    fn links_quotes_and_scripts() {
+        let runs = parse(r#"go #link("https://a.b")[*there*] or #link("https://c.d")"#);
+        assert_eq!(runs[1].text, "there");
+        assert!(runs[1].style.strong);
+        assert_eq!(runs[1].kind, InlineKind::Link("https://a.b".into()));
+        assert_eq!(runs[3].text, "https://c.d");
+        assert_eq!(runs[3].kind, InlineKind::Link("https://c.d".into()));
+        assert_eq!(plain("she said #quote[hi]"), "she said \u{201c}hi\u{201d}");
+        let runs = parse("H#sub[2]O and x#super[n+1]");
+        assert_eq!(runs[1].text, "2");
+        assert_eq!(runs[1].style.script, Some(Script::Sub));
+        assert_eq!(runs[3].style.script, Some(Script::Super));
+        assert_eq!(script::map("n+1", true).as_deref(), Some("ⁿ⁺¹"));
+        // A Letter With No Subscript Form Is Left to Typst.
+        assert_eq!(parse("x#sub[q]")[1].kind, InlineKind::Typst);
+    }
+
+    #[test]
+    fn other_calls_are_typst_runs_of_their_source() {
+        let runs = parse("a #box(fill: red)[x] and #quote(block: true)[y] and #text(size: 2em)[z]");
+        let typst: Vec<&str> = runs.iter().filter(|run| run.kind == InlineKind::Typst).map(|run| run.text.as_str()).collect();
+        assert_eq!(typst, ["#box(fill: red)[x]", "#quote(block: true)[y]", "#text(size: 2em)[z]"]);
+        assert_eq!(&"a #box(fill: red)[x]"[runs[1].source.clone()], "#box(fill: red)[x]");
+    }
+
+    #[test]
+    fn colors_read_as_typst_writes_them() {
+        assert_eq!(Color::parse("rgb(\"#f80\")"), Some(Color([0xff, 0x88, 0x00, 0xff])));
+        assert_eq!(Color::parse("rgb(\"ff880080\")"), Some(Color([0xff, 0x88, 0x00, 0x80])));
+        assert_eq!(Color::parse("rgb(1, 2, 3)"), Some(Color([1, 2, 3, 255])));
+        assert_eq!(Color::parse("blue"), Some(Color([0x00, 0x74, 0xd9, 0xff])));
+        assert_eq!(Color::parse("luma(50%)"), None);
+        assert_eq!(Color([1, 2, 3, 4]).typst(), "rgb(\"#01020304\")");
+    }
+
+    #[test]
+    fn markdown_habits_turn_into_kastalia_markup() {
+        assert_eq!(from_habits("**a** ~~b~~ ==c== [d](https://e.f)"), r#"*a* #strike[b] #highlight[c] #link("https://e.f")[d]"#);
+        assert_eq!(from_habits("`**raw**` and $a==b$ and [[Page]](x) and \\**x**"), "`**raw**` and $a==b$ and [[Page]](x) and \\**x**");
+        assert_eq!(from_habits("a == b and ** x** and ***y***"), "a == b and ** x** and ***y***");
+        assert_eq!(habit_before("so ~~old~~", 10), Some((3..10, "#strike[old]".into())));
+        assert_eq!(habit_before("so ~~old~", 9), None);
+        assert_eq!(habit_before("[x](https://a.b) then", 21), None);
+        assert_eq!(habit_before("go [x](https://a.b)", 19), Some((3..19, r#"#link("https://a.b")[x]"#.into())));
     }
 }

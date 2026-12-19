@@ -50,7 +50,7 @@ fn imports_a_markdown_folder_with_its_files_once() {
     assert_eq!(graph.node(rust.children[1]).unwrap().properties["status"].value, "done");
     let ideas = graph.node(graph.find_page("Ideas").unwrap()).unwrap();
     let big = graph.node(ideas.children[0]).unwrap();
-    assert_eq!((big.content.as_str(), graph.node(big.children[0]).unwrap().content.as_str()), ("*Big*", "See [[Rust]]."));
+    assert_eq!((big.content.as_str(), graph.node(big.children[0]).unwrap().content.as_str()), ("= Big", "See [[Rust]]."));
 
     let again = import_markdown(&mut workspace, source.path()).unwrap();
     assert_eq!((again.created, again.blocks, again.files, again.unchanged), (0, 0, 0, 5), "importing again adds nothing");
