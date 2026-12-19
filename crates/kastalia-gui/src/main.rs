@@ -144,6 +144,10 @@ fn main() -> ExitCode {
         return kastalia_diagram::serve();
     }
     logging();
+    // An Update Staged Before an Unclean Exit Goes In First; the New Version Then Starts Instead.
+    if updates::install_pending() {
+        return ExitCode::SUCCESS;
+    }
     let (path, graph_name) = database();
     let workspace = match open(path) {
         Ok(workspace) => workspace,

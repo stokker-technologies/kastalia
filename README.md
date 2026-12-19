@@ -38,7 +38,7 @@ one game. The project was called Syllogos until December 2026.
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
 - **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
 - **MCP Server**: `kastalia-mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in View > Panels > Agent Edits, which also shows how to pair an agent.
-- **Updates**: The app checks for new releases on launch and once a day, and the Windows setup, the macOS app and the AppImage update themselves after a signature check; Help > Check for Updates… asks at once. The feed is configurable for self-hosted builds ([docs/updates.md](docs/updates.md)).
+- **Updates**: The app checks for new releases on launch and every hour, downloads and verifies them in the background, and installs them on restart or quit (the Windows setup, the macOS app and the AppImage; packages link to the download); Help > Check for Updates… asks at once. The feed is configurable for self-hosted builds ([docs/updates.md](docs/updates.md)).
 - **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
 
 ## Interfaces

@@ -7,10 +7,13 @@
  * ***
  */
 
-// Updates in the app: a quiet check shortly after launch and once a day, Help > Check for Updates…,
-// a toolbar badge while a release waits, and the Update dialog that downloads it, checks its
-// signature and restarts into it. Network and disk work runs on a thread of its own that sends each
-// new phase to the UI, so nothing here touches typing or scrolling.
+// Updates in the app, modelled on how editors such as Zed update themselves: a check shortly after
+// launch and then every hour; a newer release is downloaded, verified and staged in the background
+// without asking; the toolbar then offers "Restart to Update", and the update also goes in when the
+// app quits, or at the next launch if the app never quit cleanly. Help > Check for Updates… and the
+// Software Update dialog show every step, and installs that cannot replace themselves get the
+// download page instead. Network and disk work runs on a thread of its own that sends each new phase
+// to the UI, so nothing here touches typing or scrolling.
 
 /* === Modules === */
 
@@ -20,7 +23,7 @@
 
 // Standard Library Imports
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
 use gpui_kit::component::Sizable as _;
@@ -30,7 +33,7 @@ use gpui_kit::component::setting::{SettingGroup, SettingPage};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::*;
-use kastalia_update::{Install, Key, Release, Source, Version};
+use kastalia_update::{Install, Key, Release, Source, Staged, Version};
 
 // Local Imports
 use crate::app::Outliner;
@@ -41,13 +44,13 @@ use crate::theme::{Palette, TEXT_SIZE, text_px, ui};
 /* === Constants === */
 
 /// How long after launch the first automatic check waits, so it never competes with opening a graph.
-const FIRST_CHECK: Duration = Duration::from_secs(20);
+const FIRST_CHECK: Duration = Duration::from_secs(5);
 
-/// How often a running app looks at whether a check is due.
-const RECHECK: Duration = Duration::from_secs(60 * 60);
+/// How often a running app checks again.
+const POLL: Duration = Duration::from_secs(60 * 60);
 
-/// How long automatic checks wait between asks, in seconds.
-const INTERVAL: u64 = 24 * 60 * 60;
+/// How long a launch waits for an update helper that is still swapping files.
+const HELPER_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest release notes shown.
 const NOTES: usize = 4000;
@@ -78,6 +81,8 @@ pub(crate) struct Updates {
     phase: Phase,
     /// Whether the latest check was asked for, so its answer shows even when there is no release.
     manual: bool,
+    /// Installs a staged update when the app quits.
+    quit: Option<Subscription>,
 }
 
 /* === Enums === */
@@ -88,9 +93,22 @@ pub(crate) enum Phase {
     Checking,
     Current,
     Available(Release),
-    Downloading { release: Release, done: u64, total: Option<u64> },
-    Ready { release: Release, path: PathBuf },
-    Failed { error: String, release: Option<Release> },
+    Downloading {
+        release: Release,
+        done: u64,
+        total: Option<u64>,
+    },
+    /// Unpacking the verified download beside the install.
+    Installing(Release),
+    /// Staged; it goes in on restart or quit.
+    Ready {
+        release: Release,
+        staged: Staged,
+    },
+    Failed {
+        error: String,
+        release: Option<Release>,
+    },
 }
 
 /* === Traits === */
@@ -104,6 +122,7 @@ impl Updates {
             key: key(),
             phase: Phase::Idle,
             manual: false,
+            quit: None,
         }
     }
 
@@ -116,12 +135,17 @@ impl Updates {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.phase, Phase::Checking | Phase::Downloading { .. })
+        matches!(self.phase, Phase::Checking | Phase::Downloading { .. } | Phase::Installing(_))
     }
 
     /// Whether this copy can install the release itself, or only point to it.
     fn installs(&self, release: &Release) -> bool {
-        self.install.applies_itself() && self.key.is_some() && release.asset.is_some()
+        self.can_install() && release.asset.is_some()
+    }
+
+    /// Whether this copy can install releases itself at all.
+    fn can_install(&self) -> bool {
+        self.install.applies_itself() && self.key.is_some()
     }
 }
 
@@ -132,9 +156,15 @@ impl Default for Updates {
 }
 
 impl Outliner {
-    /// Starts automatic checks: the first shortly after launch, then once a day while the app runs.
-    /// Development builds, tests and machines with `KASTALIA_UPDATES=off` never check on their own.
+    /// Starts automatic updates: a check shortly after launch, then every hour while the app runs;
+    /// each newer release is downloaded and staged in the background. Whatever is staged, by an
+    /// automatic or an asked-for update, goes in when the app quits. Development builds, tests and
+    /// machines with `KASTALIA_UPDATES=off` never check on their own.
     pub(crate) fn schedule_updates(&mut self, cx: &mut Context<Self>) {
+        self.updates.quit = Some(cx.on_app_quit(|this, _| {
+            this.install_on_quit();
+            async {}
+        }));
         if self.config_dir.is_none() || turned_off() || cfg!(debug_assertions) {
             return;
         }
@@ -142,18 +172,27 @@ impl Outliner {
             cx.background_executor().timer(FIRST_CHECK).await;
             loop {
                 let checked = this.update(cx, |this, cx| {
-                    let due = now().saturating_sub(this.settings.updates.checked.unwrap_or(0)) >= INTERVAL;
-                    if this.settings.updates.automatic && due && matches!(this.updates.phase(), Phase::Idle) {
+                    if this.settings.updates.automatic && matches!(this.updates.phase(), Phase::Idle) {
                         this.check_for_updates(false, cx);
                     }
                 });
                 if checked.is_err() {
                     return;
                 }
-                cx.background_executor().timer(RECHECK).await;
+                cx.background_executor().timer(POLL).await;
             }
         })
         .detach();
+    }
+
+    /// Puts a staged update in place as the app quits, so the next launch runs it.
+    fn install_on_quit(&mut self) {
+        let Phase::Ready { release, staged } = self.updates.phase() else { return };
+        self.updates.set(Phase::Idle);
+        match self.updates.install.finish(&staged, false, crate::product!()) {
+            Ok(()) => tracing::info!(version = %release.version, "installing the update on quit"),
+            Err(error) => tracing::warn!(%error, "cannot install the update on quit"),
+        }
     }
 
     /// Asks the feed for a newer release. A `manual` check reports every answer; an automatic one
@@ -173,15 +212,19 @@ impl Outliner {
         self.updates.manual = manual;
         self.updates.set(Phase::Checking);
         let install = self.updates.install.clone();
-        self.run_update_worker("update-check", None, cx, move |send| {
-            send(match source.check(&current(), &install) {
-                Ok(Some(release)) => Phase::Available(release),
-                Ok(None) => Phase::Current,
-                Err(error) => {
-                    tracing::info!(%error, "update check failed");
-                    Phase::Failed { error: error.to_string(), release: None }
-                }
-            });
+        // An Automatic Check Fetches a New Release Straight Away, Unless It Was Skipped.
+        let fetch = !manual && self.settings.updates.automatic && self.updates.can_install();
+        let skip = self.settings.updates.skip.clone();
+        self.run_update_worker("update-check", None, cx, move |send| match source.check(&current(), &install) {
+            Ok(Some(release)) if fetch && release.asset.is_some() && skip.as_deref() != Some(release.version.to_string().as_str()) => {
+                fetch_update(&source, &install, release, true, send);
+            }
+            Ok(Some(release)) => send(Phase::Available(release)),
+            Ok(None) => send(Phase::Current),
+            Err(error) => {
+                tracing::info!(%error, "update check failed");
+                send(Phase::Failed { error: error.to_string(), release: None });
+            }
         });
         if self.config_dir.is_some() {
             self.settings.updates.checked = Some(now());
@@ -192,7 +235,7 @@ impl Outliner {
 
     /// Opens the Update dialog, checking first unless a release is already waiting.
     pub(crate) fn open_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.updates.phase(), Phase::Available(_) | Phase::Downloading { .. } | Phase::Ready { .. }) {
+        if !matches!(self.updates.phase(), Phase::Available(_) | Phase::Downloading { .. } | Phase::Installing(_) | Phase::Ready { .. }) {
             self.check_for_updates(true, cx);
         }
         let outliner = cx.entity().downgrade();
@@ -201,11 +244,21 @@ impl Outliner {
         });
     }
 
+    /// What a click on the toolbar badge does: restart into a staged update, or open the dialog.
+    pub(crate) fn click_update_badge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.updates.phase(), Phase::Ready { .. }) {
+            self.restart_into_update(window, cx);
+        } else {
+            self.open_updates(window, cx);
+        }
+    }
+
     /// The toolbar badge's label while a release waits, if one does.
     pub(crate) fn update_badge(&self) -> Option<&'static str> {
         match self.updates.phase() {
             Phase::Available(release) if self.updates.manual || !self.skipped(&release) => Some("Update Available"),
-            Phase::Downloading { .. } => Some("Downloading Update"),
+            Phase::Downloading { .. } => Some("Downloading Update…"),
+            Phase::Installing(_) => Some("Installing Update…"),
             Phase::Ready { .. } => Some("Restart to Update"),
             _ => None,
         }
@@ -295,7 +348,7 @@ impl Outliner {
         }
     }
 
-    /// Downloads the waiting release and checks its signature, then offers to restart.
+    /// Downloads the waiting release, checks its signature and stages it, then offers to restart.
     fn download_update(&mut self, cx: &mut Context<Self>) {
         let (Phase::Available(release) | Phase::Failed { release: Some(release), .. }) = self.updates.phase() else { return };
         let Some(source) = self.update_source() else { return };
@@ -305,31 +358,23 @@ impl Outliner {
             done: 0,
             total: release.asset.as_ref().and_then(|asset| asset.size),
         });
-        let folder = settings::cache_dir().join("updates");
+        let install = self.updates.install.clone();
         self.run_update_worker("update-download", Some(release.clone()), cx, move |send| {
-            let progress = |done, total| send(Phase::Downloading { release: release.clone(), done, total });
-            send(match source.download(&release, &folder, progress) {
-                Ok(path) => Phase::Ready { release, path },
-                Err(error) => {
-                    tracing::warn!(%error, "update download failed");
-                    Phase::Failed {
-                        error: error.to_string(),
-                        release: Some(release),
-                    }
-                }
-            });
+            fetch_update(&source, &install, release, false, send);
         });
         cx.notify();
     }
 
-    /// Puts the downloaded release in place and quits; the installer or a small waiter starts the
-    /// new version once this one has exited.
+    /// Puts the staged release in place and quits; the new version starts once this one has exited
+    /// (on Windows, the update helper swaps the files first).
     fn restart_into_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Phase::Ready { release, path } = self.updates.phase() else { return };
+        let Phase::Ready { release, staged } = self.updates.phase() else { return };
         self.commit_text(window, cx);
-        match self.updates.install.apply(&path) {
+        match self.updates.install.finish(&staged, true, crate::product!()) {
             Ok(()) => {
                 tracing::info!(version = %release.version, "restarting into the update");
+                // Already Handed Over; Quitting Must Not Install It a Second Time.
+                self.updates.set(Phase::Idle);
                 cx.quit();
             }
             Err(error) => {
@@ -352,6 +397,43 @@ impl Outliner {
 }
 
 /* === Public Functions === */
+
+/// Installs an update staged by an earlier run that ended before it could, as when the app crashed,
+/// was killed or the computer shut down. Runs at launch before any window opens; returns whether
+/// the app should exit because the updated version is starting in its place.
+pub(crate) fn install_pending() -> bool {
+    if turned_off() {
+        return false;
+    }
+    let install = Install::detect();
+    if !install.applies_itself() {
+        return false;
+    }
+    let Some(staged) = install.pending(&updates_dir(), &current()) else { return false };
+    if install.helper_running(&staged) {
+        // The Helper Is Still Swapping Files From the Last Quit: Wait, Then Start the New Version.
+        let start = Instant::now();
+        while install.helper_running(&staged) && start.elapsed() < HELPER_WAIT {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if install.helper_running(&staged) {
+            return false;
+        }
+        let exe = std::env::current_exe();
+        return exe.and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn()).is_ok();
+    }
+    match install.finish(&staged, true, crate::product!()) {
+        Ok(()) => {
+            tracing::info!(version = %staged.version, "installing the update staged before");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "cannot install the staged update; dropping it");
+            staged.discard();
+            false
+        }
+    }
+}
 
 /// Whether this machine turned updates off.
 pub(crate) fn turned_off() -> bool {
@@ -400,14 +482,17 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     let automatic = {
         let (reader, writer, resetter) = (entity.downgrade(), entity.downgrade(), entity.downgrade());
         let modified = entity.downgrade();
-        Row::new("Check Automatically", move |_, cx| {
+        Row::new("Update Automatically", move |_, cx| {
             let checked = reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic);
             let writer = writer.clone();
             Switch::new("check-automatically").checked(checked).on_click(move |_, _, cx| {
                 writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
             })
         })
-        .description(format!("Look for a new version of {} in the background.", crate::product!()))
+        .description(format!(
+            "Check every hour and download new versions in the background. They install when you restart or quit {}.",
+            crate::product!()
+        ))
         .resets(
             move |cx| modified.upgrade().is_some_and(|entity| !entity.read(cx).settings.updates.automatic),
             move |_, cx| {
@@ -505,9 +590,14 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
                     .child(div().h_full().rounded_full().bg(palette.accent).w(relative(fraction.unwrap_or(0.)))),
             )
         }
+        Phase::Installing(release) => body.child(text(format!("Installing {} {}…", crate::product!(), release.version))),
         Phase::Ready { release, .. } => body
-            .child(text(format!("{} {} is downloaded and its signature checks out.", crate::product!(), release.version)))
-            .child(muted(format!("{} will close, update and open again.", crate::product!())))
+            .child(text(format!("{} {} is downloaded, verified and ready to install.", crate::product!(), release.version)))
+            .child(muted(format!(
+                "Restart Now closes {0}, updates it and opens it again. Otherwise the update goes in when you quit {0}.",
+                crate::product!()
+            )))
+            .children(notes(&release, &palette, cx))
             .child(
                 h_stack().gap_2().child(action("update-restart", "Restart Now", |this, window, cx| this.restart_into_update(window, cx))),
             ),
@@ -599,6 +689,45 @@ fn link_pull_requests(text: &str, base: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The folder updates are staged in; downloads go to `download` inside it.
+fn updates_dir() -> PathBuf {
+    settings::cache_dir().join("updates")
+}
+
+/// Downloads `release`, checks its signature and stages it beside the install, sending each phase.
+/// A `quiet` (automatic) fetch that fails goes back to offering the release, so the person can see
+/// it and try from the dialog, where the reason shows.
+fn fetch_update(source: &Source, install: &Install, release: Release, quiet: bool, send: &dyn Fn(Phase)) {
+    let folder = updates_dir();
+    send(Phase::Downloading {
+        release: release.clone(),
+        done: 0,
+        total: release.asset.as_ref().and_then(|asset| asset.size),
+    });
+    let progress = |done, total| send(Phase::Downloading { release: release.clone(), done, total });
+    let staged = source.download(&release, &folder.join("download"), progress).and_then(|path| {
+        send(Phase::Installing(release.clone()));
+        install.stage(&path, &release.version, &folder)
+    });
+    send(match staged {
+        Ok(staged) => {
+            tracing::info!(version = %release.version, "update staged");
+            Phase::Ready { release, staged }
+        }
+        Err(error) if quiet => {
+            tracing::warn!(%error, "background update failed");
+            Phase::Available(release)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "update failed");
+            Phase::Failed {
+                error: error.to_string(),
+                release: Some(release),
+            }
+        }
+    });
 }
 
 /// Why this copy links to the download instead of installing it.

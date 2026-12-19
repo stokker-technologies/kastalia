@@ -9,13 +9,15 @@
 
 // Self-update. A `Source` names the feed to ask and the key updates must be signed with; `check`
 // reads the feed, `download` streams the update to disk while checking its signature, and
-// `Install::apply` puts it in place. Every call blocks, so the app runs them off the UI thread.
+// `Install::stage` unpacks it beside the install while the app runs; `Install::finish` puts it in
+// place when the app restarts or quits. Every call blocks, so the app runs them off the UI thread.
 
 /* === Modules === */
 
 pub mod error;
 pub mod feed;
 pub mod install;
+pub mod stage;
 pub mod verify;
 
 /* === Re-Exports === */
@@ -24,6 +26,7 @@ pub use error::{Error, Result};
 pub use feed::{Asset, Feed};
 pub use install::Install;
 pub use semver::Version;
+pub use stage::Staged;
 pub use verify::Key;
 
 /* === Imports === */
