@@ -128,8 +128,10 @@ impl Outliner {
             .child(icon(if default { "star-fill" } else { "star" }, if default { palette.bronze } else { palette.faint }, 16.))
             .tooltip(move |window, cx| Tooltip::new(if default { "Default Graph" } else { "Set as Default Graph" }).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.set_default_graph(&star, cx)));
+        // The Open Graph Can Be Removed When Another Can Take Its Place; the Only Graph Cannot.
+        let removable = !current || self.fallback_graph(&graph.name).is_some();
         let open = match current {
-            true => label("Open", &palette).into_any_element(),
+            true => label("Current", &palette).into_any_element(),
             false => Button::new(("graph-open", index))
                 .label("Open")
                 .small()
@@ -157,7 +159,8 @@ impl Outliner {
                         .label("Remove")
                         .small()
                         .ghost()
-                        .disabled(current)
+                        .disabled(!removable)
+                        .when(!removable, |button| button.tooltip("Add another graph before removing the only one"))
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_remove(&remove, window, cx))),
                 ),
             )
@@ -200,9 +203,32 @@ impl Outliner {
             )
     }
 
+    /// The graph to open in place of `name` when `name` is removed while open: the default graph,
+    /// or else the first other one on the list.
+    pub(crate) fn fallback_graph(&self, name: &str) -> Option<String> {
+        let others = || self.registry.graphs.iter().filter(|graph| !graph.name.eq_ignore_ascii_case(name));
+        others().find(|graph| self.registry.is_default(&graph.name)).or_else(|| others().next()).map(|graph| graph.name.clone())
+    }
+
+    /// Opens another graph when `name` is the open one, so it can be removed. Whether `name` is no
+    /// longer open: false when there is no other graph or the open one cannot be left yet.
+    fn leave_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !name.eq_ignore_ascii_case(&self.graph_name) {
+            return true;
+        }
+        let Some(fallback) = self.fallback_graph(name) else {
+            self.status = Some("Add another graph before removing the only one.".into());
+            cx.notify();
+            return false;
+        };
+        self.switch_graph(&fallback, window, cx);
+        !name.eq_ignore_ascii_case(&self.graph_name)
+    }
+
     /// Asks how to remove a graph. A local graph comes off the list with its files kept, or is
     /// deleted with all its data; a graph synced with a server leaves this device only, or is
-    /// deleted everywhere. Only the permanent choice asks for the graph's name.
+    /// deleted everywhere. Only the permanent choice asks for the graph's name. Removing the open
+    /// graph opens the default graph, or another one, first.
     pub(crate) fn confirm_remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.delete_confirm.update(cx, |input, cx| input.set_value("", window, cx));
         self.removal = Removal::default();
@@ -217,11 +243,16 @@ impl Outliner {
         let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
         let (name, confirm_name, run_name) = (name.to_owned(), name.to_owned(), name.to_owned());
         crate::dialog::Form::new("Remove Graph", move |window, cx| {
-            run.update(cx, |this, cx| match (this.removal, synced) {
-                (Removal::Keep, false) => this.forget_graph(&run_name, cx),
-                (Removal::Destroy, false) => this.delete_graph(&run_name, format!("Deleted {run_name}; its data is in the trash."), cx),
-                (Removal::Keep, true) => this.leave_server_graph(&run_name, cx),
-                (Removal::Destroy, true) => this.delete_server_graph(&run_name, window, cx),
+            run.update(cx, |this, cx| {
+                if !this.leave_graph(&run_name, window, cx) {
+                    return;
+                }
+                match (this.removal, synced) {
+                    (Removal::Keep, false) => this.forget_graph(&run_name, cx),
+                    (Removal::Destroy, false) => this.delete_graph(&run_name, format!("Deleted {run_name}; its data is in the trash."), cx),
+                    (Removal::Keep, true) => this.leave_server_graph(&run_name, cx),
+                    (Removal::Destroy, true) => this.delete_server_graph(&run_name, window, cx),
+                }
             })
             .ok();
         })
@@ -243,6 +274,11 @@ impl Outliner {
             })
         })
         .open(window, cx);
+    }
+
+    /// The graph that opens in place of `name` when it is removed, if `name` is the open one.
+    fn replacing(&self, name: &str) -> Option<String> {
+        name.eq_ignore_ascii_case(&self.graph_name).then(|| self.fallback_graph(name)).flatten()
     }
 
     /// The Remove Graph dialog's body: the two ways to remove `name`, and the name to type for the
@@ -273,6 +309,14 @@ impl Outliner {
             .pt_1()
             .text_size(ui(14.))
             .child(div().child(format!("How should Kastalia remove {name}?")))
+            .when_some(self.replacing(name), |body, fallback| {
+                body.child(
+                    div()
+                        .text_size(ui(13.))
+                        .text_color(palette.muted)
+                        .child(format!("{name} is open, so Kastalia opens {fallback} first.")),
+                )
+            })
             .child(
                 RadioGroup::vertical("removal")
                     .selected_index(Some(removal as usize))
