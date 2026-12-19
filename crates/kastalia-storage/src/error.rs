@@ -35,6 +35,15 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Clock(#[from] kastalia_domain::merge::ClockError),
+
+    #[error(transparent)]
+    Merge(#[from] kastalia_domain::merge::MergeError),
+
+    #[error("operation identity conflict for {0}:{1}")]
+    Conflict(kastalia_domain::NodeId, i64),
+
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
 

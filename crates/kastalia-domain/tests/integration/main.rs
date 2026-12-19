@@ -308,7 +308,9 @@ fn clock_admission() {
     let delta = merge.merge([(reused, text(PAGE, "also inapplicable"))], 1).unwrap();
     assert!(delta.reused_stamps.contains(&(future.device, future.hlc)));
     assert_eq!(merge.merge([(reused, create(PAGE, None))], 1), Err(MergeError::Conflict(reused)));
-    assert!(matches!(Merge::restore(future.hlc, 0, [], [], []), Err(ClockError::Future { .. })));
+    let restored = Merge::restore(future.hlc, 0, [], [], []).unwrap();
+    assert_eq!(restored.clock(), future.hlc);
+    assert!(matches!(restored.clock().check(0), Err(ClockError::Future { .. })));
 }
 
 #[test]

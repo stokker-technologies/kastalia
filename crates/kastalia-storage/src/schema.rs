@@ -28,7 +28,7 @@ use kastalia_domain::NodeId;
 /* === Constants === */
 
 /// The schema version this build writes. Readers check `meta.schema_version` against it.
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 
 /// The oldest schema version this build upgrades. Raising it drops a migration path, so it moves
 /// only with a release note telling users of older graphs which build to open them with first.
@@ -166,6 +166,68 @@ const V6: &str = r"
     ON CONFLICT (key) DO UPDATE SET value = excluded.value;
 ";
 
+/// Receipts belong to a destination. The first link serves the single-link engine.
+const V7: &str = r"
+    CREATE TABLE sync_links (
+        link INTEGER PRIMARY KEY, server TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '',
+        graph TEXT NOT NULL, generation TEXT NOT NULL DEFAULT '', cursor INTEGER NOT NULL DEFAULT 0,
+        role TEXT NOT NULL DEFAULT '', host_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '',
+        snapshot_cut INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE sync_acks (
+        link INTEGER NOT NULL REFERENCES sync_links(link) ON DELETE CASCADE,
+        device TEXT NOT NULL, counter INTEGER NOT NULL, server_seq INTEGER NOT NULL CHECK(server_seq > 0),
+        PRIMARY KEY(link, device, counter), UNIQUE(link, server_seq)
+    ) WITHOUT ROWID;
+    CREATE TABLE sync_refusals (
+        link INTEGER NOT NULL REFERENCES sync_links(link) ON DELETE CASCADE,
+        device TEXT NOT NULL, counter INTEGER NOT NULL, reason TEXT NOT NULL, retry_at INTEGER,
+        PRIMARY KEY(link, device, counter)
+    ) WITHOUT ROWID;
+    CREATE TABLE host_receipts (
+        server_seq INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, counter INTEGER NOT NULL,
+        UNIQUE(device, counter)
+    );
+    CREATE TABLE deferred (
+        device TEXT NOT NULL, counter INTEGER NOT NULL, hlc INTEGER NOT NULL, at INTEGER NOT NULL,
+        actor TEXT NOT NULL, cause TEXT NOT NULL, edit TEXT NOT NULL, batch INTEGER NOT NULL, payload BLOB NOT NULL,
+        PRIMARY KEY(device, counter)
+    ) WITHOUT ROWID;
+    CREATE INDEX deferred_time ON deferred(hlc);
+    CREATE TABLE ledger (
+        entity TEXT NOT NULL, field TEXT NOT NULL, key TEXT NOT NULL, member TEXT NOT NULL,
+        hlc INTEGER NOT NULL, device TEXT NOT NULL, counter INTEGER NOT NULL,
+        PRIMARY KEY(entity, field, key, member)
+    ) WITHOUT ROWID;
+    CREATE TABLE movements (
+        tree INTEGER NOT NULL, hlc INTEGER NOT NULL, device TEXT NOT NULL, counter INTEGER NOT NULL,
+        node TEXT NOT NULL, parent TEXT, order_key TEXT NOT NULL,
+        applied INTEGER NOT NULL DEFAULT 0, old_hlc INTEGER, old_device TEXT, old_counter INTEGER,
+        PRIMARY KEY(tree, hlc, device, counter)
+    ) WITHOUT ROWID;
+    CREATE TABLE contributions (
+        node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, page TEXT, updated_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX page_updates ON contributions(page, updated_at);
+    INSERT INTO sync_links(link,server,graph,cursor,role,host_name)
+        SELECT 1, COALESCE((SELECT value FROM sync_state WHERE key='remote_server'),''),
+               COALESCE((SELECT value FROM meta WHERE key='graph_id'),''),
+               COALESCE((SELECT value FROM sync_state WHERE key='cursor'),0),
+               COALESCE((SELECT value FROM sync_state WHERE key='remote_role'),''),
+               COALESCE((SELECT value FROM sync_state WHERE key='remote_host_name'),'');
+    INSERT INTO sync_acks SELECT 1,device,counter,server_seq FROM changes
+        WHERE server_seq>0 AND (SELECT server FROM sync_links WHERE link=1)<>'';
+    INSERT INTO host_receipts SELECT server_seq,device,counter FROM changes
+        WHERE server_seq>0 AND (SELECT server FROM sync_links WHERE link=1)='';
+    DELETE FROM sync_state WHERE key LIKE 'remote_%' OR key='cursor';
+    DROP INDEX changes_unsent;
+    ALTER TABLE changes ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0;
+    UPDATE changes SET provisional=1 WHERE server_seq=0 AND hlc=0;
+    UPDATE sync_links SET snapshot_cut=max(cursor,1),cursor=0 WHERE EXISTS(SELECT 1 FROM changes WHERE provisional=1);
+    ALTER TABLE changes DROP COLUMN server_seq;
+    CREATE INDEX changes_version ON changes(hlc,device,counter);
+";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -196,7 +258,7 @@ pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
         back_up(connection, found)?;
     }
     // A Fresh Graph Starts at Version 3; Each Later Step Takes a Graph One Version Up.
-    let steps = [(3, V3), (4, V4), (5, V5), (6, V6)];
+    let steps = [(3, V3), (4, V4), (5, V5), (6, V6), (7, V7)];
     let transaction = connection.transaction()?;
     for (version, sql) in steps.into_iter().filter(|(version, _)| *version > found) {
         transaction.execute_batch(sql)?;
@@ -214,6 +276,12 @@ pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('graph_id', ?1), ('device_id', ?2), ('counter', '0'), ('hlc', '0')",
         params![NodeId::generate().to_string(), NodeId::generate().to_string()],
     )?;
+    if found < VERSION {
+        transaction.execute("UPDATE sync_links SET graph=(SELECT value FROM meta WHERE key='graph_id')", [])?;
+        if found > 0 {
+            crate::migration::upgrade(&transaction)?;
+        }
+    }
     transaction.commit()?;
     Ok(match found {
         0 => OpenOutcome::Current,

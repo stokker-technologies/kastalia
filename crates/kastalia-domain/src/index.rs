@@ -60,8 +60,11 @@ pub struct Index {
     referrers: HashMap<NodeId, BTreeSet<NodeId>>,
 
     /// Pages by normalized title, and each page's key, to update it on a rename.
-    pages: HashMap<String, NodeId>,
+    pages: HashMap<String, BTreeSet<NodeId>>,
     keys: HashMap<NodeId, String>,
+    // Retain links to hidden pages so restoring one reindexes its namespace too.
+    parents: HashMap<NodeId, NodeId>,
+    children: HashMap<NodeId, BTreeSet<NodeId>>,
 
     /// Each node's `tags` property, as normalized key and tag as written, and the nodes carrying each.
     owned: HashMap<NodeId, Vec<(String, String)>>,
@@ -193,11 +196,18 @@ impl Index {
     /// is built from the pages above it, so the pages under a re-indexed page are re-indexed too.
     pub fn update(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
         let mut ids: Vec<NodeId> = ids.into_iter().collect();
-        let pages: Vec<NodeId> = ids.iter().copied().filter(|id| graph.node(*id).is_some_and(|node| node.kind == Kind::Page)).collect();
-        if !pages.is_empty() {
-            ids.extend(graph.pages_under(&pages));
+        let mut seen = BTreeSet::new();
+        let mut pos = 0;
+        while pos < ids.len() {
+            let id = ids[pos];
+            pos += 1;
+            if seen.insert(id)
+                && let Some(children) = self.children.get(&id)
+            {
+                ids.extend(children);
+            }
         }
-        self.index(graph, ids);
+        self.index(graph, seen);
     }
 
     pub(crate) fn index(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
@@ -219,18 +229,30 @@ impl Index {
             match node.kind {
                 Kind::Page => {
                     let key = normalize(&graph.page_title(id));
-                    self.pages.insert(key.clone(), id);
+                    self.pages.entry(key.clone()).or_default().insert(id);
                     self.keys.insert(id, key);
+                    if let Some(parent) = node.properties.get(crate::namespace::PARENT).and_then(|value| NodeId::parse(&value.value)) {
+                        self.parents.insert(id, parent);
+                        self.children.entry(parent).or_default().insert(id);
+                    }
                 }
                 Kind::Block => {
-                    let entry = Entry {
-                        references: markup::references(&node.content)
-                            .into_iter()
-                            .map(|reference| (normalize(&reference.title), reference.title, reference.kind))
-                            .collect(),
-                        plain: normalize(&markup::plain(&node.content)),
-                        blocks: markup::block_refs(&node.content).into_iter().map(|reference| reference.id).collect(),
-                    };
+                    let mut entry = Entry::default();
+                    let mut plain = String::with_capacity(node.content.len());
+                    for inline in markup::parse(&node.content) {
+                        plain.push_str(&inline.text);
+                        match inline.kind {
+                            markup::InlineKind::Reference { title, kind } => {
+                                let title = title.trim();
+                                entry.references.push((normalize(title), title.to_owned(), kind));
+                            }
+                            markup::InlineKind::BlockRef(target) | markup::InlineKind::Timestamp { target: Some(target), .. } => {
+                                entry.blocks.push(target);
+                            }
+                            _ => {}
+                        }
+                    }
+                    entry.plain = normalize(&plain);
                     for (key, _, _) in &entry.references {
                         self.targets.entry(key.clone()).or_default().insert(id);
                     }
@@ -270,8 +292,18 @@ impl Index {
                 }
             }
         }
+        if let Some(parent) = self.parents.remove(&id)
+            && let Some(children) = self.children.get_mut(&parent)
+        {
+            children.remove(&id);
+            if children.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
         if let Some(key) = self.keys.remove(&id)
-            && self.pages.get(&key) == Some(&id)
+            && let Some(pages) = self.pages.get_mut(&key)
+            && pages.remove(&id)
+            && pages.is_empty()
         {
             self.pages.remove(&key);
         }
@@ -279,7 +311,7 @@ impl Index {
 
     /// The page titled `title`, ignoring case and surrounding space.
     pub fn find_page(&self, title: &str) -> Option<NodeId> {
-        self.pages.get(&normalize(title)).copied()
+        self.pages.get(&normalize(title))?.first().copied()
     }
 
     /// How many blocks reference `page`.

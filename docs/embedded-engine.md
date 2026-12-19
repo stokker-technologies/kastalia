@@ -86,7 +86,7 @@ Speed is the product, so the embedded design has to cost nothing on the paths pe
 3. The joiner opens the invite. Their app dials the host by key (directly on the same LAN,
    through hole punching across the internet, or through the relay), proves the secret inside the
    encrypted connection, and is granted the role for their device key. They pick a library
-   folder, receive a snapshot and the log, and from then on the graph is an ordinary remote graph
+   folder, receive pages of original operations, and from then on the graph is an ordinary remote graph
    in their library (collaboration.md), with live editing while both are online.
 
 ### Identity and Roles
@@ -193,8 +193,7 @@ See the [sync rollout](sync.md#phased-plan) for storage and protocol changes.
 
 ## Implemented So Far
 
-The [current implementation](sync.md#current-implementation) still sequences one host's log
-and rebases pending structural changes. The desktop runs a server through an iroh tunnel.
+The engine follows one host. Field versions and ordered tree moves decide conflicts. The desktop runs a server through an iroh tunnel.
 Schema 5 removed the graph's peer and invite tables. The server checks account roles.
 
 - **App.** File > Join Shared Graph…, the Share dialog's Share From This PC (people, roles,
