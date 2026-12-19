@@ -52,6 +52,11 @@ runs:
       path: target
       key: target-${{ runner.os }}-${{ inputs.build-cache }}-${{ hashFiles('Cargo.lock', 'mise.lock') }}
       restore-keys: target-${{ runner.os }}-${{ inputs.build-cache }}-
+  # The Restored Build Is Newer Than the Fresh Checkout, So Cargo Would Take Stale Workspace Crates as Up to Date; Touching the Sources Makes It Rebuild Them.
+  - name: Cache / Mark Sources Changed
+    if: inputs.build-cache != ''
+    shell: bash
+    run: git ls-files -z | xargs -0 touch
   # Only the Default Branch Saves the Tool Cache; Reviews and Releases Restore dev's Copy.
   # The Key Already Hashes the Tool List; the Purpose in the Prefix Keeps Each Job's Tool Cache Its Own Family, So Pruning Keeps One per Job.
   - name: Install Tools
