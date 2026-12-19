@@ -439,7 +439,7 @@ impl Outliner {
     /// The page the dialog starts on: the open page, or today's journal on the journals stream.
     fn exported_page(&self) -> Option<NodeId> {
         match self.route {
-            Route::Page(page) => Some(page),
+            Route::Page(_) | Route::Block(_) => self.shown_page(),
             Route::Journals => self.derived.journals(&self.workspace).first().copied(),
             _ => None,
         }

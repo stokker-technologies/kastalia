@@ -267,6 +267,8 @@ pub struct Outliner {
 pub enum Route {
     Journals,
     Page(NodeId),
+    /// One block of a page alone with its children, zoomed into.
+    Block(NodeId),
     Pages,
     Tags,
     Properties,
@@ -749,7 +751,7 @@ impl Outliner {
 
     fn on_new_property(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let InputEvent::PressEnter { .. } = event else { return };
-        let Route::Page(page) = self.route else { return };
+        let Some(page) = self.shown_page().filter(|_| matches!(self.route, Route::Page(_))) else { return };
         let text = self.new_property.read(cx).value().to_string();
         let Some((key, value)) = text.split_once(':') else {
             self.status = Some("Write a property as key: value".into());
@@ -1284,7 +1286,7 @@ impl Outliner {
 
     fn still_there(&self, route: Route) -> bool {
         match route {
-            Route::Page(page) => self.workspace.read(|graph| graph.node(page).is_some()),
+            Route::Page(page) | Route::Block(page) => self.workspace.read(|graph| graph.node(page).is_some()),
             _ => true,
         }
     }
@@ -1632,6 +1634,19 @@ impl Outliner {
         {
             self.open_today(window, cx);
         }
+        // A Zoomed Block Undone Away Shows the Page Seen Last Before It, or Today.
+        if let Route::Block(block) = self.route
+            && self.workspace.read(|graph| graph.node(block).is_none())
+        {
+            let page = self.back.iter().rev().find_map(|route| match route {
+                Route::Page(page) if self.workspace.read(|graph| graph.node(*page).is_some()) => Some(*page),
+                _ => None,
+            });
+            match page {
+                Some(page) => self.show(Route::Page(page), window, cx),
+                None => self.open_today(window, cx),
+            }
+        }
         cx.notify();
     }
 
@@ -1794,6 +1809,12 @@ impl Render for Outliner {
                 window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::zoom::ExpandBlock, window, cx| this.fold_current(false, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::zoom::CollapseAll, window, cx| this.fold_all(true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::zoom::ExpandAll, window, cx| this.fold_all(false, window, cx)))
             .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| this.open_find(false, window, cx)))
             .on_action(cx.listener(|this, _: &crate::find::FindAndReplace, window, cx| this.open_find(true, window, cx)))
             .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.step_find(1, window, cx)))
@@ -2496,6 +2517,51 @@ mod tests {
             let text = this.workspace.read(|graph| graph.node(current).unwrap().content.clone());
             assert_eq!(text[range].to_lowercase(), "cat");
         });
+    }
+
+    #[gpui_kit::test]
+    fn zooming_into_a_block_and_folding_many_blocks(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (notes, plan, step) = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let plan = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block: plan, content: "Plan".into() }).unwrap();
+            let step = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(plan, 0, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block: step,
+                    parent: plan,
+                    order,
+                    content: "Step".into(),
+                })
+                .unwrap();
+            (notes, plan, step)
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(notes, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(step, super::Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.press("alt-.", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Block(step), "Alt+. zooms into the edited block"));
+        act(window, cx, |window, cx| window.click(("zoom-step", key(plan)), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Block(plan), "the trail steps out to a block above"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::zoom::ZoomOut), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(notes), "zooming out of a top block shows its page"));
+
+        let collapsed =
+            |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(plan).unwrap().collapsed));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(plan, super::Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("up"), cx));
+        assert!(collapsed(cx), "Ctrl+Up folds the edited block");
+        act(window, cx, |window, cx| window.press(&secondary("down"), cx));
+        assert!(!collapsed(cx), "Ctrl+Down unfolds it");
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::zoom::CollapseAll), cx));
+        assert!(collapsed(cx), "Collapse All folds every block with children");
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::zoom::ExpandAll), cx));
+        assert!(!collapsed(cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
+        assert!(collapsed(cx), "one Undo reverts Expand All");
     }
 
     #[gpui_kit::test]

@@ -25,6 +25,7 @@ use gpui_kit::{App, Menu, MenuItem};
 use crate::app::{RedoEdit, UndoEdit};
 use crate::find::{Find, FindAndReplace, FindNext, FindPrevious};
 use crate::settings::{Choice, Panel};
+use crate::zoom::{CollapseAll, ExpandAll, ZoomIn, ZoomOut};
 
 /* === Constants === */
 
@@ -132,6 +133,11 @@ impl Menus {
                     Panel::Pages => checked(each.title(), ShowPagesPanel, panel == each),
                     Panel::AgentEdits => checked(each.title(), ShowAgentEdits, panel == each),
                 }))),
+                MenuItem::separator(),
+                MenuItem::action("Zoom Into Block", ZoomIn),
+                MenuItem::action("Zoom Out of Block", ZoomOut),
+                MenuItem::action("Collapse All Blocks", CollapseAll),
+                MenuItem::action("Expand All Blocks", ExpandAll),
                 MenuItem::separator(),
                 MenuItem::action("Increase Text Size", IncreaseTextSize),
                 MenuItem::action("Decrease Text Size", DecreaseTextSize),

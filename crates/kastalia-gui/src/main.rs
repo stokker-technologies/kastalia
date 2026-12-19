@@ -73,6 +73,7 @@ mod text;
 mod theme;
 mod updates;
 mod views;
+mod zoom;
 
 /* === Re-Exports === */
 

@@ -77,6 +77,7 @@ impl Outliner {
         let body: AnyElement = match self.route {
             Route::Journals => self.render_journals(cx).into_any_element(),
             Route::Page(page) => self.render_page(page, cx).into_any_element(),
+            Route::Block(block) => self.render_zoom(block, cx).into_any_element(),
             Route::Pages => self.render_all_pages(cx).into_any_element(),
             Route::Tags => self.render_tags(cx).into_any_element(),
             Route::Properties => self.render_properties(cx).into_any_element(),
@@ -117,6 +118,9 @@ impl Outliner {
         let where_ = match self.route {
             Route::Journals => "Journals".to_owned(),
             Route::Page(page) => self.workspace.read(|graph| graph.node(page).map(|node| node.title.clone()).unwrap_or_default()),
+            Route::Block(block) => self
+                .workspace
+                .read(|graph| graph.page_of(block).and_then(|page| graph.node(page)).map(|node| node.title.clone()).unwrap_or_default()),
             Route::Pages => "All Pages".to_owned(),
             Route::Tags => "Tags".to_owned(),
             Route::Properties => "Properties".to_owned(),
@@ -500,6 +504,8 @@ impl Outliner {
         };
         let selected = self.selected_now.contains(&id);
         let dragged = self.dragged(id);
+        // A Click on the Bullet Zooms Into the Block; a Drag Moves It.
+        let zoom = cx.listener(move |this, _: &ClickEvent, window, cx| this.zoom_into(id, window, cx));
         let drop = self.drop_target.filter(|(target, _)| *target == id).map(|(_, place)| place);
         // Files Dropped on a Block Are Attached to It; Blocks Dropped on It Move Beside or Beneath It.
         div()
@@ -520,7 +526,9 @@ impl Outliner {
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
-                    .bullet(move |bullet| bullet.cursor_grab().on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))),
+                    .bullet(move |bullet| {
+                        bullet.cursor_grab().on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())).on_click(zoom)
+                    }),
             )
             .when_some(drop, |row, place| row.child(drop_line(place, depth, &palette)))
             .when_some(cursor, |row, (identity, seq)| row.child(agent_cursor(id, depth, &identity, seq)))

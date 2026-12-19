@@ -350,10 +350,7 @@ impl Outliner {
                 })
             })
             .collect();
-        let current = match self.route {
-            crate::app::Route::Page(page) => Some(page),
-            _ => None,
-        };
+        let current = self.shown_page();
         let legend = |kind: Kind, caption: &'static str| {
             h_stack()
                 .gap_1p5()
