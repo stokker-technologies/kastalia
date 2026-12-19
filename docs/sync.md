@@ -5,7 +5,7 @@ offline. Servers store and relay operations. Each server numbers its own receipt
 can resume a download. **Receipt order has no part in deciding the graph.**
 
 This is the design for the next sync format. The current implementation still follows one host.
-See [Storage Migration](#storage-migration) for the cutover.
+See [Storage Migration](#storage-migration) for the cutover, which needs no backwards compatibility.
 
 ## Decision
 
@@ -350,61 +350,35 @@ on a plaintext graph follows the same edit and signing rules. A relay never impe
 
 ## Storage Migration
 
-Use **schema 7**. Version 5 removed peer tables and version 6 changed page names. Both are
-already pinned in `crates/kastalia-storage/storage.lock` and have immutable fixtures. Separate
-the schema upgrade from enabling the new merge rules so an offline replica can open safely.
+Kastalia has one user today, so the cutover needs **no backwards compatibility**. Old clients
+and old servers stop syncing with upgraded graphs, and nothing keeps a legacy sync path alive.
+The app and the server ship the new format in the same release.
 
-1. **Back up first.** Stop sync writers and take the existing `VACUUM INTO` backup beside each
-   on-disk database before migration. Fail closed on backup error. Include every server and
-   desktop-hosted `graph.db`. Preserve the registry, control data and blob folders separately.
-   Apply the existing steps through v6 and add v7 transactionally. Bump `schema::VERSION`,
-   `user_version` and `meta.schema_version` together. `GraphLayout` implements Harmos
-   `StorageLayout` using that constant. Keep minimum 3 and append the new fingerprint to
-   `storage.lock`. No change to the Harmos trait is needed.
-2. **Separate progress from content.** Keep `changes.seq`, original ids, clocks, payloads and
-   provenance. Add signed bytes, the field ledger, structural history, baseline and deferred
-   work. Add `sync_links(link, server, generation, account, graph, cursor, role)` and
-   `sync_acks(link, device, counter, server_seq)` unique by link and operation, indexed
-   uniquely by link and positive receipt. Hosts keep a separate receipt table unique by
-   generation and operation and by generation and number. Replace `changes.server_seq` and
-   `changes_unsent` after copying and checking counts. Preserve a migration map for recovery.
-3. **Recover the one old link.** Match `sync_state.remote_server`, role, registry account and
-   graph UUID with the authenticated server. Import positive sequence values as acks only for
-   that link and copy the stored contiguous `cursor` independently. Null rows stay pending.
-   On a host preserve positive numbers as its own receipts, never as acks from another server.
-   Zero denotes synthetic snapshot rows. Exclude them from receipts and relay. If provenance
-   is ambiguous, including a stopped host or a missing remote id, stage the mapping and
-   reconcile before enabling sync. A new link starts with no acks and cursor zero.
-4. **Establish one baseline.** Freeze legacy writes at a recorded cut on the original host,
-   or locally for an unshared graph. Complete v6 namespace upkeep once through the workspace.
-   Replay original `changes` to backfill field winners, removals and structural entries.
-   Compare the result with the old visible and tombstoned graph. Server order, redo of a
-   create and old subtree deletes can disagree with HLC replay. Preserve the old result with
-   explicit reviewed forward corrections through the workspace before sealing the baseline.
-   Include missing pre-log state as a documented seed. Require a verified comparison or stop.
-   Preserve the old history for audit. An owner signs the baseline and its inventory of
-   legacy bytes as an import. Never claim old authors signed them.
-5. **Reconcile replicas.** A joined replica's synthetic rows cannot establish that inventory.
-   Fetch the common baseline and required originals from the host. Match old ids before
-   importing pending work, accounting for historical actor rewriting. Preserve unmatched
-   offline edits and blobs for reviewed reissue as fresh signed edits with source provenance.
-   Do not silently discard or independently restamp them. If history or the host is missing,
-   keep the local graph recoverable and require explicit reconciliation before linking.
-   Initialize the clock above or at all validated stamps. Retain legacy receipt mappings for
-   the matching generation only. Bootstrap new servers from the same approved baseline.
-6. **Convert the registry.** `graphs.toml` already stores a list per graph and reads the older
-   single `[graph.remote]` table as one entry. Start syncing with every entry, replacing the
-   first-link accessors `remote` and `set_remote`. Preserve `[[server]]` accounts,
-   stopped graphs and keychain references. Write atomically and make conversion repeatable
-   across crashes between SQLite and TOML. Verify identities before starting each link.
-   A graph can host and follow simultaneously. Replace single-remote checks such as namespace
-   upkeep with an explicit baseline migration state.
-7. **Verify and recover.** Migrate copies of v4, v5 and v6, exercise the existing v3 path and
-   add `v7.db` with its `SHA256SUMS` entry. Compare fresh and migrated fingerprints, backups,
-   graph state, receipt gaps, next local edit and reopen. Test interrupted conversion, a
-   snapshot-only join, pending edits and server databases. Roll back before resuming writes
-   by restoring matched backups. After new writes, preserve them for reconciliation before
-   any restore. Never open a rewritten graph with an older binary.
+Use **schema 7**. Version 5 removed peer tables and version 6 changed page names. Both are
+already pinned in `crates/kastalia-storage/storage.lock` and have immutable fixtures.
+
+1. **Back up first.** Take the existing `VACUUM INTO` backup beside each `graph.db` before the
+   migration runs, on desktops and servers alike, and fail closed if the backup fails. Bump
+   `schema::VERSION`, `user_version` and `meta.schema_version` together and append the new
+   fingerprint to `storage.lock`. `GraphLayout` keeps implementing the Harmos `StorageLayout`;
+   no Harmos change is needed.
+2. **Rebuild sync state from the log.** Keep `changes.seq`, original ids, clocks, payloads and
+   provenance. Add the field ledger and structural history, then fill them by replaying
+   `changes` in version order through the new merge rules. The replayed graph becomes the
+   graph. Where it differs from the old server-order result, the new result wins; the backup
+   holds the old one.
+3. **Move receipts to links.** Add `sync_links(link, server, account, graph, cursor, role)` and
+   `sync_acks(link, device, counter, server_seq)`, unique by link and operation. Copy positive
+   `server_seq` values into acks for the one existing link from `sync_state.remote_server`, or
+   into the host's own receipt table on a hosting graph. Drop `changes.server_seq` and the old
+   `sync_state` remote keys. Rows without a sequence stay pending on every link.
+4. **Rejoin other devices.** Migrate one copy of each shared graph (the server's, or the
+   desktop that hosts it), then let other devices rejoin from it. A device must sync its
+   pending edits before it upgrades, or those edits stay only in its backup.
+5. **Registry.** `graphs.toml` already stores a list of links per graph. Sync with every entry
+   instead of only the first.
+6. **Test.** Migrate the v4, v5 and v6 fixtures, add `v7.db` with its `SHA256SUMS` entry, and
+   check reopen, the next local edit and pending rows after migration.
 
 ## Convergence Tests
 
@@ -430,18 +404,21 @@ Heal partitions, retry fairly and drain to quiescence. Record the seed and shrin
 
 ## Phased Plan
 
-1. Ship the domain reference fold, clock checks and shuffled tests. Compare with existing
-   single-host behavior in tests without changing stored graphs.
-2. Ship v7 storage, backups, fixtures and restartable backfill behind a compatibility gate.
-   For graphs awaiting cutover, reconstruct the single-host view from the migrated receipts
-   and keep legacy sync available until the agreed freeze.
-3. Enable signed operations, enrollment and verified baseline conversion on one upgraded
-   server. Exercise restore and recovery before enabling another link.
-4. Enable the registry list, independent cursors, relay, blob transfer and per-link errors.
-   Gate rollout on the multi-server harness and measured replay cost.
-5. Add named versions and optional receipt verification. Roll out Loro text separately with
-   a seed transition and live cursors. Add encrypted relay only after opaque storage and key
-   recovery are tested.
+The first three phases ship together in the next release. Each lands as its own pull request.
+
+1. **Merge rules.** `Hlc`, field versions, the ledger, deletes as registers and Kleppmann move
+   replay in `kastalia-domain`, with the seeded convergence harness (N replicas, M servers).
+2. **Storage and workspace.** Schema 7 with backup, ledger and acks; `apply_remote` uses the
+   merge rules; the pending-local override and the `Rebase` replay go away; servers store and
+   number receipts but no longer decide order.
+3. **Several servers per graph.** Every link in `graphs.toml` syncs with its own cursor and
+   acks, devices relay operations between links, blobs follow, and the GUI shows per-link
+   status and refusals.
+4. **Signed operations.** Device keys, enrollment and verification at every hop. Until then a
+   server trusts the authenticated uploader, which is fine while every link belongs to one
+   person.
+5. **Later.** Named versions on version manifests, receipt-chain audit, Loro text with a seed
+   transition, encrypted relay.
 
 ## Risks
 
@@ -449,8 +426,8 @@ Heal partitions, retry fairly and drain to quiescence. Record the seed and shrin
   clock errors and replay latency. Bounded skew still lets a fast writer dominate briefly.
 - Retaining original operations increases disk use. An automatic pruning horizon is unsafe
   until archive retrieval and old-writer fencing have been demonstrated.
-- Legacy imports depend on a trustworthy common copy. Test real upgrades before automating
-  conflict review. A missing original signature cannot be recovered.
+- Replaying old history under the new rules can change the result of past conflicts. The
+  pre-migration backup keeps the old graph.
 - A new link can expose the whole history. Review enrollment, revocation, export permissions,
   key recovery and the exact signed encoding before rollout. A server can withhold operations
   even when every received signature verifies.
