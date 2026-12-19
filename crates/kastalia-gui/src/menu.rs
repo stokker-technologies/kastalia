@@ -167,6 +167,7 @@ impl Menus {
                 MenuItem::action("Graph View", GoGraph),
             ]),
             Menu::new("Help").items([
+                MenuItem::action("Command Palette…", crate::palette::OpenCommandPalette),
                 MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::separator(),
@@ -200,6 +201,28 @@ impl Menus {
             }
         }
         self
+    }
+
+    /// Every command in the menus, once each, as its name, its menu path and its action.
+    pub fn commands(&self) -> Vec<(String, String, Box<dyn gpui_kit::Action>)> {
+        fn walk(items: &[MenuItem], path: &str, out: &mut Vec<(String, String, Box<dyn gpui_kit::Action>)>) {
+            for item in items {
+                match item {
+                    MenuItem::Action { name, action, .. } => {
+                        if !out.iter().any(|(_, _, seen)| seen.partial_eq(action.as_ref())) {
+                            out.push((name.trim_end_matches('…').to_owned(), path.to_owned(), action.boxed_clone()));
+                        }
+                    }
+                    MenuItem::Submenu(menu) => walk(&menu.items, &format!("{path} › {}", menu.name), out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for menu in &self.0 {
+            walk(&menu.items, &menu.name, &mut out);
+        }
+        out
     }
 
     /// The menus' names in order.
