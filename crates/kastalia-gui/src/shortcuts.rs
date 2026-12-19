@@ -29,12 +29,13 @@ use crate::theme::{MONO, Palette, ui};
 /* === Constants === */
 
 /// The context tables in the order the sheet shows them, with their headings.
-const SECTIONS: [(&str, &str); 6] = [
+const SECTIONS: [(&str, &str); 7] = [
     ("Global", "Everywhere"),
     ("Outliner", "Outliner"),
     ("Editor", "Editing a Block"),
     ("Selection", "Selected Blocks"),
     ("Search", "Search"),
+    ("Find", "Find and Replace"),
     ("Title", "Renaming a Page"),
 ];
 

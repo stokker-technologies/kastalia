@@ -148,6 +148,7 @@ fn predicate(context: &str) -> Result<Option<Rc<KeyBindingContextPredicate>>, St
         "Outliner" => OUTLINER,
         "Editor" => BLOCK_INPUT,
         "Search" => crate::search::SEARCH_INPUT,
+        "Find" => crate::find::FIND_INPUT,
         "Selection" => crate::selection::SELECTING,
         "Title" => crate::rename::TITLE_INPUT,
         other => other,

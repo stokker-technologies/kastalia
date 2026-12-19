@@ -42,6 +42,7 @@ mod drawing;
 mod error;
 mod export;
 mod fenced;
+mod find;
 mod graphs;
 mod keymap;
 mod math;

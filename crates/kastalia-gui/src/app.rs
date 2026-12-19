@@ -178,6 +178,10 @@ pub struct Outliner {
     pub(crate) code_language: Entity<InputState>,
     /// The search palette, opened with Ctrl+K.
     pub(crate) search: crate::search::Search,
+    /// The find and replace bar, opened with Ctrl+F.
+    pub(crate) find: crate::find::FindBar,
+    /// The main column's scroll, which the find bar moves to its current match.
+    pub(crate) main_scroll: ScrollHandle,
     /// The page whose title is being edited, and its field.
     pub(crate) renaming: Option<NodeId>,
     pub(crate) title_input: Entity<InputState>,
@@ -291,6 +295,7 @@ impl Outliner {
         let code = Self::code_editor(window, cx);
         let code_language = Self::language_field(window, cx);
         let search = crate::search::Search::new(window, cx);
+        let find = crate::find::FindBar::new(window, cx);
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page title"));
         let add_name = cx.new(|cx| InputState::new(window, cx).placeholder("Graph name"));
         let graph_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter graphs by name"));
@@ -313,6 +318,8 @@ impl Outliner {
             cx.subscribe_in(&code, window, Self::on_code),
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&search.input, window, Self::on_search),
+            cx.subscribe_in(&find.query, window, Self::on_find),
+            cx.subscribe_in(&find.replacement, window, Self::on_replacement),
             cx.subscribe_in(&title_input, window, Self::on_title_input),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -381,6 +388,8 @@ impl Outliner {
             coding: None,
             code_language,
             search,
+            find,
+            main_scroll: ScrollHandle::new(),
             renaming: None,
             title_input,
             new_property,
@@ -874,6 +883,10 @@ impl Outliner {
         }
         if self.clear_selection(cx) {
             return;
+        }
+        // Outside a Block, Escape Closes the Find Bar Even When Its Boxes Lost Focus to a Click.
+        if self.editing.is_none() && self.find.open {
+            return self.close_find(window, cx);
         }
         if !self.commit_text(window, cx) {
             return cx.notify();
@@ -1781,6 +1794,10 @@ impl Render for Outliner {
                 window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| this.open_find(false, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindAndReplace, window, cx| this.open_find(true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.step_find(1, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindPrevious, window, cx| this.step_find(-1, window, cx)))
             .on_action(cx.listener(|this, _: &GoJournals, window, cx| this.navigate(Route::Journals, window, cx)))
             .on_action(cx.listener(|this, _: &GoPages, window, cx| this.navigate(Route::Pages, window, cx)))
             .on_action(cx.listener(|this, _: &GoTags, window, cx| this.navigate(Route::Tags, window, cx)))
@@ -1866,7 +1883,7 @@ mod tests {
     use gpui_kit::component::setting::SelectIndex;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{App, AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
-    use kastalia_domain::{EditBlock, InsertBlock};
+    use kastalia_domain::{EditBlock, InsertBlock, NodeId};
     use kastalia_registry::{Auth, Remote};
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
@@ -2408,6 +2425,76 @@ mod tests {
         outliner.read_with(cx, |this, cx| {
             assert!(this.editor.read(cx).value().ends_with("#fresh"));
             assert!(this.workspace.read(|graph| graph.find_page("fresh").is_none()), "a new tag makes no page");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn find_steps_through_matches_and_replaces_them_in_one_step(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (first, second) = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let first = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "a cat and a *Cat*".into(),
+                })
+                .unwrap();
+            let second = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(notes, 1, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block: second,
+                    parent: notes,
+                    order,
+                    content: "the cat sat".into(),
+                })
+                .unwrap();
+            (first, second)
+        });
+        let notes = outliner.read_with(cx, |this, _| this.workspace.index().find_page("Notes").unwrap());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(notes, window, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("f"), cx));
+        act(window, cx, |window, cx| window.input("cat", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(this.find.open, "Ctrl+F opens the bar");
+            let matches = this.find_matches(cx);
+            assert_eq!(matches.len(), 3, "case is ignored until Match Case is on");
+            assert_eq!(matches[1], crate::find::Match { block: first, range: 13..16 });
+        });
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.find.current, 2));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.find.current, 0, "stepping wraps around"));
+        act(window, cx, |window, cx| window.press("alt-c", cx));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.find_matches(cx).len(), 2, "Match Case drops “Cat”"));
+
+        act(window, cx, |window, cx| window.press(&format!("{}-alt-f", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }), cx));
+        outliner.read_with(cx, |this, _| assert!(this.find.replacing, "Ctrl+Alt+F shows the replace row"));
+        act(window, cx, |window, cx| window.input("dog", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        let content = |block: NodeId, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
+        };
+        assert_eq!(content(first, cx), "a dog and a *Cat*", "Enter in the replace box replaces the current match");
+        outliner.read_with(cx, |this, cx| assert_eq!(this.find_matches(cx)[this.find.current].block, second));
+
+        act(window, cx, |window, cx| window.press("alt-c", cx));
+        act(window, cx, |window, cx| window.click("replace-all", cx));
+        assert_eq!(content(first, cx), "a dog and a *dog*");
+        assert_eq!(content(second, cx), "the dog sat");
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
+        assert_eq!(content(first, cx), "a dog and a *Cat*", "one Undo reverts every replacement");
+        assert_eq!(content(second, cx), "the cat sat");
+
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, cx| {
+            assert!(!this.find.open, "Escape closes the bar");
+            let current = this.editing.expect("the current match is selected in its block");
+            let range = this.editor.read(cx).selected_range();
+            let text = this.workspace.read(|graph| graph.node(current).unwrap().content.clone());
+            assert_eq!(text[range].to_lowercase(), "cat");
         });
     }
 

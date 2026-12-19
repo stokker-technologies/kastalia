@@ -65,6 +65,7 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `Ctrl+,` (`Cmd+,` on macOS) | Settings |
 | `Ctrl+Q` (`Cmd+Q` on macOS) | Quit |
 | `Ctrl+K` or `Ctrl+P` | Search pages |
+| `Ctrl+F` / `Ctrl+Alt+F` | Find / find and replace in the page, also in Edit; `Enter` / `Shift+Enter` or `F3` / `Shift+F3` step through matches, `Alt+C` / `Alt+W` / `Alt+R` toggle Match Case / Whole Word / Regular Expression, `Ctrl+Alt+Enter` replaces all |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Increase / decrease / reset text size, also in View and Settings |
 | `F11` (`Ctrl+Cmd+F` on macOS) | Full screen, also View > Full Screen |
 | `Alt+←` / `Alt+→` (or `Ctrl+[` / `Ctrl+]`, mouse back/forward) | Back / forward through the views you opened |

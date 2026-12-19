@@ -23,6 +23,7 @@ use gpui_kit::{App, Menu, MenuItem};
 
 // Local Imports
 use crate::app::{RedoEdit, UndoEdit};
+use crate::find::{Find, FindAndReplace, FindNext, FindPrevious};
 use crate::settings::{Choice, Panel};
 
 /* === Constants === */
@@ -116,7 +117,15 @@ impl Menus {
         ]);
         let mut menus = Self(vec![
             file,
-            Menu::new("Edit").items([MenuItem::action("Undo", UndoEdit), MenuItem::action("Redo", RedoEdit)]),
+            Menu::new("Edit").items([
+                MenuItem::action("Undo", UndoEdit),
+                MenuItem::action("Redo", RedoEdit),
+                MenuItem::separator(),
+                MenuItem::action("Find…", Find),
+                MenuItem::action("Find and Replace…", FindAndReplace),
+                MenuItem::action("Find Next", FindNext),
+                MenuItem::action("Find Previous", FindPrevious),
+            ]),
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),
                 MenuItem::submenu(Menu::new("Panels").items(Panel::ALL.map(|each| match each {

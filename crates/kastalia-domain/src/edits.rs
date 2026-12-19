@@ -112,6 +112,7 @@ edits! {
     DeleteBlocks,
     MoveBlocks,
     ConvertTags,
+    EditBlocks,
 }
 
 /* === Type Aliases === */
@@ -197,6 +198,12 @@ pub struct DeleteBlocks {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ConvertTags {
     pub tags: Vec<SetProperty>,
+    pub blocks: Vec<EditBlock>,
+}
+
+/// Replaces the text of several blocks as one step, as Replace All does.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct EditBlocks {
     pub blocks: Vec<EditBlock>,
 }
 
@@ -974,6 +981,16 @@ impl Lower for ConvertTags {
         let mut ops: Vec<Op> = self.tags.iter().flat_map(Lower::ops).collect();
         ops.extend(self.blocks.iter().flat_map(Lower::ops));
         ops
+    }
+}
+
+impl Lower for EditBlocks {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        self.blocks.iter().try_for_each(|block| block.check(graph))
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        self.blocks.iter().flat_map(Lower::ops).collect()
     }
 }
 

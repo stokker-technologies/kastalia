@@ -177,6 +177,26 @@ impl Rendered {
         out
     }
 
+    /// The text with the source byte ranges in `marks` painted on a background, such as find matches.
+    /// A mark inside a link or tag paints the whole link, whose shown text differs from its source.
+    pub fn mark(mut self, marks: &[(Range<usize>, Hsla)]) -> Self {
+        for (source, color) in marks {
+            for piece in &self.pieces {
+                let start = piece.source.start + piece.lead;
+                let display = if piece.reference.is_some() {
+                    (source.start < piece.source.end && source.end > piece.source.start).then(|| piece.display.clone())
+                } else {
+                    let (from, to) = (source.start.max(start), source.end.min(start + piece.display.len()));
+                    (from < to).then(|| piece.display.start + from - start..piece.display.start + to - start)
+                };
+                if let Some(display) = display.filter(|range| !range.is_empty()) {
+                    self.runs = paint(&self.runs, display, *color);
+                }
+            }
+        }
+        self
+    }
+
     /// The text split after each run of whitespace, so the words can wrap around formulas.
     fn words(&self) -> Vec<Self> {
         let mut words = Vec::new();
@@ -213,6 +233,27 @@ impl Rendered {
         }
         let offset = display.saturating_sub(piece.display.start);
         Hit::Caret((piece.source.start + piece.lead + offset).min(piece.source.end))
+    }
+}
+
+impl Body {
+    /// The body with source ranges painted, as [`Rendered::mark`] does.
+    pub fn mark(self, marks: &[(Range<usize>, Hsla)]) -> Self {
+        if marks.is_empty() {
+            return self;
+        }
+        match self {
+            Self::Text(rendered) => Self::Text(rendered.mark(marks)),
+            Self::Segments(segments) => Self::Segments(
+                segments
+                    .into_iter()
+                    .map(|segment| match segment {
+                        Segment::Text(rendered) => Segment::Text(rendered.mark(marks)),
+                        formula => formula,
+                    })
+                    .collect(),
+            ),
+        }
     }
 }
 
@@ -279,6 +320,28 @@ pub fn element(rendered: &Rendered) -> StyledText {
 /* === Private Functions === */
 
 /// Moves the pending text runs into `segments`, one word each.
+/// `runs` with the displayed bytes in `range` on `color`, splitting the runs it cuts.
+fn paint(runs: &[TextRun], range: Range<usize>, color: Hsla) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let cuts = [start, range.start.clamp(start, end), range.end.clamp(start, end), end];
+        for pair in cuts.windows(2) {
+            if pair[0] < pair[1] {
+                let inside = pair[0] >= range.start && pair[1] <= range.end;
+                out.push(TextRun {
+                    len: pair[1] - pair[0],
+                    background_color: if inside { Some(color) } else { run.background_color },
+                    ..run.clone()
+                });
+            }
+        }
+        start = end;
+    }
+    out
+}
+
 fn flush(pending: &mut Vec<Inline>, palette: &Palette, segments: &mut Vec<Segment>) {
     if pending.is_empty() {
         return;
@@ -292,6 +355,16 @@ fn flush(pending: &mut Vec<Inline>, palette: &Palette, segments: &mut Vec<Segmen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn marks_paint_source_ranges_on_the_shown_text() {
+        let palette = Palette::light();
+        let color = palette.accent;
+        // Shown as "a bold word": the Mark on the Source's "bold" Falls Inside the Asterisks.
+        let rendered = Rendered::new("a *bold* word", &palette).mark(&[(3..7, color)]);
+        let painted: Vec<(usize, bool)> = rendered.runs.iter().map(|run| (run.len, run.background_color == Some(color))).collect();
+        assert_eq!(painted, [(2, false), (4, true), (5, false)]);
+    }
 
     #[::core::prelude::v1::test]
     fn hits_map_display_offsets_back_to_source() {
