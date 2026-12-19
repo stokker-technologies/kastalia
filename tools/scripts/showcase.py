@@ -65,17 +65,44 @@ DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?: (Mon|Tue|Wed|Thu|Fri|Sat|Sun))?")
 JOURNAL = re.compile(r"^(\d{4})_(\d{2})_(\d{2})\.md$")
 
 
+# The agent that edits the journal in the `agents` scene, through `kastalia-mcp`.
+AGENT = "agent:claude-code"
+AGENT_BLOCKS = [
+    {
+        "content": "Weekly station report, drafted from the telemetry",
+        "children": [
+            {
+                "content": "All six stations reported 99.2 % of their frames; station 4 is down to #highlight[30 %] panel output."
+            },
+            {"content": "The 40 s gust period at station 3 holds across the week."},
+            {
+                "content": "Swap the panel at station 4 before the next storm",
+                "properties": {"status": "todo", "priority": "high"},
+            },
+        ],
+    }
+]
+
+
 @dataclass(frozen=True)
 class Scene:
-    """One screenshot: its file name and the driver lines that bring the view up."""
+    """One screenshot: its file name and the driver lines that bring the view up.
+
+    Besides driver commands, a step can be `@agent`, which has the agent append to today's journal
+    through `kastalia-mcp`, or `@pdf`, which presses Export in the open Export Pages dialog and
+    renders the PDF's first page as `pdf-page.png`. Clicks at coordinates are window-local logical
+    pixels for the window size in `SIZE` and the showcase content as written.
+    """
 
     name: str
     steps: tuple[str, ...]
+    # Steps after the screenshot, which put the view back for the next scene.
+    after: tuple[str, ...] = ()
 
 
 def page(title: str) -> tuple[str, ...]:
     """Opens the page `title` through the page search."""
-    return ("key escape", "key secondary-k", "wait 400", f"type {title}", "wait 600", "key enter")
+    return ("key escape", "key secondary-k", "wait 400", f"type {title}", "wait 600", "key enter", "wait 1000")
 
 
 SCENES = (
@@ -84,12 +111,41 @@ SCENES = (
     Scene("math", page("Fourier Transform")),
     Scene("formatting", page("Formatting")),
     Scene("drawing", page("Delphi Trip")),
+    # The drawing block sits at the middle of the Delphi Trip page; clicking it opens its tools.
+    Scene(
+        "whiteboard",
+        (*page("Delphi Trip"), "click 860 400", "wait 800", "click id:expand", "wait 800", "click id:zoom-in"),
+        ("key escape", "key escape"),
+    ),
+    # Clicking the D2 diagram on the project page edits it: its source above, the drawing below.
+    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",)),
+    Scene(
+        "export",
+        (
+            *page("Parnassus Stations"),
+            "key secondary-shift-p",
+            "wait 400",
+            "type Pages as PDF",
+            "wait 500",
+            "key enter",
+            "wait 800",
+            "type Parnassus",
+            "wait 400",
+            "click label:PDF/A-2b",
+        ),
+        ("@pdf",),
+    ),
     Scene("telemetry", page("Telemetry")),
     Scene("tag", page("book")),
     Scene("tasks", ("key escape", "key alt-6")),
     Scene("pages", ("key escape", "key alt-2")),
     Scene("graph", ("key escape", "key alt-5")),
-    Scene("settings", ("key escape", "key alt-1", "wait 500", "key secondary-,")),
+    Scene("agents", ("key escape", "key alt-1", "@agent", "wait 800", "key secondary-alt-b"), ("key secondary-alt-b",)),
+    Scene(
+        "server",
+        ("key escape", "key alt-1", "wait 500", "key secondary-,", "wait 800", "click label:Server"),
+        ("key escape",),
+    ),
 )
 
 # === Seeding === #
@@ -131,19 +187,19 @@ def prepare(into: Path) -> Path:
     return copy
 
 
-def build(features: list[str]) -> Path:
-    """Builds the app and returns its executable."""
-    command = ["cargo", "build", "--locked", "-p", "kastalia-gui", "--message-format=json-render-diagnostics"]
+def build(features: list[str], package: str = "kastalia-gui", name: str = "kastalia") -> Path:
+    """Builds `package` and returns its executable `name`, the app by default."""
+    command = ["cargo", "build", "--locked", "-p", package, "--message-format=json-render-diagnostics"]
     if features:
         command += ["--features", ",".join(features)]
     process = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
     executable = None
     for line in process.stdout.splitlines():
         message = json.loads(line) if line.startswith("{") else {}
-        if message.get("reason") == "compiler-artifact" and message.get("target", {}).get("name") == "kastalia":
+        if message.get("reason") == "compiler-artifact" and message.get("target", {}).get("name") == name:
             executable = message.get("executable") or executable
     if not executable:
-        sys.exit("showcase: cargo built no kastalia executable")
+        sys.exit(f"showcase: cargo built no {name} executable")
     return Path(executable)
 
 
@@ -169,12 +225,16 @@ class Profile:
         )
         return environment
 
-    def settings(self, theme: str | None) -> None:
-        """Writes settings that skip the welcome guide and pick `theme`, or follow the system."""
+    def settings(self, theme: str | None, agents: tuple[str, ...] = ()) -> None:
+        """Writes settings that skip the welcome guide and pick `theme`, or follow the system. The
+        right sidebar shows Agent Edits, and `agents` may edit the graph without asking."""
         self.folder.mkdir(parents=True, exist_ok=True)
         choice = f'{{ named = "{theme}" }}' if theme else '"system"'
+        allowed = ", ".join(f'"{agent}"' for agent in agents)
         (self.folder / "settings.toml").write_text(
-            f"theme = {choice}\nwelcomed = true\n\n[updates]\nautomatic = false\n", encoding="utf-8"
+            f'theme = {choice}\nwelcomed = true\npanel = "agent-edits"\n\n[agents]\n{GRAPH} = [{allowed}]\n\n'
+            "[updates]\nautomatic = false\n",
+            encoding="utf-8",
         )
 
     def seed(self, executable: Path, reset: bool) -> None:
@@ -216,6 +276,7 @@ def dev(arguments: argparse.Namespace) -> None:
 
 def screenshots(arguments: argparse.Namespace) -> None:
     executable = build(["driver"])
+    mcp = build([], "kastalia-mcp", "kastalia-mcp")
     scenes = [scene for scene in SCENES if not arguments.only or scene.name in arguments.only.split(",")]
     if not scenes:
         sys.exit(f"showcase: no scene named {arguments.only}; scenes: {', '.join(scene.name for scene in SCENES)}")
@@ -227,9 +288,9 @@ def screenshots(arguments: argparse.Namespace) -> None:
                 sys.exit(f"showcase: unknown theme {theme}; themes: {', '.join(THEMES)}")
             profile = Profile(WORK / "screenshots" / theme)
             shutil.rmtree(profile.folder, ignore_errors=True)
-            profile.settings(THEMES[theme])
+            profile.settings(THEMES[theme], agents=(AGENT,))
             profile.seed(executable, reset=True)
-            photograph(executable, profile, scenes, theme, output)
+            photograph(executable, mcp, profile, scenes, theme, output)
 
 
 # === Driving the App === #
@@ -240,6 +301,8 @@ class Driver:
 
     def __init__(self, executable: Path, profile: Profile) -> None:
         environment = profile.environment()
+        # The Driven App Saves Exports Here Instead of Asking Where.
+        environment["KASTALIA_DRIVER_SAVE"] = str(profile.folder / "export.pdf")
         environment["GPUI_KIT_DRIVER"] = "stdin"
         environment["GPUI_KIT_DRIVER_SIZE"] = f"{SIZE[0]}x{SIZE[1]}"
         self.process = subprocess.Popen(
@@ -272,22 +335,113 @@ class Driver:
             self.process.kill()
 
 
-def photograph(executable: Path, profile: Profile, scenes: list[Scene], theme: str, output: Path) -> None:
+def photograph(executable: Path, mcp: Path, profile: Profile, scenes: list[Scene], theme: str, output: Path) -> None:
     driver = Driver(executable, profile)
+
+    def run(scene: Scene, step: str) -> None:
+        if step == "@agent":
+            agent(mcp, profile)
+        elif step == "@pdf":
+            export_pdf(driver, profile, output)
+        else:
+            reply = driver.send(step)
+            if not reply.get("ok"):
+                print(f"showcase: {scene.name}: {step!r} failed: {reply}", file=sys.stderr)
+
     try:
         driver.send("wait 3000")
         for scene in scenes:
             for step in scene.steps:
-                reply = driver.send(step)
-                if not reply.get("ok"):
-                    print(f"showcase: {scene.name}: {step!r} failed: {reply}", file=sys.stderr)
+                run(scene, step)
             # Diagrams, math and Typst snippets render in the background.
             driver.send("wait 2500")
             path = output / f"{scene.name}-{theme}.png"
             capture(driver, path)
-            print(f"showcase: wrote {path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}")
+            print(f"showcase: wrote {shown(path)}")
+            for step in scene.after:
+                run(scene, step)
     finally:
         driver.close()
+
+
+def shown(path: Path) -> Path:
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+
+
+def agent(mcp: Path, profile: Profile) -> None:
+    """Has `AGENT` append `AGENT_BLOCKS` to today's journal through `kastalia-mcp`, which reaches
+    the running app's graph service, as an agent would."""
+    process = subprocess.Popen(
+        [str(mcp), "--graph", str(profile.graph.parent), "--principal", AGENT],
+        env=profile.environment(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+    )
+    assert process.stdin and process.stdout
+
+    def send(message: dict, reply: bool = True) -> dict:
+        process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        process.stdin.flush()
+        return json.loads(process.stdout.readline()) if reply else {}
+
+    client = {"name": "showcase", "version": "1"}
+    send(
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client},
+        }
+    )
+    send({"method": "notifications/initialized"}, reply=False)
+    answer = send(
+        {"id": 2, "method": "tools/call", "params": {"name": "append_blocks", "arguments": {"blocks": AGENT_BLOCKS}}}
+    )
+    if answer.get("error") or answer.get("result", {}).get("isError"):
+        print(f"showcase: the agent's edit failed: {answer}", file=sys.stderr)
+    process.stdin.close()
+    process.wait(timeout=20)
+
+
+def export_pdf(driver: Driver, profile: Profile, output: Path) -> None:
+    """Presses Export in the open dialog, waits for the PDF and renders its first page."""
+    pdf = profile.folder / "export.pdf"
+    pdf.unlink(missing_ok=True)
+    driver.send("key enter")
+    for _ in range(120):
+        if pdf.exists() and pdf.stat().st_size > 0:
+            break
+        driver.send("wait 500")
+    else:
+        print("showcase: the export wrote no PDF", file=sys.stderr)
+        return
+    driver.send("wait 1000")
+    image = output / "pdf-page.png"
+    if shutil.which("pdftoppm"):
+        subprocess.run(
+            [
+                "pdftoppm",
+                "-png",
+                "-r",
+                "110",
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-singlefile",
+                str(pdf),
+                str(image.with_suffix("")),
+            ],
+            check=True,
+        )
+    elif shutil.which("mutool"):
+        subprocess.run(["mutool", "draw", "-r", "110", "-o", str(image), str(pdf), "1"], check=True)
+    else:
+        print(f"showcase: install poppler (pdftoppm) or MuPDF (mutool) to render {pdf}", file=sys.stderr)
+        return
+    print(f"showcase: wrote {shown(image)}")
 
 
 def capture(driver: Driver, path: Path) -> None:
@@ -314,7 +468,9 @@ class display:
                 sys.exit("showcase: no display; install Xvfb or run under a desktop session")
             os.environ["DISPLAY"] = ":99"
             self.server = subprocess.Popen(
-                ["Xvfb", ":99", "-screen", "0", f"{SIZE[0]}x{SIZE[1]}x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                ["Xvfb", ":99", "-screen", "0", f"{SIZE[0]}x{SIZE[1]}x24"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             time.sleep(1)
         return self
@@ -405,7 +561,12 @@ def write_png(path: Path, width: int, height: int, bgra: bytes) -> None:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+        + chunk(b"IEND", b"")
+    )
 
 
 # === Entry Point === #
@@ -414,7 +575,10 @@ def write_png(path: Path, width: int, height: int, bgra: bytes) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, help in [("seed", "Seed the dev profile's showcase graph"), ("dev", "Run the dev app on the showcase graph")]:
+    for name, help in [
+        ("seed", "Seed the dev profile's showcase graph"),
+        ("dev", "Run the dev app on the showcase graph"),
+    ]:
         command = commands.add_parser(name, help=help)
         command.add_argument("--reset", action="store_true", help="Rebuild the showcase graph from its source")
     shots = commands.add_parser("screenshots", help="Photograph the showcase graph for the README")
