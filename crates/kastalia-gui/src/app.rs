@@ -151,6 +151,9 @@ pub struct Outliner {
 
     /// The views left by navigating, newest last, and the views left by going back.
     pub(crate) back: Vec<Route>,
+
+    /// The text run whose link the pointer is over, by block and run, so it shows the hand.
+    pub(crate) link_hover: Option<(NodeId, u64)>,
     pub(crate) forward: Vec<Route>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
@@ -358,6 +361,7 @@ impl Outliner {
             selected_now: std::collections::HashSet::new(),
             drop_target: None,
             back: Vec::new(),
+            link_hover: None,
             forward: Vec::new(),
             editing_from: String::new(),
             editing_start: String::new(),
@@ -2048,6 +2052,10 @@ mod tests {
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(page)));
         act(window, cx, |window, cx| window.press("alt-left", cx));
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tags));
+        act(window, cx, |window, cx| window.click("go-forward", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(page), "the forward arrow retraces the step back"));
+        act(window, cx, |window, cx| window.click("go-back", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tags, "the back arrow left of the title goes back"));
         act(window, cx, |window, cx| window.press("alt-right", cx));
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(page), "forward retraces the step back"));
         act(window, cx, |window, cx| window.press("alt-1", cx));

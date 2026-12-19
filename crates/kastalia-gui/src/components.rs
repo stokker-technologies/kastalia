@@ -413,6 +413,7 @@ impl RenderOnce for ToolButton {
         let enabled = self.enabled;
         div()
             .id(self.id)
+            .test_support()
             .size(px(28.))
             .flex()
             .items_center()
