@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.7] - 2026-12-19
+
+
+### Fixed
+
+- Let Manage Graphs remove the open graph (#171)
+
 ## [0.1.6] - 2026-12-19
 
 
