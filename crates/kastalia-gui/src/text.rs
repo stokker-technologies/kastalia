@@ -261,6 +261,14 @@ pub fn segments(source: &str, palette: &Palette, math: &Math) -> Option<Vec<Segm
 }
 
 /// The element painting `rendered`, or an empty line that keeps the block's height.
+/// A key for a rendered run, to tell runs apart between frames.
+pub fn fingerprint(rendered: &Rendered) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    rendered.text.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn element(rendered: &Rendered) -> StyledText {
     if rendered.text.is_empty() {
         return StyledText::new(" ");

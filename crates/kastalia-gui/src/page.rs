@@ -128,7 +128,17 @@ impl Outliner {
             .px_4()
             .gap_1()
             .flex_shrink_0()
-            .child(div().flex_1().truncate().child(label(&format!("{} / {where_}", self.graph_name), &palette)))
+            .child(
+                ToolButton::new("go-back", "arrow-left")
+                    .enabled(!self.back.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx))),
+            )
+            .child(
+                ToolButton::new("go-forward", "arrow-right")
+                    .enabled(!self.forward.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx))),
+            )
+            .child(div().flex_1().pl_1().truncate().child(label(&format!("{} / {where_}", self.graph_name), &palette)))
             .child(
                 ToolButton::new("undo", "undo-2")
                     .enabled(undoable)
@@ -607,27 +617,44 @@ impl Outliner {
     fn render_run(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> Div {
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
-        div().child(styled).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                let hit = match layout.index_for_position(event.position) {
-                    Ok(index) => rendered.hit(index),
-                    Err(index) => match rendered.hit(index) {
-                        Hit::Reference(_) | Hit::Url(_) => {
-                            Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len())))
-                        }
-                        caret => caret,
-                    },
-                };
-                match hit {
-                    Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
-                    Hit::Url(url) => cx.open_url(&url),
-                    Hit::Caret(_) if event.modifiers.shift => this.select_to(id, window, cx),
-                    Hit::Caret(offset) => this.edit(id, Caret::At(offset), window, cx),
+        // A Run Is One Text Element, So the Hand Shows While the Pointer Is Over One of Its Links.
+        let run = (id, text::fingerprint(&rendered));
+        let (hover_layout, hover_rendered) = (layout.clone(), rendered.clone());
+        div()
+            .child(styled)
+            .when(self.link_hover == Some(run), |run| run.cursor_pointer())
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let over = hover_layout
+                    .index_for_position(event.position)
+                    .ok()
+                    .is_some_and(|index| matches!(hover_rendered.hit(index), Hit::Reference(_) | Hit::Url(_)));
+                let wanted = if over { Some(run) } else { this.link_hover.filter(|current| *current != run) };
+                if wanted != this.link_hover {
+                    this.link_hover = wanted;
+                    cx.notify();
                 }
-            }),
-        )
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let hit = match layout.index_for_position(event.position) {
+                        Ok(index) => rendered.hit(index),
+                        Err(index) => match rendered.hit(index) {
+                            Hit::Reference(_) | Hit::Url(_) => {
+                                Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len())))
+                            }
+                            caret => caret,
+                        },
+                    };
+                    match hit {
+                        Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
+                        Hit::Url(url) => cx.open_url(&url),
+                        Hit::Caret(_) if event.modifiers.shift => this.select_to(id, window, cx),
+                        Hit::Caret(offset) => this.edit(id, Caret::At(offset), window, cx),
+                    }
+                }),
+            )
     }
 
     /// A typeset formula: inline on the text's baseline, or display math centred on its own line.
