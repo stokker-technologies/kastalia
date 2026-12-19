@@ -10,7 +10,8 @@
 // Renders block markup as one styled text run, so it wraps like the editor's text, and maps clicks on
 // it back to references and to caret offsets in the source. A block with typeset formulas becomes a
 // row of words and formula images instead, since a text run cannot hold an image; a formula that
-// does not typeset stays in the text as its source.
+// does not typeset stays in the text as its source. A block reference shows the referenced block's
+// text, which the caller resolves, and a click on it reports the block.
 
 /* === Modules === */
 
@@ -27,6 +28,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::math::{Math, Shown};
 use crate::theme::{MONO, Palette, SANS};
+use kastalia_domain::NodeId;
 use kastalia_domain::markup::{Inline, InlineKind, ReferenceKind, parse};
 
 /* === Constants === */
@@ -34,6 +36,9 @@ use kastalia_domain::markup::{Inline, InlineKind, ReferenceKind, parse};
 /* === Macros === */
 
 /* === Type Aliases === */
+
+/// The text a block reference shows, by the referenced block; `None` when no such block is live.
+pub type Resolve<'a> = &'a dyn Fn(NodeId) -> Option<String>;
 
 /* === Structs === */
 
@@ -51,6 +56,7 @@ struct Piece {
     source: Range<usize>,
     reference: Option<String>,
     url: Option<String>,
+    block: Option<NodeId>,
 
     /// Bytes of source before the displayed text starts, such as an opening backtick.
     lead: usize,
@@ -79,6 +85,7 @@ pub enum Segment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hit {
     Reference(String),
+    Block(NodeId),
     Url(String),
     Caret(usize),
 }
@@ -90,15 +97,25 @@ pub enum Hit {
 /* === Implementations === */
 
 impl Rendered {
-    pub fn new(source: &str, palette: &Palette) -> Self {
-        Self::from_inlines(&parse(source), palette)
+    pub fn new(source: &str, palette: &Palette, resolve: Resolve) -> Self {
+        Self::from_inlines(&parse(source), palette, resolve)
     }
 
-    fn from_inlines(inlines: &[Inline], palette: &Palette) -> Self {
+    fn from_inlines(inlines: &[Inline], palette: &Palette, resolve: Resolve) -> Self {
         let mut out = Self::default();
         for inline in inlines {
             let start = out.text.len();
-            out.text.push_str(&inline.text);
+            let block = match inline.kind {
+                InlineKind::BlockRef(id) => Some((id, resolve(id))),
+                _ => None,
+            };
+            let shown = match &block {
+                Some((_, Some(text))) if !text.trim().is_empty() => text.as_str(),
+                Some((_, Some(_))) => "Empty Block",
+                Some((_, None)) => "Missing Block",
+                None => inline.text.as_str(),
+            };
+            out.text.push_str(shown);
             let mut font = font(if inline.style.raw || inline.style.math { MONO } else { SANS });
             if inline.style.strong {
                 font.weight = FontWeight::BOLD;
@@ -119,19 +136,27 @@ impl Rendered {
                     (color, None, Some(title.clone()))
                 }
                 InlineKind::Url(_) => (palette.link, None, None),
+                InlineKind::BlockRef(_) if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
+                InlineKind::BlockRef(_) => (palette.faint, None, None),
                 InlineKind::Plain if inline.style.raw => (palette.ink, Some(palette.plate), None),
                 InlineKind::Plain if inline.style.math => (palette.accent, None, None),
                 InlineKind::Plain => (palette.ink, None, None),
             };
             let lead = usize::from(inline.style.raw || inline.style.math);
+            // A Block Reference Is Underlined in the Accent, So Quoted Text Reads Apart From the Block's Own.
+            let underline = match (&url, &block) {
+                (Some(_), _) => Some(palette.link.opacity(0.5)),
+                (_, Some(_)) => Some(palette.accent.opacity(0.6)),
+                _ => None,
+            };
             out.runs.push(TextRun {
-                len: inline.text.len(),
+                len: out.text.len() - start,
                 font,
                 color,
                 background_color: background,
-                underline: url.is_some().then(|| UnderlineStyle {
+                underline: underline.map(|color| UnderlineStyle {
                     thickness: px(1.),
-                    color: Some(palette.link.opacity(0.5)),
+                    color: Some(color),
                     wavy: false,
                 }),
                 strikethrough: None,
@@ -141,6 +166,7 @@ impl Rendered {
                 source: inline.source.clone(),
                 reference,
                 url,
+                block: block.map(|(id, _)| id),
                 lead,
             });
         }
@@ -170,6 +196,7 @@ impl Rendered {
                     source: piece.source.clone(),
                     reference: piece.reference.clone(),
                     url: piece.url.clone(),
+                    block: piece.block,
                     lead: piece.lead + from - piece.display.start,
                 });
             }
@@ -183,7 +210,7 @@ impl Rendered {
         for (source, color) in marks {
             for piece in &self.pieces {
                 let start = piece.source.start + piece.lead;
-                let display = if piece.reference.is_some() {
+                let display = if piece.reference.is_some() || piece.block.is_some() {
                     (source.start < piece.source.end && source.end > piece.source.start).then(|| piece.display.clone())
                 } else {
                     let (from, to) = (source.start.max(start), source.end.min(start + piece.display.len()));
@@ -226,6 +253,12 @@ impl Rendered {
             }
             return Hit::Caret(piece.source.end);
         }
+        if let Some(block) = piece.block {
+            if piece.display.contains(&display) {
+                return Hit::Block(block);
+            }
+            return Hit::Caret(piece.source.end);
+        }
         if let Some(url) = &piece.url
             && piece.display.contains(&display)
         {
@@ -260,16 +293,16 @@ impl Body {
 /* === Public Functions === */
 
 /// The rendered text of the block `source`.
-pub fn body(source: &str, palette: &Palette, math: &Math) -> Body {
-    match segments(source, palette, math) {
+pub fn body(source: &str, palette: &Palette, math: &Math, resolve: Resolve) -> Body {
+    match segments(source, palette, math, resolve) {
         Some(segments) => Body::Segments(segments),
-        None => Body::Text(Rendered::new(source, palette)),
+        None => Body::Text(Rendered::new(source, palette, resolve)),
     }
 }
 
 /// The words and formulas of a block with at least one formula that typesets, or `None` when the
 /// block is plain text and renders as one run.
-pub fn segments(source: &str, palette: &Palette, math: &Math) -> Option<Vec<Segment>> {
+pub fn segments(source: &str, palette: &Palette, math: &Math, resolve: Resolve) -> Option<Vec<Segment>> {
     let inlines = parse(source);
     if !inlines.iter().any(|inline| inline.style.math) {
         return None;
@@ -284,10 +317,10 @@ pub fn segments(source: &str, palette: &Palette, math: &Math) -> Option<Vec<Segm
             continue;
         };
         typeset = true;
-        flush(&mut pending, palette, &mut segments);
+        flush(&mut pending, palette, resolve, &mut segments);
         segments.push(Segment::Formula { shown, caret: inline.source.start + 1 });
     }
-    flush(&mut pending, palette, &mut segments);
+    flush(&mut pending, palette, resolve, &mut segments);
     // Display Math Breaks the Line Itself, So the Spaces Around It Would Only Indent the Next Line.
     let display = |segment: Option<&Segment>| matches!(segment, Some(Segment::Formula { shown, .. }) if shown.display);
     let keep: Vec<bool> = (0..segments.len())
@@ -342,11 +375,11 @@ fn paint(runs: &[TextRun], range: Range<usize>, color: Hsla) -> Vec<TextRun> {
     out
 }
 
-fn flush(pending: &mut Vec<Inline>, palette: &Palette, segments: &mut Vec<Segment>) {
+fn flush(pending: &mut Vec<Inline>, palette: &Palette, resolve: Resolve, segments: &mut Vec<Segment>) {
     if pending.is_empty() {
         return;
     }
-    segments.extend(Rendered::from_inlines(pending, palette).words().into_iter().map(Segment::Text));
+    segments.extend(Rendered::from_inlines(pending, palette, resolve).words().into_iter().map(Segment::Text));
     pending.clear();
 }
 
@@ -361,7 +394,7 @@ mod tests {
         let palette = Palette::light();
         let color = palette.accent;
         // Shown as "a bold word": the Mark on the Source's "bold" Falls Inside the Asterisks.
-        let rendered = Rendered::new("a *bold* word", &palette).mark(&[(3..7, color)]);
+        let rendered = Rendered::new("a *bold* word", &palette, &|_| None).mark(&[(3..7, color)]);
         let painted: Vec<(usize, bool)> = rendered.runs.iter().map(|run| (run.len, run.background_color == Some(color))).collect();
         assert_eq!(painted, [(2, false), (4, true), (5, false)]);
     }
@@ -369,7 +402,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn hits_map_display_offsets_back_to_source() {
         let source = "see *bold* and [[Rust]] `raw`";
-        let rendered = Rendered::new(source, &Palette::light());
+        let rendered = Rendered::new(source, &Palette::light(), &|_| None);
         assert_eq!(rendered.text, "see bold and Rust raw");
         assert_eq!(rendered.hit(5), Hit::Caret(6));
         assert_eq!(rendered.hit(14), Hit::Reference("Rust".into()));
@@ -377,9 +410,21 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn block_references_show_the_resolved_text_and_hit_the_block() {
+        let id = NodeId::generate();
+        let source = format!("as said (({id})) ok");
+        let quoted = Rendered::new(&source, &Palette::light(), &|found| (found == id).then(|| "Use SQLite".to_owned()));
+        assert_eq!(quoted.text, "as said Use SQLite ok");
+        assert_eq!(quoted.hit(10), Hit::Block(id));
+        assert_eq!(quoted.hit(20), Hit::Caret(source.len() - 1));
+        let missing = Rendered::new(&source, &Palette::light(), &|_| None);
+        assert_eq!(missing.text, "as said Missing Block ok");
+    }
+
+    #[::core::prelude::v1::test]
     fn words_keep_their_source_offsets() {
         let source = "see *bold text* and [[Rust]]";
-        let words = Rendered::new(source, &Palette::light()).words();
+        let words = Rendered::new(source, &Palette::light(), &|_| None).words();
         let texts: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
         assert_eq!(texts, ["see ", "bold ", "text ", "and ", "Rust"]);
         assert_eq!(words[2].runs.iter().map(|run| run.len).sum::<usize>(), 5);
@@ -391,9 +436,9 @@ mod tests {
     fn blocks_with_formulas_split_into_words_and_images() {
         let math = Math::new();
         let palette = Palette::light();
-        assert!(segments("no math here", &palette, &math).is_none());
-        assert!(segments("broken $frac(1$ only", &palette, &math).is_none());
-        let segments = segments("so $a^2$ holds", &palette, &math).unwrap();
+        assert!(segments("no math here", &palette, &math, &|_| None).is_none());
+        assert!(segments("broken $frac(1$ only", &palette, &math, &|_| None).is_none());
+        let segments = segments("so $a^2$ holds", &palette, &math, &|_| None).unwrap();
         assert_eq!(segments.len(), 4);
         assert!(matches!(&segments[0], Segment::Text(word) if word.text == "so "));
         assert!(matches!(&segments[1], Segment::Formula { caret: 4, .. }));
@@ -404,7 +449,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn display_math_drops_the_spaces_around_it() {
         let math = Math::new();
-        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math).unwrap();
+        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &|_| None).unwrap();
         let texts: Vec<_> = segments
             .iter()
             .map(|segment| match segment {

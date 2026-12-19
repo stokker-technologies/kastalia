@@ -427,15 +427,25 @@ impl Outliner {
 
     /// One block: its text, or the editor while it is being edited, in the block chrome.
     pub(crate) fn render_block(&self, id: NodeId, depth: usize, cx: &mut Context<Self>) -> AnyElement {
-        let editing = self.editing == Some(id);
+        self.render_block_in(id, depth, &[], cx)
+    }
+
+    /// One block shown inside `hosts`: the embeds and reference lists it is drawn in, outermost
+    /// first. A block shown in two places edits only where it was clicked.
+    pub(crate) fn render_block_in(&self, id: NodeId, depth: usize, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+        let host = hosts.last().copied();
+        let editing = self.editing == Some(id) && self.edit_host == host;
         // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
         let shown = self.workspace.read(|graph| {
             let node = graph.node(id)?;
             // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup, with Formulas
             // Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
             let rendered = (!editing).then(|| match Fenced::of(&node.content) {
-                Some(fenced) => Err(fenced),
-                None => Ok(text::body(&node.content, &self.palette, &self.math)),
+                Some(fenced) => Err(AtRest::Fenced(fenced)),
+                None => match kastalia_domain::markup::embed(&node.content) {
+                    Some(embed) => Err(AtRest::Embed(embed)),
+                    None => Ok(text::body(&node.content, &self.palette, &self.math, &|target| graph.ref_text(target))),
+                },
             });
             // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
             // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
@@ -455,7 +465,8 @@ impl Outliner {
         let reveals = self.find_reveals(id, cx);
         let text = match rendered {
             Some(Ok(rendered)) => self.render_text(id, rendered, cx).into_any_element(),
-            Some(Err(fenced)) => self.render_fenced(id, fenced, cx),
+            Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, fenced, cx),
+            Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
             None => {
                 // The Slash Palette and the Link List Open Under the Editor, Painted Above the Blocks That Follow.
                 let top = line_px(cx) + px(6.);
@@ -485,6 +496,18 @@ impl Outliner {
                 .into_any_element(),
             None => text,
         };
+        // A Referenced Block Shows How Often It Is Referenced; the Count Opens the Referencing Blocks.
+        let references = self.workspace.index().block_reference_count(id);
+        let text = match references {
+            0 => text,
+            count => h_stack()
+                .items_start()
+                .w_full()
+                .child(div().flex_1().min_w_0().child(text))
+                .child(self.render_ref_count(id, count, cx))
+                .into_any_element(),
+        };
+        let referrers = (references > 0 && self.refs_open.contains(&id)).then(|| self.render_referrers(id, hosts, cx));
         let badge = template.map(|name| self.render_template_badge(id, name, cx).into_any_element());
         let chips = task.as_ref().and_then(|task| self.render_task_chips(id, task, cx));
         let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));
@@ -494,7 +517,8 @@ impl Outliner {
             .when_some(badge, |body, badge| body.child(badge))
             .when_some(chips, |body, chips| body.child(div().pl(px(22.)).child(chips)))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
-            .when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)));
+            .when(!files.is_empty(), |body| body.child(self.render_files(id, files, cx)))
+            .when_some(referrers, |body, referrers| body.child(referrers));
         let palette = self.palette;
         // An Agent's Change Flashes in Its Colour, and Its Cursor Sits on the Block It Last Changed.
         let now = Instant::now();
@@ -510,6 +534,8 @@ impl Outliner {
         // Files Dropped on a Block Are Attached to It; Blocks Dropped on It Move Beside or Beneath It.
         div()
             .id(("drop", key(id)))
+            // A Press Anywhere on a Block Says Which Copy of It Was Pressed, Innermost Last.
+            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, _| this.edit_host = host))
             .relative()
             .rounded_md()
             .when(selected, |row| row.bg(palette.accent.opacity(0.14)))
@@ -527,7 +553,12 @@ impl Outliner {
                     .spacer(spacer && !editing)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
                     .bullet(move |bullet| {
-                        bullet.cursor_grab().on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())).on_click(zoom)
+                        bullet
+                            .cursor_grab()
+                            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                            .on_click(zoom)
+                            .context_menu(move |popup, _, _| crate::blockref::bullet_menu(popup, id))
+                            .into_any_element()
                     }),
             )
             .when_some(drop, |row, place| row.child(drop_line(place, depth, &palette)))
@@ -652,7 +683,7 @@ impl Outliner {
             .when(self.link_hover == Some(run), |run| run.cursor_pointer())
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                 let hit = hover_layout.index_for_position(event.position).ok().map(|index| hover_rendered.hit(index));
-                let over = matches!(hit, Some(Hit::Reference(_) | Hit::Url(_)));
+                let over = matches!(hit, Some(Hit::Reference(_) | Hit::Url(_) | Hit::Block(_)));
                 // Resting on a Page Link or Tag Previews Its Page.
                 let title = match hit {
                     Some(Hit::Reference(title)) => Some(title),
@@ -673,7 +704,7 @@ impl Outliner {
                     let hit = match layout.index_for_position(event.position) {
                         Ok(index) => rendered.hit(index),
                         Err(index) => match rendered.hit(index) {
-                            Hit::Reference(_) | Hit::Url(_) => {
+                            Hit::Reference(_) | Hit::Url(_) | Hit::Block(_) => {
                                 Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len())))
                             }
                             caret => caret,
@@ -681,6 +712,7 @@ impl Outliner {
                     };
                     match hit {
                         Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
+                        Hit::Block(block) => this.jump_to_block(block, event.modifiers.shift, window, cx),
                         Hit::Url(url) => cx.open_url(&url),
                         Hit::Caret(_) if event.modifiers.shift => this.select_to(id, window, cx),
                         Hit::Caret(offset) => this.edit(id, Caret::At(offset), window, cx),
@@ -808,6 +840,12 @@ impl Outliner {
             }
         })
     }
+}
+
+/// What a block at rest shows instead of its markup.
+enum AtRest {
+    Fenced(Fenced),
+    Embed(kastalia_domain::markup::Embed),
 }
 
 /* === Public Functions === */

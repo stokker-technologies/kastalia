@@ -257,6 +257,18 @@ class ListBacklinksResponse(_message.Message):
     groups: _containers.RepeatedCompositeFieldContainer[Backlinks]
     def __init__(self, groups: _Optional[_Iterable[_Union[Backlinks, _Mapping]]] = ...) -> None: ...
 
+class ListBlockReferencesRequest(_message.Message):
+    __slots__ = ("block",)
+    BLOCK_FIELD_NUMBER: _ClassVar[int]
+    block: str
+    def __init__(self, block: _Optional[str] = ...) -> None: ...
+
+class ListBlockReferencesResponse(_message.Message):
+    __slots__ = ("groups",)
+    GROUPS_FIELD_NUMBER: _ClassVar[int]
+    groups: _containers.RepeatedCompositeFieldContainer[Backlinks]
+    def __init__(self, groups: _Optional[_Iterable[_Union[Backlinks, _Mapping]]] = ...) -> None: ...
+
 class ListUnlinkedReferencesRequest(_message.Message):
     __slots__ = ("page",)
     PAGE_FIELD_NUMBER: _ClassVar[int]

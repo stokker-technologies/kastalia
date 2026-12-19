@@ -402,6 +402,27 @@ impl Graph {
         Some((parent, index))
     }
 
+    /// The text a block reference to `id` shows: the block's text as a reader sees it, on one line,
+    /// with block references inside it resolved a few levels deep; `None` when no live block has
+    /// the id.
+    pub fn ref_text(&self, id: NodeId) -> Option<String> {
+        self.ref_text_within(id, 3)
+    }
+
+    fn ref_text_within(&self, id: NodeId, depth: usize) -> Option<String> {
+        let node = self.nodes.get(&id).filter(|node| node.kind == Kind::Block)?;
+        let mut out = String::new();
+        for inline in crate::markup::parse(&node.content) {
+            match inline.kind {
+                crate::markup::InlineKind::BlockRef(inner) if depth > 0 && inner != id => {
+                    out.push_str(&self.ref_text_within(inner, depth - 1).unwrap_or(inline.text));
+                }
+                _ => out.push_str(&inline.text),
+            }
+        }
+        Some(out.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
     /// The titles of the pages a node's text references.
     pub fn outgoing(&self, id: NodeId) -> Vec<String> {
         self.nodes.get(&id).map(|node| references(&node.content).into_iter().map(|reference| reference.title).collect()).unwrap_or_default()

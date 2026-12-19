@@ -122,6 +122,11 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListReferencesRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListReferencesResponse.FromString,
                 _registered_method=True)
+        self.ListBlockReferences = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/ListBlockReferences',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBlockReferencesRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBlockReferencesResponse.FromString,
+                _registered_method=True)
         self.ReadFile = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/ReadFile',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ReadFileRequest.SerializeToString,
@@ -349,6 +354,13 @@ class GraphServiceServicer:
 
     def ListReferences(self, request, context):
         """Lists the page titles a block references.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListBlockReferences(self, request, context):
+        """Lists blocks that reference or embed a block by its id, as `((id))` or `{{embed ((id))}}`.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -588,6 +600,11 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.ListReferences,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListReferencesRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListReferencesResponse.SerializeToString,
+            ),
+            'ListBlockReferences': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListBlockReferences,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBlockReferencesRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBlockReferencesResponse.SerializeToString,
             ),
             'ReadFile': grpc.unary_unary_rpc_method_handler(
                     servicer.ReadFile,
@@ -1157,6 +1174,33 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/ListReferences',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.ListReferencesRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.ListReferencesResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListBlockReferences(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/ListBlockReferences',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBlockReferencesRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.ListBlockReferencesResponse.FromString,
             options,
             channel_credentials,
             insecure,

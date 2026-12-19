@@ -61,6 +61,8 @@ service GraphService {
   rpc ListUnlinkedReferences(ListUnlinkedReferencesRequest) returns (ListUnlinkedReferencesResponse);
   // Lists the page titles a block references.
   rpc ListReferences(ListReferencesRequest) returns (ListReferencesResponse);
+  // Lists blocks that reference or embed a block by its id, as `((id))` or `{{embed ((id))}}`.
+  rpc ListBlockReferences(ListBlockReferencesRequest) returns (ListBlockReferencesResponse);
 
   // Reads an attached file's bytes.
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
@@ -286,6 +288,18 @@ message ListBacklinksRequest {
 // A page's backlinks.
 message ListBacklinksResponse {
   // The referencing blocks, grouped by page.
+  repeated Backlinks groups = 1;
+}
+
+// Names a block whose referencing blocks to list.
+message ListBlockReferencesRequest {
+  // The block's id.
+  string block = 1;
+}
+
+// The blocks referencing a block.
+message ListBlockReferencesResponse {
+  // The referencing blocks, grouped by page, the block's own page included.
   repeated Backlinks groups = 1;
 }
 

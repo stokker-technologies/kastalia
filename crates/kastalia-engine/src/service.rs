@@ -285,6 +285,16 @@ impl GraphService for GraphServer {
         .await
     }
 
+    async fn list_block_references(&self, request: Request<pb::ListBlockReferencesRequest>) -> CallResult<pb::ListBlockReferencesResponse> {
+        let block = request.get_ref().block.clone();
+        self.call(&request, move |graph| {
+            Ok(pb::ListBlockReferencesResponse {
+                groups: graph.block_references(convert::id(&block)?).iter().map(convert::backlinks).collect(),
+            })
+        })
+        .await
+    }
+
     async fn list_references(&self, request: Request<pb::ListReferencesRequest>) -> CallResult<pb::ListReferencesResponse> {
         let block = request.get_ref().block.clone();
         self.call(&request, move |graph| {

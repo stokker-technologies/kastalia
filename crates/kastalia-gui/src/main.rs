@@ -29,6 +29,7 @@ mod add_graph;
 mod agents;
 mod app;
 mod backups;
+mod blockref;
 mod clipboard;
 mod code;
 mod complete;

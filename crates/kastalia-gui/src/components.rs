@@ -208,7 +208,7 @@ pub struct Chip {
 }
 
 /// Adds behaviour to an element, such as a drag handle on a bullet.
-type Decorate = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
+type Decorate = Box<dyn FnOnce(Stateful<Div>) -> AnyElement>;
 
 /// The chrome around one block's text: nesting guides, the collapse arrow on hover and the bullet.
 #[derive(IntoElement)]
@@ -644,7 +644,7 @@ impl BlockRow {
     }
 
     /// Adds behaviour to the bullet, such as making it a drag handle.
-    pub fn bullet(mut self, decorate: impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static) -> Self {
+    pub fn bullet(mut self, decorate: impl FnOnce(Stateful<Div>) -> AnyElement + 'static) -> Self {
         self.bullet = Some(Box::new(decorate));
         self
     }
@@ -695,7 +695,7 @@ impl RenderOnce for BlockRow {
         );
         let bullet = match self.bullet {
             Some(decorate) => decorate(bullet),
-            None => bullet,
+            None => bullet.into_any_element(),
         };
         div()
             .id(self.id)

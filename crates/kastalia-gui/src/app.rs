@@ -144,6 +144,11 @@ pub struct Outliner {
     pub(crate) palette: Palette,
     pub(crate) route: Route,
     pub(crate) editing: Option<NodeId>,
+    /// The embed or reference list the edited block was pressed in, `None` for its own page, so a
+    /// block shown twice edits in one place.
+    pub(crate) edit_host: Option<NodeId>,
+    /// Referenced blocks whose referencing blocks are open under them.
+    pub(crate) refs_open: std::collections::HashSet<NodeId>,
     /// The selected blocks, and every one of them as of the last frame, for drawing.
     pub(crate) selection: Option<crate::selection::Selection>,
     pub(crate) selected_now: std::collections::HashSet<NodeId>,
@@ -379,6 +384,8 @@ impl Outliner {
             palette: Palette::light(),
             route: Route::Journals,
             editing: None,
+            edit_host: None,
+            refs_open: std::collections::HashSet::new(),
             selection: None,
             selected_now: std::collections::HashSet::new(),
             drop_target: None,
@@ -1189,6 +1196,12 @@ impl Outliner {
         }
         if self.editing != Some(block) {
             self.stop_editing();
+        }
+        // Moving On From a Block in an Embed Stays There Only While the Embed Shows the Next Block.
+        if let Some(host) = self.edit_host
+            && !self.host_shows(host, block)
+        {
+            self.edit_host = None;
         }
         self.editing = Some(block);
         self.editing_from.clone_from(&content);

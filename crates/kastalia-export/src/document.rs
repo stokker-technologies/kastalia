@@ -31,7 +31,7 @@ use std::ops::Range;
 
 // Local Imports
 use kastalia_domain::graph::FAVORITE;
-use kastalia_domain::markup::{Inline, InlineKind, ReferenceKind, fence, parse};
+use kastalia_domain::markup::{self, Embed, Inline, InlineKind, ReferenceKind, fence, parse};
 use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
@@ -167,7 +167,7 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
             );
         }
         for &child in &node.children {
-            block(graph, child, 0, diagrams, &mut out);
+            block(graph, child, 0, diagrams, &mut Vec::new(), &mut out);
         }
     }
     Some(out)
@@ -227,8 +227,31 @@ pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
 
 /// One block as a paragraph, indented by `depth` when nested, then its files and children under it.
 /// Blocks are a way of writing, not part of the text, so paper shows no bullets or guides.
-fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, out: &mut Document) {
+/// A block reference shows the referenced block's text, and an embed the embedded block or page in
+/// its place; `embedding` holds the embeds being written, so one that embeds itself stops.
+fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, embedding: &mut Vec<NodeId>, out: &mut Document) {
     let Some(node) = graph.node(id) else { return };
+    if let Some(embed) = markup::embed(&node.content) {
+        let targets: Vec<NodeId> = match embed {
+            Embed::Block(target) => graph.node(target).map(|_| vec![target]).unwrap_or_default(),
+            Embed::Page(title) => {
+                graph.find_page(&title).and_then(|page| graph.node(page)).map(|page| page.children.clone()).unwrap_or_default()
+            }
+        };
+        if !embedding.contains(&id) {
+            embedding.push(id);
+            for target in targets {
+                if !embedding.contains(&target) {
+                    self::block(graph, target, depth, diagrams, embedding, out);
+                }
+            }
+            embedding.pop();
+        }
+        for &child in &node.children {
+            self::block(graph, child, depth + 1, diagrams, embedding, out);
+        }
+        return;
+    }
     let empty = node.content.trim().is_empty();
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
     if !empty || !node.files.is_empty() {
@@ -243,7 +266,10 @@ fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, out: &mut
                     None => out.source.push_str(&code(fence.language, fence.body)),
                 },
                 None => {
-                    for inline in parse(&node.content) {
+                    for mut inline in parse(&node.content) {
+                        if let InlineKind::BlockRef(target) = inline.kind {
+                            inline.text = graph.ref_text(target).unwrap_or_else(|| "Missing Block".to_owned());
+                        }
                         self::inline(&inline, out);
                     }
                 }
@@ -276,7 +302,7 @@ fn block(graph: &Graph, id: NodeId, depth: usize, diagrams: &Diagrams, out: &mut
         }
     }
     for &child in &node.children {
-        self::block(graph, child, depth + 1, diagrams, out);
+        self::block(graph, child, depth + 1, diagrams, embedding, out);
     }
 }
 
@@ -381,6 +407,7 @@ fn inline(inline: &Inline, out: &mut Document) {
             InlineKind::Reference { kind: ReferenceKind::Tag, .. } => format!("tag({})", string(line)),
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
             InlineKind::Url(url) => format!("link({}, {})", string(url), string(line)),
+            InlineKind::BlockRef(_) => format!("reference({})", string(line)),
             InlineKind::Plain => string(line),
         };
         if inline.style.emph {
@@ -456,6 +483,31 @@ fn size_text(size: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn references_show_their_text_and_embeds_their_blocks() {
+        use kastalia_domain::Node;
+        let mut graph = Graph::default();
+        let add = |graph: &mut Graph, node: Node| {
+            let id = NodeId::generate();
+            if let Some(parent) = node.parent {
+                graph.nodes.get_mut(&parent).unwrap().children.push(id);
+            }
+            graph.nodes.insert(id, node);
+            id
+        };
+        let page = add(&mut graph, Node::page("Notes", None));
+        let target = add(&mut graph, Node::block(page, "The *decision*"));
+        add(&mut graph, Node::block(target, "Its reason"));
+        add(&mut graph, Node::block(page, format!("Quote: {}", markup::block_ref(target))));
+        let embed = add(&mut graph, Node::block(page, markup::block_embed(target)));
+        let looped = add(&mut graph, Node::block(page, String::new()));
+        graph.nodes.get_mut(&looped).unwrap().content = markup::block_embed(looped);
+        let source = write(&graph, page).unwrap().source;
+        assert!(source.contains("#reference(\"The decision\")"), "{source}");
+        assert_eq!(source.matches("Its reason").count(), 2, "the embed writes the block's children too");
+        assert!(!source.contains(&embed.to_string()));
+    }
 
     #[::core::prelude::v1::test]
     fn strings_cannot_escape_their_literal() {
