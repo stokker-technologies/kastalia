@@ -16,7 +16,7 @@ default-members = ["crates/kastalia-gui"]
 # === Workspace Package === #
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 # GPUI Uses Library Features Stabilized in Rust 1.100.
 rust-version = "1.100"
