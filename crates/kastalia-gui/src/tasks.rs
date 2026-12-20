@@ -26,6 +26,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 // Third Party Imports
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -38,7 +41,7 @@ use crate::page::column;
 use crate::theme::{MONO, Palette, line_px, ui};
 use crate::views::{empty, heading};
 use kastalia_domain::NodeId;
-use kastalia_domain::task::{self, Clock, DEADLINE, Priority, SCHEDULED, Status, Task, format_duration};
+use kastalia_domain::task::{self, Clock, DEADLINE, Priority, SCHEDULED, Status, Task, Workflow, format_duration};
 use kastalia_runtime::workspace::LOCAL;
 
 /* === Constants === */
@@ -209,12 +212,22 @@ impl RenderOnce for TaskChip {
 impl Outliner {
     /// Moves `block` to `status`, or makes it a plain block with `None`, starting or stopping its clock.
     pub(crate) fn set_task_status(&mut self, block: NodeId, status: Option<Status>, window: &mut Window, cx: &mut Context<Self>) {
+        let state = status.map(|status| {
+            let workflow = self.workspace.read(|graph| graph.workflow());
+            workflow.first(status).map_or_else(|| status.as_str().to_owned(), |state| state.key.clone())
+        });
+        self.set_task_state(block, state.as_deref(), window, cx);
+    }
+
+    /// Moves `block` to the graph status `state`, such as `waiting`, or makes it a plain block with
+    /// `None`.
+    pub(crate) fn set_task_state(&mut self, block: NodeId, state: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing == Some(block) {
             self.commit_text(window, cx);
         }
         let edit = self
             .workspace
-            .read(|graph| task::set_status(graph, block, status, now_ms(), LOCAL, NodeId::generate(), &today_text()).map_err(Into::into));
+            .read(|graph| task::set_state(graph, block, state, now_ms(), LOCAL, NodeId::generate(), &today_text()).map_err(Into::into));
         let result = match self.report(edit) {
             Some(edit) => self.workspace.apply(edit),
             None => return,
@@ -223,23 +236,29 @@ impl Outliner {
         cx.notify();
     }
 
-    /// The cycle shortcut on the edited block: a plain block becomes a Todo, then Doing, then Done, then
-    /// a plain block again. Inside a fence it writes a new line, as Ctrl+Enter does in every fence.
+    /// The cycle shortcut on the edited block: a plain block becomes the graph's first status, then
+    /// each next one up to a done one, then a plain block again. Inside a fence it writes a new line,
+    /// as Ctrl+Enter does in every fence.
     pub(crate) fn cycle_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.editing else { return };
         if self.in_fence(cx) {
             crate::code::new_line(window, cx);
             return;
         }
-        let status = self.workspace.read(|graph| graph.node(block).and_then(Task::of).map(|task| task.status));
-        self.set_task_status(block, Status::cycle(status), window, cx);
+        let next = self.workspace.read(|graph| {
+            let workflow = graph.workflow();
+            let current = graph.task(block).map(|task| task.state);
+            workflow.cycle(current.as_deref()).map(|state| state.key.clone())
+        });
+        self.set_task_state(block, next.as_deref(), window, cx);
     }
 
-    /// A click on a task's marker: Todo, Doing, Done, and back to Todo.
+    /// A click on a task's marker: the graph's next status, passing over canceled ones, and from the
+    /// last back to the first.
     pub(crate) fn advance_task(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
-        let status = self.workspace.read(|graph| graph.node(block).and_then(Task::of).map(|task| task.status));
-        if let Some(status) = status {
-            self.set_task_status(block, Some(status.next()), window, cx);
+        let next = self.workspace.read(|graph| graph.task(block).map(|task| graph.workflow().next(&task.state).key.clone()));
+        if let Some(next) = next {
+            self.set_task_state(block, Some(&next), window, cx);
         }
     }
 
@@ -263,9 +282,8 @@ impl Outliner {
     /// Makes a task repeat, or stop repeating with `None`. A repeating task without a date is
     /// scheduled for today, since a repeat moves its dates on.
     pub(crate) fn set_task_repeat(&mut self, block: NodeId, repeat: Option<task::Repeat>, cx: &mut Context<Self>) {
-        let undated = self
-            .workspace
-            .read(|graph| graph.node(block).and_then(Task::of).is_some_and(|task| task.scheduled.is_none() && task.deadline.is_none()));
+        let undated =
+            self.workspace.read(|graph| graph.task(block).is_some_and(|task| task.scheduled.is_none() && task.deadline.is_none()));
         let mut edit = task::set_repeat(block, repeat);
         if repeat.is_some() && undated {
             edit.changes.extend(task::set_date(block, SCHEDULED, Some(&today_text())).changes);
@@ -282,19 +300,20 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Turns a marker typed at the start of the edited block, such as `TODO `, into the block's status,
-    /// as Logseq does: the marker leaves the text and the block becomes a task in one edit. A block that
+    /// Turns a marker typed at the start of the edited block, such as `TODO ` or one of the graph's
+    /// own statuses like `WAITING `, into the block's status, as Logseq does: the marker leaves the text and the block becomes a task in one edit. A block that
     /// already is a task keeps a typed marker as text.
     pub(crate) fn follow_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.editing else { return };
         let value = self.editor.read(cx).value().to_string();
-        let Some((status, rest)) = task::strip_marker(&value) else { return };
-        if self.workspace.read(|graph| graph.node(block).is_none_or(|node| Task::of(node).is_some())) {
+        let workflow = self.workspace.read(|graph| graph.workflow());
+        let Some((state, rest)) = workflow.strip_marker(&value) else { return };
+        if self.workspace.read(|graph| graph.node(block).is_none() || graph.task(block).is_some()) {
             return;
         }
         let rest = rest.to_owned();
         let edit = self.workspace.read(|graph| {
-            task::set_status(graph, block, Some(status), now_ms(), LOCAL, NodeId::generate(), &today_text()).map_err(Into::into)
+            task::set_state(graph, block, Some(&state.key), now_ms(), LOCAL, NodeId::generate(), &today_text()).map_err(Into::into)
         });
         if let Some(edit) = self.report(edit) {
             let result = self.workspace.apply(edit);
@@ -309,15 +328,17 @@ impl Outliner {
     }
 
     /// The marker before a task's text, with the status, priority and date menu on right-click.
-    pub(crate) fn render_task_marker(&self, block: NodeId, status: Status, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_task_marker(&self, block: NodeId, task: &Task, cx: &mut Context<Self>) -> impl IntoElement {
         let outliner = cx.entity().downgrade();
+        let workflow = self.workspace.read(|graph| graph.workflow());
+        let current = task.state.clone();
         div()
             .id(("task-menu", key(block)))
             .child(
-                TaskMarker::new(("task", key(block)), status)
+                TaskMarker::new(("task", key(block)), task.status)
                     .on_click(cx.listener(move |this, _, window, cx| this.advance_task(block, window, cx))),
             )
-            .context_menu(move |popup, _, _| task_menu(popup, &outliner, block, status))
+            .context_menu(move |popup, _, _| task_menu(popup, &outliner, block, &workflow, &current))
     }
 
     /// The chips after a task's text: priority, scheduled and deadline dates, and the logged time, which
@@ -332,6 +353,14 @@ impl Outliner {
         let total = task.total(now);
         let today = today_text();
         let mut chips: Vec<AnyElement> = Vec::new();
+        // A Status of the Graph's Own Naming Shows Its Name, Since the Marker Only Shows What It Counts As.
+        if task.label != task.status.label() {
+            let color = if task.status == Status::Doing { palette.accent } else { palette.muted };
+            chips.push(TaskChip::new(("state", key(block)), "tag", task.label.clone()).color(color).into_any_element());
+        }
+        if let (Status::Done, Some(date)) = (task.status, &task.completed) {
+            chips.push(TaskChip::new(("completed", key(block)), "circle-check", date.clone()).into_any_element());
+        }
         if let Some(priority) = task.priority {
             let color = match priority {
                 Priority::Urgent | Priority::High => palette.danger,
@@ -391,59 +420,73 @@ impl Outliner {
         let palette = self.palette;
         let filter = self.tasks.filter;
         let tasks = self.workspace.read(|graph| {
-            let mut tasks: Vec<(Status, Listed)> = graph
+            let workflow = graph.workflow();
+            let mut tasks: Vec<((u8, usize), String, Listed)> = graph
                 .tasks()
                 .into_iter()
                 .filter(|(_, task)| filter.admits(task.status))
                 .map(|(id, task)| {
-                    (
-                        task.status,
-                        (id, graph.page_of(id).and_then(|page| graph.node(page).is_some().then(|| (page, graph.display_title(page))))),
-                    )
+                    // Active First, Then Open, Done and Canceled; Each in the Graph's Status Order, Then Outline Order.
+                    let rank = match task.status {
+                        Status::Doing => 0,
+                        Status::Todo => 1,
+                        Status::Done => 2,
+                        Status::Canceled => 3,
+                    };
+                    let place = workflow.states.iter().position(|state| state.key == task.state).unwrap_or(usize::MAX);
+                    let page = graph.page_of(id).and_then(|page| graph.node(page).is_some().then(|| (page, graph.display_title(page))));
+                    ((rank, place), task.label, (id, page))
                 })
                 .collect();
-            // Doing First, Then Todo, Done and Canceled; Outline Order Within Each.
-            tasks.sort_by_key(|(status, _)| match status {
-                Status::Doing => 0,
-                Status::Todo => 1,
-                Status::Done => 2,
-                Status::Canceled => 3,
-            });
+            tasks.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
             tasks
         });
         let counts = format!("{} tasks", tasks.len());
-        let mut groups: Vec<(Status, Vec<Listed>)> = Vec::new();
-        for (status, listed) in tasks {
+        let mut groups: Vec<(String, Vec<Listed>)> = Vec::new();
+        for (_, name, listed) in tasks {
             match groups.last_mut() {
-                Some((last, items)) if *last == status => items.push(listed),
-                _ => groups.push((status, vec![listed])),
+                Some((last, items)) if *last == name => items.push(listed),
+                _ => groups.push((name, vec![listed])),
             }
         }
         column()
             .pt_10()
             .child(heading("Tasks", &counts))
-            .child(h_stack().gap_1p5().pb_6().children(Filter::ALL.into_iter().map(|option| {
-                let active = option == filter;
-                div()
-                    .id(SharedString::from(format!("filter-{}", option.label())))
-                    .px_2p5()
-                    .py_0p5()
-                    .rounded_md()
-                    .text_size(ui(13.))
-                    .cursor_pointer()
-                    .when(active, |chip| chip.bg(palette.plate).text_color(palette.ink))
-                    .when(!active, |chip| chip.text_color(palette.muted).hover(|chip| chip.bg(palette.plate)))
-                    .child(option.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tasks.filter = option;
-                        cx.notify();
+            .child(
+                h_stack()
+                    .gap_1p5()
+                    .pb_6()
+                    .children(Filter::ALL.into_iter().map(|option| {
+                        let active = option == filter;
+                        div()
+                            .id(SharedString::from(format!("filter-{}", option.label())))
+                            .px_2p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .text_size(ui(13.))
+                            .cursor_pointer()
+                            .when(active, |chip| chip.bg(palette.plate).text_color(palette.ink))
+                            .when(!active, |chip| chip.text_color(palette.muted).hover(|chip| chip.bg(palette.plate)))
+                            .child(option.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.tasks.filter = option;
+                                cx.notify();
+                            }))
                     }))
-            })))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("edit-statuses")
+                            .label("Edit Statuses…")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_statuses(window, cx))),
+                    ),
+            )
             .when(groups.is_empty(), |view| {
                 view.child(empty("Type TODO at the start of a block, or press Ctrl+Enter while editing one, to make it a task.", &palette))
             })
-            .children(groups.into_iter().map(|(status, items)| {
-                v_stack().pb_6().child(div().pb_2().child(label(status.label(), &palette))).children(items.into_iter().map(|(id, page)| {
+            .children(groups.into_iter().map(|(name, items)| {
+                v_stack().pb_6().child(div().pb_2().child(label(&name, &palette))).children(items.into_iter().map(|(id, page)| {
                     v_stack()
                         .pb_1()
                         .when_some(page, |row, (page, title)| {
@@ -462,6 +505,48 @@ impl Outliner {
                         .child(self.render_block(id, 0, cx))
                 }))
             }))
+    }
+
+    /// Asks for the graph's task statuses as a list, then saves them.
+    pub(crate) fn open_statuses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.workspace.read(|graph| graph.workflow().to_text());
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        let outliner = cx.entity().downgrade();
+        let (target, body_input) = (input.clone(), input.clone());
+        let palette = self.palette;
+        crate::dialog::Form::new("Task Statuses", move |_, cx| {
+            let text = target.read(cx).value().to_string();
+            outliner.update(cx, |this, cx| this.set_statuses(&text, cx)).ok();
+        })
+        .body(move |_, _| {
+            v_stack()
+                .gap_2()
+                .child(div().text_size(ui(13.)).child(
+                    "Statuses in the order a click on a task's marker moves through them, separated by commas. \
+                     Say what a status counts as after a colon: open, active (starts the clock), done (records \
+                     the day) or canceled. Todo, Doing, Done and Canceled count as themselves; other names count \
+                     as open.",
+                ))
+                .child(Input::new(&body_input))
+                .child(
+                    div()
+                        .text_size(ui(12.))
+                        .text_color(palette.faint)
+                        .child("Todo, Next, Waiting, Doing: active, Done: done, Canceled: canceled"),
+                )
+                .into_any_element()
+        })
+        .confirm(|_| Some(crate::dialog::Confirm::primary("Save Statuses")))
+        .open(window, cx);
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Makes `text`, a status list as [`Workflow::parse`] reads it, the graph's task statuses.
+    pub(crate) fn set_statuses(&mut self, text: &str, cx: &mut Context<Self>) {
+        let edit = self.workspace.read(|graph| task::set_workflow(graph, &Workflow::parse(text)));
+        let result = self.workspace.apply(edit);
+        self.report(result);
+        cx.notify();
     }
 
     /// Starts the ticker that repaints running clocks once a second while one is on screen.
@@ -501,14 +586,19 @@ pub fn now_ms() -> i64 {
 
 /* === Private Functions === */
 
-fn task_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, current: Status) -> PopupMenu {
+fn task_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, block: NodeId, workflow: &Workflow, current: &str) -> PopupMenu {
     let mut popup = popup.label("Status");
-    for status in Status::ALL {
+    for state in &workflow.states {
         let outliner = outliner.clone();
-        popup = popup.item(PopupMenuItem::new(status.label()).checked(status == current).on_click(move |_, window, cx| {
-            outliner.update(cx, |this, cx| this.set_task_status(block, Some(status), window, cx)).ok();
+        let key = state.key.clone();
+        popup = popup.item(PopupMenuItem::new(state.label.clone()).checked(state.key == current).on_click(move |_, window, cx| {
+            outliner.update(cx, |this, cx| this.set_task_state(block, Some(&key), window, cx)).ok();
         }));
     }
+    let editor = outliner.clone();
+    popup = popup.item(PopupMenuItem::new("Edit Statuses…").on_click(move |_, window, cx| {
+        editor.update(cx, |this, cx| this.open_statuses(window, cx)).ok();
+    }));
     popup = popup.separator().label("Priority");
     for priority in Priority::ALL.map(Some).into_iter().chain([None]) {
         let outliner = outliner.clone();

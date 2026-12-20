@@ -4040,6 +4040,55 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_graph_names_its_own_task_statuses_and_done_records_the_day(cx: &mut TestAppContext) {
+        use kastalia_domain::task::Status;
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, cx| {
+            this.set_statuses("Todo, Delegated, Doing, Done, Canceled", cx);
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let task = |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.task(first)));
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+
+        // A Typed Marker May Name One of the Graph's Own Statuses
+        act(window, cx, |window, cx| window.input("DELEGATED call Ana", cx));
+        let delegated = task(cx).unwrap();
+        assert_eq!((delegated.label.as_str(), delegated.status), ("Delegated", Status::Todo));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "call Ana"));
+
+        // Ctrl+Enter Walks the Graph's List to Done, Which Records the Day
+        act(window, cx, |window, cx| window.press("secondary-enter", cx));
+        assert_eq!(task(cx).unwrap().status, Status::Doing);
+        act(window, cx, |window, cx| window.press("secondary-enter", cx));
+        let done = task(cx).unwrap();
+        assert_eq!(done.status, Status::Done);
+        assert_eq!(done.completed, Some(crate::tasks::today_text()));
+
+        // A Click on the Marker Reopens It at the First Status and Clears the Day
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.advance_task(first, window, cx)));
+        let reopened = task(cx).unwrap();
+        assert_eq!((reopened.state.as_str(), reopened.completed), ("todo", None));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.advance_task(first, window, cx)));
+        assert_eq!(task(cx).unwrap().state, "delegated");
+
+        // The Tasks View Groups by the Graph's Status Names, and the Dialog Edits the List
+        act(window, cx, |window, cx| window.press("alt-6", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tasks));
+        act(window, cx, |window, cx| window.click("edit-statuses", cx));
+        act(window, cx, |window, cx| {
+            window.press(&secondary("a"), cx);
+            window.input("Todo, Blocked, Doing, Done", cx);
+            window.press("enter", cx);
+        });
+        let workflow = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.workflow()));
+        assert_eq!(workflow.states[1].label, "Blocked");
+        let kept = task(cx).unwrap();
+        assert_eq!((kept.label.as_str(), kept.status), ("delegated", Status::Todo), "a removed status keeps its text and counts as open");
+    }
+
+    #[gpui_kit::test]
     fn deleting_a_page_asks_first_leaves_its_view_and_undo_brings_it_back(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let page = outliner.update(cx, |this, _| {

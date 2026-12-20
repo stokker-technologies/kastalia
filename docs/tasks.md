@@ -10,7 +10,8 @@ the GUI, the graph service, the SDKs, MCP and future plugins.
 
 | Property | Type | Values |
 | --- | --- | --- |
-| `status` | text | `todo`, `doing`, `done`, `canceled`; its presence makes a block a task |
+| `status` | text | `todo`, `doing`, `done`, `canceled`, or a status of the graph's own (see Custom Statuses); its presence makes a block a task |
+| `completed` | date | `YYYY-MM-DD`, the day the task entered a done status; cleared when it reopens |
 | `priority` | text | `urgent`, `high`, `medium`, `low` |
 | `scheduled` | date | `YYYY-MM-DD`, when the task is planned for |
 | `deadline` | date | `YYYY-MM-DD`, when it is due |
@@ -21,6 +22,27 @@ Only blocks are tasks; a page's `status` property is an ordinary property. Logse
 `NOW` read as `todo` and `doing`; its database statuses Backlog and Waiting read as `todo` and In
 Review as `doing`. When tags become classes, Task becomes a built-in class whose schema is this
 table, and these keys stay as they are.
+
+### Custom Statuses
+
+A graph may name its own statuses, as Logseq users ask for with custom TODO keywords. The list is
+the `statuses` property of the page Task Statuses, which has the same id in every graph
+(`task::STATUSES_PAGE`), so it syncs, undoes and can be edited like any page; deleting the page
+brings back the built-in four. The value lists the statuses in cycle order, each optionally saying
+what it counts as:
+
+```text
+Todo, Next, Delegated, Doing: active, Done: done, Won't Do: canceled
+```
+
+`open` and `active` mean Todo and Doing; a name that is a built-in status or marker counts as it
+(Waiting and Later as Todo, In Review and Now as Doing), and any other name as open. A list always
+keeps an open and a done status. The `status` property holds the name in lower case with hyphens
+(`won't-do`), and what a status counts as drives clocks, filters, reminders, the Tasks view groups
+and the done date, so tools that only know the four built-in statuses still read every task:
+`Task.status` is the built-in status and `Task.state`/`Task.label` the graph's own. A status since
+removed from the list keeps its text and counts as open. `Graph::workflow` reads the list,
+`task::set_workflow` writes it and `task::set_state` moves a task to one of its statuses.
 
 ### Time Log Entries
 
@@ -46,6 +68,9 @@ status together with the clock it started or stopped:
 - Entering Doing starts a new entry for the caller's principal, unless one is already running.
 - Leaving Doing, for any status or none, stops every running entry at that moment.
 - Removing the status keeps the time log and the dates, so time stays on record.
+- Entering a done status sets `completed` to today; staying done keeps the day, and moving to an
+  open, active or canceled status clears it. `set_status` names a built-in status and moves to the
+  graph's first status that counts as it.
 - Marking a task with a `repeat` and a date done keeps it Todo and moves its scheduled and deadline
   dates on, as Logseq's repeaters do. A month step on the 31st lands on a shorter month's last day.
 
@@ -55,19 +80,23 @@ deterministic, as undo, redo and sync require.
 ## In the App
 
 - Typing a marker at the start of a block (`TODO `, `DOING `, `DONE `, `LATER `, `NOW `,
-  `CANCELED `) makes it a task and removes the marker, as in Logseq.
-- Ctrl+Enter (Cmd+Enter on macOS) while editing cycles: plain, Todo, Doing, Done, plain. Inside a
+  `CANCELED `, or a graph status in capitals such as `DELEGATED `) makes it a task and removes the
+  marker, as in Logseq.
+- Ctrl+Enter (Cmd+Enter on macOS) while editing cycles through the graph's statuses, by default
+  plain, Todo, Doing, Done, plain. Inside a
   fence it writes a new line instead, since Enter always starts the next block. The binding is
   `CycleTask` in `keybindings/default.toml`.
 - The slash commands `/todo`, `/doing`, `/done` and `/canceled` set a status.
-- The marker before a task's text moves it Todo, Doing, Done and back to Todo on a click. A
-  right-click offers every status, the priorities, scheduling and deadlines for today or tomorrow,
+- The marker before a task's text moves it to the next status on a click, passing over canceled
+  ones and wrapping to the first. Its icon shows what the status counts as. A right-click offers every
+  status of the graph, Edit Statuses…, the priorities, scheduling and deadlines for today or tomorrow,
   a repeat (every day, week, month or year; a task without a date is scheduled today), and Remove Task.
-- Chips under the text show the priority, the dates (an open task past its deadline in the danger
+- Chips under the text show a status of the graph's own naming, the day a done task was done, the priority, the dates (an open task past its deadline in the danger
   colour), the repeat and the logged time, which ticks while the clock runs; a click on it opens the time log.
   Done and Canceled tasks fade.
-- Go > Tasks (Alt+6), also in the sidebar, lists tasks across the graph, Doing first, filtered by
-  Open, a status or All. Each task is its own block, editable in place, under its page's title.
+- Go > Tasks (Alt+6), also in the sidebar, lists tasks across the graph grouped by status, active
+  ones first, then open, done and canceled, each in the graph's order, filtered by Open, a built-in
+  status or All. Edit Statuses… there (and in the marker menu) edits the graph's list. Each task is its own block, editable in place, under its page's title.
 
 ## Import
 
@@ -97,7 +126,8 @@ and only its undo takes it back. Clock values travel as `PropertyValue.clock`. T
 `Client::tasks` and `Client::set_task_status` and reads entries as `Value::Clock`; the Python SDK
 has `Graph.tasks`, `Graph.set_task_status` and the `Clock` dataclass. MCP offers `list_tasks`
 (open tasks unless statuses are given, with priority, dates, logged seconds and the log) and
-`set_task_status`.
+`set_task_status`. These take the four built-in statuses and move a task to the graph's first status
+of that kind; naming a graph's own statuses over the API is a later protocol change.
 
 ## Integrations
 

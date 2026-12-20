@@ -49,7 +49,6 @@ use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
 use kastalia_domain::namespace::PARENT;
-use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
@@ -545,7 +544,7 @@ impl Outliner {
             // A File Block's Own File Is Its Body; Any Other File Rows Show Under It.
             let own = kastalia_domain::file_block::source(&node.content);
             let files: Vec<File> = node.files.iter().filter(|file| Some(file.hash.as_str()) != own).cloned().collect();
-            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, Task::of(node), template, number, scale))
+            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, graph.task(id), template, number, scale))
         });
         let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale)) = shown else {
             return div().into_any_element();
@@ -590,7 +589,7 @@ impl Outliner {
             Some(task) => h_stack()
                 .items_start()
                 .w_full()
-                .child(self.render_task_marker(id, task.status, cx))
+                .child(self.render_task_marker(id, task, cx))
                 .child(div().flex_1().min_w_0().when(closed, |text| text.opacity(0.55)).child(text))
                 .into_any_element(),
             None => text,
