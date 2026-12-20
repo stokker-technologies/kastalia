@@ -28,6 +28,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 // Third Party Imports
+use kastalia_bibliography::{Bibliography, Problem};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -64,6 +65,12 @@ pub struct Project {
     files: Files,
     templates: BTreeMap<String, String>,
     fingerprint: [u8; 32],
+    #[serde(skip)]
+    snippet_fingerprint: [u8; 32],
+    #[serde(skip)]
+    personal_sources: bool,
+    #[serde(skip)]
+    bibliography: std::sync::Arc<Bibliography>,
     #[serde(skip)]
     pub skipped: Vec<String>,
 }
@@ -152,6 +159,7 @@ impl Project {
             .chain(local.files.keys())
             .filter_map(|path| template_name(path).map(|name| (name.to_owned(), path.clone())))
             .collect();
+        let personal_sources = !local.files.contains_key(BIBLIOGRAPHY) && files.contains_key(BIBLIOGRAPHY);
         files.extend(local.files);
         for name in collisions(files.keys().map(String::as_str)) {
             files.remove(&name);
@@ -163,6 +171,9 @@ impl Project {
         let templates: BTreeMap<_, _> = candidates.into_iter().filter(|(_, path)| files.contains_key(path)).collect();
         let mut hash = Sha256::new();
         for (name, bytes) in &files {
+            if name == BIBLIOGRAPHY {
+                continue;
+            }
             for part in [name.as_bytes(), bytes] {
                 hash.update((part.len() as u64).to_le_bytes());
                 hash.update(part);
@@ -173,9 +184,32 @@ impl Project {
             hash.update((path.len() as u64).to_le_bytes());
             hash.update(path.as_bytes());
         }
+        let snippet_fingerprint = hash.clone().finalize().into();
+        let bibliography = if let Some(bytes) = files.get(BIBLIOGRAPHY) {
+            hash.update(BIBLIOGRAPHY);
+            hash.update([u8::from(personal_sources)]);
+            hash.update(bytes);
+            match std::str::from_utf8(bytes) {
+                Ok(text) => Bibliography::read(text),
+                Err(e) => {
+                    let mut result = Bibliography::default();
+                    result.problems.push(Problem {
+                        key: None,
+                        line: None,
+                        message: e.to_string(),
+                    });
+                    result
+                }
+            }
+        } else {
+            Bibliography::default()
+        };
         Ok(Self {
             files,
             templates,
+            snippet_fingerprint,
+            personal_sources,
+            bibliography: bibliography.into(),
             fingerprint: hash.finalize().into(),
             skipped,
         })
@@ -192,6 +226,31 @@ impl Project {
 
     pub fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
+    }
+
+    /// The effective sources, parsed once per overlay.
+    pub fn bibliography(&self) -> &Bibliography {
+        &self.bibliography
+    }
+
+    /// Whether adding a graph bibliography would shadow the user's file.
+    pub fn personal_sources(&self) -> bool {
+        self.personal_sources
+    }
+
+    /// Snippets key the selected citations separately.
+    pub fn snippet_fingerprint(&self) -> [u8; 32] {
+        self.snippet_fingerprint
+    }
+
+    /// Worker snapshot containing only the selected entries of the bibliography.
+    pub fn for_snippet(&self, yaml: Option<&str>) -> Self {
+        let mut files: Files =
+            self.files.iter().filter(|(path, _)| path.as_str() != BIBLIOGRAPHY).map(|(path, data)| (path.clone(), data.clone())).collect();
+        if let Some(yaml) = yaml {
+            files.insert(BIBLIOGRAPHY.into(), yaml.as_bytes().to_vec());
+        }
+        Self { files, ..Self::default() }
     }
 
     pub fn imports(&self) -> String {
@@ -539,6 +598,30 @@ mod tests {
             assert_ne!(folder_for(Path::new(other)), folder_for(Path::new("notes.sqlite")));
             assert_ne!(state_for(Path::new(other)), state_for(Path::new("notes.sqlite")));
         }
+    }
+
+    #[test]
+    fn overlay_has_parsed_the_sources_before_the_first_lookup() {
+        let graph = Folder {
+            files: Files::from([(BIBLIOGRAPHY.into(), b"book: {type: Book}".to_vec())]),
+            ..Folder::default()
+        };
+        let mut snapshot = Project::overlay(Folder::default(), graph).unwrap();
+        snapshot.files.clear();
+        assert!(snapshot.bibliography().get("book").is_some());
+    }
+
+    #[test]
+    fn identical_graph_copy_changes_the_bibliography_origin() {
+        let sources = || Folder {
+            files: Files::from([(BIBLIOGRAPHY.into(), b"book: {type: Book}".to_vec())]),
+            ..Folder::default()
+        };
+        let personal = Project::overlay(sources(), Folder::default()).unwrap();
+        let shared = Project::overlay(sources(), sources()).unwrap();
+        assert_eq!(personal.files(), shared.files());
+        assert!(personal.personal_sources() && !shared.personal_sources());
+        assert_ne!(personal.fingerprint(), shared.fingerprint());
     }
 
     #[test]

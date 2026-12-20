@@ -30,6 +30,7 @@ ignored = ["notify"]
 
 [dependencies]
 # Local
+kastalia-bibliography = { workspace = true }
 kastalia-blobs = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-storage = { workspace = true }
@@ -47,6 +48,7 @@ thiserror = { workspace = true, default-features = true }
 time = { workspace = true }
 
 # Serialization
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Configuration

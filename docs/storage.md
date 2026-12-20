@@ -314,6 +314,10 @@ the synced tree. SQLite snapshots include the committed
 rows. Local backups of the editable folder and blob store require separate copies. Server
 backup archives include uploaded blobs alongside the relay database.
 
+The graph's `bibliography.yml` is an ordinary project attachment. Its keys and entries
+live entirely in [Hayagriva YAML](typst.md#bibliography). Personal sources enter the
+graph only when explicitly copied.
+
 The carrier is an ordinary non-journal page with UUIDv5 derived from the graph id and
 `typst`. The store supplies the reserved id to the domain graph. `Graph::is_project` recognizes
 that id and its outline descendants even if an older client renames or deletes the page.

@@ -6211,6 +6211,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kastalia-bibliography"
+version = "0.1.8"
+dependencies = [
+ "hayagriva",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "typst-syntax",
+ "yaml-rust",
+]
+
+[[package]]
 name = "kastalia-blobs"
 version = "0.1.8"
 dependencies = [
@@ -6314,6 +6325,7 @@ version = "0.1.8"
 dependencies = [
  "gpui-kit",
  "image",
+ "kastalia-bibliography",
  "kastalia-crypto",
  "kastalia-diagram",
  "kastalia-domain",
@@ -6381,6 +6393,7 @@ version = "0.1.8"
 dependencies = [
  "bincode",
  "criterion",
+ "kastalia-bibliography",
  "kastalia-typst",
  "serde",
  "serde_json",
@@ -6470,12 +6483,14 @@ version = "0.1.8"
 dependencies = [
  "criterion",
  "harmos-runtime",
+ "kastalia-bibliography",
  "kastalia-blobs",
  "kastalia-domain",
  "kastalia-storage",
  "kastalia-typst",
  "notify 8.2.2",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -6560,6 +6575,7 @@ dependencies = [
 name = "kastalia-typst"
 version = "0.1.8"
 dependencies = [
+ "kastalia-bibliography",
  "notify 8.2.2",
  "serde",
  "sha2 0.11.3",

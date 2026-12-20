@@ -389,6 +389,71 @@ fn shape(workspace: &Workspace) -> Graph {
 /* === Tests === */
 
 #[test]
+fn offline_bibliography_additions_merge_or_preserve_a_conflict() {
+    use kastalia_bibliography::Bibliography;
+    use std::fs;
+    for (seed, same_key) in [("", false), ("# Shared\nstart: {type: Book}\n", false), ("", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let mut host = Workspace::open(dir.path().join("host.db")).unwrap();
+        host.start_hosting().unwrap();
+        let mut peer = join_into(&host, Workspace::open(dir.path().join("peer.db")).unwrap());
+        let a = dir.path().join("host.typst/bibliography.yml");
+        let b = dir.path().join("peer.typst/bibliography.yml");
+        for path in [&a, &b] {
+            fs::create_dir(path.parent().unwrap()).unwrap();
+        }
+        if !seed.is_empty() {
+            fs::write(&a, seed).unwrap();
+            host.sync_project(&user, false).unwrap();
+            peer.blobs().put(seed.as_bytes()).unwrap();
+            pull(&mut peer, &host);
+            peer.sync_project(&user, false).unwrap();
+        }
+        let left = format!("{seed}one: {{type: Book, title: First}} # left\n");
+        let key = if same_key { "one" } else { "two" };
+        let right = format!("{seed}{key}: {{type: Book, title: Second}} # right\n");
+        fs::write(&a, &left).unwrap();
+        fs::write(&b, &right).unwrap();
+        peer.blobs().put(left.as_bytes()).unwrap();
+        host.blobs().put(right.as_bytes()).unwrap();
+        host.sync_project(&user, false).unwrap();
+        peer.sync_project(&user, false).unwrap();
+        push(&mut peer, &mut host);
+        pull(&mut peer, &host);
+        let host_report = host.sync_project(&user, false).unwrap();
+        let peer_report = peer.sync_project(&user, false).unwrap();
+        if same_key {
+            let copies = [(&a, host_report), (&b, peer_report)]
+                .into_iter()
+                .flat_map(|(path, report)| {
+                    report.conflicts.into_iter().map(move |name| fs::read_to_string(path.with_file_name(name)).unwrap())
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(copies.len(), 1);
+            assert_ne!(copies[0], fs::read_to_string(&a).unwrap());
+        } else {
+            assert!(host_report.conflicts.is_empty() && peer_report.conflicts.is_empty());
+            assert_eq!(host_report.published.len() + peer_report.published.len(), 1);
+            host.blobs().put(&fs::read(&b).unwrap()).unwrap();
+            peer.blobs().put(&fs::read(&a).unwrap()).unwrap();
+            push(&mut peer, &mut host);
+            pull(&mut peer, &host);
+            for ws in [&mut host, &mut peer] {
+                let report = ws.sync_project(&user, false).unwrap();
+                assert!(report.published.is_empty() && report.conflicts.is_empty());
+            }
+            let merged = fs::read_to_string(&a).unwrap();
+            assert!(merged.starts_with(seed) && merged.contains("# left") && merged.contains("# right"));
+            let library = Bibliography::read(&merged);
+            assert!(library.get("one").is_some() && library.get("two").is_some());
+        }
+        assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+        assert_eq!(shape(&host), shape(&peer));
+    }
+}
+
+#[test]
 fn concurrent_project_registers() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();

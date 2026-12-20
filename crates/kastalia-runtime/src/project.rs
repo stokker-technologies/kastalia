@@ -33,7 +33,7 @@ const HOLDING: &str = ".kastalia-displaced-";
 
 type Base = BTreeMap<String, String>;
 type Publications = BTreeMap<String, i64>;
-type Restores = BTreeMap<String, Option<String>>;
+type Restores = BTreeMap<String, Restore>;
 
 /// Path, common ancestor, local bytes and graph bytes. None means absence on that side.
 /// Return merged bytes to publish, or None for the normal conflict-copy policy.
@@ -61,6 +61,8 @@ pub struct Report {
 
 /// Snapshot of the carrier and the right to publish at one revision.
 pub struct Task {
+    database: PathBuf,
+    bibliography_version: Option<(NodeId, i64)>,
     root: PathBuf,
     user: PathBuf,
     state: PathBuf,
@@ -97,6 +99,27 @@ pub(crate) struct Backoff {
     retry: Option<Instant>,
 }
 
+/* === Enums === */
+
+/// What to do when a new graph file would hide an existing personal bibliography.
+/// Only offer Copy after explaining that the graph's other members will receive the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PersonalSources {
+    #[default]
+    Ask,
+    Copy,
+    StartEmpty,
+}
+
+/// A merge installs local changes on top of the remote version. A retry must
+/// compare those bytes against that version, even if the graph has moved on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Restore {
+    Merged { installed: String, remote: Option<String> },
+    Remote(Option<String>),
+}
+
 /* === Implementations === */
 
 impl Backoff {
@@ -121,6 +144,8 @@ impl Workspace {
             }
         })?;
         Ok(Task {
+            database: database.into(),
+            bibliography_version: self.store().file_version(file_id(owner, project::BIBLIOGRAPHY)),
             root: project::folder_for(database),
             user: user.into(),
             state: project::state_for(database),
@@ -197,6 +222,68 @@ impl Workspace {
 }
 
 impl Task {
+    /// Append to the exact overlay the form was opened against. Run off the UI thread.
+    /// Schedule the usual project pass afterwards to publish and reload the change.
+    pub fn add_sources(
+        self, snapshot: &project::Project, entries: Vec<kastalia_bibliography::Entry>, personal: PersonalSources,
+    ) -> Result<kastalia_bibliography::Added> {
+        use project::BIBLIOGRAPHY as NAME;
+        if !self.writable {
+            return Err(Error::Project("read-only graph".into()));
+        }
+        if self.waiting {
+            return Err(Error::Project("waiting for withheld project files".into()));
+        }
+        let _gate = self.backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        project::check_roots(&self.user, &self.root)?;
+        let owner = NodeId::project(self.graph);
+        read_base(&self.state, owner, self.device)?;
+        if project::directory(&self.root)? {
+            check_owner(&self.root, owner)?;
+        }
+        let changed = || Error::Project("bibliography.yml changed on disk, reload before adding sources".into());
+        let visible = snapshot.files().get(NAME).map(Vec::as_slice);
+        let expected = if snapshot.personal_sources() { None } else { visible };
+        let disk = project::scan_for_sync(&self.root, &BTreeMap::new())?;
+        if disk.files.get(NAME).map(Vec::as_slice) != expected
+            || disk.files.keys().chain(&disk.skipped).chain(&disk.limited).any(|path| path != NAME && path.eq_ignore_ascii_case(NAME))
+            || disk.limited.iter().chain(&disk.skipped).any(|path| path == NAME)
+            || expected.is_none() && self.files.iter().any(|file| file.name.eq_ignore_ascii_case(NAME))
+        {
+            return Err(changed());
+        }
+        let mut seed = visible.unwrap_or_default();
+        if expected.is_none() {
+            let personal_exists = project::directory(&self.user)? && self.user.join(NAME).try_exists()?;
+            if personal_exists != snapshot.personal_sources()
+                || personal_exists && project::read_file(&self.user.join(NAME), MAX_BYTES)? != seed
+            {
+                return Err(changed());
+            }
+            match personal {
+                PersonalSources::Ask if !seed.is_empty() => {
+                    return Err(Error::Project("choose whether to copy personal sources or start an empty graph bibliography".into()));
+                }
+                PersonalSources::StartEmpty => seed = &[],
+                _ => {}
+            }
+        }
+        let text = std::str::from_utf8(seed).map_err(|e| Error::Project(e.to_string()))?;
+        let (updated, report) = kastalia_bibliography::append(text, entries).map_err(|e| Error::Project(e.to_string()))?;
+        let copy = snapshot.personal_sources() && personal == PersonalSources::Copy && !report.identical.is_empty();
+        if report.added.is_empty() && !copy {
+            return Ok(report);
+        }
+        let sizes = disk.files.iter().map(|(path, bytes)| (path.clone(), bytes.len() as u64)).collect();
+        if !fits(&sizes, NAME, updated.len() as u64) {
+            return Err(project::Error::Limit.into());
+        }
+        if !disk.stamp.current() || !install(&self.root, NAME, expected, Some(updated.as_bytes()), &mut Report::default())? {
+            return Err(changed());
+        }
+        Ok(report)
+    }
+
     pub fn run(self) -> Result<Prepared> {
         self.run_with(None)
     }
@@ -292,17 +379,23 @@ impl Task {
         // until a scan can distinguish those bytes from a later local edit.
         let mut deferred = Restores::new();
         if disk.exists {
-            for (name, hash) in &receipts {
+            for (name, receipt) in &receipts {
                 if bad.contains(name) {
-                    deferred.insert(name.clone(), hash.clone());
-                } else if !self.deleted && disk.files.get(name).map(|data| kastalia_blobs::hash(data)) == *hash {
-                    match hash {
-                        Some(key) => {
-                            base.insert(name.clone(), key.clone());
-                        }
-                        None => {
-                            base.remove(name);
-                        }
+                    deferred.insert(name.clone(), receipt.clone());
+                    continue;
+                }
+                let (installed, remote) = match receipt {
+                    Restore::Remote(hash) => (hash.as_ref(), hash),
+                    Restore::Merged { installed, remote } => (Some(installed), remote),
+                };
+                if !self.deleted && disk.files.get(name).map(|data| kastalia_blobs::hash(data)).as_ref() == installed {
+                    if matches!(receipt, Restore::Merged { .. }) {
+                        published.remove(name);
+                    }
+                    if let Some(key) = remote {
+                        base.insert(name.clone(), key.clone());
+                    } else {
+                        base.remove(name);
                     }
                 }
             }
@@ -324,17 +417,18 @@ impl Task {
                 2
             }
         });
-        let intents: Restores = ordered
+        let mut intents: Restores = ordered
             .iter()
             .filter(|name| !bad.contains(*name) && project::allowed(name))
             .filter_map(|name| {
                 let hash = remote.get(name).map(|f| &f.hash);
-                (base.get(name) != hash).then(|| (name.clone(), hash.cloned()))
+                (base.get(name) != hash).then(|| (name.clone(), Restore::Remote(hash.cloned())))
             })
             .chain(deferred.clone())
             .collect();
         // Keep uncommitted local publications out of the recovery record.
         let before_installs = base.clone();
+        let prior_publications = published.clone();
         let mut installing = false;
         let mut disk_sizes: BTreeMap<_, _> = disk.files.iter().map(|(name, bytes)| (name.clone(), bytes.len() as u64)).collect();
         for name in ordered {
@@ -378,6 +472,7 @@ impl Task {
                     continue;
                 }
             }
+            let mut incorporated = false;
             let mut next = hash.cloned();
             if local.as_ref() != hash {
                 let merged;
@@ -407,14 +502,45 @@ impl Task {
                         report.skipped.push(name);
                         continue;
                     }
-                    let ancestor = if changed && merge.is_some() {
-                        old.map(|key| self.blobs.get_limited(key, MAX_BYTES as u64)).transpose().ok().flatten()
+                    let bibliography = name == project::BIBLIOGRAPHY;
+                    let mut concurrent = false;
+                    let mut known = true;
+                    let mut common = old.cloned();
+                    // A previous local commit advanced our base before the devices
+                    // exchanged writes. Recover the actual fork before merging.
+                    if bibliography && let (Some(&counter), Some(winner)) = (prior_publications.get(&name), self.bibliography_version) {
+                        use kastalia_storage::{FileHistory, Log};
+                        match Log::open(&self.database)?.file_history(file_id(owner, &name), (self.device, counter), winner)? {
+                            FileHistory::Observed => {}
+                            FileHistory::Concurrent(hash) => {
+                                concurrent = true;
+                                common = hash;
+                            }
+                            FileHistory::Unknown => {
+                                concurrent = true;
+                                known = false;
+                            }
+                        }
+                    }
+                    let divergent = changed || concurrent;
+                    let ancestor = if divergent && (merge.is_some() || bibliography) {
+                        common.as_ref().and_then(|key| {
+                            self.blobs.get_limited(key, MAX_BYTES as u64).ok().filter(|bytes| kastalia_blobs::hash(bytes) == *key)
+                        })
                     } else {
                         None
                     };
-                    merged = merge
-                        .filter(|_| changed && (old.is_none() || ancestor.is_some()))
-                        .and_then(|hook| hook(&name, ancestor.as_deref(), ours, bytes.as_deref()));
+                    merged = if divergent && known && (common.is_none() || ancestor.is_some()) {
+                        if let Some(hook) = merge {
+                            hook(&name, ancestor.as_deref(), ours, bytes.as_deref())
+                        } else if bibliography && writable && !self.waiting {
+                            kastalia_bibliography::merge(ancestor.as_deref(), ours, bytes.as_deref())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
 
                     let replacement = merged.as_deref().or(bytes.as_deref());
                     if replacement.is_some_and(|content| !fits(&disk_sizes, &name, content.len() as u64))
@@ -424,12 +550,21 @@ impl Task {
                         continue;
                     }
                     if let (Some(content), Some(key)) = (ours, &local)
-                        && ((changed && merged.is_none()) || (!changed && self.ensure_blob(content, key).is_err()))
+                        && ((divergent && merged.is_none()) || (!divergent && self.ensure_blob(content, key).is_err()))
                     {
                         report.conflicts.push(conflict(root, &name, content)?);
                     }
-                    if !installing {
-                        save_intent(&self, &mut state_stamp, &before_installs, &previous.1, &intents)?;
+                    if let Some(content) = &merged {
+                        intents.insert(
+                            name.clone(),
+                            Restore::Merged {
+                                installed: kastalia_blobs::hash(content),
+                                remote: hash.cloned(),
+                            },
+                        );
+                    }
+                    if !installing || merged.is_some() {
+                        save_intent(&self, &mut state_stamp, &before_installs, &prior_publications, &intents)?;
                         installing = true;
                     }
                     if !install(root, &name, ours, replacement, &mut report)? {
@@ -441,7 +576,11 @@ impl Task {
                         disk_sizes.insert(name.clone(), bytes.len() as u64);
                     }
                     report.restored.push(name.clone());
-                    merged.as_deref().map(Some)
+                    if concurrent && merged.is_some() {
+                        published.remove(&name);
+                        incorporated = true;
+                    }
+                    merged.as_deref().filter(|merged| Some(*merged) != bytes.as_deref()).map(Some)
                 };
                 if let Some(content) = publish {
                     // Confirm absence independently of directory enumeration.
@@ -472,7 +611,8 @@ impl Task {
                 }
             }
             if hash != old
-                && let Some(counter) = previous.1.get(&name)
+                && !incorporated
+                && let Some(counter) = prior_publications.get(&name)
             {
                 if published.get(&name) == Some(counter) {
                     published.remove(&name);
@@ -696,7 +836,9 @@ fn collect_displaced(
         if !project::directory(&dir)? {
             continue;
         }
-        let record = dir.join(".origin");
+        let unfinished = dir.join(".installing");
+        let interrupted = unfinished.try_exists()?;
+        let record = if interrupted { unfinished } else { dir.join(".origin") };
         let Ok(data) = project::read_file(&record, 32768) else { continue };
         let Ok((name, hash)) = serde_json::from_slice::<(String, String)>(&data) else { continue };
         if !project::allowed(&name) || kastalia_blobs::check(&hash).is_err() {
@@ -707,8 +849,10 @@ fn collect_displaced(
             let actual = project::read_file(&saved, MAX_BYTES)?;
             // A pending replacement and an empty destination mean the process
             // may have stopped after the rename. Recover before inferring deletions.
-            if matches!(receipts.get(&name), Some(Some(_))) && !root.join(&name).try_exists()? {
-                if files.iter().any(|file| file.name == name) {
+            if (interrupted || matches!(receipts.get(&name), Some(Restore::Remote(Some(_)) | Restore::Merged { .. })))
+                && !root.join(&name).try_exists()?
+            {
+                if interrupted && !receipts.contains_key(&name) || files.iter().any(|file| file.name == name) {
                     recover(root, &name, &project::destination(root, &name)?, &actual, report)?;
                 } else {
                     // Respect a subsequent remote detach without losing the held bytes.
@@ -771,7 +915,11 @@ fn install(root: &Path, name: &str, expected: Option<&[u8]>, replacement: Option
     let holding = tempfile::Builder::new().prefix(HOLDING).tempdir_in(root)?;
     let saved = holding.path().join(path.file_name().expect("project file"));
     let record = serde_json::to_vec(&(name, kastalia_blobs::hash(expected))).map_err(|e| Error::Project(e.to_string()))?;
-    project::atomic(&holding.path().join(".origin"), &record)?;
+    // Local appends have no graph restore receipt. Keep an on-disk indication
+    // until the replacement has been installed exclusively.
+    let origin = holding.path().join(".origin");
+    let installing = holding.path().join(".installing");
+    project::atomic(if staged.is_some() { &installing } else { &origin }, &record)?;
     match fs::rename(&path, &saved) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -791,6 +939,9 @@ fn install(root: &Path, name: &str, expected: Option<&[u8]>, replacement: Option
             return Ok(false);
         }
         return Err(error.error.into());
+    }
+    if replacement.is_some() {
+        fs::rename(installing, origin)?;
     }
     Ok(true)
 }
@@ -910,6 +1061,43 @@ mod tests {
         assert_eq!(ws.sync_project(&tmp.path().join("user"), false).unwrap().restored, [project::LIB]);
         assert_eq!(fs::read(root.join(project::LIB)).unwrap(), bytes);
         assert_eq!(ws.revision(), rev);
+    }
+
+    #[test]
+    fn rejected_merge_does_not_republish_withdrawn_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("graph.db");
+        let user = tmp.path().join("user");
+        let root = tmp.path().join("typst");
+        let path = root.join(project::BIBLIOGRAPHY);
+        fs::create_dir(&root).unwrap();
+        let base = "a: {type: Book}\n";
+        fs::write(&path, base).unwrap();
+        let mut ws = Workspace::open(&db).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        let task = ws.prepare_project(&user, false).unwrap();
+        let set = |text: &str| {
+            let file = task.project_file(owner, project::BIBLIOGRAPHY, text.as_bytes()).unwrap();
+            Op::File(SetFile {
+                node: owner,
+                file: file.id,
+                entry: Some(file),
+            })
+        };
+        let local = format!("{base}b: {{type: Web}}\n");
+        fs::write(&path, &local).unwrap();
+        ws.apply_project(&[set(&format!("{base}c: {{type: Book}}\n"))]).unwrap();
+        let plan = ws.prepare_project(&user, false).unwrap().run().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("c:"));
+        ws.apply_project(&[set(base)]).unwrap();
+        assert!(ws.commit_project(plan).unwrap().is_none());
+        ws.close().unwrap();
+        let mut ws = Workspace::open(db).unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert_eq!(report.published, [project::BIBLIOGRAPHY]);
+        assert_eq!(fs::read_to_string(path).unwrap(), local);
+        assert!(report.conflicts.is_empty());
     }
 
     #[test]
@@ -1418,5 +1606,59 @@ mod tests {
         assert!(ws.sync_project(&user, false).unwrap().published.is_empty());
         assert_eq!(fs::read(path).unwrap(), b"A");
         assert_eq!(ws.read(|graph| graph.nodes[&owner].files.len()), 1);
+    }
+
+    #[test]
+    fn adding_sources_is_guarded_and_preserves_the_snapshot() {
+        use PersonalSources::*;
+        use kastalia_bibliography::import;
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let graph = tmp.path().join("typst");
+        let path = graph.join(project::BIBLIOGRAPHY);
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let snapshot = || project::Project::load(&user, &graph).unwrap();
+        let entries = || import("bib", "@book{diaz, author={Díaz, María}, title={Luz}, year={2020}}").unwrap().entries;
+        let original = "# From my library\r\na: {type: Book}  # keep";
+        fs::create_dir(&user).unwrap();
+        fs::write(user.join(project::BIBLIOGRAPHY), original).unwrap();
+        let initial = snapshot();
+        assert!(initial.personal_sources());
+        assert_eq!(initial.bibliography().keys().collect::<Vec<_>>(), ["a"]);
+        assert!(ws.prepare_project(&user, true).unwrap().add_sources(&initial, entries(), Copy).is_err());
+        assert!(ws.prepare_project(&user, false).unwrap().add_sources(&initial, entries(), Ask).is_err());
+        assert!(!path.exists());
+        let result = ws.prepare_project(&user, false).unwrap().add_sources(&initial, entries(), Copy).unwrap();
+        assert_eq!(result.added, ["diaz"]);
+        assert!(fs::read_to_string(&path).unwrap().starts_with(original));
+        assert_eq!(ws.sync_project(&user, false).unwrap().published, [project::BIBLIOGRAPHY]);
+        let local = snapshot();
+        assert!(!local.personal_sources());
+        assert_eq!(local.bibliography().keys().collect::<Vec<_>>(), ["a", "diaz"]);
+        assert_eq!(ws.prepare_project(&user, false).unwrap().add_sources(&local, entries(), Ask).unwrap().identical, ["diaz"]);
+        fs::write(&path, "bad: [").unwrap();
+        assert!(ws.prepare_project(&user, false).unwrap().add_sources(&local, entries(), Ask).unwrap_err().to_string().contains("changed"));
+        assert!(ws.prepare_project(&user, false).unwrap().add_sources(&snapshot(), entries(), Ask).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "bad: [");
+        assert_eq!(fs::read_to_string(user.join(project::BIBLIOGRAPHY)).unwrap(), original);
+    }
+
+    #[test]
+    fn interrupted_local_append_recovers_before_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let graph = tmp.path().join("typst");
+        let path = graph.join(project::BIBLIOGRAPHY);
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        fs::create_dir(&graph).unwrap();
+        let old = b"one: {type: Book}";
+        fs::write(&path, old).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let holding = graph.join(format!("{HOLDING}test"));
+        fs::create_dir(&holding).unwrap();
+        fs::write(holding.join(".installing"), serde_json::to_vec(&(project::BIBLIOGRAPHY, kastalia_blobs::hash(old))).unwrap()).unwrap();
+        fs::rename(&path, holding.join(project::BIBLIOGRAPHY)).unwrap();
+        assert!(ws.sync_project(&user, false).unwrap().published.is_empty());
+        assert_eq!(fs::read(path).unwrap(), old);
     }
 }

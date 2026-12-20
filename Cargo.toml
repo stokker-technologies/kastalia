@@ -28,6 +28,7 @@ publish = false
 
 [workspace.dependencies]
 # Local
+kastalia-bibliography = { path = "crates/kastalia-bibliography" }
 kastalia-blobs = { path = "crates/kastalia-blobs" }
 kastalia-crypto = { path = "crates/kastalia-crypto" }
 kastalia-diagram = { path = "crates/kastalia-diagram" }
@@ -114,6 +115,9 @@ d2-rs-text = { version = "=0.1.14", default-features = false }
 d2-rs-wasm = { version = "=0.1.14", default-features = false }
 
 # Typst Lays Out and Rasterizes Math Formulas.
+hayagriva = { version = "0.10.1" }
+typst-syntax = { version = "0.15.1" }
+yaml-rust = { version = "0.4.5" }
 typst = { version = "0.15.1" }
 typst-layout = { version = "0.15.1" }
 typst-pdf = { version = "0.15.1" }

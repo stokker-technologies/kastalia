@@ -301,6 +301,11 @@ impl Store {
         self.counter
     }
 
+    /// Identity of the current attachment operation, including a detach.
+    pub fn file_version(&self, file: FileId) -> Option<(NodeId, i64)> {
+        self.merge.ledger().get(&kastalia_domain::merge::Field::File(file)).map(|v| (v.device, v.counter))
+    }
+
     /// Follow the winning file's observed predecessors. An old or unknown predecessor
     /// cannot prove that a local publication was incorporated.
     pub fn observed_file(&self, file: FileId, local: i64) -> Result<bool> {
@@ -315,8 +320,7 @@ impl Store {
             let Some(edit) = query.query_row(params![device.to_string(), counter], |row| row.get::<_, String>(0)).optional()? else {
                 break;
             };
-            let Some((id, n)) = edit.strip_prefix("typst/").and_then(|s| s.split_once('/')) else { break };
-            let (Some(id), Ok(n)) = (NodeId::parse(id), n.parse()) else { break };
+            let Some((id, n)) = predecessor(&edit) else { break };
             (device, counter) = (id, n);
         }
         Ok(false)
@@ -452,12 +456,66 @@ fn epoch(db: &Connection, link: i64) -> Result<i64> {
     Ok(db.query_row("SELECT coalesce((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key='outbox/'||?1),0)", [link], |r| r.get(0))?)
 }
 
+/// Relationship of a winning attachment to a local publication.
+pub enum FileHistory {
+    Observed,
+    Concurrent(Option<String>),
+    Unknown,
+}
+
+fn predecessor(edit: &str) -> Option<(NodeId, i64)> {
+    let (device, counter) = edit.strip_prefix("typst/")?.split_once('/')?;
+    Some((NodeId::parse(device)?, counter.parse().ok()?))
+}
+
 impl Log {
     /// Opens the log of the graph database at `path` for reading beside its writer.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(Self { connection, pending: BTreeMap::new() })
+    }
+
+    /// Find the last common attachment when two writers have already published.
+    /// Follow only predecessors of this file and bound traversal of untrusted logs.
+    pub fn file_history(&self, file: FileId, local: (NodeId, i64), winner: (NodeId, i64)) -> Result<FileHistory> {
+        let mut query = self.connection.prepare("SELECT edit,payload FROM changes WHERE device=?1 AND counter=?2 AND op='file'")?;
+        let mut seen = BTreeMap::<_, Option<String>>::new();
+        for start in [winner, local] {
+            let mut current = start;
+            let mut reached_root = false;
+            for _ in 0..128 {
+                if start == winner && current == local {
+                    return Ok(FileHistory::Observed);
+                }
+                if let Some(hash) = seen.get(&current) {
+                    return Ok(if start == winner { FileHistory::Unknown } else { FileHistory::Concurrent(hash.clone()) });
+                }
+                let Some((edit, payload)) = query
+                    .query_row(params![current.0.to_string(), current.1], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)))
+                    .optional()?
+                else {
+                    return Ok(FileHistory::Unknown);
+                };
+                let Some(Op::File(set)) = decode_op(&kastalia_protocol::decode(&payload)?) else { return Ok(FileHistory::Unknown) };
+                if set.file != file {
+                    return Ok(FileHistory::Unknown);
+                }
+                if start == winner {
+                    seen.insert(current, set.entry.map(|f| f.hash));
+                }
+                if edit == "typst" {
+                    reached_root = true;
+                    break;
+                }
+                let Some(parent) = predecessor(&edit) else { return Ok(FileHistory::Unknown) };
+                current = parent;
+            }
+            if !reached_root {
+                return Ok(FileHistory::Unknown);
+            }
+        }
+        Ok(FileHistory::Concurrent(None))
     }
 
     /// The latest sequence number.

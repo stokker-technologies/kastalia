@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is twenty-one crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is twenty-two crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -10,6 +10,7 @@ Kastalia is twenty-one crates with dependencies pointing down the list, plus the
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `kastalia-media` | Local audio decoding, mixing, resampling and device output |
+| `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
@@ -288,6 +289,24 @@ PDF and figure compilation runs in a separate `--render-pdf` process with a 30-s
 deadline and a 1536 MiB allocation limit. The parent prepares a document and passes its
 images and project bytes through pipes. The worker imports the built-in helpers, the
 libraries and finally the template. A missing template leaves the default in force.
+
+## Bibliography
+
+The [bibliography](typst.md#bibliography) is the effective project's `bibliography.yml`.
+`kastalia-bibliography` uses Hayagriva for parsing, serialization and CSL formatting.
+The background project pass parses the effective file and indexes each entry's
+original YAML and fingerprint. The project fingerprint distinguishes personal and
+graph copies even when their bytes match. Snippet cache lookups use cached citation
+targets and the fingerprints of the referenced entries and other project files.
+Only the blocking render path selects the original YAML for the worker. A hidden Typst
+bibliography supplies citations without adding a reference list.
+
+The editor passes the displayed snapshot and validated entries to `Task::add_sources`.
+The task checks access and the disk contents before installing appended text. The
+next ordinary project pass publishes it. When two devices already published offline,
+the runtime follows the file operations' predecessors in the read-only log to find the
+common blob. It merges independent source edits and keeps a conflict copy when the
+history or the text cannot establish a lossless result.
 
 ## Math
 

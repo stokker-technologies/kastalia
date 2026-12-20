@@ -21,6 +21,8 @@
 
 /* === Re-Exports === */
 
+pub use kastalia_bibliography::cited_keys;
+
 /* === Imports === */
 
 // Standard Library Imports
@@ -34,7 +36,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // Third Party Imports
-use kastalia_typst::{HELPERS, HELPERS_PATH, Project};
+use kastalia_typst::{BIBLIOGRAPHY, HELPERS, HELPERS_PATH, Project};
 use serde::{Deserialize, Serialize};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
@@ -77,6 +79,8 @@ const FONTS: &[&[u8]] = &[
 /* === Macros === */
 
 /* === Type Aliases === */
+
+type Selections = HashMap<String, Arc<[String]>>;
 
 /* === Structs === */
 
@@ -121,6 +125,7 @@ pub struct Snippet {
 pub struct Snippets {
     worker: Vec<PathBuf>,
     memory: Mutex<HashMap<Key, Arc<Result<Snippet>>>>,
+    selections: Mutex<Selections>,
 }
 
 /// The app's global allocator: the system's, counting what is held once a worker arms it with a
@@ -131,6 +136,7 @@ pub struct Limited;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     project: Option<[u8; 32]>,
+    bibliography: Vec<[u8; 32]>,
     source: String,
     size: u32,
     scale: u32,
@@ -257,34 +263,52 @@ impl Snippets {
 
     /// Starts workers with the command line `worker`, program first.
     pub fn with_worker(worker: Vec<PathBuf>) -> Self {
-        Self { worker, memory: Mutex::default() }
+        Self {
+            worker,
+            memory: Mutex::default(),
+            selections: Mutex::default(),
+        }
     }
 
     /// The answer for `request` if one is kept, without asking a worker.
     pub fn cached<'a>(&self, request: impl Into<Job<'a>>) -> Option<Arc<Result<Snippet>>> {
-        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&Key::of(request.into())).cloned()
+        let job = request.into();
+        let keys = self.selection(job, false)?;
+        let key = Self::key(job, &keys);
+        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&key).cloned()
     }
 
     /// The snippet for `request`, from memory or a worker. Blocks while a worker typesets, so call
     /// it off the UI thread.
     pub fn get<'a>(&self, request: impl Into<Job<'a>>) -> Arc<Result<Snippet>> {
         let request = request.into();
-        if let Some(answer) = self.cached(request) {
+        let keys = self.selection(request, true).expect("selection populated");
+        let key = Self::key(request, &keys);
+        if let Some(answer) = self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&key).cloned() {
             return answer;
         }
-        let answer = Arc::new(self.ask(request));
+        let answer = Arc::new(self.ask(request, &keys));
         let mut memory = self.memory.lock().unwrap_or_else(|poison| poison.into_inner());
         if memory.len() >= CACHE_LIMIT {
             memory.clear();
         }
-        memory.insert(Key::of(request), answer.clone());
+        memory.insert(key, answer.clone());
         answer
     }
 
-    fn ask(&self, job: Job<'_>) -> Result<Snippet> {
+    fn ask(&self, job: Job<'_>, keys: &[String]) -> Result<Snippet> {
         // Preserve the JSON Protocol for Standalone Snippets.
         let input = if let Some(project) = job.project {
             let mut input = vec![0];
+            let selected;
+            let project = if project.files().contains_key(BIBLIOGRAPHY) {
+                let bibliography =
+                    project.bibliography().subset(keys.iter().map(String::as_str)).map_err(|e| Error::Worker(e.to_string()))?;
+                selected = project.for_snippet(bibliography.as_deref());
+                &selected
+            } else {
+                project
+            };
             bincode::serialize_into(&mut input, &(job.request, project)).map_err(|e| Error::Worker(e.to_string()))?;
             input
         } else {
@@ -296,13 +320,35 @@ impl Snippets {
         let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default();
         read_snippet(output)
     }
-}
 
-impl Key {
-    fn of(job: Job<'_>) -> Self {
+    // Only the blocking path parses Typst. The UI uses the cached targets
+    // and the per-entry fingerprints computed in the project pass.
+    fn selection(&self, job: Job<'_>, populate: bool) -> Option<Arc<[String]>> {
+        if !job.project.is_some_and(|p| p.files().contains_key(BIBLIOGRAPHY)) {
+            return Some(Arc::default());
+        }
+        let source = &job.request.source;
+        if let Some(keys) = self.selections.lock().unwrap_or_else(|e| e.into_inner()).get(source) {
+            return Some(keys.clone());
+        }
+        if !populate {
+            return None;
+        }
+        let keys: Arc<[String]> = cited_keys(source).into();
+        let mut cache = self.selections.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(source.clone(), keys.clone());
+        Some(keys)
+    }
+
+    fn key(job: Job<'_>, keys: &[String]) -> Key {
         let request = job.request;
-        Self {
-            project: job.project.map(Project::fingerprint),
+        let bibliography = keys.iter().filter_map(|key| job.project?.bibliography().fingerprint(key)).collect();
+        Key {
+            project: job.project.map(Project::snippet_fingerprint),
+            bibliography,
             source: request.source.clone(),
             size: request.size.to_bits(),
             scale: request.scale.to_bits(),
@@ -457,7 +503,12 @@ fn typeset<'a>(job: impl Into<Job<'a>>) -> Result<Snippet> {
         FONTS.get_or_init(Fonts::new)
     };
     let imports = project.map(Project::imports).unwrap_or_default();
-    let text = format!("{imports}{}", document(request));
+    let sources = if project.is_some_and(|p| p.files().contains_key(BIBLIOGRAPHY)) {
+        "#show bibliography: none\n#bibliography(\"/bibliography.yml\", style: \"chicago-author-date\")\n"
+    } else {
+        ""
+    };
+    let text = format!("{imports}{sources}{}", document(request));
     let source = if project.is_some() {
         let path = VirtualPath::new("/.kastalia-main.typ").expect("fixed virtual path");
         Source::new(RootedPath::new(VirtualRoot::Project, path).intern(), text)
@@ -732,5 +783,62 @@ mod tests {
         Limited::give(600);
         assert!(Limited::take(900));
         LIMIT.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn cold_lookup_does_not_build_a_selection() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(BIBLIOGRAPHY), "a: {type: Book}").unwrap();
+        let project = Project::load(&tmp.path().join("user"), tmp.path()).unwrap();
+        assert!(service.cached(request("@a").with_project(&project)).is_none());
+        assert!(service.selections.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn changing_the_written_author_invalidates_the_snippet() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        let load = |author| {
+            let text = format!("acme: {{type: Book, date: 2020, author: {author}}}");
+            std::fs::write(tmp.path().join(BIBLIOGRAPHY), text).unwrap();
+            Project::load(&tmp.path().join("user"), tmp.path()).unwrap()
+        };
+        let block = request("@acme");
+        let organization = load("{name: \"Acme, Inc.\"}");
+        let rendered = service.get(block.with_project(&organization));
+        let scalar = load("\"Acme, Inc.\"");
+        assert!(service.cached(block.with_project(&scalar)).is_none());
+        assert!(rendered.as_ref().as_ref().unwrap().rgba != service.get(block.with_project(&scalar)).as_ref().as_ref().unwrap().rgba);
+    }
+
+    #[test]
+    fn worker_cites_only_referenced_sources_and_prefers_local_labels() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(BIBLIOGRAPHY);
+        let load = || Project::load(&tmp.path().join("user"), tmp.path()).unwrap();
+        let article =
+            kastalia_bibliography::import("sources.bib", "@article{diaz, author={Díaz, María}, title={Luz}, journal={Sol}, year={2020}}")
+                .unwrap()
+                .entries
+                .remove(0);
+        let yaml = kastalia_bibliography::entry_yaml(&article).unwrap();
+        std::fs::write(&path, &yaml).unwrap();
+        let project = load();
+        let expected = typeset(&request("(Díaz 2020)")).unwrap();
+        for source in ["@diaz", "#cite(<diaz>)"] {
+            let actual = service.get(request(source).with_project(&project));
+            let actual = actual.as_ref().as_ref().unwrap();
+            assert_eq!((actual.width, actual.height), (expected.width, expected.height), "{source}");
+            assert!(actual.rgba == expected.rgba, "{source}");
+        }
+        let local = request("#figure([a], caption: [X]) <diaz> @diaz");
+        let image = service.get(local.with_project(&project));
+        assert!(image.as_ref().as_ref().unwrap() == &typeset(&local).unwrap());
+        std::fs::write(&path, format!("{yaml}other: {{type: Book}}\n")).unwrap();
+        assert!(service.cached(request("@diaz").with_project(&load())).is_some());
+        std::fs::write(&path, yaml.replace("2020", "2021")).unwrap();
+        assert!(service.cached(request("@diaz").with_project(&load())).is_none());
     }
 }
