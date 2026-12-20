@@ -11,6 +11,8 @@
 
 /* === Modules === */
 
+mod positions;
+
 /* === Re-Exports === */
 
 /* === Imports === */
@@ -18,6 +20,7 @@
 // Standard Library Imports
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -34,19 +37,24 @@ use gpui_kit::*;
 use crate::app::{Outliner, key};
 use crate::components::{h_stack, v_stack};
 use crate::problem::{Fix, Problem};
+use crate::settings::Playback;
 use crate::theme::{MONO, Palette, ui, zoom};
-use kastalia_domain::{File, NodeId, file_block, recording};
+use kastalia_domain::{File, NodeId, file_block, markup, recording};
 #[cfg(not(test))]
 use kastalia_media::Player;
 use kastalia_media::{Error, Event, Recording, SPEEDS};
+use positions::Positions;
 #[cfg(test)]
 use tests::Player;
 
 /* === Constants === */
 
 const PROBES: usize = 2;
+const UNAVAILABLE: &str = "This recording cannot be played. Check its file block for details.";
 
 /* === Macros === */
+
+gpui_kit::actions!(kastalia, [InsertTimestamp]);
 
 /* === Type Aliases === */
 
@@ -59,7 +67,8 @@ pub(crate) struct MediaPlayer {
     loaded: Option<Loaded>,
     preview: Option<Preview>,
     reveal: Rc<Cell<bool>>,
-    positions: HashMap<String, Duration>,
+    positions: Positions,
+    cues: HashMap<String, Duration>,
     speed: f32,
     volume: f32,
     audible: f32,
@@ -126,16 +135,24 @@ impl EventEmitter<Refresh> for MediaPlayer {}
 
 /* === Implementations === */
 
-impl Default for MediaPlayer {
-    fn default() -> Self {
+impl MediaPlayer {
+    pub(crate) fn new(settings: Playback, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let positions = Positions::shared(path, settings.remember_positions, cx);
+        cx.on_app_quit(|this, cx| {
+            this.close(cx);
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, cx| this.checkpoint(cx)).detach();
         Self {
             loaded: None,
             preview: None,
             reveal: Rc::default(),
-            positions: HashMap::new(),
-            speed: 1.,
-            volume: 1.,
-            audible: 1.,
+            positions,
+            cues: HashMap::new(),
+            speed: settings.speed,
+            volume: settings.volume,
+            audible: if settings.volume == 0. { 1. } else { settings.volume },
             timer: None,
             events: None,
             probes: HashMap::new(),
@@ -143,9 +160,15 @@ impl Default for MediaPlayer {
             running: 0,
         }
     }
-}
 
-impl MediaPlayer {
+    fn checkpoint(&self, cx: &App) {
+        if let Some(loaded) = &self.loaded {
+            let file = &loaded.track.file;
+            let at = if loaded.state == State::Ended { Duration::ZERO } else { loaded.player.position() };
+            self.positions.remember(&file.hash, at, self.duration(file), cx);
+        }
+    }
+
     fn duration(&self, file: &File) -> Option<Duration> {
         self.probes.get(&file.hash)?.as_ref()?.as_ref().ok().copied().flatten()
     }
@@ -186,7 +209,7 @@ impl MediaPlayer {
             }
             return loaded.player.position();
         }
-        self.positions.get(&file.hash).copied().unwrap_or_default()
+        self.cues.get(&file.hash).copied().unwrap_or_else(|| self.positions.get(&file.hash))
     }
 
     /// Keep the clock running independently until the user releases the thumb.
@@ -234,7 +257,7 @@ impl MediaPlayer {
 
     fn seek(&mut self, file: &File, at: Duration, cx: &mut Context<Self>) {
         let at = self.duration(file).map_or(at, |length| at.min(length));
-        self.positions.insert(file.hash.clone(), at);
+        self.cues.insert(file.hash.clone(), at);
         if let Some(loaded) = self.loaded.as_mut().filter(|l| l.track.file.hash == file.hash) {
             loaded.player.seek(at);
             if loaded.state == State::Ended {
@@ -267,8 +290,8 @@ impl MediaPlayer {
         self.preview = None;
         if let Some(loaded) = &self.loaded {
             loaded.player.pause();
-            let at = if loaded.state == State::Ended { Duration::ZERO } else { loaded.player.position() };
-            self.positions.insert(loaded.track.file.hash.clone(), at);
+            self.checkpoint(cx);
+            self.cues.remove(&loaded.track.file.hash);
         }
         self.reveal.set(false);
         self.loaded = None;
@@ -284,6 +307,7 @@ impl MediaPlayer {
                 loaded.player.pause();
                 loaded.state = State::Paused;
                 self.timer = None;
+                self.checkpoint(cx);
             } else {
                 if loaded.state == State::Ended {
                     loaded.player.seek(Duration::ZERO);
@@ -293,15 +317,16 @@ impl MediaPlayer {
                 self.tick(cx);
             }
         } else {
-            self.close(cx);
-            let player = self.open(&track, owner, cx);
-            self.loaded = Some(Loaded { track, player, state: State::Opening });
+            let retry = self.loaded.as_ref().filter(|l| l.track.block == track.block).map(|l| l.player.position());
+            self.start(track, retry, owner, cx);
         }
         cx.emit(Refresh(None));
     }
 
-    fn open(&mut self, track: &Track, owner: WeakEntity<Outliner>, cx: &mut Context<Self>) -> Player {
-        let mut player = Player::open_at(track.path.clone(), self.position(&track.file), self.speed, self.volume);
+    fn start(&mut self, track: Track, at: Option<Duration>, owner: WeakEntity<Outliner>, cx: &mut Context<Self>) {
+        self.close(cx);
+        let at = at.unwrap_or_else(|| self.position(&track.file));
+        let mut player = Player::open_at(track.path.clone(), at, self.speed, self.volume);
         let events = player.take_events();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
@@ -320,33 +345,40 @@ impl MediaPlayer {
             }
         }));
         player.play();
-        player
+        self.loaded = Some(Loaded { track, player, state: State::Opening });
     }
 
     fn event(&mut self, event: Event, owner: &WeakEntity<Outliner>, cx: &mut Context<Self>) {
         let Some(loaded) = &mut self.loaded else { return };
         match event {
-            Event::Ready(_) => {
+            Event::Ready(format) => {
+                self.probes.insert(loaded.track.file.hash.clone(), Some(Ok(format.duration)));
                 if loaded.state == State::Opening {
                     loaded.state = State::Playing;
                     self.tick(cx);
                 }
             }
             Event::Ended => {
-                self.positions.remove(&loaded.track.file.hash);
                 loaded.state = State::Ended;
+                self.checkpoint(cx);
                 self.timer = None;
             }
             Event::Failed(Error::Device | Error::NoDevice) => {
                 // The Worker Freezes the Clock Before Reporting Device Loss.
                 self.preview = None;
                 loaded.state = State::Failed;
+                self.checkpoint(cx);
                 self.timer = None;
             }
             Event::Failed(error) => {
                 self.probes.insert(loaded.track.file.hash.clone(), Some(Err(error)));
                 self.close(cx);
-                owner.update(cx, |_, cx| cx.notify()).ok();
+                owner
+                    .update(cx, |this, cx| {
+                        this.inform(UNAVAILABLE);
+                        cx.notify();
+                    })
+                    .ok();
             }
         }
         cx.emit(Refresh(None));
@@ -355,9 +387,20 @@ impl MediaPlayer {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let block = self.loaded.as_ref().unwrap().track.block;
         self.timer = Some(cx.spawn(async move |this, cx| {
+            let mut ticks = 0;
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                if this.update(cx, |_, cx| cx.emit(Refresh(Some(block)))).is_err() {
+                ticks += 1;
+                if this
+                    .update(cx, |this, cx| {
+                        if ticks == 150 {
+                            this.checkpoint(cx);
+                            ticks = 0;
+                        }
+                        cx.emit(Refresh(Some(block)));
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -366,6 +409,105 @@ impl MediaPlayer {
 }
 
 impl Outliner {
+    pub(crate) fn playback_speed(&mut self, rate: f32, cx: &mut Context<Self>) {
+        self.media.update(cx, |player, cx| player.set_speed(rate, cx));
+        self.settings.playback.speed = rate;
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn playback_volume(&mut self, cx: &mut Context<Self>) {
+        self.settings.playback.volume = self.media.read(cx).volume;
+        self.save_settings();
+    }
+
+    pub(crate) fn remember_positions(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.playback.remember_positions = enabled;
+        self.media.read(cx).positions.enable(enabled, cx);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Resolve the source only when the timestamp is activated.
+    pub(crate) fn play_timestamp(&mut self, block: NodeId, millis: u64, target: Option<NodeId>, cx: &mut Context<Self>) {
+        use recording::Binding;
+
+        let source = self.workspace.read(|graph| match recording::bind(graph, block, target) {
+            Binding::Recording(id) => graph.node(id).and_then(file_block::file_of).map(|file| (id, file.clone())).ok_or(UNAVAILABLE),
+            Binding::NoRecording => Err("There is no recording before this timestamp on the page."),
+            Binding::MissingTarget => Err("The block this timestamp names was deleted or is not in this graph."),
+            Binding::NotRecording => Err("The block this timestamp names holds no recording."),
+        });
+        let track = source.and_then(|(block, file)| {
+            if self.file_problem(Some(&file), cx).is_some() {
+                return Err(UNAVAILABLE);
+            }
+            if video(&file) {
+                return Err("Videos play in the system player for now. Right-click the file and choose Open.");
+            }
+            let path = self.workspace.blobs().local_path(&file.hash).map_err(|_| UNAVAILABLE)?;
+            Ok(Track { block, file, path })
+        });
+        let track = match track {
+            Ok(track) => track,
+            Err(message) => {
+                self.inform(message);
+                return cx.notify();
+            }
+        };
+        let owner = cx.entity().downgrade();
+        self.media.update(cx, |p, cx| {
+            let at = Duration::from_millis(millis);
+            let at = p.duration(&track.file).map_or(at, |end| at.min(end));
+            p.preview = None;
+            if let Some(loaded) = p.loaded.as_mut().filter(|l| l.track.block == track.block && l.state != State::Failed) {
+                loaded.player.seek(at);
+                if matches!(loaded.state, State::Paused | State::Ended) {
+                    loaded.player.play();
+                    loaded.state = State::Playing;
+                    p.tick(cx);
+                }
+            } else {
+                p.start(track, Some(at), owner, cx);
+            }
+            cx.emit(Refresh(None));
+        });
+    }
+
+    pub(crate) fn on_insert_timestamp(&mut self, _: &InsertTimestamp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_none() || self.code_language.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if !self.insert_timestamp(self.editor.read(cx).selected_range(), window, cx) {
+            self.inform("Play a recording first to insert its time.");
+            cx.notify();
+        }
+    }
+
+    /// Replace the selection or slash command through the focused input's typing history.
+    pub(crate) fn insert_timestamp(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(block) = self.editing else { return false };
+        let Some(loaded) = self.media.read(cx).loaded.as_ref().filter(|l| l.state != State::Failed) else { return false };
+        let at = loaded.player.position();
+        if self.coding.is_some() {
+            self.code.update(cx, |code, cx| code.replace(time(at), window, cx));
+            self.mirror_code(window, cx);
+        } else {
+            let id = loaded.track.block;
+            let implicit = self.workspace.read(|graph| recording::bind(graph, block, None));
+            let target = (implicit != recording::Binding::Recording(id)).then_some(id);
+            let text = timestamp_text(&self.editor.read(cx).value(), range.clone(), at, target);
+            self.editor.update(cx, |editor, cx| {
+                editor.set_selected_range(range, cx);
+                editor.replace(text, window, cx);
+            });
+            self.editor_changed(cx);
+        }
+        self.schedule_autosave(window, cx);
+        cx.notify();
+        true
+    }
+
     /// Check the source even when its page is no longer visible.
     pub(crate) fn check_recording(&self, cx: &mut Context<Self>) {
         if let Some(loaded) = &self.media.read(cx).loaded {
@@ -483,9 +625,10 @@ impl RenderOnce for Mount {
                     }
                 })
                 .detach();
-                cx.subscribe(&volume, |this: &mut Controls, _, event, cx| {
-                    if let SliderEvent::Change(value) = event {
-                        this.mount.player.update(cx, |p, cx| p.set_volume(value.end(), cx));
+                cx.subscribe(&volume, |this: &mut Controls, _, event, cx| match event {
+                    SliderEvent::Change(value) => this.mount.player.update(cx, |p, cx| p.set_volume(value.end(), cx)),
+                    SliderEvent::Release(_) => {
+                        this.mount.owner.update(cx, Outliner::playback_volume).ok();
                     }
                 })
                 .detach();
@@ -544,8 +687,8 @@ impl Render for Controls {
         sync(&self.volume, volume, 1., window, cx);
         let seek = self.seek.clone();
         let toggle = player.clone();
-        let menu = player.clone();
-        let mute = player.clone();
+        let menu = owner.clone();
+        let mute = owner.clone();
         let view = cx.entity().downgrade();
         let scale = zoom(cx);
         let label = if failed {
@@ -661,12 +804,11 @@ impl Render for Controls {
                         .tooltip("Playback Speed")
                         .dropdown_menu(move |mut popup, _, _| {
                             for rate in SPEEDS {
-                                let player = menu.clone();
-                                popup = popup.item(
-                                    PopupMenuItem::new(format!("{rate}×"))
-                                        .checked(speed == rate)
-                                        .on_click(move |_, _, cx| player.update(cx, |p, cx| p.set_speed(rate, cx))),
-                                );
+                                let owner = menu.clone();
+                                popup =
+                                    popup.item(PopupMenuItem::new(format!("{rate}×")).checked(speed == rate).on_click(move |_, _, cx| {
+                                        owner.update(cx, |this, cx| this.playback_speed(rate, cx)).ok();
+                                    }));
                             }
                             popup
                         }),
@@ -681,7 +823,13 @@ impl Render for Controls {
                         .icon(symbol(if muted { "volume-x" } else { "volume-2" }))
                         .tooltip(label)
                         .accessibility_label(label)
-                        .on_click(move |_, _, cx| mute.update(cx, |p, cx| p.set_volume(if muted { p.audible } else { 0. }, cx))),
+                        .on_click(move |_, _, cx| {
+                            mute.update(cx, |this, cx| {
+                                this.media.update(cx, |p, cx| p.set_volume(if muted { p.audible } else { 0. }, cx));
+                                this.playback_volume(cx);
+                            })
+                            .ok();
+                        }),
                 )
                 .child(div().id("volume").w(ui(64.)).child(Slider::new(&self.volume).tab_stop(true).accessibility_label("Volume")))
             })
@@ -724,6 +872,29 @@ fn sync(slider: &Entity<SliderState>, value: f32, max: f32, window: &mut Window,
             slider.set_value(value, window, cx);
         }
     });
+}
+
+/// Check the resulting block so escaped hashes, raw spans and math keep their meaning.
+fn timestamp_text(source: &str, range: Range<usize>, at: Duration, target: Option<NodeId>) -> String {
+    let mut call = markup::timestamp(at.as_secs() * 1000, target);
+    if source[range.end..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '[' | '(')) {
+        call.push(' ');
+    }
+    let mut candidate = source.to_owned();
+    candidate.replace_range(range.clone(), &call);
+    let parses = |text: &str, offset| {
+        markup::parse(text).iter().any(|run| run.source.start == offset && matches!(run.kind, markup::InlineKind::Timestamp { .. }))
+    };
+    if parses(&candidate, range.start) {
+        return call;
+    }
+    if source[..range.start].ends_with('\\') {
+        candidate.insert(range.start, ' ');
+        if parses(&candidate, range.start + 1) {
+            return format!(" {call}");
+        }
+    }
+    time(at)
 }
 
 fn time(value: Duration) -> String {
@@ -792,9 +963,9 @@ mod tests {
     use super::{Error, Event, MediaPlayer, Outliner, State, key, problem};
     use crate::app::{
         Caret, Route,
-        tests::{act, open},
+        tests::{act, click_timestamp, open, secondary},
     };
-    use kastalia_domain::{File, NodeId};
+    use kastalia_domain::{File, InsertBlock, NodeId, markup};
     use kastalia_media::Format;
 
     /// The test stream records commands and never touches the system output.
@@ -898,6 +1069,272 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn timestamp_clicks_keep_the_editor_and_history(cx: &mut TestAppContext) {
+        let (window, view) = open(cx);
+        let (parent, first, nested, second, sibling, remote, explicit) = view.update(cx, |this, cx| {
+            let page = this.workspace.today().unwrap();
+            let parent = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+            let other = this.workspace.page("Audio").unwrap();
+            let remote = this.workspace.add_files(other, &[("away.wav".into(), wav(3))]).unwrap()[0];
+            let files = this.workspace.add_files(parent, &[("one.wav".into(), wav(0)), ("two.wav".into(), wav(1))]).unwrap();
+            let nested = note(this, files[0], "#time(0:00.25)");
+            let sibling = note(this, parent, "#time(1:40)");
+            let explicit = note(this, parent, &markup::timestamp(600, Some(remote)));
+            cx.notify();
+            (parent, files[0], nested, files[1], sibling, remote, explicit)
+        });
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(parent, Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.input("draft", cx));
+        let before = view.read_with(cx, |this, _| (this.workspace.revision(), this.route));
+        for (block, recording, millis) in [(nested, first, 250), (nested, first, 250), (sibling, second, 1000), (explicit, remote, 600)] {
+            act(window, cx, |window, cx| {
+                let focus = window.focused(cx).unwrap();
+                click_timestamp(window, block, cx);
+                assert_eq!(window.focused(cx), Some(focus));
+            });
+            view.read_with(cx, |this, cx| {
+                assert_eq!(this.editing, Some(parent));
+                assert_eq!(this.editor.read(cx).value().as_ref(), "draft");
+                assert_eq!(this.workspace.revision(), before.0);
+                assert_eq!(this.route, before.1);
+                let loaded = this.media.read(cx).loaded.as_ref().unwrap();
+                assert_eq!(loaded.track.block, recording);
+                assert_eq!(loaded.player.position(), Duration::from_millis(millis));
+                assert!(loaded.player.playing.get());
+            });
+        }
+        view.update(cx, |this, _| {
+            assert!(this.workspace.undo().unwrap());
+            assert!(this.workspace.read(|g| g.node(explicit).is_none()));
+        });
+    }
+
+    fn note(this: &mut Outliner, parent: NodeId, content: &str) -> NodeId {
+        let block = this.workspace.allocate();
+        let order = this.workspace.read(|g| g.order_at(parent, g.node(parent).unwrap().children.len(), None));
+        this.workspace
+            .apply(InsertBlock {
+                block,
+                parent,
+                order,
+                content: content.into(),
+            })
+            .unwrap();
+        block
+    }
+
+    #[gpui_kit::test]
+    fn embedded_timestamp_uses_its_source_page(cx: &mut TestAppContext) {
+        let (window, view) = open(cx);
+        let (parent, recording, timestamp) = view.update(cx, |this, cx| {
+            let page = this.workspace.today().unwrap();
+            let parent = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+            let source = this.workspace.page("Other").unwrap();
+            let recording = this.workspace.add_files(source, &[("source.wav".into(), wav(0))]).unwrap()[0];
+            let timestamp = note(this, source, "#time(0:00.25)");
+            note(this, parent, &markup::block_embed(timestamp));
+            cx.notify();
+            (parent, recording, timestamp)
+        });
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(parent, Caret::End, window, cx)));
+        act(window, cx, |window, cx| {
+            let focus = window.focused(cx);
+            click_timestamp(window, timestamp, cx);
+            assert_eq!(window.focused(cx), focus);
+        });
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(parent));
+            assert_eq!(this.edit_host, None);
+            assert_eq!(this.media.read(cx).loaded.as_ref().unwrap().track.block, recording);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn timestamp_notices_explain_each_refusal(cx: &mut TestAppContext) {
+        let (window, view) = open(cx);
+        let (block, video, broken) = view.update(cx, |this, cx| {
+            let page = this.workspace.today().unwrap();
+            let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+            let files = this.workspace.add_files(block, &[("film.mp4".into(), wav(1)), ("bad.wav".into(), vec![1, 2])]).unwrap();
+            cx.notify();
+            (block, files[0], files[1])
+        });
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(block, Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("shift-t"), cx));
+        view.update(cx, |this, cx| {
+            assert!(this.notice.as_ref().unwrap().contains("Play a recording first"));
+            assert!(this.editor.read(cx).value().is_empty());
+            for (target, reason) in [
+                (None, "no recording before"),
+                (Some(NodeId(17)), "deleted or is not in this graph"),
+                (Some(block), "holds no recording"),
+                (Some(video), "choose Open"),
+                (Some(broken), "cannot be played"),
+            ] {
+                this.play_timestamp(block, 100, target, cx);
+                assert!(this.notice.as_ref().unwrap().contains(reason), "{:?}", this.notice);
+                assert!(this.media.read(cx).loaded.is_none());
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inserting_the_time_is_one_typing_edit(cx: &mut TestAppContext) {
+        let Session { window, view, player, parent, blocks, .. } = session(cx);
+        let block = view.update(cx, |this, cx| {
+            let block = note(this, blocks[1], "take thisword");
+            cx.notify();
+            block
+        });
+        act(window, cx, |window, cx| window.click(("audio-play", key(blocks[1])), cx));
+        player.update(cx, |p, cx| {
+            let track = p.loaded.as_ref().unwrap().track.clone();
+            p.toggle(track, view.downgrade(), cx);
+            p.loaded.as_ref().unwrap().player.seek(Duration::from_millis(100999));
+        });
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(block, Caret::End, window, cx)));
+        view.update(cx, |this, cx| this.editor.update(cx, |editor, cx| editor.set_selected_range(5..9, cx)));
+        act(window, cx, |window, cx| {
+            let focus = window.focused(cx).unwrap();
+            window.press(&secondary("shift-t"), cx);
+            assert_eq!(window.focused(cx), Some(focus));
+        });
+        view.read_with(cx, |this, cx| {
+            let editor = this.editor.read(cx);
+            assert_eq!(editor.value().as_ref(), "take #time(1:40) word");
+            assert_eq!(editor.cursor(), "take #time(1:40) ".len());
+        });
+        act(window, cx, |window, cx| window.press(&secondary("z"), cx));
+        view.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "take thisword"));
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(parent, Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.input("/timestamp", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.editor.read(cx).value().as_ref(), markup::timestamp(100000, Some(blocks[1])));
+            let loaded = this.media.read(cx).loaded.as_ref().unwrap();
+            assert_eq!(loaded.state, State::Paused);
+            assert_eq!(loaded.player.position(), Duration::from_millis(100999));
+        });
+    }
+
+    #[test]
+    fn timestamp_spacing_follows_the_surrounding_markup() {
+        let at = Duration::from_millis(100999);
+        assert_eq!(super::timestamp_text("\\", 1..1, at, None), " #time(1:40)");
+        for suffix in ["letter", "[body]", "(", "é"] {
+            assert_eq!(super::timestamp_text(suffix, 0..0, at, None), "#time(1:40) ");
+        }
+        for suffix in ["", " ", ".", ",", ")"] {
+            assert_eq!(super::timestamp_text(suffix, 0..0, at, None), "#time(1:40)");
+        }
+        for (text, index) in [("`raw`", 2), ("$x$", 1), ("```rs\nx\n```", 6)] {
+            assert_eq!(super::timestamp_text(text, index..index, at, None), "1:40");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn command_palette_inserts_at_the_editors_selection(cx: &mut TestAppContext) {
+        let Session { window, view, parent, blocks, .. } = session(cx);
+        act(window, cx, |window, cx| window.click(("audio-play", key(blocks[1])), cx));
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(parent, Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.input("keep this", cx));
+        view.update(cx, |this, cx| this.editor.update(cx, |editor, cx| editor.set_selected_range(5..9, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("shift-p"), cx));
+        act(window, cx, |window, cx| window.input("insert timestamp", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(parent));
+            assert_eq!(this.editor.read(cx).value().as_ref(), format!("keep {}", markup::timestamp(0, Some(blocks[1]))));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shortcut_in_the_code_box_writes_a_plain_time(cx: &mut TestAppContext) {
+        let Session { window, view, player, parent, blocks, .. } = session(cx);
+        let block = view.update(cx, |this, cx| {
+            let block = note(this, parent, "```text\nx\n```");
+            cx.notify();
+            block
+        });
+        act(window, cx, |window, cx| window.click(("audio-play", key(blocks[1])), cx));
+        player.read_with(cx, |p, _| p.loaded.as_ref().unwrap().player.seek(Duration::from_secs(70)));
+        act(window, cx, |window, cx| view.update(cx, |this, cx| this.edit(block, Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("shift-t"), cx));
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.code.read(cx).value().as_ref(), "x1:10");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "```text\nx1:10\n```");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn playback_checkpoints_and_settings_survive_reopening(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("positions.json");
+        let config = dir.path().join("settings.toml");
+        cx.update(|cx| super::Positions::shared(Some(path.clone()), true, cx));
+        let Session { window, view, player, blocks, file, .. } = session(cx);
+        view.update(cx, |this, cx| {
+            this.config_dir = Some(dir.path().to_owned());
+            this.playback_speed(1.5, cx);
+            this.media.update(cx, |p, cx| p.set_volume(0.25, cx));
+            assert_eq!(crate::settings::Settings::load(&config).playback.volume, 1.);
+            this.playback_volume(cx);
+        });
+        act(window, cx, |window, cx| window.click(("audio-play", key(blocks[1])), cx));
+        player.update(cx, |p, cx| {
+            p.event(
+                Event::Ready(Format {
+                    channels: 1,
+                    rate: 8000,
+                    duration: Some(Duration::from_secs(60)),
+                }),
+                &view.downgrade(),
+                cx,
+            );
+            p.loaded.as_ref().unwrap().player.seek(Duration::from_secs(16));
+        });
+        cx.run_until_parked();
+        for _ in 0..150 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        let saved = crate::settings::Settings::load(&config).playback;
+        assert_eq!((saved.speed, saved.volume), (1.5, 0.25));
+        let entries: Vec<(String, u64)> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(entries, [(file.hash.clone(), 16000)]);
+        view.update(cx, |this, cx| this.remember_positions(false, cx));
+        cx.run_until_parked();
+        assert!(!path.exists());
+        assert!(!crate::settings::Settings::load(&config).playback.remember_positions);
+    }
+
+    #[gpui_kit::test]
+    fn pause_and_switch_resume_until_the_end_or_opt_out(cx: &mut TestAppContext) {
+        let Session { window, view, player, blocks, file, .. } = session(cx);
+        let play = |block, cx: &mut TestAppContext| act(window, cx, |window, cx| window.click(("audio-play", key(block)), cx));
+        play(blocks[1], cx);
+        let at = Duration::from_secs(17);
+        player.update(cx, |p, cx| {
+            p.probes.insert(file.hash.clone(), Some(Ok(Some(Duration::from_secs(60)))));
+            p.seek(&file, at, cx);
+        });
+        play(blocks[1], cx);
+        player.read_with(cx, |p, _| assert_eq!(p.positions.get(&file.hash), at));
+        play(blocks[2], cx);
+        play(blocks[1], cx);
+        player.update(cx, |p, cx| {
+            assert_eq!(p.loaded.as_ref().unwrap().player.position(), at);
+            p.event(Event::Ended, &view.downgrade(), cx);
+            assert_eq!(p.positions.get(&file.hash), Duration::ZERO);
+            p.seek(&file, at, cx);
+            p.close(cx);
+            assert_eq!(p.positions.get(&file.hash), at);
+        });
+        view.update(cx, |this, cx| this.remember_positions(false, cx));
+        player.read_with(cx, |p, _| assert_eq!(p.position(&file), Duration::ZERO));
+    }
+
+    #[gpui_kit::test]
     fn tiles_split_galleries_and_playback_leaves_the_editor_and_graph_alone(cx: &mut TestAppContext) {
         let Session {
             window,
@@ -988,7 +1425,7 @@ mod tests {
         assert!(!playing.get());
         player.read_with(cx, |p, _| {
             assert_eq!(p.loaded.as_ref().unwrap().track.block, second);
-            assert_eq!(p.position(&file), Duration::from_millis(350));
+            assert_eq!(p.position(&file), Duration::ZERO, "a position in the first five seconds is forgotten");
         });
         act(window, cx, |window, cx| window.click(("audio-play", key(first)), cx));
         act(window, cx, |window, cx| {
@@ -998,7 +1435,7 @@ mod tests {
                 this.navigate(Route::Pages, window, cx);
             })
         });
-        player.read_with(cx, |p, _| assert_eq!(p.position(&p.loaded.as_ref().unwrap().track.file), Duration::from_millis(350)));
+        player.read_with(cx, |p, _| assert_eq!(p.position(&p.loaded.as_ref().unwrap().track.file), Duration::ZERO));
         act(window, cx, |window, cx| window.click("recording", cx));
         view.read_with(cx, |this, _| {
             assert!(matches!(this.route, Route::Page(_)));
@@ -1148,7 +1585,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn sliders_take_arrows_in_focus_order(cx: &mut TestAppContext) {
-        let Session { window, player, file, .. } = session(cx);
+        let Session { window, view, player, file, .. } = session(cx);
         player.update(cx, |p, cx| {
             p.probes.insert(file.hash.clone(), Some(Ok(Some(Duration::from_secs(60)))));
             p.set_volume(0.5, cx);
@@ -1169,6 +1606,7 @@ mod tests {
                 window.press("right", cx);
             }
         });
+        view.read_with(cx, |this, _| assert!((this.settings.playback.volume - 0.55).abs() < 0.001));
         player.read_with(cx, |p, _| {
             assert_eq!(p.position(&file), Duration::from_secs(5));
             assert!((p.volume - 0.55).abs() < 0.001);

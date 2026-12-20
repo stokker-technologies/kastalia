@@ -727,7 +727,7 @@ impl Outliner {
             .line_height(line_px(cx) * scale)
             .when(heading, |row| row.font_weight(FontWeight::BOLD));
         match body {
-            Body::Text(rendered) => row.child(self.render_run(id, rendered, cx).w_full()),
+            Body::Text(rendered) => row.child(self.render_run(id, rendered, false, cx).w_full()),
             Body::Segments(segments) => {
                 // Words and Formulas Share One Baseline: Each Word Is a Line Tall and Bottom-Aligned,
                 // So a Formula Sits as Far Above the Row's Bottom as the Text's Baseline Does.
@@ -739,11 +739,11 @@ impl Outliner {
                 let below = (line - f32::from(ascent) - f32::from(descent).abs()) / 2. + f32::from(descent).abs();
                 row.flex().flex_wrap().items_end().children(segments.into_iter().enumerate().map(|(index, segment)| {
                     match segment {
-                        Segment::Text(rendered) => self.render_run(id, rendered, cx).into_any_element(),
+                        Segment::Text(rendered) => self.render_run(id, rendered, false, cx).into_any_element(),
                         Segment::Formula { shown, caret } => self.render_formula(id, index, shown, caret, below, cx).into_any_element(),
                         Segment::Failed { source, message } => div()
                             .id(("failed", index))
-                            .child(self.render_run(id, source, cx))
+                            .child(self.render_run(id, source, false, cx))
                             .tooltip(move |window, cx| Tooltip::new(message.clone()).build(window, cx))
                             .into_any_element(),
                     }
@@ -753,7 +753,9 @@ impl Outliner {
     }
 
     /// One styled text run of a block, mapping clicks back to the source.
-    fn render_run(&self, id: NodeId, rendered: Rendered, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_run(&self, id: NodeId, rendered: Rendered, preview: bool, cx: &mut Context<Self>) -> Div {
+        #[cfg(feature = "media")]
+        let edit_host = self.edit_host;
         let styled = text::element(&rendered);
         let layout = styled.layout().clone();
         // A Run Is One Text Element, So the Hand Shows While the Pointer Is Over One of Its Links.
@@ -764,13 +766,20 @@ impl Outliner {
             .when(self.link_hover == Some(run), |run| run.cursor_pointer())
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                 let hit = hover_layout.index_for_position(event.position).ok().map(|index| hover_rendered.hit(index));
-                let over = matches!(hit, Some(Hit::Reference(_) | Hit::Url(_) | Hit::Block(_)));
+                let over = match hit {
+                    #[cfg(feature = "media")]
+                    Some(Hit::Timestamp(..)) => true,
+                    Some(Hit::Caret(_)) | None => false,
+                    _ => !preview,
+                };
                 // Resting on a Page Link or Tag Previews Its Page.
                 let title = match hit {
                     Some(Hit::Reference(title)) => Some(title),
                     _ => None,
                 };
-                this.hover_link(run, title, event.position, window, cx);
+                if !preview {
+                    this.hover_link(run, title, event.position, window, cx);
+                }
                 let wanted = if over { Some(run) } else { this.link_hover.filter(|current| *current != run) };
                 if wanted != this.link_hover {
                     this.link_hover = wanted;
@@ -785,13 +794,18 @@ impl Outliner {
                     let hit = match layout.index_for_position(event.position) {
                         Ok(index) => rendered.hit(index),
                         Err(index) => match rendered.hit(index) {
-                            Hit::Reference(_) | Hit::Url(_) | Hit::Block(_) => {
-                                Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len())))
-                            }
-                            caret => caret,
+                            caret @ Hit::Caret(_) => caret,
+                            _ => Hit::Caret(this.workspace.read(|graph| graph.node(id).map_or(0, |node| node.content.len()))),
                         },
                     };
                     match hit {
+                        #[cfg(feature = "media")]
+                        Hit::Timestamp(millis, target) => {
+                            window.prevent_default();
+                            this.edit_host = edit_host;
+                            this.play_timestamp(id, millis, target, cx);
+                        }
+                        _ if preview => {}
                         Hit::Reference(title) => this.open_title(&title, event.modifiers.shift, window, cx),
                         Hit::Block(block) => this.jump_to_block(block, event.modifiers.shift, window, cx),
                         Hit::Url(url) => cx.open_url(&url),

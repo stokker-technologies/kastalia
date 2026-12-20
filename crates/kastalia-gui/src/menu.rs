@@ -132,6 +132,10 @@ impl Menus {
                 MenuItem::action("Find and Replace…", FindAndReplace),
                 MenuItem::action("Find Next", FindNext),
                 MenuItem::action("Find Previous", FindPrevious),
+                #[cfg(feature = "media")]
+                MenuItem::separator(),
+                #[cfg(feature = "media")]
+                MenuItem::action("Insert Timestamp", crate::media::InsertTimestamp),
             ]),
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),

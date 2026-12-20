@@ -38,9 +38,25 @@ Focused sliders move by five seconds or five percentage points with the arrow ke
 At the end, the clock shows the duration. Replay and later visits start at zero.
 
 Changing pages leaves playback alone. Switching graphs, deleting the block, changing
-its source or closing the player drops the stream. Positions by blob hash, speed and
-volume live in the window and never enter the graph or its undo history. Without
-`media`, recordings use ordinary file tiles.
+its source or closing the player drops the stream. A timestamp hit carries milliseconds
+and an optional block id. On activation the outliner resolves it with `recording::bind`
+from the displayed block's source page, including inside an embed. It seeks the active
+stream or opens one at that time without navigating or committing the editor.
+
+The Editor command `InsertTimestamp` (Ctrl+Shift+T or Cmd+Shift+T) and `/timestamp` use
+the input's typing history. They round down to seconds and add a block reference when
+implicit binding would pick a different recording or none. Fences, raw text and math
+receive a plain time. Without `media`, recordings use ordinary file tiles, timestamps
+are styled text and the keyboard and menu command is absent.
+
+The optional `[playback]` table in `settings.toml` holds volume (0–1), speed (0.5–3)
+and `remember_positions` (on by default). The windows share up to 500 resume points
+in `positions.json` under the data directory, newest first, as blob hashes and milliseconds.
+A background task writes each snapshot after the previous one and atomically replaces the
+file. Playback saves about every 15 seconds, on pause, on closing or replacing a stream
+and at quit. The first and last five seconds and completed recordings are forgotten.
+Turning off Remember Positions removes the file. Playback state stays out of graph edits,
+undo history and sync.
 
 `kastalia-media` reads a local file incrementally. It knows nothing about graphs, storage,
 Harmos or GPUI. A blob has no extension, so the reader examines the bytes. Symphonia decodes
@@ -458,7 +474,7 @@ undoing the typing takes it back.
 
 `/file` accepts any file. `/audio` and `/video` keep files of the requested type in selection
 order and report skipped files. The extension determines the type, so Ogg and M4A count as
-audio and MP4 as video. `/timestamp` writes `#time()` with the caret inside the parentheses.
+audio and MP4 as video. With nothing loaded, `/timestamp` writes `#time()` with the caret inside the parentheses.
 
 Graphs are registered in `graphs.toml` in the config directory, in `kastalia-registry`: each has a
 name, its database path and a list of server accounts in `[[graph.remote]]`. One graph

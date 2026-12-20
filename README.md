@@ -87,8 +87,8 @@ every day, pages linked by `[[links]]`, `#tags` and block references, tasks, and
 - **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
 - **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with variables such as `<% today %>`.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
-- **Recordings**: Play audio in a file block, seek, adjust speed and volume, and keep listening while browsing other pages. Drag to preview a time and release to seek. Arrow keys on the focused sliders move five seconds or adjust volume by five percentage points. Click the name in the bottom player to return to the block. Video opens in your system player.
-- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`. Use `/audio` or `/video` to add recordings and `/timestamp` to insert `#time()`.
+- **Recordings**: Play audio in a file block, seek, adjust speed and volume, and keep listening while browsing other pages. Drag to preview a time and release to seek. Arrow keys on the focused sliders move five seconds or adjust volume by five percentage points. Click the name in the bottom player to return to the block. Click a timestamp to play from that point. Kastalia remembers your speed, volume and listening positions on this device. Turn off Remember Positions in Settings > Appearance > Playback to clear them. Video opens in your system player.
+- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`. Use `/audio` or `/video` to add recordings and `/timestamp` to insert the current time, or `#time()` if no recording is loaded.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
   follow the system, plus your own TOML or JSON themes.
@@ -219,6 +219,7 @@ A GPUI desktop window with a menu bar (File, Edit, View, Go, Help; the system me
 | `/` | Open the slash commands; type to filter, `Up` / `Down` to pick, `Enter` or `Tab` to insert, `Escape` to close |
 | `Tab` / `Shift+Tab` | Indent / outdent the block |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Move the block among its siblings |
+| `Ctrl+Shift+T` | Insert the current recording time at the caret, even when paused |
 | `Ctrl+Shift+A` | Attach files to the block; dropping files on a block attaches them too |
 | `Up` / `Down` | Edit the previous / next visible block |
 | Click a bullet, or `Alt+.` / `Alt+,` | Zoom into the block / step back out; View > Collapse All Blocks / Expand All Blocks fold the whole page |
@@ -243,6 +244,11 @@ mix of Logseq and VS Code conventions, and a binding in `keybindings/user.toml` 
 keys (`""` turns one off). `secondary` means Ctrl on Windows and Linux and Cmd on macOS. Restart
 after editing; a binding that cannot be read is named in the status bar. Web addresses written in a
 block (`https://…`) are links that open in the browser.
+
+With audio enabled, the `[Editor]` binding `"secondary-shift-t" = "InsertTimestamp"` runs
+Edit > Insert Timestamp. It replaces selected text with a call such as `#time(1:40)`.
+If the nearest enclosing or preceding recording is different, the call names the loaded
+block explicitly. Code, raw text and math get just the time.
 
 Import a Logseq DB graph from File > Import > Logseq DB Graph, and a Logseq file graph, an Obsidian
 vault or any folder of Markdown notes from File > Import > Markdown Folder. File > Export writes pages
