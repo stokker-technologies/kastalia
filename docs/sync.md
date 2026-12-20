@@ -330,17 +330,32 @@ Files already freed before a graph gains its first link do not reach that server
 
 ## End-to-End Encryption
 
-Keep encryption optional per graph. Wrap a graph key per authorized device with a separate
-X25519 encryption key. Use [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
-with fresh nonces for payloads, snapshots and blobs. Sign the ciphertext and bind routing
-metadata as authenticated data. Keep graph, operation id, HLC, key epoch and ciphertext blob
-hashes visible. Reuse the stored ciphertext for relay and deduplication. Equality and traffic
-patterns can still leak. Rotate keys for future writes on revocation. Prior access cannot be
-taken back.
+Every graph that syncs with a server is end-to-end encrypted, with no opt-out. Servers store
+and relay sealed envelopes and blobs, check roles and signatures, and never hold a graph key.
+The local `graph.db` stays plaintext and relies on disk encryption. `kastalia-crypto` holds the
+primitives and pins their formats with test vectors.
 
-An encrypted graph requires a server mode that stores opaque envelopes and snapshots. Only
-authorized clients validate plaintext and merge it. Disable server-side search, agents and
-plaintext web views for that graph. Keep key distribution separate from link credentials.
+- **Account key.** Random, made at first sign-in, holding an X25519 key that receives graph
+  keys and an Ed25519 key that signs device enrollments and membership changes. Trusted devices
+  keep it in the OS keychain. A new device gets it by approval from a trusted device, which seals
+  it to the new device's one-time X25519 key ([onboarding](onboarding.md)). Servers store one
+  wrapped copy per recovery method: a passkey's PRF output, a recovery password through Argon2id,
+  or the 256-bit secret of a Recovery Kit.
+- **Graph key.** Random, numbered by epoch, sealed to each member account. Removing a member or
+  revoking a device moves the graph to a new epoch for future writes. Prior access cannot be
+  taken back.
+- **Envelopes.** [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
+  with random nonces, a subkey per kind (operations, snapshots, presence, metadata), and graph,
+  id, device, clock, kind and epoch bound as associated data. The device signs the sealed bytes.
+- **Blobs.** A key per file derived from the graph key and the plaintext hash, sealed in 64 KiB
+  chunks so any chunk opens alone. One file seals to the same bytes within a graph, so it
+  deduplicates there and leaks nothing across graphs. The blob id is the ciphertext hash; file
+  operations carry the plaintext hash inside their sealed payload.
+- **Invites.** The share link carries a secret in its URL fragment that unwraps the graph key,
+  so the server never sees it. Key distribution stays separate from link credentials.
+
+Servers still see graph ids, members and roles, sizes, counts and timing, and the account names
+they sign in. Server-side search, agents and plaintext web views need a member device instead.
 
 ## Agents and MCP
 
