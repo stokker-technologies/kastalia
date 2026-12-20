@@ -1,10 +1,11 @@
 # Architecture
 
-Kastalia is nineteen crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is twenty crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
 | `kastalia-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log) and the gRPC graph service |
+| `kastalia-crypto` | End-to-end encryption primitives: account, device and graph keys, sealed envelopes, chunked encrypted blobs, signatures and password unlock ([sync.md](sync.md#end-to-end-encryption)) |
 | `kastalia-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |

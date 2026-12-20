@@ -1,0 +1,53 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-crypto"
+description = "End-to-end encryption for Kastalia graphs: account and graph keys, sealed envelopes, encrypted blobs and signatures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Dependencies === #
+
+[dependencies]
+# Cryptography
+argon2 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
+hkdf = { workspace = true }
+x25519-dalek = { workspace = true }
+zeroize = { workspace = true }
+
+# Error Handling
+thiserror = { workspace = true, default-features = true }
+
+# Utilities
+sha2 = { workspace = true }
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+sha2 = { workspace = true }
+
+# === Test Targets === #
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"
+
+# === Lints === #
+
+[lints]
+workspace = true
