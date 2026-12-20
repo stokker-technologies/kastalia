@@ -276,10 +276,9 @@ same unlock rules.
 
 ## Open Questions
 
-1. **Recovery model.** The end-to-end encryption scope (2026-12-20) decided on one encryption
-   password per account. This design makes that password one recovery option among passkey,
-   password and Recovery Kit, with device approval as the everyday path. Recommendation: adopt
-   this design and update the scope; the crypto is the same.
+1. **Recovery model.** Decided 2026-12-20: trusted devices with passkey, recovery password and
+   Recovery Kit as recovery options. This replaces the end-to-end encryption scope's single
+   encryption password; the crypto is the same.
 2. **Is one recovery method enough?** Recommendation: require one, nudge for two, and make the
    Recovery Kit the pre-selected default because it depends on no vendor.
 3. **Free tier on the hosted cloud.** None, a small quota, or a trial. Recommendation: a small
