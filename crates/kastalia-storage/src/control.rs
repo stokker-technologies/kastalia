@@ -36,7 +36,7 @@ use crate::store::now;
 const MADE_OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 4;
+pub const VERSION: i64 = 5;
 
 const V1: &str = "
 CREATE TABLE accounts (
@@ -162,7 +162,21 @@ ALTER TABLE sign_ins ADD COLUMN request_key BLOB;
 ALTER TABLE sign_ins ADD COLUMN sealed_key BLOB;
 ";
 
+/// Version 5: the graph keys a share link carries, sealed under the secret in the link, which the
+/// server never sees.
+const V5: &str = "
+ALTER TABLE shares ADD COLUMN sealed_keys BLOB;
+";
+
 /* === Structs === */
+
+/// What a share code grants: a role on a graph, and the graph keys its link carries, sealed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareGrant {
+    pub graph: String,
+    pub role: Role,
+    pub sealed_keys: Option<Vec<u8>>,
+}
 
 /// An account's public keys, which members use to seal graph keys to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,7 +378,7 @@ impl Control {
         if found > VERSION {
             return Err(crate::Error::NeedsMigration { found, supported: VERSION });
         }
-        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4)] {
+        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)] {
             if found < version {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(step)?;
@@ -864,31 +878,42 @@ impl Control {
     }
 
     /// Stores a code that shares `graph` with `role`, usable `uses` times (any number when `None`)
-    /// until `expires_at`. Sharing never hands out ownership.
-    pub fn add_share(&mut self, hash: &str, graph: &str, role: Role, created_by: &str, expires_at: i64, uses: Option<i64>) -> Result<()> {
+    /// until `expires_at`, with the graph keys its link carries, sealed. Sharing never hands out
+    /// ownership.
+    #[expect(clippy::too_many_arguments, reason = "one column each")]
+    pub fn add_share(
+        &mut self, hash: &str, graph: &str, role: Role, created_by: &str, expires_at: i64, uses: Option<i64>, sealed_keys: Option<&[u8]>,
+    ) -> Result<()> {
         self.connection.execute(
-            "INSERT INTO shares (hash, graph, role, created_by, created_at, expires_at, uses_left) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![hash, graph, role.as_str(), created_by, now(), expires_at, uses],
+            "INSERT INTO shares (hash, graph, role, created_by, created_at, expires_at, uses_left, sealed_keys)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![hash, graph, role.as_str(), created_by, now(), expires_at, uses, sealed_keys],
         )?;
         Ok(())
     }
 
-    /// Spends one use of a live share code and returns its graph and role.
-    pub fn take_share(&mut self, hash: &str) -> Result<Option<(String, Role)>> {
+    /// Spends one use of a live share code and returns what it grants.
+    pub fn take_share(&mut self, hash: &str) -> Result<Option<ShareGrant>> {
         let transaction = self.connection.transaction()?;
-        let found: Option<(String, String)> = transaction
+        let found: Option<(String, String, Option<Vec<u8>>)> = transaction
             .query_row(
-                "SELECT s.graph, s.role FROM shares s JOIN graphs g ON g.id = s.graph
+                "SELECT s.graph, s.role, s.sealed_keys FROM shares s JOIN graphs g ON g.id = s.graph
                  WHERE s.hash = ?1 AND s.expires_at > ?2 AND (s.uses_left IS NULL OR s.uses_left > 0) AND g.deleted_at IS NULL",
                 params![hash, now()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         if found.is_some() {
             transaction.execute("UPDATE shares SET uses_left = uses_left - 1 WHERE hash = ?1 AND uses_left IS NOT NULL", [hash])?;
         }
         transaction.commit()?;
-        Ok(found.and_then(|(graph, role)| Some((graph, Role::parse(&role)?))))
+        Ok(found.and_then(|(graph, role, sealed_keys)| {
+            Some(ShareGrant {
+                graph,
+                role: Role::parse(&role)?,
+                sealed_keys,
+            })
+        }))
     }
 
     /// Gives `account` `role` on `graph`, keeping the better role when it has one already. The
@@ -1375,8 +1400,9 @@ mod tests {
         control.create_account("a1", "Dana", "", false).unwrap();
         control.create_account("a2", "Sam", "", false).unwrap();
         control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
-        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1)).unwrap();
-        assert_eq!(control.take_share("s1").unwrap(), Some(("g1".into(), Role::Viewer)));
+        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1), Some(b"sealed")).unwrap();
+        let grant = control.take_share("s1").unwrap().unwrap();
+        assert_eq!((grant.graph.as_str(), grant.role, grant.sealed_keys.as_deref()), ("g1", Role::Viewer, Some(&b"sealed"[..])));
         assert_eq!(control.take_share("s1").unwrap(), None, "a single-use code is spent");
         assert_eq!(control.add_member("g1", "a2", Role::Viewer).unwrap(), Role::Viewer);
         assert_eq!(control.add_member("g1", "a2", Role::Editor).unwrap(), Role::Editor, "a better role replaces a worse one");
@@ -1388,7 +1414,7 @@ mod tests {
         assert_eq!(control.members("g1").unwrap().iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["Sam"]);
         assert!(control.remove_member("g1", "a2").unwrap());
         assert_eq!(control.role("g1", "a2").unwrap(), None);
-        control.add_share("s2", "g1", Role::Editor, "a1", now() + DAY, None).unwrap();
+        control.add_share("s2", "g1", Role::Editor, "a1", now() + DAY, None, None).unwrap();
         assert!(control.delete_graph("a1", "g1").unwrap());
         assert_eq!(control.take_share("s2").unwrap(), None, "a deleted graph shares nothing");
         assert_eq!(control.deleted_graphs().unwrap().len(), 1);
@@ -1413,9 +1439,9 @@ mod tests {
         assert!(control.people("a1", "", None, usize::MAX).unwrap().is_empty());
         assert_eq!(control.role("g3", "a2").unwrap(), Some(Role::Editor), "another owner's sharing stays");
 
-        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1)).unwrap();
-        control.add_share("s2", "g2", Role::Editor, "a1", now() - 1, None).unwrap();
-        control.add_share("s3", "g3", Role::Editor, "a3", now() + DAY, None).unwrap();
+        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1), None).unwrap();
+        control.add_share("s2", "g2", Role::Editor, "a1", now() - 1, None, None).unwrap();
+        control.add_share("s3", "g3", Role::Editor, "a3", now() + DAY, None, None).unwrap();
         let shares = control.shares("a1", "", None, usize::MAX).unwrap();
         assert_eq!(shares.iter().map(|share| (share.hash.as_str(), share.graph_name.as_str())).collect::<Vec<_>>(), [("s1", "Notes")]);
         assert!(!control.remove_share("a1", "s3").unwrap(), "another owner's code is out of reach");
@@ -1444,7 +1470,7 @@ mod tests {
         assert_eq!(names(control.people("o", "example.org", None, 10).unwrap()), ["Dana"], "emails match too");
 
         for (hash, graph) in [("s1", "g1"), ("s2", "g2"), ("s3", "g1")] {
-            control.add_share(hash, graph, Role::Viewer, "o", now() + DAY, None).unwrap();
+            control.add_share(hash, graph, Role::Viewer, "o", now() + DAY, None, None).unwrap();
         }
         let hashes = |shares: Vec<Share>| shares.into_iter().map(|share| share.hash).collect::<Vec<_>>();
         let first = control.shares("o", "", None, 2).unwrap();

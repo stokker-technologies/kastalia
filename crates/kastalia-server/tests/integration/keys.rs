@@ -13,7 +13,11 @@
 /* === Imports === */
 
 // Third Party Imports
-use kastalia_crypto::{AccountKey, DeviceKey, GraphKey, seal, unlock};
+use kastalia_crypto::{AccountKey, DeviceKey, GraphKey, Key, seal, unlock};
+use kastalia_engine::sync::join_server_with_keys;
+use kastalia_engine::sync::sealed::keys_from_store;
+use kastalia_storage::Store;
+use kastalia_storage::relay::Relay;
 
 // Local Imports
 use super::*;
@@ -163,6 +167,7 @@ async fn removing_a_member_moves_the_graph_to_a_key_they_never_get() {
             role: role.to_owned(),
             uses: 1,
             days: 0,
+            sealed_keys: Vec::new(),
         };
         let code = client.create_share_code(share).await.unwrap().into_inner().code.unwrap();
         let request = pb::RedeemCodeRequest {
@@ -237,4 +242,82 @@ async fn removing_a_member_moves_the_graph_to_a_key_they_never_get() {
         .query_row("SELECT epoch FROM envelopes ORDER BY seq DESC LIMIT 1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(newest, next.epoch, "the write after the removal is sealed with the new key");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_link_carries_the_keys_so_the_owner_need_not_be_online() {
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let owner = redeem(&url, &setup, "Laptop").await;
+    let mut client = accounts(&url, &owner.token);
+    let graph =
+        client.create_graph(pb::CreateGraphRequest { name: "Notes".into(), id: String::new() }).await.unwrap().into_inner().graph.unwrap();
+    let id = NodeId::parse(&graph.id).unwrap();
+    let laptop_folder = tempfile::tempdir().unwrap();
+    let laptop_db = laptop_folder.path().join("Notes").join("graph.db");
+    let (laptop, laptop_sync) = follow(&url, &owner.token, id, &laptop_folder.path().join("Notes")).await;
+    let page = on(&laptop, |graph| graph.create_page("Plans", &["from the owner".into()]).unwrap()).await;
+    let relay = data.path().join("graphs").join(&graph.id).join("relay.db");
+    eventually("the owner's page on the server", || {
+        let relay = relay.clone();
+        async move { Relay::open(&relay, &id.to_string()).unwrap().head().unwrap() > 0 }
+    })
+    .await;
+
+    // The Owner Makes a Link Carrying the Keys, Then Goes Offline.
+    let held = keys_from_store(Store::open_read_only(&laptop_db).unwrap().graph_keys().unwrap());
+    let (secret, sealed) = kastalia_engine::sync::sealed::link_keys(id, &held).unwrap();
+    let share = pb::CreateShareCodeRequest {
+        graph: graph.id.clone(),
+        role: "viewer".into(),
+        uses: 1,
+        days: 0,
+        sealed_keys: sealed.clone(),
+    };
+    let code = client.create_share_code(share).await.unwrap().into_inner().code.unwrap();
+    drop(laptop_sync);
+    drop(laptop);
+
+    // Ana Redeems It; the Server Hands Back Bytes Only the Link Opens.
+    let request = pb::RedeemCodeRequest {
+        code: code.code,
+        device_name: "Ana's PC".into(),
+        name: "Ana".into(),
+    };
+    let redeemed = accounts(&url, "").redeem_code(request).await.unwrap().into_inner();
+    assert_eq!(redeemed.graph, graph.id);
+    assert_eq!(redeemed.sealed_keys, sealed);
+    assert!(kastalia_engine::sync::sealed::open_link_keys(&Key::random().unwrap(), id, &redeemed.sealed_keys).is_err());
+    let keys = kastalia_engine::sync::sealed::open_link_keys(&secret, id, &redeemed.sealed_keys).unwrap();
+    let ana = redeemed.signed_in.unwrap();
+
+    // With the Owner Gone, Ana Still Joins at Once and Reads the Page.
+    let server = ServerAddress {
+        url: url.clone(),
+        token: ana.token.clone(),
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let joined = join_server_with_keys(&server, id, &folder.path().join("Notes"), identity(&url, &ana.token).await, keys).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10), "no waiting for a member to share the key");
+    assert_eq!(joined.role, Role::Viewer);
+    let path = folder.path().join("Notes");
+    let arrived = tokio::task::spawn_blocking(move || Graph::open(path).unwrap().tree(page).is_ok()).await.unwrap();
+    assert!(arrived, "the owner's page arrived and opens");
+
+    // The Keys Reach Ana's Account Too, So Her Other Devices Open the Graph; a Viewer Cannot Seal
+    // Keys to Anyone Else.
+    let mut ana_client = accounts(&url, &ana.token);
+    let copies = ana_client.get_graph_keys(pb::GetGraphKeysRequest { graph: graph.id.clone() }).await.unwrap().into_inner().keys;
+    assert_eq!(copies.iter().map(|copy| copy.epoch).collect::<Vec<_>>(), held.iter().map(|key| key.epoch).collect::<Vec<_>>());
+    let foreign = pb::PutGraphKeysRequest {
+        graph: graph.id.clone(),
+        keys: vec![pb::WrappedGraphKey {
+            account: owner.account.unwrap().id,
+            epoch: 7,
+            wrapped: vec![0; 80],
+        }],
+    };
+    assert_eq!(ana_client.put_graph_keys(foreign).await.unwrap_err().code(), tonic::Code::PermissionDenied);
 }

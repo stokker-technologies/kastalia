@@ -74,6 +74,7 @@ impl Site {
                 role: role.into(),
                 uses: 1,
                 days: 0,
+                sealed_keys: Vec::new(),
             })
             .await
             .unwrap()

@@ -325,6 +325,42 @@ pub async fn share_keys(server: &ServerAddress, graph: NodeId, keys: &[GraphKey]
     Ok(())
 }
 
+/// Seals `keys` to this device's own account, `account`, on `server`, so the account's other
+/// devices can open `graph` too. Any member may do this for itself, viewers included.
+pub async fn keep_keys(server: &ServerAddress, account: &str, identity: &Identity, graph: NodeId, keys: &[GraphKey]) -> Result<()> {
+    let id = graph.to_string();
+    let context = graph_key_context(&id);
+    let exchange = identity.account.public().exchange;
+    let copies = keys
+        .iter()
+        .map(|key| {
+            Ok(server_pb::WrappedGraphKey {
+                account: account.to_owned(),
+                epoch: key.epoch,
+                wrapped: seal::seal_to(&exchange, &key.to_bytes(), &context).map_err(crypto)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !copies.is_empty() {
+        account_client(server)?.put_graph_keys(server_pb::PutGraphKeysRequest { graph: id, keys: copies }).await.map_err(status)?;
+    }
+    Ok(())
+}
+
+/// Seals the keys a share link carries under `secret`, which goes after `#` in the link and never
+/// to a server: the server keeps the sealed bytes with the code and hands them to whoever redeems
+/// it.
+pub fn link_keys(graph: NodeId, keys: &[GraphKey]) -> Result<(Key, Vec<u8>)> {
+    let secret = Key::random().map_err(crypto)?;
+    let sealed = kastalia_crypto::share::seal_keys(&secret, &graph.to_string(), keys).map_err(crypto)?;
+    Ok((secret, sealed))
+}
+
+/// The keys a share link carried, from the sealed bytes the server returned on redeeming its code.
+pub fn open_link_keys(secret: &Key, graph: NodeId, sealed: &[u8]) -> Result<Vec<GraphKey>> {
+    kastalia_crypto::share::open_keys(secret, &graph.to_string(), sealed).map_err(crypto)
+}
+
 /// Moves `graph` on `server` to a new key, for future writes only: after a member's removal, so
 /// what they lose access to stays closed to them. The new epoch is above every epoch held, plus a
 /// random step so two devices rotating at once do not pick the same one. Seals the new key to the

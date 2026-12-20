@@ -52,6 +52,9 @@ pub(crate) const SHARE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The longest a share code can work, in days.
 const MAX_SHARE_DAYS: u32 = 365;
 
+/// The most bytes of sealed graph keys a share code keeps: room for the 256 keys a link carries.
+const MAX_SEALED_KEYS: usize = 16 * 1024;
+
 /// The name prefix of a graph folder still being made.
 const STAGING: &str = ".new-";
 
@@ -363,10 +366,16 @@ impl Server {
     }
 
     /// Mints a code that shares `owner`'s graph `graph` with `role` for `uses` people (any number
-    /// when `None`) for `days` days (the default when `None`). Returns the code and when it expires.
-    pub fn share_code(&self, owner: &str, graph: &str, role: Role, uses: Option<u32>, days: Option<u32>) -> Result<(String, i64)> {
+    /// when `None`) for `days` days (the default when `None`), keeping the graph keys its link
+    /// carries, sealed. Returns the code and when it expires.
+    pub fn share_code(
+        &self, owner: &str, graph: &str, role: Role, uses: Option<u32>, days: Option<u32>, sealed_keys: Option<&[u8]>,
+    ) -> Result<(String, i64)> {
         if role == Role::Owner {
             return Err(Error::Invalid("a share code grants editor or viewer".into()));
+        }
+        if sealed_keys.is_some_and(|sealed| sealed.len() > MAX_SEALED_KEYS) {
+            return Err(Error::Invalid("the sealed graph keys are too large".into()));
         }
         let mut control = self.control();
         if control.graph(graph)?.is_none_or(|record| record.owner != owner) {
@@ -375,7 +384,7 @@ impl Server {
         let life = days.map_or(SHARE_LIFE, |days| Duration::from_secs(u64::from(days.clamp(1, MAX_SHARE_DAYS)) * 24 * 60 * 60));
         let code = secret::code(3);
         let expires_at = now() + millis(life);
-        control.add_share(&secret::hash_code(&code), graph, role, owner, expires_at, uses.map(i64::from))?;
+        control.add_share(&secret::hash_code(&code), graph, role, owner, expires_at, uses.map(i64::from), sealed_keys)?;
         control.audit(Some(owner), None, "code.share", &format!("{graph} as {role}"))?;
         Ok((code, expires_at))
     }

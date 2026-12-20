@@ -127,10 +127,13 @@ impl AccountService for Accounts {
         let grant = self.server.control().take_code(&hash).map_err(internal)?;
         let Some(grant) = grant else {
             let share = self.server.control().take_share(&hash).map_err(internal)?;
-            let (graph, role) =
-                share.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
-            let signed_in = self.redeem_share(caller, &graph, role, &request)?;
-            return Ok(Response::new(pb::RedeemCodeResponse { signed_in }));
+            let share = share.ok_or_else(|| Status::permission_denied("the code is not valid; it may have expired or been used"))?;
+            let signed_in = self.redeem_share(caller, &share.graph, share.role, &request)?;
+            return Ok(Response::new(pb::RedeemCodeResponse {
+                signed_in,
+                graph: share.graph,
+                sealed_keys: share.sealed_keys.unwrap_or_default(),
+            }));
         };
         let account = match (&grant.kind, &grant.account) {
             (CodeKind::Pairing, Some(account)) => account.clone(),
@@ -147,7 +150,10 @@ impl AccountService for Accounts {
             }
         };
         let signed_in = self.signed_in(&account, &request.device_name)?;
-        Ok(Response::new(pb::RedeemCodeResponse { signed_in: Some(signed_in) }))
+        Ok(Response::new(pb::RedeemCodeResponse {
+            signed_in: Some(signed_in),
+            ..Default::default()
+        }))
     }
 
     async fn begin_sign_in(&self, request: Request<pb::BeginSignInRequest>) -> Result<Response<pb::BeginSignInResponse>, Status> {
@@ -333,7 +339,9 @@ impl AccountService for Accounts {
             .ok_or_else(|| Status::invalid_argument("a share code grants \"editor\" or \"viewer\""))?;
         let uses = (request.uses > 0).then_some(request.uses);
         let days = (request.days > 0).then_some(request.days);
-        let (code, expires_at) = self.server.share_code(&session.account.id, &request.graph, role, uses, days).map_err(owned)?;
+        let sealed_keys = (!request.sealed_keys.is_empty()).then_some(request.sealed_keys.as_slice());
+        let (code, expires_at) =
+            self.server.share_code(&session.account.id, &request.graph, role, uses, days, sealed_keys).map_err(owned)?;
         Ok(Response::new(pb::CreateShareCodeResponse {
             code: Some(pb::Code { code, expires_at }),
         }))
@@ -523,7 +531,9 @@ impl AccountService for Accounts {
         let session = session(&request)?;
         let request = request.into_inner();
         let mut control = self.server.control();
-        if member_role(&control, &request.graph, &session.account.id)? < Role::Editor {
+        // A viewer may keep copies for its own account, such as keys a share link carried.
+        let editor = member_role(&control, &request.graph, &session.account.id)? >= Role::Editor;
+        if !editor && request.keys.iter().any(|key| key.account != session.account.id) {
             return Err(Status::permission_denied("viewers cannot share a graph's keys"));
         }
         let mut keys = Vec::with_capacity(request.keys.len());
