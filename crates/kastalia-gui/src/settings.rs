@@ -178,6 +178,9 @@ pub enum Panel {
 
     /// What agents changed in the open graph, and how to pair one.
     AgentEdits,
+
+    /// The headings of the open page, as a table of contents.
+    Outline,
 }
 
 /* === Traits === */
@@ -186,13 +189,14 @@ pub enum Panel {
 
 impl Panel {
     /// Every panel, in the order View > Panels and the sidebar's tabs list them.
-    pub const ALL: [Panel; 2] = [Panel::Pages, Panel::AgentEdits];
+    pub const ALL: [Panel; 3] = [Panel::Pages, Panel::Outline, Panel::AgentEdits];
 
     /// The panel's name in menus and tabs.
     pub fn title(self) -> &'static str {
         match self {
             Panel::Pages => "Pages",
             Panel::AgentEdits => "Agent Edits",
+            Panel::Outline => "Outline",
         }
     }
 

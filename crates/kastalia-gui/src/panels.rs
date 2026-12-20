@@ -34,7 +34,7 @@ use crate::components::{Card, Tab, ToolButton, h_stack, label, v_stack};
 use crate::page::agent_badge;
 use crate::settings::Panel;
 use crate::theme::{MONO, Palette, ui};
-use kastalia_domain::NodeId;
+use kastalia_domain::{NodeId, toc};
 
 /* === Constants === */
 
@@ -122,6 +122,7 @@ impl Outliner {
         let body = match panel {
             Panel::Pages => self.render_pages_panel(cx).into_any_element(),
             Panel::AgentEdits => self.render_agent_edits(cx).into_any_element(),
+            Panel::Outline => self.render_outline_panel(cx).into_any_element(),
         };
         v_stack()
             .id("right")
@@ -165,6 +166,52 @@ impl Outliner {
                     })))
                     .child(self.render_outline(page, cx))
             }))
+    }
+
+    /// Outline: the headings of the page in the main column, indented by level, as a table of
+    /// contents. A click shows the heading on its page and puts the caret in it.
+    fn render_outline_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let page = self.shown_page();
+        let headings = page.map(|page| self.workspace.read(|graph| toc::headings(graph, page))).unwrap_or_default();
+        let empty = match page {
+            None => Some("Open a page to see its outline."),
+            Some(_) if headings.is_empty() => {
+                Some("Headings on this page show here. Start a block with = for a heading, == for a subheading.")
+            }
+            Some(_) => None,
+        };
+        let top = headings.iter().map(|heading| heading.level).min().unwrap_or(1);
+        v_stack()
+            .gap_0p5()
+            .when_some(empty, |stack, text| stack.child(div().text_size(ui(13.)).text_color(palette.faint).child(text)))
+            .children(headings.into_iter().map(move |heading| {
+                let (block, page) = (heading.block, page.unwrap_or_default());
+                div()
+                    .id(("outline", key(block)))
+                    .pl(px(f32::from(heading.level - top) * 14. + 4.))
+                    .pr_1()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(palette.plate))
+                    .text_size(ui(if heading.level == top { 14. } else { 13. }))
+                    .text_color(if heading.level == top { palette.ink } else { palette.muted })
+                    .when(heading.level == top, |row| row.font_weight(FontWeight::MEDIUM))
+                    .truncate()
+                    .child(heading.text)
+                    .on_click(cx.listener(move |this, _, window, cx| this.go_to_heading(page, block, window, cx)))
+            }))
+    }
+
+    /// Shows heading `block` of `page`: opens the page when another one is showing, unfolds the
+    /// blocks above it and edits it, which scrolls it into view.
+    pub(crate) fn go_to_heading(&mut self, page: NodeId, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown_page() != Some(page) {
+            self.open(page, window, cx);
+        }
+        self.reveal(block, cx);
+        self.edit(block, crate::app::Caret::End, window, cx);
     }
 
     /// Agent Edits: each agent with its recent changes, newest first, then how to pair an agent,
