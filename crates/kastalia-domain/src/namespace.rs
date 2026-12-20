@@ -160,8 +160,14 @@ impl Graph {
     }
 
     /// The live page titled `title`, ignoring case and spacing around separators: the page whose
-    /// own name is the title's last part and whose parents' names are the parts before it.
+    /// own name is the title's last part and whose parents' names are the parts before it. A title
+    /// no page has finds the page that lists it as an alias.
     pub fn find_page(&self, title: &str) -> Option<NodeId> {
+        self.find_titled(title).or_else(|| self.find_alias(title))
+    }
+
+    /// The live page whose own title is `title`, ignoring aliases.
+    pub fn find_titled(&self, title: &str) -> Option<NodeId> {
         let key = normalize(title);
         let name = parts(title).and_then(|parts| parts.last().map(|last| normalize(last))).unwrap_or_else(|| key.clone());
         self.nodes

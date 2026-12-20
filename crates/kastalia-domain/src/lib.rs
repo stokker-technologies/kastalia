@@ -11,6 +11,7 @@
 
 /* === Modules === */
 
+pub mod alias;
 pub mod edits;
 pub mod error;
 pub mod file_block;
