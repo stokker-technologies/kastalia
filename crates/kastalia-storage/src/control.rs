@@ -36,7 +36,7 @@ use crate::store::now;
 const MADE_OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 const V1: &str = "
 CREATE TABLE accounts (
@@ -127,7 +127,53 @@ CREATE TABLE agent_tokens (
 );
 ";
 
+/// Version 4: end-to-end encryption keys. The server keeps only public keys and wrapped secrets:
+/// each account's public keys, its account key wrapped once per recovery method, each graph's keys
+/// wrapped to each member account, and each device's signing key with the account's enrollment.
+const V4: &str = "
+CREATE TABLE account_public_keys (
+    account TEXT PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    exchange BLOB NOT NULL,
+    signing BLOB NOT NULL
+);
+CREATE TABLE account_keys (
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    wrapped BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (account, method)
+);
+CREATE TABLE graph_keys (
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL,
+    wrapped BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (graph, account, epoch)
+);
+CREATE TABLE device_keys (
+    device TEXT PRIMARY KEY REFERENCES devices (id) ON DELETE CASCADE,
+    signing BLOB NOT NULL UNIQUE,
+    enrollment BLOB NOT NULL
+);
+";
+
 /* === Structs === */
+
+/// An account's public keys, which members use to seal graph keys to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountPublicKeys {
+    pub exchange: Vec<u8>,
+    pub signing: Vec<u8>,
+}
+
+/// A graph key wrapped to one member account for one epoch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrappedGraphKey {
+    pub account: String,
+    pub epoch: u32,
+    pub wrapped: Vec<u8>,
+}
 
 /// The server's control database.
 pub struct Control {
@@ -311,7 +357,7 @@ impl Control {
         if found > VERSION {
             return Err(crate::Error::NeedsMigration { found, supported: VERSION });
         }
-        for (version, step) in [(1, V1), (2, V2), (3, V3)] {
+        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4)] {
             if found < version {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(step)?;
@@ -972,6 +1018,107 @@ fn role(row: &Row<'_>, index: usize) -> rusqlite::Result<Role> {
     Role::parse(&text).ok_or_else(|| rusqlite::Error::InvalidColumnType(index, text, rusqlite::types::Type::Text))
 }
 
+/// End-to-end encryption keys. Nothing here opens a graph: the server stores what devices sealed.
+impl Control {
+    /// Sets an account's public keys once. Changing them would let the server swap in a key it
+    /// controls, so a second, different set is refused.
+    pub fn set_account_public_keys(&mut self, account: &str, keys: &AccountPublicKeys) -> Result<bool> {
+        let existing = self.account_public_keys(account)?;
+        match existing {
+            Some(existing) => Ok(existing == *keys),
+            None => {
+                self.connection.execute(
+                    "INSERT INTO account_public_keys (account, exchange, signing) VALUES (?1, ?2, ?3)",
+                    params![account, keys.exchange, keys.signing],
+                )?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn account_public_keys(&self, account: &str) -> Result<Option<AccountPublicKeys>> {
+        Ok(self
+            .connection
+            .query_row("SELECT exchange, signing FROM account_public_keys WHERE account = ?1", [account], |row| {
+                Ok(AccountPublicKeys { exchange: row.get(0)?, signing: row.get(1)? })
+            })
+            .optional()?)
+    }
+
+    /// Stores the account key wrapped for one recovery method, replacing that method's earlier copy.
+    pub fn put_account_key(&mut self, account: &str, method: &str, wrapped: &[u8]) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO account_keys (account, method, wrapped, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account, method) DO UPDATE SET wrapped = excluded.wrapped, created_at = excluded.created_at",
+            params![account, method, wrapped, now()],
+        )?;
+        Ok(())
+    }
+
+    /// The account key's wrapped copies by method.
+    pub fn account_keys(&self, account: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut statement = self.connection.prepare("SELECT method, wrapped FROM account_keys WHERE account = ?1 ORDER BY method")?;
+        let rows = statement.query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_account_key(&mut self, account: &str, method: &str) -> Result<bool> {
+        Ok(self.connection.execute("DELETE FROM account_keys WHERE account = ?1 AND method = ?2", params![account, method])? > 0)
+    }
+
+    /// Stores graph keys wrapped to member accounts. An existing (graph, account, epoch) keeps
+    /// its first value, so a later upload cannot replace a key members already use.
+    pub fn put_graph_keys(&mut self, graph: &str, keys: &[WrappedGraphKey]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for key in keys {
+            transaction.execute(
+                "INSERT INTO graph_keys (graph, account, epoch, wrapped, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (graph, account, epoch) DO NOTHING",
+                params![graph, key.account, key.epoch, key.wrapped, now()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The keys of `graph` wrapped to `account`, every epoch, oldest first.
+    pub fn graph_keys(&self, graph: &str, account: &str) -> Result<Vec<WrappedGraphKey>> {
+        let mut statement =
+            self.connection.prepare("SELECT account, epoch, wrapped FROM graph_keys WHERE graph = ?1 AND account = ?2 ORDER BY epoch")?;
+        let rows = statement.query_map(params![graph, account], |row| {
+            Ok(WrappedGraphKey { account: row.get(0)?, epoch: row.get(1)?, wrapped: row.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest epoch of `graph`, if it has keys.
+    pub fn graph_epoch(&self, graph: &str) -> Result<Option<u32>> {
+        Ok(self.connection.query_row("SELECT MAX(epoch) FROM graph_keys WHERE graph = ?1", [graph], |row| row.get(0))?)
+    }
+
+    /// Records a device's signing key with its account's signature over it.
+    pub fn enroll_device(&mut self, device: &str, signing: &[u8], enrollment: &[u8]) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO device_keys (device, signing, enrollment) VALUES (?1, ?2, ?3)
+             ON CONFLICT (device) DO UPDATE SET signing = excluded.signing, enrollment = excluded.enrollment",
+            params![device, signing, enrollment],
+        )?;
+        Ok(())
+    }
+
+    /// The account and revocation state of the device that enrolled `signing`.
+    pub fn device_for_signer(&self, signing: &[u8]) -> Result<Option<(String, String, bool)>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT d.id, d.account, d.revoked_at IS NOT NULL FROM device_keys k JOIN devices d ON d.id = k.device WHERE k.signing = ?1",
+                [signing],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+}
+
 /* === Tests === */
 
 /// `limit` for SQL, where a negative limit means no limit.
@@ -1273,5 +1420,36 @@ mod tests {
         assert!(control.remove_agent_token("agent:claude-code").unwrap());
         assert!(!control.remove_agent_token("agent:claude-code").unwrap());
         assert!(control.agent_tokens().unwrap().is_empty());
+    }
+
+    #[test]
+    fn encryption_keys_are_stored_but_never_replaced_silently() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        control.add_device("d1", "a1", "Laptop", "t1").unwrap();
+        control.add_graph("g1", "a1", "Notes", "").unwrap();
+        let keys = AccountPublicKeys { exchange: vec![1; 32], signing: vec![2; 32] };
+        assert!(control.set_account_public_keys("a1", &keys).unwrap());
+        assert!(control.set_account_public_keys("a1", &keys).unwrap(), "the same keys again are fine");
+        assert!(!control.set_account_public_keys("a1", &AccountPublicKeys { exchange: vec![9; 32], signing: vec![2; 32] }).unwrap());
+        assert_eq!(control.account_public_keys("a1").unwrap(), Some(keys));
+
+        control.put_account_key("a1", "password", b"first").unwrap();
+        control.put_account_key("a1", "password", b"second").unwrap();
+        control.put_account_key("a1", "kit", b"kit").unwrap();
+        assert_eq!(control.account_keys("a1").unwrap(), [("kit".to_owned(), b"kit".to_vec()), ("password".to_owned(), b"second".to_vec())]);
+        assert!(control.delete_account_key("a1", "kit").unwrap());
+
+        let wrapped = |epoch, bytes: &[u8]| WrappedGraphKey { account: "a1".into(), epoch, wrapped: bytes.to_vec() };
+        control.put_graph_keys("g1", &[wrapped(0, b"k0")]).unwrap();
+        control.put_graph_keys("g1", &[wrapped(0, b"evil"), wrapped(1, b"k1")]).unwrap();
+        assert_eq!(control.graph_keys("g1", "a1").unwrap(), [wrapped(0, b"k0"), wrapped(1, b"k1")]);
+        assert_eq!(control.graph_epoch("g1").unwrap(), Some(1));
+        assert_eq!(control.graph_epoch("g2").unwrap(), None);
+
+        control.enroll_device("d1", &[3; 32], &[4; 64]).unwrap();
+        assert_eq!(control.device_for_signer(&[3; 32]).unwrap(), Some(("d1".into(), "a1".into(), false)));
+        control.revoke_device("a1", "d1").unwrap();
+        assert!(control.device_for_signer(&[3; 32]).unwrap().unwrap().2);
     }
 }

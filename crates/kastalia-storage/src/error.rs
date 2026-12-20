@@ -70,6 +70,9 @@ pub enum Error {
     #[error("backup file: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("this relay log belongs to graph {stored}, not {wanted}")]
+    ForeignRelay { stored: String, wanted: String },
+
     #[error("stored node {id} has unknown {field} {value:?}")]
     Corrupt { id: String, field: &'static str, value: String },
 }
