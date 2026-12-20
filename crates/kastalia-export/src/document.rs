@@ -34,7 +34,7 @@ use std::ops::Range;
 
 // Local Imports
 use kastalia_domain::graph::FAVORITE;
-use kastalia_domain::markup::{self, Embed, Inline, InlineKind, PrefixKind, ReferenceKind, fence, parse, prefix};
+use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, parse, prefix};
 use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
@@ -241,7 +241,7 @@ pub fn diagram_sources(graph: &Graph, page: NodeId) -> Vec<String> {
 pub fn snippet_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
     fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
         let Some(node) = graph.node(id) else { return };
-        if fence(&node.content).is_none() {
+        if fence(&node.content).is_none() && markup::layout(&node.content).is_none() {
             for inline in parse(&node.content) {
                 if let Some(source) = snippet_source(&inline)
                     && !out.contains(&source)
@@ -321,6 +321,10 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         writer.children(&node.children, depth + 1);
         return;
     }
+    if let Some(layout) = markup::layout(&node.content) {
+        self::layout(writer, &layout, &node.children, depth);
+        return;
+    }
     let out = &mut *writer.out;
     // A File Block Prints as Its File, Below, Not as the Fence That Names It.
     let empty = node.content.trim().is_empty() || kastalia_domain::file_block::is_file_block(&node.content);
@@ -387,6 +391,38 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
     }
     let children = node.children.clone();
     writer.children(&children, depth + 1);
+}
+
+/// A layout block as the Typst call it is written as, with its children as the body: one column
+/// each for `#columns`, split by column breaks, and one cell each for `#grid`.
+fn layout(writer: &mut Writer, layout: &Layout, children: &[NodeId], depth: usize) {
+    if depth > 0 {
+        let _ = writeln!(writer.out.source, "#nested({depth})[");
+    }
+    match layout.kind {
+        LayoutKind::Columns => {
+            let _ = writeln!(writer.out.source, "#columns({})[", layout.args);
+            for (index, &child) in children.iter().enumerate() {
+                if index > 0 {
+                    writer.out.source.push_str("#colbreak()\n\n");
+                }
+                writer.children(&[child], 0);
+            }
+            writer.out.source.push_str("]\n\n");
+        }
+        LayoutKind::Grid => {
+            let _ = write!(writer.out.source, "#grid({}", layout.args);
+            for &child in children {
+                writer.out.source.push_str(", [\n");
+                writer.children(&[child], 0);
+                writer.out.source.push(']');
+            }
+            writer.out.source.push_str(")\n\n");
+        }
+    }
+    if depth > 0 {
+        writer.out.source.push_str("]\n\n");
+    }
 }
 
 /// A drawing block in its stacking order: its pictures, and each run of strokes between them as

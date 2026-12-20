@@ -1768,7 +1768,14 @@ impl Outliner {
         let (head, tail) = value.split_at(cursor);
         // A Block With Open Children Takes the New Block as Its First Child, as Outliners Do.
         let open_children = self.workspace.read(|graph| graph.node(block).is_some_and(|node| !node.children.is_empty() && !node.collapsed));
-        let (parent, index) = if open_children { (block, 0) } else { (parent, index + 1) };
+        // A Column or Cell of a Layout Grows Downwards: Enter Writes Inside It, Not a New Column Beside It.
+        let cell =
+            self.workspace.read(|graph| graph.node(parent).is_some_and(|node| kastalia_domain::markup::layout(&node.content).is_some()));
+        let (parent, index) = match (open_children, cell) {
+            (true, _) => (block, 0),
+            (false, true) => (block, self.workspace.read(|graph| graph.node(block).map_or(0, |node| node.children.len()))),
+            (false, false) => (parent, index + 1),
+        };
         let next = self.workspace.allocate();
         let order = self.workspace.read(|graph| graph.order_at(parent, index, None));
         let result = self.workspace.apply(SplitBlock {

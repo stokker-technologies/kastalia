@@ -253,6 +253,29 @@ pub struct BlockRef {
 
 /* === Enums === */
 
+/// A block written as one Typst layout call with no body, `#columns(2)` or `#grid(columns: 3)`:
+/// its child blocks are the columns or cells, drawn side by side and exported as the call's body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout<'a> {
+    pub kind: LayoutKind,
+
+    /// How many columns the children are laid out in.
+    pub tracks: usize,
+
+    /// The call's arguments as written, passed on unchanged when exporting.
+    pub args: &'a str,
+}
+
+/// The Typst function a [`Layout`] calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutKind {
+    /// `#columns(count)`: each child is one column.
+    Columns,
+
+    /// `#grid(columns: n)`: each child is one cell, filled row by row.
+    Grid,
+}
+
 /// What a block written as one `{{embed …}}` shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Embed {
@@ -1103,6 +1126,70 @@ pub fn block_refs(text: &str) -> Vec<BlockRef> {
         .collect()
 }
 
+/// The most columns a [`Layout`] draws; Typst takes more, but no screen fits them.
+pub const LAYOUT_TRACKS: usize = 12;
+
+/// The layout a block whose whole text is one `#columns(…)` or `#grid(…)` call without a content
+/// block lays its children out in. A call with a body is ordinary Typst, typeset as written.
+pub fn layout(text: &str) -> Option<Layout<'_>> {
+    let text = text.trim();
+    let call = call(text, 0).filter(|call| call.end == text.len() && call.bodies.is_empty())?;
+    let args = call.args?;
+    let parts = arguments(args);
+    let named = |name: &str| {
+        parts.iter().find_map(|part| part.split_once(':').filter(|(key, _)| key.trim() == name).map(|(_, value)| value.trim()))
+    };
+    let (kind, tracks) = match call.name {
+        "columns" => {
+            let positional = parts.iter().map(|part| part.trim()).find(|part| !part.contains(':'));
+            let count = positional.or_else(|| named("count")).map_or(Some(2), |count| count.parse::<usize>().ok())?;
+            (LayoutKind::Columns, count)
+        }
+        "grid" => {
+            let tracks = match named("columns") {
+                None => 1,
+                Some(value) => match value.strip_prefix('(').and_then(|value| value.strip_suffix(')')) {
+                    Some(list) => arguments(list).iter().filter(|track| !track.trim().is_empty()).count(),
+                    None => value.parse::<usize>().ok().unwrap_or(1),
+                },
+            };
+            (LayoutKind::Grid, tracks)
+        }
+        _ => return None,
+    };
+    Some(Layout {
+        kind,
+        tracks: tracks.clamp(1, LAYOUT_TRACKS),
+        args,
+    })
+}
+
+/// The top-level arguments of a Typst argument list, split at commas outside brackets and strings.
+fn arguments(args: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0usize, false, 0);
+    let mut chars = args.char_indices();
+    while let Some((at, char)) = chars.next() {
+        match char {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '(' | '[' | '{' if !quoted => depth += 1,
+            ')' | ']' | '}' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                out.push(&args[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if !args[start..].trim().is_empty() {
+        out.push(&args[start..]);
+    }
+    out
+}
+
 /// What a block whose whole text is one `{{embed …}}` embeds.
 pub fn embed(text: &str) -> Option<Embed> {
     let text = text.trim();
@@ -1520,6 +1607,22 @@ fn closes(text: &str, marker: char, word_boundary: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bodiless_columns_and_grid_calls_are_layouts() {
+        let tracks = |text: &str| layout(text).map(|layout| (layout.kind, layout.tracks));
+        assert_eq!(tracks("#columns(2)"), Some((LayoutKind::Columns, 2)));
+        assert_eq!(tracks(" #columns(3, gutter: 2em) "), Some((LayoutKind::Columns, 3)));
+        assert_eq!(tracks("#columns(gutter: 1em)"), Some((LayoutKind::Columns, 2)), "Typst's default count");
+        assert_eq!(tracks("#grid(columns: 3, gutter: 1em)"), Some((LayoutKind::Grid, 3)));
+        assert_eq!(tracks("#grid(columns: (1fr, 2fr), gutter: 1em)"), Some((LayoutKind::Grid, 2)));
+        assert_eq!(tracks("#grid(columns: 40)"), Some((LayoutKind::Grid, LAYOUT_TRACKS)));
+        assert_eq!(layout("#grid(columns: 3, gutter: 1em)").unwrap().args, "columns: 3, gutter: 1em");
+        assert_eq!(tracks("#columns(2)[text]"), None, "a call with a body is typeset");
+        assert_eq!(tracks("see #columns(2)"), None);
+        assert_eq!(tracks("#columns(x)"), None);
+        assert_eq!(tracks("#box(width: 2em)"), None);
+    }
 
     #[test]
     fn text_from_before_typst_markup_is_converted() {
