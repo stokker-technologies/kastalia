@@ -28,7 +28,7 @@ use tonic::Status;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
-use crate::relay::{Released, Relays, SyncRouter};
+use crate::relay::{Relays, Released, SyncRouter};
 use crate::secret;
 use kastalia_domain::NodeId;
 use kastalia_engine::Host;
@@ -505,14 +505,9 @@ impl Server {
         let released = self.shared.relays.close(id);
         // Streams Still Following the Graph Hold Its Log Open Until They End, and Windows Will Not
         // Move an Open Folder: Wait for Them Off the Call, and Leave the Rest to the Next Start.
-        if let Err(error) = self.retire(&record) {
-            match released.filter(Released::held) {
-                Some(released) => {
-                    let server = self.clone();
-                    std::thread::spawn(move || server.retire_once_released(&record, &released));
-                }
-                None => tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries"),
-            }
+        if self.retire(&record).is_err() {
+            let server = self.clone();
+            std::thread::spawn(move || server.retire_once_released(&record, released.as_ref()));
         }
         Ok(true)
     }
@@ -549,13 +544,22 @@ impl Server {
     }
 
     /// Moves a deleted graph's folder aside once nothing follows it, within `RELEASE_PATIENCE`.
-    fn retire_once_released(&self, record: &GraphRecord, released: &Released) {
+    /// Windows can refuse the move a moment after the last handle closes too, so it keeps trying.
+    fn retire_once_released(&self, record: &GraphRecord, released: Option<&Released>) {
         let started = std::time::Instant::now();
-        while released.held() && started.elapsed() < RELEASE_PATIENCE {
+        loop {
             std::thread::sleep(Duration::from_millis(50));
-        }
-        if let Err(error) = self.retire(record) {
-            tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries");
+            if released.is_some_and(Released::held) && started.elapsed() < RELEASE_PATIENCE {
+                continue;
+            }
+            match self.retire(record) {
+                Ok(()) => return,
+                Err(_) if started.elapsed() < RELEASE_PATIENCE => continue,
+                Err(error) => {
+                    tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries");
+                    return;
+                }
+            }
         }
     }
 
