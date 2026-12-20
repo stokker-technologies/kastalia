@@ -130,6 +130,7 @@ pub struct Outliner {
     // The Server page of Settings: the server shown and its lists.
     pub(crate) server_settings: crate::server_settings::ServerSettings,
     pub(crate) security: crate::security::SecurityState,
+    pub(crate) lock: crate::lock::LockState,
     // The Share dialog's fields.
     pub(crate) share: crate::share::ShareForm,
     // The Export PDF dialog's fields.
@@ -336,6 +337,7 @@ impl Outliner {
         let server = crate::connect::ServerForm::new(window, cx);
         let server_settings = crate::server_settings::ServerSettings::new(window, cx);
         let security = crate::security::SecurityState::new(window, cx);
+        let lock = crate::lock::LockState::new(window, cx);
         let data_dir = settings::data_dir();
         let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
             Some(dir) => (crate::registry::load(dir), Box::new(Keychain::default())),
@@ -397,6 +399,7 @@ impl Outliner {
             server,
             server_settings,
             security,
+            lock,
             delete_confirm,
             removal: crate::graphs::Removal::default(),
             share,
@@ -492,9 +495,17 @@ impl Outliner {
         this.sync_servers(window, cx);
         this.schedule_updates(cx);
         this.schedule_backups(cx);
+        this.start_app_lock(window, cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
-        window.focus(&this.focus, cx);
+        if !this.lock.locked {
+            window.focus(&this.focus, cx);
+        }
         this
+    }
+
+    /// Keeps `subscriptions` alive as long as the outliner.
+    pub(crate) fn push_subscriptions(&mut self, subscriptions: impl IntoIterator<Item = Subscription>) {
+        self._subscriptions.extend(subscriptions);
     }
 
     /* --- Theme and Settings --- */
@@ -1909,6 +1920,10 @@ impl Render for Outliner {
         if self.drop_target.is_some() && !cx.has_active_drag() {
             self.drop_target = None;
         }
+        // A Locked Window Draws Only Its Lock Screen.
+        if self.lock.locked {
+            return self.render_lock(cx);
+        }
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
@@ -1919,8 +1934,14 @@ impl Render for Outliner {
             .flex_col()
             .size_full()
             .track_focus(&self.focus)
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
-            .capture_key_down(cx.listener(|this, _, _, _| this.pressed = Some(Instant::now())))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.pressed = Some(Instant::now());
+                this.note_activity();
+            }))
+            .capture_key_down(cx.listener(|this, _, _, _| {
+                this.pressed = Some(Instant::now());
+                this.note_activity();
+            }))
             .key_context(if self.selection.is_some() { concat!("Outliner", " ", "selecting") } else { OUTLINER })
             .on_key_down(cx.listener(Self::sketch_key))
             .on_action(cx.listener(Self::on_indent))
@@ -2041,6 +2062,7 @@ impl Render for Outliner {
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
             .children(self.render_link_preview(cx))
+            .into_any_element()
     }
 }
 

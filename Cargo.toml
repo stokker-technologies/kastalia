@@ -59,6 +59,7 @@ harmos-storage = { git = "https://github.com/stokker-technologies/harmos", rev =
 # End-to-End Encryption: XChaCha20-Poly1305 Payloads, X25519 Key Wrapping, Ed25519 Signatures, Argon2id Unlock Keys (RustCrypto and dalek).
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 bip39 = { version = "3.0", default-features = false, features = ["alloc"] }
+robius-authentication = { version = "0.3.1" }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 getrandom = { version = "0.4.4", default-features = false }
