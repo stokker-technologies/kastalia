@@ -88,6 +88,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Updates::is_default")]
     pub updates: Updates,
 
+    /// App lock: whether Kastalia locks, when, and how it unlocks.
+    #[serde(skip_serializing_if = "AppLock::is_default")]
+    pub lock: AppLock,
+
     /// Whether the welcome guide was offered, which happens once, on the first launch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub welcomed: bool,
@@ -122,7 +126,33 @@ pub struct Updates {
     pub checked: Option<u64>,
 }
 
+/// The `[lock]` table.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct AppLock {
+    /// Whether Kastalia starts locked and locks again when left idle.
+    pub enabled: bool,
+
+    /// Idle minutes before it locks; 0 locks as soon as the window loses focus, and
+    /// [`AppLock::NEVER`] only at launch and on Lock Now.
+    pub after: u32,
+
+    /// How it unlocks.
+    pub with: Unlock,
+}
+
 /* === Enums === */
+
+/// What unlocks a locked app.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unlock {
+    /// The system's own prompt: Windows Hello or Touch ID, else the account password.
+    System,
+
+    /// A PIN kept for this app only.
+    Pin,
+}
 
 /// Which theme to show: one following the system's light or dark appearance, or a named one.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -227,6 +257,31 @@ impl Default for Playback {
 impl Playback {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+impl Default for AppLock {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            after: 5,
+            with: Unlock::default(),
+        }
+    }
+}
+
+impl AppLock {
+    pub const NEVER: u32 = u32::MAX;
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for Unlock {
+    /// The system prompt where Kastalia can show one; Linux has no common one, so a PIN.
+    fn default() -> Self {
+        if cfg!(any(target_os = "windows", target_os = "macos")) { Self::System } else { Self::Pin }
     }
 }
 

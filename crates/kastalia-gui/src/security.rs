@@ -19,13 +19,14 @@
 // Standard Library Imports
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::Arc;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::setting::{SettingGroup, SettingPage};
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_crypto::unlock::Params;
@@ -35,7 +36,8 @@ use kastalia_engine::sync::{Identity, ServerAddress};
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
-use crate::settings_dialog::{Row, page};
+use crate::settings::{AppLock, Unlock};
+use crate::settings_dialog::{Pick, Row, dropdown, page, switch};
 use crate::theme::{MONO, Palette, ui};
 
 /* === Constants === */
@@ -52,6 +54,12 @@ pub(crate) struct SecurityState {
 
     /// Recovery words or a password typed to unlock this device.
     recover: Entity<InputState>,
+
+    /// A new app PIN.
+    app_pin: Entity<InputState>,
+
+    /// The last outcome of an app lock change.
+    lock_note: Option<String>,
 
     /// What each account's server knows of its key, by url and account, once loaded.
     methods: BTreeMap<(String, String), RecoveryStatus>,
@@ -74,6 +82,8 @@ impl SecurityState {
         Self {
             password: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Recovery password")),
             recover: cx.new(|cx| InputState::new(window, cx).placeholder("24 recovery words, or the recovery password")),
+            app_pin: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New PIN")),
+            lock_note: None,
             methods: BTreeMap::new(),
             requested: BTreeSet::new(),
             kit: None,
@@ -260,6 +270,153 @@ impl Outliner {
 
 /* === Public Functions === */
 
+impl Outliner {
+    /// Turns app lock on or off; on needs a way to unlock first.
+    fn set_app_lock(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on && self.settings.lock.with == Unlock::Pin && !self.has_app_pin() {
+            self.security.lock_note = Some(concat!("Set a PIN first: it is how ", crate::product!(), " unlocks on this computer.").into());
+            return cx.notify();
+        }
+        self.settings.lock.enabled = on;
+        self.security.lock_note = None;
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn set_unlock_with(&mut self, with: Unlock, cx: &mut Context<Self>) {
+        self.settings.lock.with = with;
+        if with == Unlock::Pin && !self.has_app_pin() {
+            self.settings.lock.enabled = false;
+            self.security.lock_note = Some("Set a PIN to turn app lock back on.".into());
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn set_lock_after(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        self.settings.lock.after = minutes;
+        self.save_settings();
+        cx.notify();
+    }
+
+    fn save_app_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pin = self.security.app_pin.read(cx).value().to_string();
+        self.security.lock_note = Some("Saving the PIN…".into());
+        cx.notify();
+        self.set_app_pin(pin, window, cx, |this, saved, window, cx| {
+            this.security.lock_note = Some(match saved {
+                Ok(()) => {
+                    this.security.app_pin.update(cx, |input, cx| input.set_value("", window, cx));
+                    "PIN saved.".into()
+                }
+                Err(error) => error,
+            });
+            cx.notify();
+        });
+    }
+}
+
+/// App lock: whether Kastalia locks, how it unlocks and after how long.
+fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
+    let lock = this.settings.lock;
+    let system = cfg!(any(target_os = "windows", target_os = "macos"));
+    let enabled = Row::new(
+        concat!("Lock ", crate::product!()),
+        switch(entity, "app-lock", |this| this.settings.lock.enabled, |this, cx| this.set_app_lock(!this.settings.lock.enabled, cx)),
+    )
+    .description("Start locked and lock again when left alone. Sync and agents keep working while it is locked.")
+    .keywords(["app lock", "lock", "biometric", "windows hello", "touch id", "pin"]);
+    let with = {
+        let outliner = entity.downgrade();
+        Row::new("Unlock With", move |_, _| {
+            let choices: Vec<(String, Unlock)> = match system {
+                true => vec![("Windows Hello, Touch ID or Password".into(), Unlock::System), ("App PIN".into(), Unlock::Pin)],
+                false => vec![("App PIN".into(), Unlock::Pin)],
+            };
+            let choices = choices
+                .into_iter()
+                .map(|(name, choice)| {
+                    let outliner = outliner.clone();
+                    let pick: Pick = Rc::new(move |_, cx| {
+                        outliner.update(cx, |this, cx| this.set_unlock_with(choice, cx)).ok();
+                    });
+                    (name, choice == lock.with, pick)
+                })
+                .collect();
+            dropdown("app-lock-with", choices).into_any_element()
+        })
+        .description(match system {
+            true => "The system prompt uses your fingerprint, face or the computer's password.",
+            false => concat!("Linux has no common unlock prompt, so ", crate::product!(), " uses a PIN of its own."),
+        })
+        .keywords(["biometric", "fingerprint", "face", "windows hello", "touch id"])
+    };
+    let after = {
+        let outliner = entity.downgrade();
+        Row::new("Lock After", move |_, _| {
+            let choices = [
+                (concat!("When ", crate::product!(), " Loses Focus"), 0),
+                ("1 Minute Idle", 1),
+                ("5 Minutes Idle", 5),
+                ("15 Minutes Idle", 15),
+                ("1 Hour Idle", 60),
+                ("Only at Start", AppLock::NEVER),
+            ]
+            .into_iter()
+            .map(|(name, minutes)| {
+                let outliner = outliner.clone();
+                let pick: Pick = Rc::new(move |_, cx| {
+                    outliner.update(cx, |this, cx| this.set_lock_after(minutes, cx)).ok();
+                });
+                (name.to_owned(), minutes == lock.after, pick)
+            })
+            .collect();
+            dropdown("app-lock-after", choices).into_any_element()
+        })
+        .keywords(["idle", "timeout", "minutes"])
+    };
+    let pin = {
+        let (outliner, input) = (entity.downgrade(), this.security.app_pin.clone());
+        let held = this.has_app_pin();
+        Row::new("App PIN", move |_, _| {
+            let outliner = outliner.clone();
+            h_stack()
+                .gap_2()
+                .child(div().w(ui(140.)).child(Input::new(&input).small()))
+                .child(Button::new("app-pin-save").label(if held { "Replace" } else { "Save" }).small().outline().on_click(
+                    move |_, window, cx| {
+                        outliner.update(cx, |this, cx| this.save_app_pin(window, cx)).ok();
+                    },
+                ))
+                .into_any_element()
+        })
+        .description(format!("At least {} characters, kept only on this computer.", crate::lock::MIN_PIN))
+        .keywords(["pin", "code"])
+    };
+    let now = {
+        let outliner = entity.downgrade();
+        Row::new("Lock Now", move |_, _| {
+            let outliner = outliner.clone();
+            Button::new("app-lock-now").label("Lock").small().outline().disabled(!lock.enabled).on_click(move |_, window, cx| {
+                window.close_all_dialogs(cx);
+                outliner.update(cx, |this, cx| this.lock_app(window, cx)).ok();
+            })
+        })
+        .keywords(["lock"])
+    };
+    let description = this.security.lock_note.clone().unwrap_or_else(|| {
+        "Stops someone at an unlocked computer from reading or editing graphs here. Files on disk stay as they are; full-disk encryption covers those.".into()
+    });
+    SettingGroup::new()
+        .title("App Lock")
+        .description(description)
+        .item(enabled.item())
+        .item(with.item())
+        .item(after.item())
+        .item(pin.item())
+        .item(now.item())
+}
+
 /// The Security page: one group per signed-in server account.
 pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> SettingPage {
     let this = entity.read(cx);
@@ -270,10 +427,14 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: 
         });
     }
     let this = entity.read(cx);
-    let page = page("Security");
+    let page = page("Security").group(app_lock_group(entity, this));
     if this.registry.servers.is_empty() {
         let none = Row::text("No Server Account")
-            .description("Graphs you keep only on this device are not encrypted by Kastalia; full-disk encryption covers them. Sign in to a server to set up recovery.")
+            .description(concat!(
+                "Graphs you keep only on this device are not encrypted by ",
+                crate::product!(),
+                "; full-disk encryption covers them. Sign in to a server to set up recovery."
+            ))
             .keywords(["encryption", "recovery", "end-to-end"]);
         return page.group(SettingGroup::new().item(none.item()));
     }

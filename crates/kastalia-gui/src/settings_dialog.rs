@@ -60,7 +60,7 @@ const SIDEBAR_WIDTH: f32 = 200.;
 /* === Type Aliases === */
 
 /// What a choice in a dropdown does.
-type Pick = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type Pick = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Draws a row's control.
 type Control = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -221,7 +221,7 @@ pub(crate) fn page(title: &'static str) -> SettingPage {
 }
 
 /// A switch that reads and flips one setting of the outliner.
-fn switch(
+pub(crate) fn switch(
     entity: &Entity<Outliner>, id: impl Into<SharedString>, read: impl Fn(&Outliner) -> bool + 'static,
     flip: impl Fn(&mut Outliner, &mut Context<Outliner>) + 'static,
 ) -> impl Fn(&mut Window, &mut App) -> Switch + 'static {
@@ -236,7 +236,7 @@ fn switch(
 }
 
 /// A button showing the current choice that opens a menu of every choice, the current one checked.
-fn dropdown(id: &'static str, choices: Vec<(String, bool, Pick)>) -> impl IntoElement {
+pub(crate) fn dropdown(id: &'static str, choices: Vec<(String, bool, Pick)>) -> impl IntoElement {
     let current = choices.iter().find(|(_, checked, _)| *checked).map(|(name, ..)| name.clone()).unwrap_or_default();
     Button::new(id).label(current).small().outline().dropdown_caret(true).dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
         choices.iter().fold(menu, |menu, (name, checked, pick)| {

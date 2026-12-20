@@ -233,12 +233,14 @@ Lists use `components::LongList`.
 | Hide Content in the Task Switcher | Switch (blurs the window when it loses focus) | Off |
 | Agents While Locked | Keep working / Pause | Keep working |
 
-A locked app shows the theme pack's logo, the graph name and an Unlock button over a blurred
-window. Unlock uses the OS prompt: `UserConsentVerifier` (Windows Hello) on Windows,
-`LocalAuthentication` on macOS, and polkit (which fprintd hooks for fingerprints where configured)
-on Linux. The `robius-authentication` crate wraps the first two and is the first candidate; Linux
-coverage needs checking before relying on it. When no OS method exists, an App PIN (Argon2id,
-stored in the keychain) is the fallback.
+A locked app draws only the theme pack's logo, the graph name and an Unlock button; nothing else
+is rendered, and open dialogs close. Unlock uses the OS prompt through `robius-authentication`:
+`UserConsentVerifier` (Windows Hello, else the account password) on Windows and
+`LocalAuthentication` (Touch ID, else the password) on macOS. Linux has no common prompt an app can
+show without installing a polkit action, so it uses an App PIN (Argon2id with a random salt,
+stored in the keychain), which the other platforms can choose too. Built: Lock Kastalia, Unlock
+With, Lock After (focus loss, 1, 5, 15, 60 minutes idle, or only at start), App PIN and Lock Now.
+Not yet: locking when the screen locks, hiding content in the task switcher, pausing agents.
 
 What app lock protects, stated in the page's description: it stops someone at an unlocked computer
 from reading or editing graphs in Kastalia. It does not encrypt files on disk; `graph.db` stays

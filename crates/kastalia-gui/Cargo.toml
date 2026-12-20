@@ -94,6 +94,10 @@ image = { workspace = true }
 
 # Testing
 
+# System Unlock Prompt (Windows Hello, Touch ID); Linux Uses an App PIN.
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+robius-authentication = { workspace = true }
+
 # === Build Dependencies === #
 
 [build-dependencies]
