@@ -168,6 +168,13 @@ pub fn restore_copy(backup: &Path, target: &Path) -> Result<()> {
     let mut copy = Connection::open(target)?;
     let transaction = copy.transaction()?;
     transaction.execute("DELETE FROM sync_state", [])?;
+    if transaction.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? >= 7 {
+        transaction.execute_batch(
+            "DELETE FROM sync_acks; DELETE FROM host_receipts; DELETE FROM sync_refusals;
+            DELETE FROM sqlite_sequence WHERE name='host_receipts';
+            DELETE FROM sync_links; INSERT INTO sync_links(link,graph) SELECT 1,value FROM meta WHERE key='graph_id';",
+        )?;
+    }
     transaction.commit()?;
     Ok(())
 }

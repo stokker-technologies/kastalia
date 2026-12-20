@@ -144,11 +144,12 @@ mod tests {
     fn the_format_upgrades_every_released_version() {
         let format = format();
         format.validate().unwrap();
-        assert_eq!(format.classify(Some(6)).unwrap(), None);
+        assert_eq!(format.classify(Some(7)).unwrap(), None);
+        assert_eq!(format.classify(Some(6)).unwrap(), NonZeroU32::new(6));
         assert_eq!(format.classify(Some(5)).unwrap(), NonZeroU32::new(5));
         assert_eq!(format.classify(Some(4)).unwrap(), NonZeroU32::new(4));
         assert_eq!(format.classify(Some(3)).unwrap(), NonZeroU32::new(3));
         assert_eq!(format.classify(Some(2)).unwrap_err().reason, IncompatibleReason::TooOld);
-        assert_eq!(format.classify(Some(7)).unwrap_err().reason, IncompatibleReason::Newer);
+        assert_eq!(format.classify(Some(8)).unwrap_err().reason, IncompatibleReason::Newer);
     }
 }

@@ -267,12 +267,6 @@ impl Graph {
         if self.nodes.contains_key(&id) || self.tombstones.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
     }
 
-    /// Fails when `id` names a live node. A tombstone's id may be created again, which is how a redo
-    /// brings back a node its undo deleted.
-    pub fn require_absent(&self, id: NodeId) -> Result<(), Error> {
-        if self.nodes.contains_key(&id) { Err(Error::NodeTaken(id)) } else { Ok(()) }
-    }
-
     /// A node's fields to change, live or tombstoned: a field write from another replica reaches a
     /// deleted node too, so an undelete brings back what every replica has.
     pub fn node_or_tombstone_mut(&mut self, id: NodeId) -> Option<&mut Node> {

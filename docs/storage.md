@@ -81,8 +81,8 @@ deleted block are removed, since they are derived. Readers filter `deleted_at IS
 | --- | --- | --- |
 | `id` | TEXT PK | UUIDv7 |
 | `kind` | TEXT | `page` or `block` |
-| `created_at` | INTEGER | Taken from the UUIDv7; for a derived UUIDv5, the time the node was first written |
-| `updated_at` | INTEGER | Last write of any of the node's rows; a page's metadata also counts its blocks' rows |
+| `created_at` | INTEGER | Physical milliseconds of the canonical birth clock |
+| `updated_at` | INTEGER | Greatest contributing field time, including a page's blocks |
 | `deleted_at` | INTEGER NULL | When the node was deleted; `NULL` while live |
 | `deleted_with` | TEXT NULL | The root of the deletion that took the node, which is the node itself or a deleted ancestor |
 
@@ -96,8 +96,7 @@ deleted block are removed, since they are derived. Readers filter `deleted_at IS
 | `journal_day` | INTEGER NULL | `YYYYMMDD` for a daily journal page |
 
 A page's title is its name after the names of the pages above it, joined by `/`, as the `parent`
-property files it ([Page Namespaces](#page-namespaces)); no column holds it. Names are unique among
-the pages under one parent, and among the pages at the top level, journals included.
+property files it ([Page Namespaces](#page-namespaces)); no column holds it. Local edits check sibling names. For concurrent duplicates, lookup chooses the lowest live id.
 
 ### `blocks`
 
@@ -116,8 +115,7 @@ as a plain string, so a block can be put between two others without renumbering 
 two devices that insert at once never rewrite each other's rows. Equal keys are possible after a
 concurrent insert, which is why `id` breaks ties.
 
-`page` is kept current for every descendant when a block moves to another page. A deleted block
-keeps the `page` it had when deleted.
+`page` is kept current for every descendant when a block moves to another page. Hidden blocks follow their effective parent too.
 
 ### `properties`
 
@@ -233,10 +231,14 @@ under the old parent or a `text` with the old content.
 | `node` | TEXT | The node the operation is about |
 | `op` | TEXT | `create`, `place`, `text`, `title`, `fold`, `value`, `delete`, `undelete` or `file` |
 | `payload` | BLOB | `kastalia.model.v1.Op`, protobuf, with the operation's new values |
-| `server_seq` | INTEGER NULL | The host's sequence number. A hosting store fills it when it logs; a replica fills it when the host acknowledges or sends the row; `NULL` means not yet sequenced (a replica's outbox, or a graph that was never shared). Snapshot rows a replica starts from have `0` |
+| `provisional` | INTEGER | Marks legacy snapshot rows and their temporary repairs until the original receipts have been recovered. These rows never enter the outbox. |
 
-These are schema 6 semantics. The [proposed migration](sync.md#storage-migration) moves
-receipts and cursors to each link. [Field versions](sync.md#field-versions) decide conflicts.
+Schema 7 keeps the original operation identities and local sequence numbers. After the
+pre-upgrade backup, migration replays originals and supplies missing baseline fields and
+explicit visibility changes. Each migration generates a fresh device id for its repairs,
+including any private snapshot repairs. Copies retain existing operations unchanged and
+never use the repair id to issue new ones. Joined copies recover originals from receipt zero.
+New replicas pull pages of originals from the start.
 
 To follow a graph live, remember the last `seq` you processed and poll
 `SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `(device, batch)`
@@ -244,19 +246,21 @@ came from one commit. The `refs` table and other derived indexes are never logge
 
 The version 2 log, which listed touched nodes per commit, is kept unchanged as `legacy_changes`.
 
-### `sync_state`
+### Merge and sync tables
 
-Key-value state for sync. Keys in use:
-
-| Key | Meaning |
-| --- | --- |
-| `role` | `host` while this graph is shared from this PC |
-| `cursor` | On a replica, the last host sequence number applied |
-| `remote_server` | The URL of the server this replica follows |
-| `remote_host_name` | The host's display name, such as "Dana's PC" |
-| `remote_role` | This device's role on the host: `viewer`, `editor` or `owner` |
-
-Version 5 removed the peer and invite tables and the old endpoint keys.
+- `ledger` identifies each winning operation by HLC, device and counter for an entity,
+  field, key and member. It includes removals. `movements` holds outline and namespace
+  history in version order, including skipped moves. `contributions` indexes the update
+  time of each node by its current page.
+- `sync_state.role` records hosting. `host_receipts` numbers accepted originals once per
+  host. These numbers order downloads only.
+- `sync_links` holds server, account, graph, generation, role, host name, status, contiguous
+  cursor and any legacy snapshot cut. The engine currently uses link 1. `sync_acks` maps
+  original ids to that link's receipts. A push acknowledgement alone leaves the cursor
+  unchanged. `sync_refusals` can park an operation per link.
+- `deferred` holds future envelopes outside the accepted log until their physical clock
+  is within five minutes. A pull can advance once these bytes and its receipt are durable.
+  A hosting graph assigns no receipt until admission.
 
 ## Page Namespaces
 
@@ -433,7 +437,7 @@ version:
 - No downgrade steps are declared. Going back to an older build means opening the backup the
   migration left, so `StorageLayout::downgrade` refuses as irreversible.
 
-Harmos's managed state, the graph and its undo history, lives in memory only, so no `graph.edit`
+Harmos's managed graph and the workspace's undo history live in memory only, so no `graph.edit`
 transaction revision is ever written. Once Kastalia persists that journal or its snapshots, each
 released revision of `Edit` is kept as a `Superseded` shape registered with
 `StateCatalog::superseded`, so older journal entries upgrade on replay instead of refusing the root.
@@ -448,22 +452,24 @@ released revision of `Edit` is kept as a `Superseded` shape registered with
 | 4 | Attached files: the `files` table, a `file` operation (`SetFile`) in the log, and blobs in the `.files` folder beside the database. Migrating adds the empty table. |
 | 5 | The peer-to-peer sharing tables go; a graph's access list lives with the server that shares it. |
 | 6 | Pages store their own names: `pages.title` holds `Acme`, not `Projects/Acme`, and `meta.page_names` is `own`. The tables keep their shape; the workspace renames older pages when it opens the graph. |
+| 7 | Field ledger, ordered movement history and inverses, indexed page times, link receipts, deferred operations and host receipt log. |
 
 ## Sync Readiness
 
-The [current sync implementation](sync.md#current-implementation) uses one host. The following
-notes describe the stored format before the proposed migration.
+The engine currently follows one host using the [merge rules](sync.md#field-versions).
 
 - **Device ID in the graph file.** `claim_device` changes `meta.device_id` when it detects a
   different file identity. This does not authenticate the writer.
 - **Operation set.** The log has `create`, `place`, `text`, `title`, `fold`, `value`, `delete` and
   `undelete`, plus `file` since version 4. There is no `SetJournal`, because the journal day is set only at creation.
-- **Create over a tombstone.** Creating a node whose ID is a tombstone replaces the tombstone. That is
-  how a redo brings back a block its undo deleted, since the history re-applies the original edit.
+- **Create over a tombstone.** A repeated birth leaves the deletion register alone. Redo
+  of creation emits an explicit undelete.
 - **Tombstone shape.** A deleted subtree keeps its shape: only its root leaves its parent's children,
   and `deleted_with` records the root, so an `undelete` brings back exactly what one delete took.
-- **Undo.** The history still undoes locally through Harmos, with an inverse that is now a patch of
-  forward operations rather than a node snapshot. Undo history stays per device and per session.
+- **Undo.** Workspace compensations check ownership of each field before issuing fresh
+  operations through Harmos. Undo and redo stay personal to each principal for the open session.
+  The workspace keeps up to 1,024 steps across both stacks and all principals, evicting
+  the oldest step first. This limit leaves the durable operation log intact.
 - **Multi-valued properties.** Tags use one member row per tag with a null value for removal.
 - **Journal IDs.** Only journal pages created from version 3 on derive their ID. Existing journal
   pages keep their UUIDv7 rather than being re-keyed, since every reference, property and log entry

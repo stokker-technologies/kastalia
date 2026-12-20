@@ -13,9 +13,12 @@
 
 pub mod access;
 pub mod backup;
+mod batch;
 pub mod control;
 pub mod error;
 pub mod layout;
+mod ledger;
+mod migration;
 pub mod schema;
 pub mod store;
 pub mod sync;
@@ -23,6 +26,7 @@ pub mod sync;
 /* === Re-Exports === */
 
 pub use access::Role;
+pub use batch::Batch;
 pub use error::{Error, Result};
 pub use layout::GraphLayout;
 pub use store::{Cause, ChangeRecord, Context, Store};

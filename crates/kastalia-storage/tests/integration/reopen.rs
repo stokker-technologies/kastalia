@@ -186,7 +186,15 @@ fn migrating_keeps_a_backup_of_the_older_version() {
     drop(store);
     // Pretend a Version 3 Build Wrote It.
     let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch("DROP TABLE files; PRAGMA user_version = 3;").unwrap();
+    connection
+        .execute_batch(
+            "DROP TABLE files; DROP TABLE contributions; DROP TABLE movements; DROP TABLE ledger;
+        DROP TABLE sync_acks; DROP TABLE sync_refusals; DROP TABLE deferred; DROP TABLE sync_links; DROP TABLE host_receipts;
+        DELETE FROM changes; DROP INDEX changes_version; ALTER TABLE changes DROP COLUMN provisional;
+        ALTER TABLE changes ADD COLUMN server_seq INTEGER;
+        CREATE INDEX changes_unsent ON changes(seq) WHERE server_seq IS NULL; PRAGMA user_version = 3;",
+        )
+        .unwrap();
     drop(connection);
 
     let reopened = Store::open(&path).unwrap();

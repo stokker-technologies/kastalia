@@ -190,5 +190,5 @@ fn storage_status_reports_the_database_and_its_files() {
     let formats: Vec<_> = status.iter().map(|layout| layout.format.id.to_string()).collect();
     assert_eq!(formats, ["kastalia.graph", "kastalia.blobs"]);
     assert!(status.iter().all(|layout| layout.outcome == harmos_runtime::storage::OpenOutcome::Current));
-    assert!(status[0].to_string().starts_with("kastalia.graph layout 6 (upgrades from 3), current, sha256:"), "{}", status[0]);
+    assert!(status[0].to_string().starts_with("kastalia.graph layout 7 (upgrades from 3), current, sha256:"), "{}", status[0]);
 }

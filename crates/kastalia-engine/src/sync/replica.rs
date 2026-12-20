@@ -8,7 +8,7 @@
  */
 
 // A joined graph's side of sync. [`join_server`] builds the local replica of a graph a
-// `kastalia-server` hosts for the signed-in account from the server's snapshot. A [`Replica`] then keeps it in step while the app runs: it follows the host's
+// `kastalia-server` hosts for the signed-in account from the server's log. A [`Replica`] then keeps it in step while the app runs: it follows the host's
 // live stream, applies what the host sequences through the graph's owner, pushes the outbox when
 // the local log changes, moves attached files both ways, and reconnects with backoff, saying what
 // it is doing in its [`Status`]. Edits made offline wait in the outbox.
@@ -31,7 +31,7 @@ use tokio_stream::StreamExt as _;
 // Local Imports
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
-use crate::sync::convert::{attached_hash, envelope_from_pb, envelope_to_pb, role_from_pb, snapshot_envelopes};
+use crate::sync::convert::{attached_hash, envelope_from_pb, envelope_to_pb, role_from_pb};
 use crate::sync::service::{Presence, presence_from_pb};
 use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
@@ -176,7 +176,7 @@ impl Status {
 /* === Public Functions === */
 
 /// Builds the replica of `graph`, which a `kastalia-server` hosts for the signed-in account, in
-/// `folder` (as `graph.db` and `files`) from the server's snapshot. The folder must not hold a graph.
+/// `folder` (as `graph.db` and `files`) from the server's log. The folder must not hold a graph.
 pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path) -> Result<Joined> {
     let database = folder.join(DATABASE);
     if database.exists() {
@@ -240,32 +240,50 @@ pub fn server_url(store: &kastalia_storage::Store) -> Option<String> {
 
 /* === Private Functions === */
 
-/// Writes a new replica of `graph` at `database` from the host's snapshot and the files it
+/// Writes a new replica of `graph` at `database` from the host's log and the files it
 /// references, with the sync state `values` that say whom it follows.
 async fn build(client: &mut Client, graph: NodeId, database: &Path, values: Vec<(&'static str, String)>) -> Result<()> {
-    let id = graph.to_string();
-    let snapshot = client.get_snapshot(pb::GetSnapshotRequest { graph: id.clone() }).await.map_err(status)?.into_inner();
-    let hashes: BTreeSet<String> = snapshot.ops.iter().filter_map(attached_hash).collect();
-    let files = Folder::open(files_folder(database))?;
-    fetch_blobs(client, &id, &files, hashes).await?;
-    let head = snapshot.head;
-    let envelopes = snapshot_envelopes(graph, head, snapshot.ops);
+    // Keep the workspace and its executor on a blocking thread, including failed joins.
     let target = database.to_path_buf();
+    let mut client = client.clone();
+    let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || -> Result<()> {
+        let id = graph.to_string();
         std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
+        let files = Folder::open(files_folder(&target))?;
         let mut workspace = Workspace::open(&target)?;
         workspace.store_mut().adopt_graph_id(graph)?;
-        workspace.apply_remote(&envelopes)?;
-        workspace.store_mut().advance(head)?;
-        let store = workspace.store_mut();
         for (key, value) in &values {
-            store.set_sync_value(key, value)?;
+            workspace.store_mut().set_sync_value(key, value)?;
+        }
+        let mut after = 0;
+        loop {
+            let page = handle
+                .block_on(client.pull(pb::PullRequest {
+                    graph: id.clone(),
+                    after,
+                    limit: BATCH as u32,
+                }))
+                .map_err(status)?
+                .into_inner();
+            let envelopes = sequenced(page.ops)?;
+            let hashes = envelopes.iter().filter_map(|e| attached_hash(&e.op)).collect();
+            handle.block_on(fetch_blobs(&client, &id, &files, hashes))?;
+            workspace.apply_remote(&envelopes)?;
+            let cursor = workspace.store().cursor()?;
+            if cursor >= page.head {
+                break;
+            }
+            if cursor <= after {
+                return Err(Error::Sync("gap in bootstrap receipts".into()));
+            }
+            after = cursor;
         }
         workspace.close()?;
         Ok(())
     })
     .await
-    .map_err(|error| Error::Sync(error.to_string()))?
+    .map_err(|e| Error::Sync(e.to_string()))?
 }
 
 fn server_client(server: &ServerAddress) -> Result<Client> {
@@ -399,8 +417,13 @@ async fn session(
         role,
         unsent,
     });
+    let mut retry = tokio::time::interval(Duration::from_secs(10));
     loop {
         tokio::select! {
+            _ = retry.tick() => {
+                run(host, |graph| Ok(graph.workspace_mut()?.apply_remote(&[])?)).await?;
+                if log.has_unsent()? { push(&mut client, host, &graph, &files, role).await?; }
+            }
             event = stream.next() => {
                 let Some(event) = event else { return Err(Error::Sync("the host ended the stream".into())) };
                 match event.map_err(status_error)?.event {
@@ -450,8 +473,10 @@ async fn push(client: &mut Client, host: &Host, graph: &str, files: &Folder, rol
     if !role.can_edit() {
         return Ok(());
     }
+    let mut after = 0;
     loop {
-        let unsent = run(host, |graph| Ok(graph.workspace_mut()?.store().unsent(BATCH)?)).await?;
+        let (unsent, last) = run(host, move |graph| Ok(graph.workspace_mut()?.store().unsent_after(after, BATCH)?)).await?;
+        after = last;
         if unsent.is_empty() {
             return Ok(());
         }
@@ -466,16 +491,15 @@ async fn push(client: &mut Client, host: &Host, graph: &str, files: &Folder, rol
         };
         let acks = client.push(request).await.map_err(status_error)?.into_inner().acks;
         let sent = unsent.len();
-        // Every Operation Sent Comes Back Sequenced, or the Outbox Would Send the Same Batch Forever.
+        // A future operation stays pending. Store the other receipts before retrying.
         let acks: Vec<(NodeId, i64, i64)> = acks
             .into_iter()
             .filter(|ack| ack.seq > 0)
             .filter_map(|ack| Some((NodeId::parse(&ack.device)?, ack.counter, ack.seq)))
             .collect();
-        if acks.len() != sent {
-            return Err(Error::Sync(format!("the host sequenced {} of {sent} operations", acks.len())));
+        if !acks.is_empty() {
+            run(host, move |graph| Ok(graph.workspace_mut()?.acknowledge(&acks)?)).await?;
         }
-        run(host, move |graph| Ok(graph.workspace_mut()?.acknowledge(&acks)?)).await?;
         if sent < BATCH {
             return Ok(());
         }

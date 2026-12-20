@@ -35,7 +35,7 @@ pub mod template;
 pub use edits::{
     ArrangePages, AttachFile, CollapseBlocks, ConvertTags, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage,
     DetachFile, Edit, EditBlock, EditBlocks, Entry, ImportPage, ImportedBlock, InsertBlock, InsertFiles, MergeBlock, MoveBlock, MoveBlocks,
-    NestBlock, NewFile, NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Rebase, RenamePage,
+    NestBlock, NewFile, NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Publish, Rebase, RenamePage,
     SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode,
     catalog, invert, snapshot,
 };

@@ -254,24 +254,18 @@ The dialog also picks the format and the template before asking where to save.
 
 ## Edits and History
 
-Every change is one `Edit` variant, such as `InsertBlock` or `MoveBlock`. Harmos checks
-and applies it as a transaction on its managed `Graph` state and records it in history.
-Each edit lowers to field-level operations (`Op`: create, place, text, title, fold, value,
-delete, undelete), and applying an edit applies its operations. Its inverse is
-`Edit::Patch`, the operations that put back only the fields the edit changed, so undo and
-redo are exact and are themselves forward operations, as sync will need.
+The workspace checks each edit and lowers it to field operations. Storage reserves their
+versions and applies the domain merge planner. Harmos commits a scalar `Edit::Patch` or one `Edit::Publish` with the
+resolved slots, so an outline reversal never passes through an intermediate cycle. The workspace
+keeps per-principal inverse operations and ownership guards. Undo and redo commit fresh
+compensations for fields still owned by that change. Redo restores a creation with an undelete.
+The workspace keeps at most 1,024 steps across undo and redo for all principals combined.
+It records attribution in the original operations and publishes resolved edits through the
+unscoped Harmos state manager to avoid a second undo list. Remote changes never enter
+personal history.
 
-Siblings are ordered by fractional order keys (`order::between`), so edits carry a key
-instead of an index and never renumber their siblings; `Graph::order_at` turns a position
-into a key. Deleting moves a subtree into `Graph::tombstones` instead of dropping it, and
-every query reads only live nodes.
-
-The workspace calls Harmos's blocking API from the UI thread. The graph lives in the Harmos
-state, and `Workspace::read` reads it in place, so undo history and the graph both live only
-in Harmos. After a commit, undo or redo the workspace follows Harmos's feed of applied
-transactions, the edit itself or the patch Harmos made for an undo, to bring the index and
-SQLite up to date. Reads hold the state while they run, so they stay short, and an edit
-cannot start inside one because edits take the workspace mutably.
+Siblings sort by fractional key and id. The outline retains hidden edges and tombstones.
+The workspace uses the blocking Harmos API, and `Workspace::read` reads the graph in place.
 
 The workspace checks an edit before committing it, so a refused edit returns a typed
 `Error::Refused` and leaves no history entry.
@@ -329,15 +323,12 @@ import report counts them instead. The reader refuses schema majors it was not w
 
 ## Storage
 
-After each accepted commit, undo or redo, the workspace writes the nodes it touched to
-SQLite. The store keeps a mirror of the graph it last stored, children included, which stands
-for the graph before the next transaction when the workspace works out what it touched. It
-rewrites only the changed node,
-property and reference rows, keeps tombstones as rows, and appends one protobuf `Op` per
-operation to the change log, numbered by device and counter and stamped with a hybrid
-logical clock.
-Opening a database migrates it to the current schema, then reads the graph back into
-Harmos. [docs/storage.md](storage.md) is the format contract for other readers.
+The workspace persists the exact originals, ledger changes, structural history, affected
+projection rows, clock and receipts in one transaction. Failed writes retain the prepared
+batch for retry before another publication. The store restores the merge indexes from SQLite.
+On larger graphs, building the search index overlaps loading merge state. A restored
+merge keeps the newest explicit scalar candidate even when masked by a birth or waiting
+for a missing node. SQLite retains the complete operation log for deduplication and transfer. [docs/storage.md](storage.md) is the format contract for other readers.
 
 ## Graph Service
 
@@ -352,10 +343,9 @@ built on it, and [docs/plugins.md](plugins.md) the plugin design that shares its
 ## Sharing From This PC
 
 The app can host a graph for invited peers without a server
-([docs/embedded-engine.md](embedded-engine.md)). `kastalia-storage` sequences the log
-(`server_seq`) and keeps the access list; `kastalia-runtime`'s `Workspace::apply_remote` applies
-remote operations under the `sync` principal, outside personal undo, rebasing pending local
-moves; `kastalia-transport` carries `kastalia.sync.v1` gRPC over iroh; `kastalia-engine::sync`
+([docs/embedded-engine.md](embedded-engine.md)). `kastalia-storage` numbers host receipts
+in `host_receipts`; `kastalia-runtime`'s `Workspace::apply_remote` applies
+remote operations outside personal undo using versions and structural replay; `kastalia-transport` carries `kastalia.sync.v1` gRPC over iroh; `kastalia-engine::sync`
 holds the host service, invites and the replica loop. In the app, the network runs on its own
 Tokio runtime and every graph change arrives as a job on the window's thread, so the edit path is
 unchanged.

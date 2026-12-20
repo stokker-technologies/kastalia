@@ -233,3 +233,174 @@ fn record_fixture() {
     assert!(!path.exists(), "{} is recorded already; fixtures are never edited", path.display());
     write(&path);
 }
+
+#[test]
+fn migration_recovers_unlogged_rows_and_missing_log_entries() {
+    for erase in ["DELETE FROM changes", "DELETE FROM changes WHERE op IN ('create','file','value')"] {
+        let (_dir, path) = copy(&database(6).unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(erase).unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        assert_recorded(&store);
+        assert_eq!(store.graph(), &store.merge().projection().graph);
+        assert!(!store.unsent(100).unwrap().is_empty());
+        drop(store);
+        assert_writable(&path, TASK);
+    }
+}
+
+#[test]
+fn migration_preserves_legacy_redo() {
+    let (_dir, path) = copy(&database(6).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let device = NodeId::generate();
+    // The old create replaced a tombstone. Its parent and text must remain live.
+    let delete = kastalia_domain::Op::Delete(kastalia_domain::DeleteNode { node: OWNERSHIP });
+    let mut payload = Vec::new();
+    prost::Message::encode(&kastalia_storage::store::encode_op(&delete), &mut payload).unwrap();
+    db.execute(
+        "INSERT INTO changes(device,counter,hlc,at,actor,cause,edit,batch,node,op,payload)
+        SELECT ?1,1,max(hlc)+1,0,'local','undo','',1,?2,'delete',?3 FROM changes",
+        rusqlite::params![device.to_string(), OWNERSHIP.to_string(), payload],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO changes(device,counter,hlc,at,actor,cause,edit,batch,node,op,payload)
+        SELECT ?1,2,(SELECT max(hlc)+1 FROM changes),0,'local','redo','',2,node,op,payload FROM changes
+        WHERE node=?2 AND op='create' LIMIT 1",
+        rusqlite::params![device.to_string(), OWNERSHIP.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    assert_recorded(&store);
+    assert_eq!(store.graph(), &store.merge().projection().graph);
+    let changes = store.changes_since(0).unwrap();
+    assert!(
+        changes.iter().any(|r| matches!(kastalia_storage::decode_op(&r.op),Some(kastalia_domain::Op::Undelete(op)) if op.node==OWNERSHIP))
+    );
+}
+
+#[test]
+fn snapshot_repairs_are_unique_and_stay_private_when_copied() {
+    let (_dir, path) = copy(&database(6).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DELETE FROM changes WHERE op='file';
+        UPDATE changes SET hlc=0,server_seq=0,edit='snapshot';
+        INSERT OR REPLACE INTO sync_state VALUES('remote_server','example'),('cursor','1');",
+    )
+    .unwrap();
+    drop(db);
+    let (_other, other) = copy(&path);
+    let private = |path: &Path| {
+        let store = Store::open(path).unwrap();
+        assert_recorded(&store);
+        assert!(store.unsent(100).unwrap().is_empty());
+        let repair = store.changes_since(0).unwrap().into_iter().find(|r| r.edit == "migration").unwrap();
+        assert_ne!(repair.device, store.device_id());
+        repair.device
+    };
+    let id = private(&path);
+    assert_ne!(id, private(&other));
+    let (_copy, copied) = copy(&path);
+    assert_eq!(id, private(&copied));
+    let mut host = Store::open(&copied).unwrap();
+    assert_eq!(host.start_hosting().unwrap(), 0);
+}
+
+#[test]
+fn migration_keeps_snapshot_private_until_originals_replace_it() {
+    let (_host_dir, host_path) = copy(&database(6).unwrap());
+    let (_client_dir, client_path) = copy(&database(6).unwrap());
+    let db = rusqlite::Connection::open(&client_path).unwrap();
+    db.execute("UPDATE changes SET device=?1,hlc=0,server_seq=0,edit='snapshot'", [NodeId::generate().to_string()]).unwrap();
+    db.execute_batch("INSERT OR REPLACE INTO sync_state VALUES('remote_server','example'),('cursor',(SELECT max(seq) FROM changes));")
+        .unwrap();
+    drop(db);
+    let mut client = Store::open(&client_path).unwrap();
+    assert_recorded(&client);
+    assert!(client.unsent(100).unwrap().is_empty());
+    assert_eq!(client.cursor().unwrap(), 0);
+    let mut host = Store::open(&host_path).unwrap();
+    host.start_hosting().unwrap();
+    let originals = host.sequenced_after(0, 1000).unwrap();
+    let batch = client.prepare_remote(&originals, kastalia_storage::store::now()).unwrap();
+    let graph = client.merge().projection().graph;
+    client.persist(&graph, &batch).unwrap();
+    drop(client);
+    let client = Store::open(&client_path).unwrap();
+    assert_eq!(client.graph(), host.graph());
+    assert_eq!(client.merge().ledger(), host.merge().ledger());
+    assert_eq!(client.cursor().unwrap(), host.head());
+    assert!(client.unsent(100).unwrap().is_empty());
+}
+
+#[test]
+fn legacy_subtree_boundaries_and_receipts_survive_migration() {
+    for host in [true, false] {
+        let (_dir, path) = copy(&database(6).unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE nodes SET deleted_at=1,deleted_with=?1 WHERE id IN (?1,?2)",
+            rusqlite::params![OWNERSHIP.to_string(), BORROWING.to_string()],
+        )
+        .unwrap();
+        db.execute_batch("UPDATE changes SET server_seq=seq WHERE seq<=2;").unwrap();
+        if host {
+            db.execute_batch("INSERT OR REPLACE INTO sync_state VALUES('role','host');").unwrap();
+        } else {
+            db.execute_batch(
+                "INSERT OR REPLACE INTO sync_state VALUES('remote_server','example'),('cursor','2'),('remote_role','editor');",
+            )
+            .unwrap();
+        }
+        drop(db);
+        let mut store = Store::open(&path).unwrap();
+        let view = store.merge().projection();
+        assert_eq!(&view.graph, store.graph());
+        assert_eq!(view.deleted_with[&BORROWING], OWNERSHIP, "a hidden child is not independently deleted");
+        assert_eq!(view.deleted_with[&DELETED], DELETED);
+        assert_eq!(store.sequenced_after(0, 2).unwrap().len(), 2);
+        if host {
+            let head = store.start_hosting().unwrap();
+            assert_eq!(head, store.last_change().unwrap());
+            assert_eq!(head, store.start_hosting().unwrap());
+        } else {
+            assert_eq!(store.cursor().unwrap(), 2);
+            assert_eq!(store.sync_value("remote_role").unwrap().as_deref(), Some("editor"));
+            assert_eq!(store.unsent(1000).unwrap().len() as i64, store.last_change().unwrap() - 2);
+        }
+        drop(store);
+        assert_eq!(Store::open(&path).unwrap().graph(), &view.graph);
+    }
+}
+
+#[test]
+fn restored_host_numbers_its_own_receipts_from_one() {
+    let (dir, path) = copy(&database(7).unwrap());
+    let mut host = Store::open(&path).unwrap();
+    let count = host.start_hosting().unwrap();
+    assert!(count > 0);
+    drop(host);
+
+    let target = dir.path().join("restored.db");
+    kastalia_storage::backup::restore_copy(&path, &target).unwrap();
+    let mut restored = Store::open(&target).unwrap();
+    assert!(!restored.is_hosting());
+    assert_eq!(restored.start_hosting().unwrap(), count);
+    assert_eq!(restored.sequenced_after(0, 1).unwrap()[0].server_seq, Some(1));
+}
+
+#[test]
+fn missing_materialized_nodes_are_recovered_from_originals() {
+    let (_dir, path) = copy(&database(6).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    db.execute("DELETE FROM nodes WHERE id=?1", [BORROWING.to_string()]).unwrap();
+    drop(db);
+    let store = Store::open(&path).unwrap();
+    assert_recorded(&store);
+    assert_eq!(store.graph(), &store.merge().projection().graph);
+}

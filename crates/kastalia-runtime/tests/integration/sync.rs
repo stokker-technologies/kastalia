@@ -19,7 +19,7 @@
 // Local Imports
 use kastalia_domain::{
     CreatePage, DeleteBlock, Edit, EditBlock, Graph, InsertBlock, Kind, MoveBlock, NodeId, Property, PropertyKind, SetCollapsed,
-    SetProperty, snapshot,
+    SetProperty,
 };
 use kastalia_runtime::Workspace;
 use kastalia_storage::Envelope;
@@ -70,35 +70,15 @@ fn pull(replica: &mut Workspace, host: &Workspace) {
     replica.apply_remote(&ops).unwrap();
 }
 
-/// Starts a replica from the host's snapshot, as joining does.
+/// Starts a replica from the host's original operations, as joining does.
 fn join(host: &Workspace) -> Workspace {
     join_into(host, Workspace::open_in_memory().unwrap())
 }
 
-/// Builds `replica`, an empty graph, from the host's snapshot.
+/// Builds `replica`, an empty graph, from the host's original operations.
 fn join_into(host: &Workspace, mut replica: Workspace) -> Workspace {
     replica.store_mut().adopt_graph_id(host.store().graph_id()).unwrap();
-    let head = host.store().head();
-    let ops = host.read(snapshot);
-    let origin = NodeId::derive(host.store().graph_id(), &format!("snapshot-{head}"));
-    let envelopes: Vec<Envelope> = ops
-        .iter()
-        .zip(1..)
-        .map(|(op, counter)| Envelope {
-            device: origin,
-            counter,
-            hlc: 0,
-            at: 0,
-            actor: "sync".into(),
-            cause: "edit".into(),
-            edit: "snapshot".into(),
-            batch: 1,
-            op: kastalia_storage::store::encode_op(op),
-            server_seq: Some(0),
-        })
-        .collect();
-    replica.apply_remote(&envelopes).unwrap();
-    replica.store_mut().advance(head).unwrap();
+    pull(&mut replica, host);
     replica
 }
 
@@ -158,6 +138,248 @@ fn edit(workspace: &mut Workspace, sequence: &mut Sequence, author: usize) {
     }
 }
 
+// Share the independent Phase 1 oracle. No storage or fast move replay enters this fold.
+#[path = "../../../kastalia-domain/tests/integration/reference.rs"]
+mod reference;
+
+fn originals(workspace: &Workspace) -> Vec<Envelope> {
+    workspace
+        .store()
+        .changes_since(0)
+        .unwrap()
+        .into_iter()
+        .map(|record| {
+            let mut row = Envelope::from(record);
+            row.server_seq = None;
+            row
+        })
+        .collect()
+}
+
+fn compare(workspace: &Workspace, seed: u64) {
+    use kastalia_domain::merge::{Hlc, Version};
+    let log = originals(workspace)
+        .into_iter()
+        .map(|e| {
+            (
+                Version {
+                    device: e.device,
+                    counter: e.counter,
+                    hlc: Hlc::from_packed(e.hlc).unwrap(),
+                },
+                kastalia_storage::decode_op(&e.op).unwrap(),
+            )
+        })
+        .collect();
+    let (fields, projection) = reference::fold(&log);
+    assert_eq!(workspace.store().merge().ledger(), &fields, "ledger seed {seed}");
+    assert_eq!(workspace.store().merge().projection(), projection, "merge seed {seed}");
+    assert_eq!(shape(workspace), projection.graph, "workspace seed {seed}");
+    assert_eq!(workspace.store().read_graph().unwrap(), projection.graph, "storage seed {seed}");
+    for id in projection.graph.nodes.keys() {
+        assert_eq!(workspace.stamp(*id), projection.stamps[id], "stamp seed {seed}");
+    }
+    let index = projection.index();
+    for page in projection.graph.pages() {
+        let title = projection.graph.page_title(page);
+        assert_eq!(workspace.index().find_page(&title), index.find_page(&title), "index seed {seed}");
+    }
+}
+
+#[test]
+fn independent_migrations_of_the_same_legacy_redo_converge() {
+    let dir = tempfile::tempdir().unwrap();
+    let publisher = dir.path().join("publisher.db");
+    let server = dir.path().join("server.db");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kastalia-storage/tests/fixtures/v6.db");
+    std::fs::copy(fixture, &publisher).unwrap();
+    let db = rusqlite::Connection::open(&publisher).unwrap();
+    let block: String = db.query_row("SELECT node FROM changes WHERE op='delete' LIMIT 1", [], |r| r.get(0)).unwrap();
+    // Version 6 could redo creation over a tombstone. Both copies need a visibility repair.
+    assert_eq!(
+        db.execute(
+            "INSERT INTO changes(device,counter,hlc,at,actor,cause,edit,batch,node,op,payload)
+         SELECT ?1,1,(SELECT max(hlc)+1 FROM changes),0,'local','redo','',1,node,op,payload FROM changes
+         WHERE node=?2 AND op='create' LIMIT 1",
+            rusqlite::params![NodeId::generate().to_string(), block],
+        )
+        .unwrap(),
+        1
+    );
+    db.execute("UPDATE nodes SET deleted_at=NULL,deleted_with=NULL WHERE id=?1", [&block]).unwrap();
+    drop(db);
+    std::fs::copy(&publisher, &server).unwrap();
+    let mut client = Workspace::open(&publisher).unwrap();
+    let mut host = Workspace::open(&server).unwrap();
+    let repair = |w: &Workspace| {
+        originals(w)
+            .into_iter()
+            .find(|e| {
+                e.edit == "migration"
+                    && matches!(kastalia_storage::decode_op(&e.op), Some(kastalia_domain::Op::Undelete(u)) if u.node.to_string()==block)
+            })
+            .unwrap()
+            .device
+    };
+    assert_ne!(repair(&client), repair(&host));
+    host.start_hosting().unwrap();
+    push(&mut client, &mut host);
+    pull(&mut client, &host);
+    assert!(client.store().unsent(1).unwrap().is_empty());
+    let expected = shape(&host);
+    assert!(expected.node(NodeId::parse(&block).unwrap()).is_some());
+    let ledger = host.store().merge().ledger().clone();
+    for workspace in [client, host] {
+        assert_eq!(shape(&workspace), expected);
+        assert_eq!(workspace.store().merge().ledger(), &ledger);
+        workspace.close().unwrap();
+    }
+    for path in [publisher, server] {
+        let reopened = Workspace::open(path).unwrap();
+        assert_eq!(shape(&reopened), expected);
+        assert_eq!(reopened.store().merge().ledger(), &ledger);
+    }
+}
+
+#[test]
+fn independent_receipts_converge_after_partition_and_restart() {
+    for seed in 1..=4 {
+        let bridges = 1 + seed as usize % 2;
+        let mut random = Sequence(seed);
+        let dir = tempfile::tempdir().unwrap();
+        let path = |i: usize| dir.path().join(format!("{i}.db"));
+        let mut replicas: Vec<_> = (0..5).map(|i| Workspace::open(path(i)).unwrap()).collect();
+        let graph = replicas[0].store().graph_id();
+        for workspace in &mut replicas[1..] {
+            workspace.store_mut().adopt_graph_id(graph).unwrap();
+        }
+        for server in &mut replicas[3..] {
+            server.start_hosting().unwrap();
+        }
+        let page = replicas[0].page("Root").unwrap();
+        for n in 0..4 {
+            replicas[0]
+                .apply(InsertBlock {
+                    parent: page,
+                    block: NodeId(100 + n),
+                    order: "V".into(),
+                    content: format!("seed {seed}"),
+                })
+                .unwrap();
+        }
+        let initial = originals(&replicas[0]);
+        for workspace in &mut replicas[1..] {
+            workspace.apply_remote(&initial).unwrap();
+        }
+        // Servers 3 and 4 each have a private client. One or two clients carry originals both ways.
+        let mut routes = vec![(0, 3), (1, 4), (2, 3), (2, 4)];
+        if bridges == 2 {
+            routes.push((1, 3));
+        }
+        for step in 0..24 {
+            let client = random.below(3);
+            edit(&mut replicas[client], &mut random, client);
+            let (a, b) = routes[random.below(if step < 12 { 2 } else { routes.len() })];
+            let (from, to) = if random.below(2) == 0 { (a, b) } else { (b, a) };
+            let mut queue = originals(&replicas[from]);
+            queue.reverse();
+            queue.retain(|_| random.below(3) != 0);
+            if let Some(first) = queue.first().cloned() {
+                queue.push(first);
+            }
+            replicas[to].apply_remote(&queue).unwrap();
+            if step == 13 {
+                replicas.remove(to).close().unwrap();
+                replicas.insert(to, Workspace::open(path(to)).unwrap());
+            }
+        }
+        for _ in 0..5 {
+            for &(a, b) in &routes {
+                let upload = originals(&replicas[a]);
+                replicas[b].apply_remote(&upload).unwrap();
+                let download = originals(&replicas[b]);
+                replicas[a].apply_remote(&download).unwrap();
+            }
+        }
+        let count = replicas[0].store().last_change().unwrap();
+        for (i, workspace) in replicas.into_iter().enumerate() {
+            assert_eq!(workspace.store().last_change().unwrap(), count, "seed {seed}");
+            if i >= 3 {
+                assert_eq!(workspace.store().head(), count, "no echo growth, seed {seed}");
+                assert!(!workspace.reversals().unwrap().undoable);
+            }
+            compare(&workspace, seed);
+            workspace.close().unwrap();
+            compare(&Workspace::open(path(i)).unwrap(), seed);
+        }
+    }
+}
+
+#[test]
+fn future_receipts_survive_restart_and_do_not_hold_up_the_batch() {
+    use kastalia_domain::merge::{FUTURE_ALLOWANCE_MS, Hlc};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("future.db");
+    let mut host = Workspace::open_in_memory().unwrap();
+    let page = host.page("Ready").unwrap();
+    let block = host.read(|graph| graph.nodes[&page].children[0]);
+    host.apply(EditBlock { block, content: "later".into() }).unwrap();
+    host.start_hosting().unwrap();
+    let mut rows = host.store().sequenced_after(0, 10).unwrap();
+    let now = kastalia_storage::store::now();
+    let future = now + FUTURE_ALLOWANCE_MS + 600_000;
+    rows[2].hlc = Hlc::pack(future, 0).unwrap().packed();
+    let mut replica = Workspace::open(&path).unwrap();
+    replica.apply_remote_at(&rows[1..], now).unwrap();
+    assert_eq!(replica.store().cursor().unwrap(), 0);
+    replica.apply_remote_at(&rows, now).unwrap();
+    assert_eq!(replica.store().cursor().unwrap(), 3);
+    assert_eq!(replica.store().last_change().unwrap(), 2);
+    assert!(replica.store().unsent(100).unwrap().is_empty());
+    assert_eq!(shape(&replica).nodes[&block].content, "");
+    replica.close().unwrap();
+    let mut replica = Workspace::open(&path).unwrap();
+    replica.apply_remote_at(&[], future - FUTURE_ALLOWANCE_MS).unwrap();
+    assert_eq!(shape(&replica).nodes[&block].content, "later");
+    assert!(replica.store().unsent(100).unwrap().is_empty());
+    replica.close().unwrap();
+    let mut replica = Workspace::open(&path).unwrap();
+    assert!(replica.store().clock_problem().is_some());
+    replica.apply(EditBlock { block, content: "after rollback".into() }).unwrap();
+    assert!(replica.store().unsent(1).unwrap()[0].hlc > rows[2].hlc);
+    compare(&replica, 0);
+}
+
+#[test]
+fn redo_creation_undeletes_and_preserves_hidden_writes() {
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    let page = workspace.page("Redo").unwrap();
+    let block = shape(&workspace).nodes[&page].children[0];
+    let mut peer = Workspace::open_in_memory().unwrap();
+    peer.apply_remote(&originals(&workspace)).unwrap();
+    workspace.undo().unwrap();
+    peer.apply(EditBlock { block, content: "while hidden".into() }).unwrap();
+    let child = NodeId::generate();
+    peer.apply(InsertBlock {
+        parent: block,
+        block: child,
+        order: "V".into(),
+        content: "child".into(),
+    })
+    .unwrap();
+    workspace.apply_remote(&originals(&peer)).unwrap();
+    assert!(shape(&workspace).tombstones.contains_key(&child));
+    assert_eq!(workspace.deleted_items()[&child], block);
+    let before = workspace.store().last_change().unwrap();
+    workspace.redo().unwrap();
+    let changes = workspace.store().changes_since(before).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|e| matches!(kastalia_storage::decode_op(&e.op), Some(kastalia_domain::Op::Undelete(_)))));
+    assert_eq!(shape(&workspace).nodes[&block].content, "while hidden");
+    assert_eq!(shape(&workspace).nodes[&block].children, [child]);
+    compare(&workspace, 0);
+}
+
 /// Live content as every replica should show it: each node's row, without the order of children
 /// among equal keys, which the id breaks the same way everywhere.
 fn shape(workspace: &Workspace) -> Graph {
@@ -167,7 +389,7 @@ fn shape(workspace: &Workspace) -> Graph {
 /* === Tests === */
 
 #[test]
-fn a_joined_replica_starts_from_the_snapshot_and_follows_edits() {
+fn a_joined_replica_starts_from_originals_and_follows_edits() {
     let mut host = Workspace::open_in_memory().unwrap();
     let (page, block) = (NodeId::generate(), NodeId::generate());
     host.apply(CreatePage {
@@ -201,7 +423,8 @@ fn a_joined_replica_starts_from_the_snapshot_and_follows_edits() {
 
     // Remote Operations Never Enter the Person's Undo.
     assert!(host.undo().unwrap());
-    assert_eq!(host.read(|graph| graph.node(block).unwrap().content.clone()), "before sharing");
+    assert_eq!(host.read(|graph| graph.node(block).unwrap().content.clone()), "from the replica");
+    assert_eq!(host.conflicts(), &[kastalia_domain::merge::Field::Text(block)]);
 }
 
 #[test]
@@ -294,7 +517,7 @@ fn an_outbox_made_under_an_earlier_device_id_is_still_acknowledged() {
 }
 
 #[test]
-fn a_pending_local_write_wins_over_an_earlier_remote_one() {
+fn a_pending_local_write_loses_to_a_newer_remote_one() {
     let mut host = Workspace::open_in_memory().unwrap();
     let (page, block) = (NodeId::generate(), NodeId::generate());
     host.apply(CreatePage {
@@ -307,13 +530,14 @@ fn a_pending_local_write_wins_over_an_earlier_remote_one() {
     host.start_hosting().unwrap();
     let mut replica = join(&host);
 
-    host.apply(EditBlock { block, content: "host".into() }).unwrap();
     replica.apply(EditBlock { block, content: "replica".into() }).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    host.apply(EditBlock { block, content: "host".into() }).unwrap();
     pull(&mut replica, &host);
-    assert_eq!(replica.read(|graph| graph.node(block).unwrap().content.clone()), "replica");
+    assert_eq!(replica.read(|graph| graph.node(block).unwrap().content.clone()), "host");
     push(&mut replica, &mut host);
     pull(&mut replica, &host);
-    assert_eq!(host.read(|graph| graph.node(block).unwrap().content.clone()), "replica");
+    assert_eq!(host.read(|graph| graph.node(block).unwrap().content.clone()), "host");
     assert_eq!(shape(&replica), shape(&host));
 }
 
@@ -342,6 +566,7 @@ fn concurrent_moves_that_would_cycle_converge() {
 
     let order = host.read(|graph| graph.order_at(a, 0, Some(b)));
     host.apply(MoveBlock { block: b, parent: a, order }).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
     let order = replica.read(|graph| graph.order_at(b, 0, Some(a)));
     replica.apply(MoveBlock { block: a, parent: b, order }).unwrap();
     pull(&mut replica, &host);
@@ -405,4 +630,136 @@ fn shuffled_concurrent_histories_converge() {
             assert_eq!(shape(replica), shape(&host), "seed {seed}: replica {index} diverged");
         }
     }
+}
+
+#[test]
+fn late_birth_exposes_the_newest_masked_text_after_reopen() {
+    use kastalia_domain::merge::Hlc;
+    let mut source = Workspace::open_in_memory().unwrap();
+    let page = source.page("Late birth").unwrap();
+    let block = shape(&source).nodes[&page].children[0];
+    for value in ["older", "newer"] {
+        source.apply(EditBlock { block, content: value.into() }).unwrap();
+    }
+    let mut ops = originals(&source);
+    for (op, ms) in ops.iter_mut().zip([1, 5, 3, 4]) {
+        op.hlc = Hlc::pack(ms, 0).unwrap().packed();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.db");
+    let mut writer = Workspace::open(&path).unwrap();
+    writer.apply_remote(&ops).unwrap();
+    assert_eq!(shape(&writer).nodes[&block].content, "");
+    writer.close().unwrap();
+
+    let mut writer = Workspace::open(&path).unwrap();
+    let mut early = ops[1].clone();
+    early.device = NodeId::generate();
+    early.hlc = Hlc::pack(2, 0).unwrap().packed();
+    writer.apply_remote(&[early]).unwrap();
+    assert_eq!(shape(&writer).nodes[&block].content, "newer");
+    writer.apply_remote(&ops).unwrap();
+    let mut conflict = ops[2].clone();
+    conflict.op = ops[3].op.clone();
+    assert!(writer.apply_remote(&[conflict]).is_err());
+    compare(&writer, 5);
+    writer.close().unwrap();
+    compare(&Workspace::open(path).unwrap(), 5);
+}
+
+#[test]
+fn late_move_after_reopen_uses_the_warm_suffix() {
+    use kastalia_domain::merge::{Hlc, Tree};
+    use kastalia_domain::{Op, PlaceNode};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("moves.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Moves").unwrap();
+    let block = shape(&workspace).nodes[&page].children[0];
+    let mut envelope = originals(&workspace).pop().unwrap();
+    let now = Hlc::from_packed(envelope.hlc).unwrap().physical_ms() + 10;
+    envelope.device = NodeId::generate();
+    envelope.counter = 1;
+    envelope.hlc = Hlc::pack(now, 2).unwrap().packed();
+    envelope.op = kastalia_storage::store::encode_op(&Op::Place(PlaceNode {
+        node: block,
+        parent: page,
+        order: "W".into(),
+    }));
+    workspace.apply_remote(std::slice::from_ref(&envelope)).unwrap();
+    workspace.close().unwrap();
+    let mut workspace = Workspace::open(&path).unwrap();
+    assert_eq!(workspace.store().merge().window_len(Tree::Outline), 2);
+    envelope.counter = 2;
+    envelope.hlc = Hlc::pack(now, 1).unwrap().packed();
+    let batch = workspace.store_mut().prepare_remote(std::slice::from_ref(&envelope), now).unwrap();
+    assert!(!batch.delta.replay[&Tree::Outline].rebuilt);
+    assert_eq!(batch.delta.replay[&Tree::Outline].visited, 2);
+    workspace.store_mut().reload_merge().unwrap();
+    workspace.apply_remote(&[envelope]).unwrap();
+    compare(&workspace, 1);
+}
+
+#[test]
+fn host_does_not_ack_a_future_push_before_admission() {
+    use kastalia_domain::merge::Hlc;
+    let mut client = Workspace::open_in_memory().unwrap();
+    client.page("Mixed").unwrap();
+    let mut ops = originals(&client);
+    let now = kastalia_storage::store::now();
+    ops[0].hlc = Hlc::pack(now + 400_000, 0).unwrap().packed();
+    let mut host = Workspace::open_in_memory().unwrap();
+    host.start_hosting().unwrap();
+    host.apply_remote_at(&ops, now).unwrap();
+    assert_eq!(host.store().head(), 1);
+    assert_eq!(host.store().sequence_of(ops[0].device, ops[0].counter).unwrap(), None);
+    host.apply_remote_at(&[], now + 100_000).unwrap();
+    assert_eq!(host.store().head(), 2);
+    host.apply_remote_at(&ops, now + 100_000).unwrap();
+    assert_eq!(host.store().head(), 2);
+    compare(&host, 2);
+}
+
+#[test]
+fn file_blocks_survive_redo_reverse_delivery_and_reopen() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("files.db");
+    let mut writer = Workspace::open(&path).unwrap();
+    let page = writer.page("Files").unwrap();
+    let ids = writer.add_files(page, &[("notes.txt".into(), b"body".to_vec())]).unwrap();
+    let expected = shape(&writer);
+    let hash = expected.nodes[&ids[0]].files[0].hash.clone();
+    assert!(writer.undo().unwrap());
+    assert!(shape(&writer).tombstone(ids[0]).is_some());
+    assert!(writer.redo().unwrap());
+    assert_eq!(shape(&writer), expected);
+    let mut reader = Workspace::open_in_memory().unwrap();
+    for e in originals(&writer).into_iter().rev() {
+        reader.apply_remote(&[e]).unwrap();
+    }
+    assert_eq!(shape(&reader), expected);
+    compare(&reader, 3);
+    writer.close().unwrap();
+    let reopened = Workspace::open(&path).unwrap();
+    assert_eq!(shape(&reopened), expected);
+    assert_eq!(reopened.blobs().get(&hash).unwrap(), b"body");
+    compare(&reopened, 3);
+}
+
+#[test]
+fn undo_updates_an_owned_field_hidden_by_a_peer() {
+    let mut writer = Workspace::open_in_memory().unwrap();
+    let page = writer.page("Hidden").unwrap();
+    let block = shape(&writer).nodes[&page].children[0];
+    writer.apply(EditBlock { block, content: "local".into() }).unwrap();
+    let mut peer = Workspace::open_in_memory().unwrap();
+    peer.apply_remote(&originals(&writer)).unwrap();
+    peer.apply(DeleteBlock { block }).unwrap();
+    writer.apply_remote(&originals(&peer)).unwrap();
+    assert!(writer.undo().unwrap());
+    assert!(writer.conflicts().is_empty());
+    assert!(shape(&writer).tombstones[&block].content.is_empty());
+    assert!(writer.redo().unwrap());
+    assert_eq!(shape(&writer).tombstones[&block].content, "local");
+    compare(&writer, 4);
 }

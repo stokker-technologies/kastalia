@@ -1,0 +1,424 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Prepare and store a batch of original envelopes.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::{BTreeMap, BTreeSet};
+
+// Third Party Imports
+use prost::Message;
+use rusqlite::{OptionalExtension, Transaction, params};
+
+// Local Imports
+use crate::store::{self, encode_op};
+use crate::{Context, Envelope, Error, Result, Store, decode_op, ledger, sync};
+use kastalia_domain::merge::{ClockError, Delta, FUTURE_ALLOWANCE_MS, Hlc, Merge, Version};
+use kastalia_domain::{Graph, NodeId, Op, Stamp};
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+#[derive(Default)]
+pub struct Batch {
+    pub originals: Vec<Envelope>,
+    pub deferred: Vec<Envelope>,
+    pub ids: BTreeSet<NodeId>,
+    pub delta: Delta,
+    pub duplicates: usize,
+    pub acknowledged: usize,
+    receipts: BTreeMap<i64, (NodeId, i64)>,
+    cursor: Option<i64>,
+    reset: bool,
+    local: bool,
+    pub(crate) single: Option<(NodeId, NodeId)>,
+}
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+/* === Public Functions === */
+
+impl Batch {
+    /// A local scalar can be applied directly only when its target is visible.
+    pub fn direct_patch(&self) -> bool {
+        self.single.is_some() && self.delta.history.is_empty()
+    }
+}
+
+impl Store {
+    pub fn merge(&self) -> &Merge {
+        &self.merge
+    }
+
+    pub fn clock_problem(&self) -> Option<ClockError> {
+        self.merge.clock().check(store::now()).err()
+    }
+
+    pub fn reload_merge(&mut self) -> Result<()> {
+        let hlc: i64 = self.connection.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key='hlc'", [], |r| r.get(0))?;
+        self.merge = ledger::restore(&self.connection, Hlc::from_packed(hlc)?, store::now())?;
+        Ok(())
+    }
+
+    pub fn prepare_local(&mut self, context: Context<'_>, at: i64) -> Result<Batch> {
+        let mut batch = Batch { local: true, ..Batch::default() };
+        let mut clock = self.merge.clock();
+        let mut counter = self.counter;
+        let mut ops = Vec::new();
+        for op in context.ops {
+            let version = Version::issue(self.device, &mut counter, &mut clock, at)?;
+            ops.push((version, op.clone()));
+            batch.originals.push(Envelope {
+                device: self.device,
+                counter,
+                hlc: clock.packed(),
+                at,
+                actor: context.actor.into(),
+                cause: context.cause.as_str().into(),
+                edit: context.edit.into(),
+                batch: self.counter + 1,
+                op: encode_op(op),
+                server_seq: None,
+            });
+        }
+        // A rolled-back device can still issue monotone local stamps.
+        let movement = match context.ops {
+            [Op::Place(place)] => Some((place.node, self.merge.location(place.node))),
+            _ => None,
+        };
+        batch.delta = self.merge.merge(ops, at.max(clock.physical_ms()))?;
+        if let Some((node, before)) = movement
+            && before.0.is_some()
+            && before.1.is_none()
+            && before == self.merge.location(node)
+        {
+            // A move within the same visible page changes the two child lists in memory,
+            // but only the moved block has a different SQLite row.
+            batch.delta.subtrees.remove(&node);
+            batch.single = before.0.map(|page| (node, page));
+        } else if let [op @ (Op::Text(_) | Op::Title(_) | Op::Fold(_))] = context.ops
+            && let (Some(page), None) = self.merge.location(op.node())
+        {
+            batch.single = Some((op.node(), page));
+        }
+        if batch.delta.fields.is_empty() {
+            batch.single = None;
+        }
+        batch.ids = self.merge.affected(&batch.delta);
+        Ok(batch)
+    }
+
+    pub fn prepare_remote(&mut self, envelopes: &[Envelope], now: i64) -> Result<Batch> {
+        let mut batch = Batch::default();
+        let limit = Hlc::pack(now.saturating_add(FUTURE_ALLOWANCE_MS), u16::MAX).map_or(i64::MAX, Hlc::packed);
+        let ready = sync::due(&self.connection, limit)?;
+        let mut seen = BTreeMap::new();
+        let mut ops = Vec::new();
+        for e in envelopes.iter().chain(&ready) {
+            let id = (e.device, e.counter);
+            if !self.hosting
+                && let Some(seq) = e.server_seq.filter(|s| *s > 0)
+                && let Some(old) = batch.receipts.insert(seq, id)
+                && old != id
+            {
+                return Err(Error::Conflict(e.device, e.counter));
+            }
+            if let Some(prev) = seen.insert(id, e) {
+                if prev.hlc != e.hlc || prev.op != e.op {
+                    return Err(Error::Conflict(e.device, e.counter));
+                }
+                batch.duplicates += 1;
+                continue;
+            }
+            let hlc = Hlc::from_packed(e.hlc)?;
+            let version = Version {
+                device: e.device,
+                counter: e.counter,
+                hlc,
+            };
+            if e.counter <= 0 {
+                return Err(kastalia_domain::merge::MergeError::Counter(version).into());
+            }
+            let stored = self
+                .connection
+                .prepare(
+                    "SELECT hlc,payload,0 FROM changes WHERE device=?1 AND counter=?2
+                UNION ALL SELECT hlc,payload,1 FROM deferred WHERE device=?1 AND counter=?2",
+                )?
+                .query_row(params![e.device.to_string(), e.counter], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, bool>(2)?))
+                })
+                .optional()?;
+            if let Some((stamp, payload, deferred)) = stored {
+                if stamp != e.hlc || payload != e.op.encode_to_vec() {
+                    return Err(Error::Conflict(e.device, e.counter));
+                }
+                if !deferred {
+                    if e.server_seq.is_some() && self.is_unsent(e.device, e.counter)? {
+                        batch.acknowledged += 1;
+                    } else {
+                        batch.duplicates += 1;
+                    }
+                    continue;
+                }
+            }
+            if let Err(err) = hlc.check(now) {
+                eprintln!("deferring {}:{}: {err}", e.device, e.counter);
+                batch.deferred.push(e.clone());
+                continue;
+            }
+            if let Some(op) = decode_op(&e.op) {
+                ops.push((version, op));
+            }
+            batch.originals.push(e.clone());
+        }
+        // Superseded scalars need not be resident after reopen. The version index still
+        // detects reuse of their stamps, even if the payload has left the merge cache.
+        let mut reused = BTreeSet::new();
+        if !ops.is_empty() {
+            let mut known = self.connection.prepare("SELECT EXISTS(SELECT 1 FROM changes WHERE hlc=?1 AND device=?2 AND counter<>?3)")?;
+            for (v, _) in &ops {
+                if known.query_row(params![v.hlc.packed(), v.device.to_string(), v.counter], |r| r.get::<_, bool>(0))? {
+                    reused.insert((v.device, v.hlc));
+                }
+            }
+        }
+        if !batch.receipts.is_empty() {
+            // Invalid input must fail before publication, never enter the disk retry queue.
+            let mut identities = BTreeSet::new();
+            for (&seq, &(device, counter)) in &batch.receipts {
+                if !identities.insert((device, counter)) {
+                    return Err(Error::Conflict(device, counter));
+                }
+                sync::validate_receipt(&self.connection, device, counter, seq)?;
+            }
+            let cursor = sync::contiguous(&self.connection, &batch.receipts.keys().copied().collect())?;
+            batch.cursor = Some(cursor);
+            let cut: i64 = self.connection.query_row("SELECT snapshot_cut FROM sync_links WHERE link=1", [], |r| r.get(0))?;
+            if cut > 0 && cursor >= cut {
+                // Retire invented snapshot identities only once their originals are durable.
+                let mut merge = Merge::restore(self.merge.clock(), now, [], [], [])?;
+                let mut originals = ledger::originals(&self.connection, false)?;
+                originals.extend(ops);
+                batch.delta = merge.merge(originals, now.max(self.merge.clock().physical_ms()))?;
+                batch.ids.extend(self.merge.ledger().keys().filter_map(|f| match f {
+                    kastalia_domain::merge::Field::Birth(id) => Some(*id),
+                    _ => None,
+                }));
+                self.merge = merge;
+                batch.reset = true;
+                ops = Vec::new();
+            }
+        }
+        if !batch.reset {
+            batch.delta = self.merge.merge(ops, now)?;
+        }
+        batch.ids.extend(self.merge.affected(&batch.delta));
+        for id in &batch.delta.conflicting_births {
+            eprintln!("conflicting creates for {id}");
+        }
+        batch.delta.reused_stamps.extend(reused);
+        for (device, stamp) in &batch.delta.reused_stamps {
+            eprintln!("device {device} reused clock {}", stamp.packed());
+        }
+        Ok(batch)
+    }
+
+    /// Retry with exactly the same prepared originals and delta after any SQLite failure.
+    pub fn persist(&mut self, graph: &Graph, batch: &Batch) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        let mut counter = self.counter;
+        if batch.reset {
+            tx.execute_batch(
+                "DELETE FROM ledger; DELETE FROM movements; DELETE FROM changes WHERE provisional=1;
+                UPDATE sync_links SET snapshot_cut=0 WHERE link=1;",
+            )?;
+        }
+        for (i, e) in batch.originals.iter().enumerate() {
+            let local = if batch.local { self.merge.operation(batch.delta.accepted[i]) } else { None };
+            append(&tx, e, self.hosting, false, local)?;
+            if !batch.local {
+                tx.execute("DELETE FROM deferred WHERE device=?1 AND counter=?2", params![e.device.to_string(), e.counter])?;
+            }
+            if e.device == self.device {
+                counter = counter.max(e.counter);
+            }
+        }
+        for e in &batch.deferred {
+            tx.execute(
+                "INSERT OR IGNORE INTO deferred VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![e.device.to_string(), e.counter, e.hlc, e.at, e.actor, e.cause, e.edit, e.batch, e.op.encode_to_vec()],
+            )?;
+        }
+        for (&seq, &(device, counter)) in &batch.receipts {
+            sync::receipt(&tx, device, counter, seq)?;
+        }
+        if let Some(cursor) = batch.cursor {
+            tx.execute("UPDATE sync_links SET cursor=?1 WHERE link=1", [cursor])?;
+        }
+        ledger::save(&tx, &batch.delta)?;
+        let stamps = if let Some((node, page)) = batch.single {
+            let version = batch.delta.accepted[0];
+            let op = self.merge.operation(version).expect("accepted local operation");
+            write_single(&tx, node, page, op, version.hlc.physical_ms(), &self.stamps)?
+        } else {
+            write_nodes(&tx, graph, &self.merge, &batch.ids)?
+        };
+        tx.execute(
+            "UPDATE meta SET value=CASE key WHEN 'counter' THEN ?1 ELSE ?2 END WHERE key IN ('counter','hlc')",
+            params![counter.to_string(), self.merge.clock().packed().to_string()],
+        )?;
+        let head = if self.hosting && !batch.originals.is_empty() {
+            sync::host_head(&tx)?
+        } else {
+            batch.receipts.last_key_value().map_or(self.head, |(&seq, _)| self.head.max(seq))
+        };
+        tx.commit()?;
+        self.counter = counter;
+        self.head = head;
+        for (id, stamp) in stamps {
+            if let Some(stamp) = stamp {
+                self.stamps.insert(id, stamp);
+            } else {
+                self.stamps.remove(&id);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn append(tx: &Transaction<'_>, e: &Envelope, host: bool, provisional: bool, known: Option<&Op>) -> Result<()> {
+    let decoded;
+    let op = if known.is_some() {
+        known
+    } else {
+        decoded = decode_op(&e.op);
+        decoded.as_ref()
+    };
+    let (node, name) = op.map_or((String::new(), "unknown"), |op| (op.node().to_string(), op.name()));
+    tx.prepare(
+        "INSERT INTO changes(device,counter,hlc,at,actor,cause,edit,batch,node,op,payload,provisional)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+    )?
+    .execute(params![
+        e.device.to_string(),
+        e.counter,
+        e.hlc,
+        e.at,
+        e.actor,
+        e.cause,
+        e.edit,
+        e.batch,
+        node,
+        name,
+        e.op.encode_to_vec(),
+        provisional
+    ])?;
+    if host && !provisional {
+        tx.execute("INSERT INTO host_receipts(device,counter) VALUES(?1,?2)", params![e.device.to_string(), e.counter])?;
+    }
+    Ok(())
+}
+
+/// One winning local register on a visible node whose page did not change.
+/// Its freshly issued clock dominates every contribution, including the page's previous maximum.
+fn write_single(
+    tx: &Transaction<'_>, node: NodeId, page: NodeId, op: &Op, at: i64, stamps: &std::collections::HashMap<NodeId, Stamp>,
+) -> Result<BTreeMap<NodeId, Option<Stamp>>> {
+    let key = node.to_string();
+    match op {
+        Op::Text(t) => {
+            tx.execute("UPDATE blocks SET content=?2 WHERE id=?1", params![key, t.text])?;
+            store::write_refs(tx, &key, &t.text, false)?;
+        }
+        Op::Fold(f) => {
+            tx.execute("UPDATE blocks SET collapsed=?2 WHERE id=?1", params![key, f.collapsed])?;
+        }
+        Op::Title(t) => {
+            tx.execute(
+                "UPDATE pages SET title=?2,name=?3 WHERE id=?1",
+                params![key, t.title, kastalia_domain::markup::normalize(&t.title)],
+            )?;
+        }
+        Op::Place(p) => {
+            tx.execute("UPDATE blocks SET parent=?2,order_key=?3 WHERE id=?1", params![key, p.parent.to_string(), p.order])?;
+        }
+        _ => unreachable!("only local scalar edits and moves on the same page"),
+    }
+    tx.execute("UPDATE contributions SET updated_at=?2 WHERE node=?1 AND updated_at<>?2", params![key, at])?;
+    tx.execute("UPDATE nodes SET updated_at=?3 WHERE id IN (?1,?2) AND updated_at<>?3", params![key, page.to_string(), at])?;
+    Ok([node, page].into_iter().map(|id| (id, Some(Stamp { updated_at: at, ..stamps[&id] }))).collect())
+}
+
+/// Keep a separate indexed maximum so a cross-page move can lower the old page's time.
+pub(crate) fn write_nodes(
+    tx: &Transaction<'_>, graph: &Graph, merge: &Merge, ids: &BTreeSet<NodeId>,
+) -> Result<BTreeMap<NodeId, Option<Stamp>>> {
+    let mut pages = BTreeSet::new();
+    let mut stamps = BTreeMap::new();
+    for &id in ids {
+        let key = id.to_string();
+        let old: Option<String> =
+            tx.prepare("SELECT page FROM contributions WHERE node=?1")?.query_row([&key], |r| r.get(0)).optional()?.flatten();
+        if let Some(old) = old {
+            pages.insert(store::parse_id(&old)?);
+        }
+        let Some(node) = graph.node(id).or_else(|| graph.tombstone(id)) else {
+            tx.execute("DELETE FROM nodes WHERE id=?1", [key])?;
+            stamps.insert(id, None);
+            continue;
+        };
+        let (page, deleted) = merge.location(id);
+        let stamp = merge.stamp(id).unwrap_or_default();
+        store::write(tx, page, id, node, deleted, stamp)?;
+        stamps.insert(id, Some(stamp));
+        pages.extend(page);
+        tx.prepare("INSERT OR REPLACE INTO contributions VALUES(?1,?2,?3)")?.execute(params![
+            key,
+            page.map(|p| p.to_string()),
+            stamp.updated_at
+        ])?;
+    }
+    for page in pages {
+        if !graph.node(page).or_else(|| graph.tombstone(page)).is_some_and(|node| node.kind == kastalia_domain::Kind::Page) {
+            continue;
+        }
+        let key = page.to_string();
+        tx.prepare("UPDATE nodes SET updated_at=(SELECT MAX(updated_at) FROM contributions WHERE page=?1) WHERE id=?1")?.execute([&key])?;
+        stamps.insert(
+            page,
+            Some(tx.prepare("SELECT created_at,updated_at FROM nodes WHERE id=?1")?.query_row([key], |r| {
+                Ok(Stamp {
+                    created_at: r.get(0)?,
+                    updated_at: r.get(1)?,
+                })
+            })?),
+        );
+    }
+    Ok(stamps)
+}
+
+/* === Private Functions === */
+
+/* === Tests === */

@@ -7,9 +7,7 @@
  * ***
  */
 
-// One open graph. Harmos owns the edit history and undo; SQLite receives each accepted change and
-// its field-level operations. The workspace blocks on its own Tokio executor so a synchronous UI
-// thread can drive it directly.
+// One open graph. Harmos publishes resolved edits and SQLite keeps their originals and winners.
 
 /* === Modules === */
 
@@ -18,28 +16,29 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // Third Party Imports
 use harmos_runtime::Response;
-use harmos_runtime::state::{Focus, Link, Position, PrincipalId, Reversals, Transaction};
+use harmos_runtime::state::{Reversals, Transaction};
 use harmos_runtime::storage::StorageLayout;
 use harmos_runtime::storage::tools::LayoutStatus;
 
 // Local Imports
-use crate::application::{Runtime, StateManager};
+use crate::application::Runtime;
 use crate::error::{Error, Result};
 use crate::journal;
 use kastalia_blobs::{BlobStore, Folder, Memory};
 use kastalia_domain::markup::normalize;
+use kastalia_domain::merge::{Field, Version};
 use kastalia_domain::namespace;
 use kastalia_domain::{
     ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, PageTitle,
-    Patch, Query, Rebase, RenamePage, SetProperty, Settled, Slot, Stamp,
+    Query, RenamePage, SetProperty, Stamp, invert,
 };
-use kastalia_storage::{Cause, Context, Envelope, Store, decode_op};
+use kastalia_storage::{Batch, Cause, Context, Envelope, Store, store::now};
 
 /* === Constants === */
 
@@ -56,6 +55,9 @@ pub const UPKEEP: &str = "upkeep";
 /// How many times closing asks Harmos to stop before reporting its error.
 const STOP_ATTEMPTS: usize = 3;
 
+/// Combined undo and redo budget across all principals in one open workspace.
+const HISTORY_LIMIT: usize = 1024;
+
 /// How long a blob no graph row names waits in the blob store's trash before it is deleted for good.
 pub const BLOB_TRASH_KEPT: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -71,8 +73,7 @@ pub struct Applied {
     /// Operations applied to the graph.
     pub applied: usize,
 
-    /// New operations logged without being applied, because a pending local write to the same
-    /// field wins or this build does not know them.
+    /// Losing, waiting or deferred operations.
     pub skipped: usize,
 
     /// This replica's own operations, now acknowledged.
@@ -82,44 +83,29 @@ pub struct Applied {
     pub duplicates: usize,
 }
 
-/// One followed transaction on its way to SQLite.
-#[derive(Clone, Debug)]
-struct Logged {
-    cause: Cause,
-
-    /// The edit's snake-case name, or empty for an undo or redo.
-    edit: String,
-
-    /// The operations to log; none for a remote batch, which is logged with its own ids.
+/// One personal compensation. The guard names the operation whose effect it can reverse.
+#[derive(Clone, Default)]
+struct Compensation {
     ops: Vec<Op>,
-
-    /// The principal that made it.
-    actor: String,
-
-    /// The nodes whose rows it changed.
-    touched: Vec<NodeId>,
-
-    /// Whether its operations leave out which rows changed, as for a rebase.
-    whole: bool,
+    guards: BTreeMap<Field, Version>,
+    previous: BTreeMap<Field, Version>,
 }
 
-/// One field an operation writes, for matching remote writes against pending local ones.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Field {
-    Exists(NodeId),
-    Place(NodeId),
-    Text(NodeId),
-    Title(NodeId),
-    Fold(NodeId),
-    Value(NodeId, String),
-    File(NodeId, FileId),
+struct Step {
+    principal: String,
+    revision: u64,
+    change: Compensation,
+}
+
+#[derive(Default)]
+struct History {
+    undo: VecDeque<Step>,
+    redo: VecDeque<Step>,
 }
 
 pub struct Workspace {
     executor: tokio::runtime::Runtime,
     runtime: Runtime,
-    editor: StateManager,
-    principal: PrincipalId,
 
     /// The principal's name, written as the change log's actor.
     actor: String,
@@ -128,18 +114,12 @@ pub struct Workspace {
     blobs: Arc<dyn BlobStore>,
     index: Index,
 
-    /// The last Harmos entry applied to the served graph and SQLite. Commits, undos and redos are
-    /// followed through the history's feed of applied transactions, so the workspace keeps no undo
-    /// stack of its own.
-    seen: Position,
     revision: u64,
-
-    /// The transactions of a write to SQLite that failed. The next write writes their nodes too and
-    /// logs their operations first, so neither the rows nor the change log lose anything.
-    pending: Vec<Logged>,
-
-    /// The envelopes of the remote operations being committed, logged in place of local ids.
-    remote: Option<Vec<Envelope>>,
+    pending: Option<Batch>,
+    history: History,
+    // Undo of a later change hands the field back to the previous edit for successive undo.
+    restored: BTreeMap<Field, (Version, Version)>,
+    conflicts: Vec<Field>,
 
     /// The database file, or `None` in memory.
     path: Option<PathBuf>,
@@ -184,7 +164,8 @@ impl Workspace {
     pub fn open_with_as(path: impl AsRef<Path>, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
         let path = path.as_ref();
         let lock = lock(path)?;
-        let mut workspace = Self::with(Store::open(path)?, blobs, principal)?;
+        let (store, index) = Store::open_indexed(path)?;
+        let mut workspace = Self::with(store, index, blobs, principal)?;
         workspace.path = Some(path.to_owned());
         workspace._lock = Some(lock);
         // Pages From Before Page Names Take Their Own Names Here, Whoever Opens the Graph. A Graph
@@ -199,35 +180,32 @@ impl Workspace {
 
     /// An empty graph in memory, with edits attributed to `principal`.
     pub fn open_in_memory_as(principal: &str) -> Result<Self> {
-        Self::with(Store::open_in_memory()?, Box::new(Memory::default()), principal)
+        Self::with(Store::open_in_memory()?, Index::default(), Box::new(Memory::default()), principal)
     }
 
-    fn with(mut store: Store, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
+    fn with(mut store: Store, index: Index, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
         // Harmos Holds the Only Copy of the Graph From Here On.
         let graph = store.take_graph();
-        let index = Index::build(&graph);
         let executor = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-harmos").enable_all().build()?;
         let runtime = executor.block_on(Runtime::start(graph, ())).map_err(Error::history)?;
         let actor = principal.to_owned();
-        let principal = PrincipalId::new(principal);
-        let editor = runtime.state.as_principal(principal.clone());
-        let seen = runtime.state.applied();
-        Ok(Self {
+        let mut workspace = Self {
             executor,
             runtime,
-            editor,
-            principal,
             actor,
             store,
             blobs: Arc::from(blobs),
             index,
-            seen,
             revision: 0,
-            pending: Vec::new(),
-            remote: None,
+            pending: None,
+            history: History::default(),
+            restored: BTreeMap::new(),
+            conflicts: Vec::new(),
             path: None,
             _lock: None,
-        })
+        };
+        workspace.apply_remote(&[])?;
+        Ok(workspace)
     }
 
     /// The database file, or `None` for a graph in memory.
@@ -270,24 +248,97 @@ impl Workspace {
 
     /// Applies an edit through the Harmos history and stores the result.
     pub fn apply(&mut self, edit: impl Into<Edit>) -> Result<()> {
-        let edit = edit.into();
-        // Check Here Too, So a Refusal Reaches the Caller as a Typed Graph Error.
-        self.read(|graph| edit.check(graph))?;
-        self.editor.blocking_commit_owned(Response::new(edit)).map_err(Error::history)?;
-        self.follow()
+        self.apply_as(&self.actor.clone(), edit)
     }
 
-    /// Applies an edit on behalf of `principal`, such as an agent connected to the app: the change
-    /// log records it as the actor, and only that principal's undo takes it back.
     pub fn apply_as(&mut self, principal: &str, edit: impl Into<Edit>) -> Result<()> {
-        if principal == self.actor {
-            return self.apply(edit);
-        }
+        self.save_pending()?;
         let edit = edit.into();
         self.read(|graph| edit.check(graph))?;
-        let editor = self.runtime.state.as_principal(PrincipalId::new(principal));
-        editor.blocking_commit_owned(Response::new(edit)).map_err(Error::history)?;
-        self.follow()
+        let ops = edit.ops();
+        let inverse = self.local(principal, Cause::Edit, &snake(edit.name()), &ops, &BTreeMap::new())?;
+        if principal != SYNC && principal != UPKEEP {
+            let mut dropped = Vec::new();
+            self.history.redo.retain(|step| {
+                if step.principal != principal {
+                    return true;
+                }
+                dropped.extend(step.change.guards.keys().cloned());
+                false
+            });
+            self.history.undo.push_back(Step {
+                principal: principal.into(),
+                revision: self.revision,
+                change: inverse,
+            });
+            if self.history.undo.len() + self.history.redo.len() > HISTORY_LIMIT {
+                let undo = &mut self.history.undo;
+                let redo = &mut self.history.redo;
+                let oldest = if redo.front().is_some_and(|r| r.revision < undo[0].revision) { redo } else { undo };
+                dropped.extend(oldest.pop_front().unwrap().change.guards.into_keys());
+            }
+            self.forget_guards(dropped);
+        }
+        self.save_pending()
+    }
+
+    // An ownership alias exists solely to allow successive reversals of a field.
+    fn forget_guards(&mut self, fields: impl IntoIterator<Item = Field>) {
+        for field in fields {
+            if self.restored.contains_key(&field)
+                && !self.history.undo.iter().chain(&self.history.redo).any(|s| s.change.guards.contains_key(&field))
+            {
+                self.restored.remove(&field);
+            }
+        }
+    }
+
+    fn owner(&self, field: &Field) -> Option<Version> {
+        let version = *self.store.merge().ledger().get(field)?;
+        Some(match self.restored.get(field) {
+            Some(&(current, prior)) if current == version => prior,
+            _ => version,
+        })
+    }
+
+    fn local(&mut self, principal: &str, cause: Cause, edit: &str, ops: &[Op], restore: &BTreeMap<Field, Version>) -> Result<Compensation> {
+        let mut inverse = Compensation {
+            ops: self.read(|graph| invert(ops, graph)),
+            ..Compensation::default()
+        };
+        for op in ops {
+            let field = Field::target(op);
+            if let Some(owner) = self.owner(&field) {
+                inverse.previous.insert(field, owner);
+            }
+        }
+        let context = Context {
+            actor: principal,
+            cause,
+            edit,
+            ops,
+            remote: None,
+            whole: false,
+        };
+        let batch = self.store.prepare_local(context, now())?;
+        let mut versions = BTreeMap::new();
+        for (op, v) in ops.iter().zip(&batch.delta.accepted) {
+            versions.insert(Field::target(op), *v);
+        }
+        // An undo can still own a register after its node has been hidden by a peer.
+        // Publish the resolved slot in that case so the write reaches the tombstone too.
+        let direct = batch.direct_patch();
+        let edit = direct.then(|| Edit::Patch(kastalia_domain::Patch { ops: ops.to_vec() }));
+        self.publish(batch, edit)?;
+        for (field, version) in versions {
+            self.restored.remove(&field);
+            let target = restore.get(&field).copied().unwrap_or(version);
+            if target != version {
+                self.restored.insert(field.clone(), (version, target));
+            }
+            inverse.guards.insert(field, target);
+        }
+        Ok(inverse)
     }
 
     /// Undoes the latest edit of the workspace's principal; returns whether there was one.
@@ -302,177 +353,109 @@ impl Workspace {
 
     /// Undoes the latest edit of `principal`, leaving every other principal's edits in place.
     pub fn undo_as(&mut self, principal: &str) -> Result<bool> {
-        if !self.reversals_of(principal)?.undoable {
-            return Ok(false);
-        }
-        self.runtime.state.blocking_undo(PrincipalId::new(principal), Focus::all()).map_err(Error::history)?;
-        self.follow()?;
-        Ok(true)
+        self.reverse(principal, Cause::Undo)
     }
 
-    /// Redoes the latest undone edit of `principal`.
     pub fn redo_as(&mut self, principal: &str) -> Result<bool> {
-        if !self.reversals_of(principal)?.redoable {
-            return Ok(false);
+        self.reverse(principal, Cause::Redo)
+    }
+
+    /// Fields skipped by the last undo or redo, available to the caller for conflict reporting.
+    pub fn conflicts(&self) -> &[Field] {
+        &self.conflicts
+    }
+
+    fn reverse(&mut self, principal: &str, cause: Cause) -> Result<bool> {
+        self.save_pending()?;
+        self.conflicts.clear();
+        let undo = cause == Cause::Undo;
+        let from = if undo { &self.history.undo } else { &self.history.redo };
+        let Some(index) = from.iter().rposition(|s| s.principal == principal) else { return Ok(false) };
+        let mut change = from[index].change.clone();
+        for (field, owner) in &change.guards {
+            if self.owner(field) != Some(*owner) {
+                self.conflicts.push(field.clone());
+            }
         }
-        self.runtime.state.blocking_redo(PrincipalId::new(principal), Focus::all()).map_err(Error::history)?;
-        self.follow()?;
+        change.ops.retain(|op| !self.conflicts.contains(&Field::target(op)));
+        let next = if change.ops.is_empty() { None } else { Some(self.local(principal, cause, "", &change.ops, &change.previous)?) };
+        let history = &mut self.history;
+        let (from, to) = if undo { (&mut history.undo, &mut history.redo) } else { (&mut history.redo, &mut history.undo) };
+        let removed = from.remove(index).unwrap();
+        if let Some(change) = next {
+            to.push_back(Step {
+                principal: removed.principal,
+                revision: self.revision,
+                change,
+            });
+        }
+        self.forget_guards(removed.change.guards.into_keys());
+        self.save_pending()?;
         Ok(true)
     }
 
-    /// Applies operations from other replicas, as one transaction of the [`SYNC`] principal, so they
-    /// never enter a person's undo. On a replica they are the next page of the sequenced log, in
-    /// order and without gaps, and the cursor moves to the last; on a host they are a peer's push,
-    /// which the host sequences. Each is logged once, with its own id, clock and sequence number:
-    /// this replica's own operations coming back are only acknowledged, and ones the log already
-    /// holds are skipped.
-    ///
-    /// On a replica, a remote write to a field that a pending local operation also writes is
-    /// logged but not applied, because the local one is sequenced later and wins on every replica.
-    /// A remote move that would put a node under itself because of a pending local move takes that
-    /// local move back first, as every other replica will skip it. A host has nothing pending.
+    /// Deleted Items includes every hidden descendant, paired with its nearest deletion root.
+    pub fn deleted_items(&self) -> BTreeMap<NodeId, NodeId> {
+        self.read(|graph| graph.tombstones.keys().filter_map(|&id| self.store.merge().location(id).1.map(|root| (id, root))).collect())
+    }
+
+    /// A pull or a push, including duplicate receipts and any deferred operations now due.
     pub fn apply_remote(&mut self, envelopes: &[Envelope]) -> Result<Applied> {
-        let device = self.store.device_id();
-        let mut outcome = Applied::default();
-        let mut acks = Vec::new();
-        let mut fresh = Vec::new();
-        for envelope in envelopes {
-            // This Replica's Own Operations Come Back Sequenced, Including Ones Made Under an Earlier
-            // Device Id of This File, Which Wait Unsent.
-            if envelope.device == device || self.store.is_unsent(envelope.device, envelope.counter)? {
-                acks.extend(envelope.server_seq.map(|seq| (envelope.device, envelope.counter, seq)));
-            } else if self.store.contains(envelope.device, envelope.counter)? {
-                outcome.duplicates += 1;
-            } else {
-                fresh.push(envelope.clone());
-            }
-        }
-        outcome.acknowledged = acks.len();
-        // Acknowledgements Come First, So This Batch's Own Operations No Longer Count as Pending.
-        if !acks.is_empty() {
-            self.store.acknowledge(&acks)?;
-        }
-        // The Cursor Moves Only Once the Batch Is Stored: a Failed Write Pulls the Same Batch Again.
-        let cursor = envelopes.iter().filter_map(|envelope| envelope.server_seq).max().filter(|_| !self.store.is_hosting());
-        let outcome = match fresh.is_empty() {
-            true => outcome,
-            false => self.apply_fresh(fresh, cursor.unwrap_or(0), outcome)?,
-        };
-        if let Some(cursor) = cursor
-            && self.store.cursor()? < cursor
-        {
-            self.store.advance(cursor)?;
-        }
-        Ok(outcome)
+        self.apply_remote_at(envelopes, now())
     }
 
-    /// Applies and logs the operations of a remote batch that the log does not hold yet. `cursor` is
-    /// where the batch takes a replica's cursor once it is stored.
-    fn apply_fresh(&mut self, fresh: Vec<Envelope>, cursor: i64, mut outcome: Applied) -> Result<Applied> {
-        let device = self.store.device_id();
-        let pending: Vec<(Option<i64>, Op)> = match self.store.is_hosting() {
-            true => Vec::new(),
-            false => {
-                let first = fresh.iter().filter_map(|envelope| envelope.server_seq).min().unwrap_or(i64::MAX);
-                self.store
-                    .pending_after(self.store.cursor()?.max(cursor).min(first - 1))?
-                    .into_iter()
-                    .filter(|envelope| envelope.server_seq.is_none() || envelope.device == device)
-                    .filter_map(|envelope| decode_op(&envelope.op).map(|op| (envelope.server_seq, op)))
-                    .collect()
-            }
+    pub fn apply_remote_at(&mut self, envelopes: &[Envelope], wall_ms: i64) -> Result<Applied> {
+        self.save_pending()?;
+        let batch = self.store.prepare_remote(envelopes, wall_ms)?;
+        let winners: std::collections::BTreeSet<_> = batch.delta.fields.values().flatten().collect();
+        let applied = batch.delta.accepted.iter().filter(|v| winners.contains(v)).count();
+        let result = Applied {
+            applied,
+            skipped: (batch.originals.len() + batch.deferred.len()).saturating_sub(applied),
+            acknowledged: batch.acknowledged,
+            duplicates: batch.duplicates,
         };
-        let decoded: Vec<Option<Op>> = fresh.iter().map(|envelope| decode_op(&envelope.op)).collect();
-        let moves = |op: &Op| matches!(op, Op::Place(_) | Op::Delete(_) | Op::Undelete(_));
-        let local_moves = pending.iter().any(|(_, op)| moves(op));
-        let local_creates = pending.iter().any(|(_, op)| matches!(op, Op::Create(_)));
-        let remote_moves = decoded.iter().flatten().any(moves);
-        // Pending Moves, or Pending Creates Beside Remote Moves, Do Not Commute: Replay the Log in Order.
-        if local_moves || (local_creates && remote_moves) {
-            return self.rebase(fresh, outcome);
+        if !envelopes.is_empty() || !batch.originals.is_empty() {
+            self.publish(batch, None)?;
+            self.save_pending()?;
         }
-        // Otherwise Every Pending Operation Writes One Field, So It Only Has to Win Its Field.
-        let mut ops: Vec<Op> = Vec::new();
-        for (envelope, op) in fresh.iter().zip(decoded) {
-            let Some(op) = op else {
-                outcome.skipped += 1;
-                continue;
-            };
-            let loses = |(seq, _): &&(Option<i64>, Op)| seq.is_none_or(|seq| envelope.server_seq.is_none_or(|remote| seq > remote));
-            if let Some(written) = field(&op)
-                && pending.iter().filter(loses).any(|(_, local)| field(local).as_ref() == Some(&written))
-            {
-                outcome.skipped += 1;
-                continue;
-            }
-            ops.push(op);
-        }
-        outcome.applied = ops.len();
-        if ops.is_empty() {
-            self.store.record(&fresh)?;
-            return Ok(outcome);
-        }
-        self.remote = Some(fresh);
-        let editor = self.runtime.state.as_principal(PrincipalId::new(SYNC));
-        let committed = editor.blocking_commit_owned(Response::new(Edit::Patch(Patch { ops }))).map_err(Error::history);
-        let followed = committed.and_then(|_| self.follow());
-        self.remote = None;
-        followed?;
-        Ok(outcome)
+        Ok(result)
     }
 
-    /// Rebuilds the graph by replaying the whole log with `fresh` in its sequence place and the
-    /// pending local operations last, and commits the difference as one [`Rebase`].
-    fn rebase(&mut self, fresh: Vec<Envelope>, mut outcome: Applied) -> Result<Applied> {
-        let mut log = self.store.replay_order()?;
-        log.extend(fresh.iter().cloned());
-        log.sort_by_key(|envelope| (envelope.server_seq.is_none(), envelope.server_seq.unwrap_or(0)));
-        let mut replayed = Graph::default();
-        for op in log.iter().filter_map(|envelope| decode_op(&envelope.op)) {
-            op.apply(&mut replayed);
+    fn publish(&mut self, batch: Batch, direct: Option<Edit>) -> Result<()> {
+        if !batch.ids.is_empty() {
+            let edit = direct.unwrap_or_else(|| Edit::Publish(self.store.merge().publish(&batch.ids)));
+            // Attribution lives in the originals. An unscoped commit keeps Harmos from
+            // retaining a second, unbounded personal undo list for these resolved edits.
+            if let Err(error) = self.runtime.state.blocking_commit_owned(Response::new(edit)) {
+                self.store.reload_merge()?;
+                return Err(Error::history(error));
+            }
+            self.revision += 1;
         }
-        let nodes = self.read(|graph| {
-            let slot = |graph: &Graph, id: NodeId| match (graph.node(id), graph.tombstone(id)) {
-                (Some(node), _) => Slot::Live(node.clone()),
-                (None, Some(node)) => Slot::Deleted(node.clone()),
-                (None, None) => Slot::Absent,
-            };
-            let ids: std::collections::BTreeSet<NodeId> =
-                [graph, &replayed].iter().flat_map(|graph| graph.nodes.keys().chain(graph.tombstones.keys())).copied().collect();
-            ids.into_iter()
-                .filter_map(|id| {
-                    let wanted = slot(&replayed, id);
-                    (slot(graph, id) != wanted).then_some(Settled { id, slot: wanted })
-                })
-                .collect::<Vec<_>>()
-        });
-        outcome.applied = fresh.len();
-        if nodes.is_empty() {
-            self.store.record(&fresh)?;
-            return Ok(outcome);
-        }
-        self.remote = Some(fresh);
-        let editor = self.runtime.state.as_principal(PrincipalId::new(SYNC));
-        let committed = editor.blocking_commit_owned(Response::new(Edit::Rebase(Rebase { nodes }))).map_err(Error::history);
-        let followed = committed.and_then(|_| self.follow());
-        self.remote = None;
-        followed?;
-        Ok(outcome)
+        self.pending = Some(batch);
+        let batch = self.pending.as_ref().unwrap();
+        let index = &mut self.index;
+        self.runtime.state.state().blocking_read(|graph| index.update(graph, batch.ids.iter().copied())).map_err(Error::history)?;
+        Ok(())
     }
 
     /// Records the sequence numbers the host gave this replica's pushed operations, as
     /// `(device, counter, seq)`. Unlike [`Workspace::apply_remote`] it leaves the cursor, because
     /// operations sequenced before them may not have been pulled yet.
     pub fn acknowledge(&mut self, acks: &[(NodeId, i64, i64)]) -> Result<()> {
+        self.save_pending()?;
         Ok(self.store.acknowledge(acks)?)
     }
 
     /// Makes this graph's own log the sequencer for its peers; see [`Store::start_hosting`].
     pub fn start_hosting(&mut self) -> Result<i64> {
+        self.save_pending()?;
         Ok(self.store.start_hosting()?)
     }
 
     pub fn stop_hosting(&mut self) -> Result<()> {
+        self.save_pending()?;
         Ok(self.store.stop_hosting()?)
     }
 
@@ -483,14 +466,14 @@ impl Workspace {
     }
 
     pub fn reversals(&self) -> Result<Reversals> {
-        let at = self.runtime.state.blocking_reversals(self.principal.clone(), Focus::all()).map_err(Error::history)?;
-        Ok(at.value)
+        self.reversals_of(&self.actor)
     }
 
-    /// What `principal` can undo and redo.
     pub fn reversals_of(&self, principal: &str) -> Result<Reversals> {
-        let at = self.runtime.state.blocking_reversals(PrincipalId::new(principal), Focus::all()).map_err(Error::history)?;
-        Ok(at.value)
+        Ok(Reversals {
+            undoable: self.history.undo.iter().any(|step| step.principal == principal),
+            redoable: self.history.redo.iter().any(|step| step.principal == principal),
+        })
     }
 
     /// The page titled `title`, created with one empty block when missing.
@@ -519,8 +502,12 @@ impl Workspace {
         let (title, day) = (journal::title(date), journal::key(date));
         let id = self.store.graph_id();
         let (page, block) = (NodeId::derive(id, &format!("journal/{day}")), NodeId::derive(id, &format!("journal/{day}/block")));
-        let (existing, free) =
-            self.read(|graph| (graph.find_page(&title), graph.require_free(page).is_ok() && graph.require_free(block).is_ok()));
+        let (existing, free) = self.read(|graph| {
+            (
+                graph.nodes.iter().find_map(|(&id, node)| (node.journal == Some(day)).then_some(id)).or_else(|| graph.find_page(&title)),
+                graph.require_free(page).is_ok() && graph.require_free(block).is_ok(),
+            )
+        });
         if let Some(page) = existing {
             return Ok(page);
         }
@@ -540,12 +527,16 @@ impl Workspace {
     /// edits stay in memory and this is `false` until [`Workspace::save_pending`] or a later edit
     /// writes them.
     pub fn is_saved(&self) -> bool {
-        self.pending.is_empty()
+        self.pending.is_none()
     }
 
     /// Writes the edits a failed write left in memory, without waiting for another edit.
     pub fn save_pending(&mut self) -> Result<()> {
-        self.follow()
+        let Some(batch) = &self.pending else { return Ok(()) };
+        let store = &mut self.store;
+        self.runtime.state.state().blocking_read(|graph| store.persist(graph, batch)).map_err(Error::history)?.value?;
+        self.pending = None;
+        Ok(())
     }
 
     pub fn close(self) -> Result<()> {
@@ -651,6 +642,11 @@ impl Workspace {
                             )
                         }
                     };
+                    let (page, block) = if self.read(|graph| graph.tombstone(page).is_some() || graph.tombstone(block).is_some()) {
+                        (self.allocate(), self.allocate())
+                    } else {
+                        (page, block)
+                    };
                     arrange.create.push(CreatePage {
                         page,
                         title: parts[count - 1].clone(),
@@ -697,89 +693,6 @@ impl Workspace {
             },
         )?;
         Ok(page)
-    }
-
-    /// Brings the index and SQLite up to the transactions Harmos applied since the last one seen: the
-    /// edit itself for a commit or redo, and the patch Harmos made for an undo. Each names the nodes
-    /// it changed in the graph it left, so only their rows are written.
-    fn follow(&mut self) -> Result<()> {
-        let entries = self.runtime.state.blocking_query::<Edit>(self.seen).collect::<Result<Vec<_>, _>>().map_err(Error::history)?;
-        // With Nothing New, Writes a Failed Write Left Behind Are Retried on Their Own.
-        if entries.is_empty() && self.pending.is_empty() {
-            return Ok(());
-        }
-        if let Some(last) = entries.last() {
-            self.seen = last.position;
-            self.revision += 1;
-        }
-        let mut logged = std::mem::take(&mut self.pending);
-        let (index, store, remote) = (&mut self.index, &mut self.store, self.remote.as_deref());
-        let written = self
-            .runtime
-            .state
-            .state()
-            .blocking_read(|graph| {
-                logged.extend(entries.iter().map(|entry| {
-                    let (cause, edit) = match entry.metadata.link {
-                        Some(Link::UndoOf(_)) => (Cause::Undo, String::new()),
-                        Some(Link::RedoOf(_)) => (Cause::Redo, String::new()),
-                        None => (Cause::Edit, snake(entry.value.name())),
-                    };
-                    let actor =
-                        entry.metadata.principal.as_ref().map_or_else(|| self.actor.clone(), |principal| principal.as_str().to_owned());
-                    let whole = matches!(entry.value, Edit::Rebase(_));
-                    Logged {
-                        cause,
-                        edit,
-                        ops: entry.value.ops(),
-                        actor,
-                        touched: entry.value.touched(graph),
-                        whole,
-                    }
-                }));
-                let touched: std::collections::BTreeSet<NodeId> = logged.iter().flat_map(|logged| logged.touched.iter().copied()).collect();
-                index.update(graph, touched.iter().copied());
-                let whole = logged.iter().any(|logged| logged.whole);
-                // A Remote Batch Alone Is Logged With Its Own Ids; Beside Earlier Transactions It Is Logged After Them.
-                let (local, remote) = match (remote, logged.len()) {
-                    (Some(remote), 1) => (&logged[..], Some(remote)),
-                    (Some(_), _) => (&logged[..logged.len() - 1], None),
-                    (None, _) => (&logged[..], None),
-                };
-                let ops: Vec<Op> = local.iter().flat_map(|logged| logged.ops.iter().cloned()).collect();
-                let last = local.last().expect("a followed write logs at least one transaction");
-                store.sync_nodes(
-                    graph,
-                    touched,
-                    Context {
-                        actor: &last.actor,
-                        cause: last.cause,
-                        edit: &last.edit,
-                        ops: &ops,
-                        remote,
-                        whole,
-                    },
-                )
-            })
-            .map_err(Error::history)?
-            .value;
-        if let Err(error) = written {
-            // A Remote Batch Is Never Logged as This Device's Own: It Keeps Only Its Nodes, and the
-            // Unmoved Cursor Brings It Back to Be Logged With Its Own Ids.
-            if self.remote.is_some()
-                && let Some(last) = logged.last_mut()
-            {
-                last.ops.clear();
-            }
-            self.pending = logged;
-            return Err(error.into());
-        }
-        if logged.len() > 1
-            && let Some(remote) = &self.remote
-        {
-            self.store.record(remote)?;
-        }
-        Ok(())
     }
 
     /// Attaches `bytes` to `node` as a file named `name`: the bytes go to the blob store first, then
@@ -1143,21 +1056,6 @@ fn intended_title(graph: &Graph, page: NodeId, memo: &mut HashMap<NodeId, String
     title
 }
 
-/// The field an operation writes; a create writes none, as ids never collide.
-fn field(op: &Op) -> Option<Field> {
-    Some(match op {
-        Op::Create(_) => return None,
-        Op::Delete(op) => Field::Exists(op.node),
-        Op::Undelete(op) => Field::Exists(op.node),
-        Op::Place(op) => Field::Place(op.node),
-        Op::Text(op) => Field::Text(op.node),
-        Op::Title(op) => Field::Title(op.node),
-        Op::Fold(op) => Field::Fold(op.node),
-        Op::Value(op) => Field::Value(op.node, op.key.clone()),
-        Op::File(op) => Field::File(op.node, op.file),
-    })
-}
-
 /// Takes the exclusive writer lock beside the database at `path`. The lock is advisory and ends
 /// with the process, so a crash never leaves a graph locked.
 fn lock(path: &Path) -> Result<std::fs::File> {
@@ -1226,6 +1124,32 @@ mod tests {
                 assert_eq!(mime(&format!("take.1.{}", extension.to_uppercase())), expected, "{extension}");
             }
         }
+    }
+
+    #[test]
+    fn history_bounds_both_stacks_across_principals() {
+        let mut workspace = Workspace::open_in_memory().unwrap();
+        let page = workspace.page("Bounded").unwrap();
+        let block = workspace.read(|g| g.nodes[&page].children[0]);
+        let edit = |i: usize| kastalia_domain::EditBlock { block, content: i.to_string() };
+        workspace.apply_as("first", edit(0)).unwrap();
+        workspace.undo_as("first").unwrap();
+        for i in 1..=HISTORY_LIMIT {
+            workspace.apply(edit(i)).unwrap();
+        }
+        assert_eq!(workspace.history.undo.len(), HISTORY_LIMIT);
+        assert!(!workspace.reversals_of("first").unwrap().redoable);
+        assert!(workspace.history.redo.is_empty());
+        for _ in 0..HISTORY_LIMIT {
+            assert!(workspace.undo().unwrap());
+        }
+        assert!(!workspace.undo().unwrap());
+        assert_eq!(workspace.history.redo.len(), HISTORY_LIMIT);
+        assert_eq!(workspace.read(|g| g.nodes[&block].content.clone()), "");
+        assert!(workspace.redo().unwrap());
+        workspace.apply(edit(42)).unwrap();
+        assert!(!workspace.redo().unwrap());
+        assert!(workspace.restored.is_empty());
     }
 
     #[test]
