@@ -114,6 +114,23 @@ pub fn unwrap_with_secret(wrapped: &[u8], secret: &Key) -> Result<AccountKey> {
     open(wrapped, 2, &secret.derive(b"kastalia unlock secret v1"))
 }
 
+/// A Recovery Kit's secret as 24 words from the BIP-39 English list: 256 bits plus a checksum, so
+/// a mistyped word is caught before anything is asked of the server.
+pub fn recovery_words(secret: &Key) -> String {
+    bip39::Mnemonic::from_entropy(secret.as_bytes()).expect("32 bytes is a valid entropy length").to_string()
+}
+
+/// The secret 24 recovery words stand for. Case, extra spaces and line breaks do not matter.
+pub fn recovery_secret(words: &str) -> Result<Key> {
+    let words = words.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ");
+    let mnemonic = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &words).map_err(|_| Error::Format("recovery words"))?;
+    let entropy = Zeroizing::new(mnemonic.to_entropy());
+    if entropy.len() != KEY_LEN {
+        return Err(Error::Format("recovery words"));
+    }
+    Key::from_slice(&entropy)
+}
+
 /// Which method unlocks `wrapped`, so the app asks for a password or a passkey.
 pub fn method(wrapped: &[u8]) -> Result<Method> {
     split_method(wrapped).map(|(method, _)| method)

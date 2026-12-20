@@ -67,6 +67,7 @@ mod publish;
 mod registry;
 mod rename;
 mod search;
+mod security;
 mod selection;
 mod server_settings;
 mod service;
