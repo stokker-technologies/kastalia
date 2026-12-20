@@ -99,6 +99,25 @@ pub struct Settings {
     /// The version whose What's New notes were last shown, or counted as seen on a fresh install.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub whats_new: Option<String>,
+
+    /// How the outline and its tasks behave.
+    #[serde(skip_serializing_if = "Editor::is_default")]
+    pub editor: Editor,
+}
+
+/// The `[editor]` table.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Editor {
+    /// Whether a desktop notification lists the open tasks scheduled for today or due by today.
+    pub reminders: bool,
+
+    /// The hour of the day, local time, from which the day's reminder may show.
+    pub remind_at: u8,
+
+    /// The day each graph's reminder last showed, as `YYYY-MM-DD` by graph name, so it shows once a day.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub reminded: BTreeMap<String, String>,
 }
 
 /// The `[playback]` table.
@@ -202,6 +221,22 @@ impl Panel {
 
     fn is_default(&self) -> bool {
         *self == Panel::default()
+    }
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            reminders: true,
+            remind_at: 9,
+            reminded: BTreeMap::new(),
+        }
+    }
+}
+
+impl Editor {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

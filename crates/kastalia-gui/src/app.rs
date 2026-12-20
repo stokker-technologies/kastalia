@@ -331,6 +331,7 @@ impl Outliner {
         this.connect_peers(window, cx);
         this.sync_servers(window, cx);
         this.schedule_updates(cx);
+        this.schedule_reminders(cx);
         this.schedule_backups(cx);
         this.start_app_lock(window, cx);
         // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
@@ -2512,7 +2513,7 @@ pub(crate) mod tests {
             assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 0, "Settings opens on Appearance");
         });
         let state = outliner.read_with(cx, |this, _| this.settings_state.clone());
-        for page_ix in 0..6 {
+        for page_ix in 0..7 {
             state.update(cx, |state, cx| state.set_selected_index(SelectIndex { page_ix, group_ix: None }, cx));
             act(window, cx, |window, cx| {
                 use gpui_kit::component::WindowExt as _;
@@ -2523,11 +2524,11 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("escape", cx));
         act(window, cx, |window, cx| window.press(&secondary(","), cx));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 5, "Settings reopens on the page it was left on");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 6, "Settings reopens on the page it was left on");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("template", window, cx)));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 2, "searching for template shows PDF Export");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 3, "searching for template shows PDF Export");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("", window, cx)));
     }
@@ -2765,6 +2766,47 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.go_to_heading(notes, first, window, cx)));
         outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(first), "a heading's row puts the caret in it"));
+    }
+
+    #[gpui_kit::test]
+    fn the_task_reminder_shows_once_a_day_from_its_hour(cx: &mut TestAppContext) {
+        let (_window, outliner) = open(cx);
+        outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let first = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "Send the draft".into(),
+                })
+                .unwrap();
+            let status = this
+                .workspace
+                .read(|graph| {
+                    kastalia_domain::task::set_status(
+                        graph,
+                        first,
+                        Some(kastalia_domain::task::Status::Todo),
+                        0,
+                        "local",
+                        NodeId(9),
+                        "2026-12-20",
+                    )
+                })
+                .unwrap();
+            this.workspace.apply(status).unwrap();
+            this.workspace.apply(kastalia_domain::task::set_date(first, kastalia_domain::task::DEADLINE, Some("2026-12-19"))).unwrap();
+        });
+        outliner.update(cx, |this, cx| {
+            assert!(this.remind("2026-12-20", 8, cx).is_empty(), "nothing before the reminder's hour");
+            let due = this.remind("2026-12-20", 9, cx);
+            assert_eq!(due.len(), 1);
+            assert!(due[0].overdue && due[0].text == "Send the draft");
+            assert!(this.remind("2026-12-20", 15, cx).is_empty(), "once a day");
+            assert_eq!(this.remind("2026-12-21", 9, cx).len(), 1, "and again the next day");
+            this.set_reminders(false, cx);
+            assert!(this.remind("2026-12-22", 9, cx).is_empty(), "off means off");
+        });
     }
 
     #[gpui_kit::test]
