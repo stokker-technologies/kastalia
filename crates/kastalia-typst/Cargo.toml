@@ -26,6 +26,7 @@ publish.workspace = true
 
 [dependencies]
 # Local
+kastalia-bibliography = { workspace = true }
 
 # Git
 

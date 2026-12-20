@@ -47,6 +47,45 @@ remains the default. Page Settings can select a name or the built-in layout inst
 See [PDF export templates](pdf-templates.md) for examples and migration from the old
 `templates/` folder beside the settings file.
 
+## Bibliography
+
+Use a single Hayagriva YAML mapping in `bibliography.yml`. Each key names a source.
+For a journal article, put the journal in the article's parent.
+
+```yaml
+diaz2020:
+  type: Article
+  title: Luz
+  author: Díaz, María
+  date: 2020
+  parent:
+    type: Periodical
+    title: Sol
+    volume: 10
+    issue: 3
+```
+
+In a typeset block, write `@diaz2020` or `#cite(<diaz2020>)`. A label defined in
+the block takes precedence. Snippets use Chicago author-date and omit the reference
+list. Only literal targets in the block are selected. For keys that cannot follow
+`@`, use `#cite(label("a/b"))`. Computed keys cannot be selected in advance.
+
+A graph file replaces the personal file in the overlay. If only the personal file
+exists, adding or importing sources requires an explicit choice. Copying the personal
+file shares its entire contents, including comments, with graph members. Starting
+an empty graph bibliography hides personal sources in this graph. Neither choice
+edits the personal file.
+
+Adding a source or importing a `.bib`, `.yml` or `.yaml` file appends new entries.
+Existing bytes, comments and order stay intact. Identical entries are skipped.
+A different source with an existing key is refused. Fix errors and duplicate keys
+before adding entries. Use a block mapping as above, since a closed flow mapping
+or explicit document end cannot be extended by appending text. If the file changes
+in an editor, reload it before retrying. Read-only members cannot add sources.
+
+Independent additions merge by key during sync. Conflicting changes to one key or
+text that cannot be merged without loss follow the normal conflict-copy rules.
+
 ## Built-in Helpers
 
 Every snippet and PDF worker serves the same [built-in module](../crates/kastalia-typst/src/kastalia.typ)
