@@ -60,6 +60,7 @@ pub type Files = BTreeMap<String, Vec<u8>>;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Project {
     files: Files,
+    templates: BTreeMap<String, String>,
     fingerprint: [u8; 32],
     #[serde(skip)]
     pub skipped: Vec<String>,
@@ -141,6 +142,12 @@ impl Project {
         {
             files.insert(USER_LIB.into(), user);
         }
+        // In Each Layer the Folder Entry Sorts After the Single File.
+        let candidates: Vec<_> = files
+            .keys()
+            .chain(local.files.keys())
+            .filter_map(|path| template_name(path).map(|name| (name.to_owned(), path.clone())))
+            .collect();
         files.extend(local.files);
         for name in collisions(files.keys().map(String::as_str)) {
             files.remove(&name);
@@ -149,6 +156,7 @@ impl Project {
         if files.len() > MAX_FILES || files.values().map(Vec::len).sum::<usize>() > MAX_BYTES {
             return Err(Error::Limit);
         }
+        let templates: BTreeMap<_, _> = candidates.into_iter().filter(|(_, path)| files.contains_key(path)).collect();
         let mut hash = Sha256::new();
         for (name, bytes) in &files {
             for part in [name.as_bytes(), bytes] {
@@ -156,8 +164,14 @@ impl Project {
                 hash.update(part);
             }
         }
+        // The Winning Form Can Change While All Virtual File Bytes Stay the Same.
+        for path in templates.values() {
+            hash.update((path.len() as u64).to_le_bytes());
+            hash.update(path.as_bytes());
+        }
         Ok(Self {
             files,
+            templates,
             fingerprint: hash.finalize().into(),
             skipped,
         })
@@ -165,6 +179,11 @@ impl Project {
 
     pub fn files(&self) -> &Files {
         &self.files
+    }
+
+    /// Named PDF templates and the winning entry path for each name.
+    pub fn templates(&self) -> &BTreeMap<String, String> {
+        &self.templates
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {
@@ -409,6 +428,15 @@ pub fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
 
 /* === Private Functions === */
 
+fn template_name(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("templates/")?;
+    match rest.split_once('/') {
+        Some((name, TEMPLATE)) => Some(name),
+        Some(_) => None,
+        None => rest.strip_suffix(".typ"),
+    }
+}
+
 fn component(part: &str) -> bool {
     if part.is_empty()
         || part.len() > 255
@@ -438,7 +466,8 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-fn directory(path: &Path) -> Result<bool> {
+/// Check a project or migration root without following links or reparse points.
+pub fn directory(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !linked(&meta) && meta.is_dir() => Ok(true),
         Ok(_) => Err(Error::Path(path.display().to_string())),
@@ -467,6 +496,24 @@ mod tests {
             assert_ne!(folder_for(Path::new(other)), folder_for(Path::new("notes.sqlite")));
             assert_ne!(state_for(Path::new(other)), state_for(Path::new("notes.sqlite")));
         }
+    }
+
+    #[test]
+    fn template_precedence_participates_in_the_fingerprint() {
+        let user = || Folder {
+            files: Files::from([("templates/Note.typ".into(), vec![]), ("templates/Note/template.typ".into(), vec![])]),
+            ..Folder::default()
+        };
+        let graph = Folder {
+            files: Files::from([("templates/Note.typ".into(), vec![])]),
+            ..Folder::default()
+        };
+        let before = Project::overlay(user(), Folder::default()).unwrap();
+        let after = Project::overlay(user(), graph).unwrap();
+        assert_eq!(before.files(), after.files());
+        assert_eq!(before.templates()["Note"], "templates/Note/template.typ");
+        assert_eq!(after.templates()["Note"], "templates/Note.typ");
+        assert_ne!(before.fingerprint(), after.fingerprint());
     }
 
     #[test]

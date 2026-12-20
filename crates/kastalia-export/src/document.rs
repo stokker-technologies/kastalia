@@ -39,12 +39,11 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
 
-/// The start of every document: the built-in helpers, then the chosen template's, which win, then
-/// the template applied to the page.
-const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template.typ\": *\n";
+/// Library and template imports follow the helpers when the PDF worker receives the project.
+const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n";
 
 /// Page properties that are app bookkeeping, not content, so exports leave them out.
-const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
+const HIDDEN: [&str; 3] = [FAVORITE, kastalia_domain::namespace::PARENT, kastalia_domain::layout::EXPORT_TEMPLATE];
 
 /// The language of fences that hold D2 diagrams.
 pub const DIAGRAM: &str = "d2";
@@ -97,6 +96,19 @@ pub struct Fallback {
 /* === Implementations === */
 
 impl Document {
+    /// Keep the entry at its project path so Typst resolves sibling imports there.
+    pub(crate) fn import_project(&mut self, files: &kastalia_typst::Files, entry: Option<&str>) {
+        let mut imports = kastalia_typst::imports(files);
+        if let Some(path) = entry {
+            let _ = writeln!(imports, "#import {}: *", string(&format!("/{path}")));
+        }
+        self.source.insert_str(PREAMBLE.len(), &imports);
+        for fallback in &mut self.fallbacks {
+            fallback.range.start += imports.len();
+            fallback.range.end += imports.len();
+        }
+    }
+
     /// The document with the fallbacks at `failed` (indices into `fallbacks`) swapped in.
     pub fn with_fallbacks(&self, failed: &[usize]) -> Self {
         let mut chosen: Vec<&Fallback> = failed.iter().filter_map(|&index| self.fallbacks.get(index)).collect();
@@ -662,6 +674,19 @@ mod tests {
         assert!(source.contains("#reference(\"The decision\")"), "{source}");
         assert_eq!(source.matches("Its reason").count(), 2, "the embed writes the block's children too");
         assert!(!source.contains(&embed.to_string()));
+    }
+
+    #[test]
+    fn template_choice_is_not_a_printed_property() {
+        let mut node = kastalia_domain::Node::page("Draft", None);
+        node.properties.insert(
+            kastalia_domain::layout::EXPORT_TEMPLATE.into(),
+            kastalia_domain::Property {
+                kind: PropertyKind::Text,
+                value: "Letter".into(),
+            },
+        );
+        assert!(!properties(&node).contains("Letter"));
     }
 
     #[::core::prelude::v1::test]

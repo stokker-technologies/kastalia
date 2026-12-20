@@ -131,14 +131,16 @@ impl Exporter {
         Self
     }
 
-    /// Compiles a page in a child process. The overlay supplies both libraries and the template.
-    pub fn export_project(&self, prepared: &Prepared, project: &kastalia_typst::Project, standard: Standard) -> Result<Vec<u8>> {
-        worker::export(prepared, project.files(), standard)
+    /// Use the page's export-template value, or None for the project's default.
+    pub fn export_project(
+        &self, prepared: &Prepared, project: &kastalia_typst::Project, choice: Option<&str>, standard: Standard,
+    ) -> Result<Vec<u8>> {
+        worker::export(prepared, project.files(), template::resolve(project, choice)?, standard)
     }
 
     /// Compatibility for callers migrating the old template setting.
     pub fn export(&self, prepared: &Prepared, template: &Template, standard: Standard) -> Result<Vec<u8>> {
-        worker::export(prepared, &template.files, standard)
+        worker::export(prepared, &template.files, template.files.contains_key(template::ENTRY).then_some(template::ENTRY), standard)
     }
 
     /// A standalone figure goes through the same worker.
@@ -159,7 +161,7 @@ impl Compiler {
 
     /// The PDF of `prepared` in `template`. Fonts in the template (`.ttf`, `.otf`, `.ttc`) join the
     /// bundled ones for this export. Needs no graph, so it runs off the thread that holds one.
-    pub fn export(&self, prepared: &Prepared, template: &Template, standard: Standard) -> Result<Vec<u8>> {
+    pub fn export(&self, prepared: &Prepared, template: &Template, entry: Option<&str>, standard: Standard) -> Result<Vec<u8>> {
         let mut assets = Assets::new(template)?;
         for (hash, bytes) in &prepared.images {
             assets.files.insert(image_id(hash), Bytes::new(bytes.clone()));
@@ -175,15 +177,7 @@ impl Compiler {
             assets.fonts = Some((LazyHash::new(FontBook::from_fonts(&fonts)), fonts));
         }
         let mut document = prepared.document.clone();
-        let imports = kastalia_typst::imports(&template.files);
-        if !imports.is_empty() {
-            let at = document.source.find("#import \"/template.typ\"").expect("the document imports its template");
-            document.source.insert_str(at, &imports);
-            for fallback in &mut document.fallbacks {
-                fallback.range.start += imports.len();
-                fallback.range.end += imports.len();
-            }
-        }
+        document.import_project(&template.files, entry);
         self.pdf(&document, &assets, standard)
     }
 
@@ -264,9 +258,8 @@ impl Assets {
     /// The helpers and `template`'s files, served where the document imports them.
     fn new(template: &Template) -> Result<Self> {
         let helpers = path_id(HELPERS_PATH);
-        let entry = path_id(&format!("/{}", template::ENTRY));
         let mut assets = Self {
-            sources: HashMap::from([(helpers, Source::new(helpers, HELPERS.to_owned())), (entry, Source::new(entry, String::new()))]),
+            sources: HashMap::from([(helpers, Source::new(helpers, HELPERS.to_owned()))]),
             files: HashMap::from([(helpers, Bytes::new(HELPERS.as_bytes()))]),
             ..Self::default()
         };
@@ -276,9 +269,6 @@ impl Assets {
                 continue;
             }
             assets.files.insert(id, Bytes::new(bytes.clone()));
-            if id == entry {
-                assets.sources.remove(&entry);
-            }
         }
         Ok(assets)
     }

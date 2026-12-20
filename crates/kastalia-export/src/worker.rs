@@ -41,15 +41,15 @@ pub fn dispatch() -> Option<ExitCode> {
 
 /* === Private Functions === */
 
-pub(super) fn export(prepared: &Prepared, files: &Files, standard: Standard) -> Result<Vec<u8>> {
-    ask(Some(prepared), files, "", standard, TIME_LIMIT)
+pub(super) fn export(prepared: &Prepared, files: &Files, entry: Option<&str>, standard: Standard) -> Result<Vec<u8>> {
+    ask(Some((prepared, entry)), files, "", standard, TIME_LIMIT)
 }
 
 pub(super) fn figure(svg: &str, standard: Standard) -> Result<Vec<u8>> {
     ask(None, &Files::new(), svg, standard, TIME_LIMIT)
 }
 
-fn ask(page: Option<&Prepared>, files: &Files, svg: &str, standard: Standard, timeout: Duration) -> Result<Vec<u8>> {
+fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standard: Standard, timeout: Duration) -> Result<Vec<u8>> {
     // An Unregistered Application Would Open a Second Window Instead of a Worker.
     #[cfg(not(test))]
     if !REGISTERED.load(std::sync::atomic::Ordering::Acquire) {
@@ -79,13 +79,14 @@ fn serve() -> ExitCode {
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return ExitCode::FAILURE;
     }
-    let Ok((page, files, svg, standard)) = bincode::deserialize::<(Option<Prepared>, Files, String, Standard)>(&input) else {
+    let Ok((page, files, svg, standard)) = bincode::deserialize::<(Option<(Prepared, Option<String>)>, Files, String, Standard)>(&input)
+    else {
         return ExitCode::FAILURE;
     };
     drop(input);
     let compiler = Compiler::new();
     let answer = match page {
-        Some(page) => compiler.export(&page, &Template { files }, standard),
+        Some((page, entry)) => compiler.export(&page, &Template { files }, entry.as_deref(), standard),
         None => compiler.figure(&svg, standard),
     };
     let mut out = std::io::stdout().lock();
@@ -115,21 +116,56 @@ mod tests {
         std::fs::write(&template, "#let template(title: none, properties: (), body) = body").unwrap();
         let mut page = Prepared {
             document: crate::Document {
-                source: "#import \"/kastalia.typ\": *\n#import \"/template.typ\": *\n#show: template\n#assert(one() + two() == 3)\nOK"
-                    .into(),
+                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(one() + two() == 3)\nOK".into(),
                 ..crate::Document::default()
             },
             images: Vec::new(),
         };
         let load = || kastalia_typst::Project::load(&user, &graph).unwrap();
         let project = load();
-        let pdf = crate::Exporter::new().export_project(&page, &project, Standard::Pdf).unwrap();
+        let pdf = crate::Exporter::new().export_project(&page, &project, None, Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         std::fs::write(template, "#let x = { let n = 0; while n >= 0 { n += 1 } }").unwrap();
-        let error = ask(Some(&page), load().files(), "", Standard::Pdf, Duration::from_secs(2)).unwrap_err();
+        let error = ask(Some((&page, Some("template.typ"))), load().files(), "", Standard::Pdf, Duration::from_secs(2)).unwrap_err();
         assert!(matches!(error, Error::Worker(_) | Error::Typst(_)));
         page.document.source.push_str(" still alive");
-        assert!(crate::Exporter::new().export_project(&page, &project, Standard::Pdf).is_ok());
+        assert!(crate::Exporter::new().export_project(&page, &project, None, Standard::Pdf).is_ok());
+    }
+
+    #[test]
+    fn page_choice_imports_the_actual_entry_and_its_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let graph = tmp.path().join("graph");
+        let folder = "templates/Letter";
+        std::fs::create_dir_all(user.join(folder)).unwrap();
+        std::fs::create_dir_all(graph.join(folder)).unwrap();
+        std::fs::write(graph.join("template.typ"), "#panic(\"root template\")").unwrap();
+        std::fs::write(user.join("templates/Plain.typ"), "#let selected = 1").unwrap();
+        std::fs::write(
+            user.join("templates/Letter/template.typ"),
+            "#import \"module.typ\": value\n#assert(read(\"data.txt\") == \"paper\")\n#let selected = value",
+        )
+        .unwrap();
+        std::fs::write(user.join("templates/Letter/module.typ"), "#let value = 0").unwrap();
+        std::fs::write(graph.join("templates/Letter/module.typ"), "#let value = 2").unwrap();
+        std::fs::write(user.join("templates/Letter/data.txt"), "paper").unwrap();
+        let project = kastalia_typst::Project::load(&user, &graph).unwrap();
+        let export = |choice, body: &str| {
+            let page = Prepared {
+                document: crate::Document {
+                    source: format!("#import \"/kastalia.typ\": *\n{body}\nOK"),
+                    ..crate::Document::default()
+                },
+                images: Vec::new(),
+            };
+            crate::Exporter::new().export_project(&page, &project, choice, Standard::Pdf)
+        };
+        assert!(export(None, "").unwrap_err().to_string().contains("root template"));
+        assert!(export(Some(kastalia_domain::layout::BUILT_IN_TEMPLATE), "#show: template").unwrap().starts_with(b"%PDF-"));
+        assert!(export(Some("Plain"), "#assert(selected == 1)").is_ok());
+        export(Some("Letter"), "#assert(selected == 2)").unwrap();
+        assert!(matches!(export(Some("Missing"),""), Err(Error::Template(message)) if message.contains("Missing")));
     }
 
     #[test]

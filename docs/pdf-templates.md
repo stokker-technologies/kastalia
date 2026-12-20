@@ -1,16 +1,41 @@
 # PDF Export Templates
 
-A PDF export uses `template.typ` from the graph's [Typst project](typst.md), then the user's
-project if the graph has none. Without either file the built-in layout applies. The template
-may use sibling modules, images and fonts. See [the example](templates/example.typ).
+## Choosing a Template
 
-When migrating the old `export_template` setting, copy the chosen file as `template.typ` or
-the chosen folder's project files into the user project once. An existing `template.typ`
-takes precedence. The original `templates` folder stays in place.
+In **Page Settings**, leave the PDF template at its default to use the graph's
+`template.typ`, then the user's `template.typ` if the graph has none. When both are absent,
+Kastalia uses the built-in layout. Choose **Built-In** to bypass both root templates for
+this page. The project libraries still load.
+
+To add a named choice, put a file or a folder in either [Typst project](typst.md).
+
+| Project path | Page Settings name |
+| --- | --- |
+| `templates/Brief.typ` | Brief |
+| `templates/Letter/template.typ` | Letter |
+
+A graph definition wins over a user definition of the same name, even when one is a
+folder and the other is a single file. If both forms exist in one project, the folder
+wins. Names are case-sensitive. The value `built-in` is reserved. A missing choice
+stops export with an error naming the template. Choose another entry or restore the file.
+
+Kastalia imports a named template at its project path. In `templates/Letter/template.typ`,
+`#import "colors.typ": *` loads `templates/Letter/colors.typ`, and `#image("logo.png")`
+loads the logo beside it. Absolute paths start at the project root. Each dependency follows
+the usual file overlay. See [the example](templates/example.typ).
+
+## Migrating Older Templates
+
+Migration copies the old `templates/` directory beside `settings.toml` into the user's
+`typst/templates/`, keeping names used by existing pages. The old app selection also
+becomes the root `typst/template.typ`, with its supporting files alongside it. These
+are independent copies. Existing files keep their contents, and rerunning migration
+fills in missing files. The old folder stays intact. Migration reports templates with
+unsupported paths by name and continues with the others.
 
 ## What a Template Defines
 
-Every export compiles a document that starts like this:
+For a project with both libraries and a root template, the default export starts like this.
 
 ```typst
 #import "/kastalia.typ": *            // the built-in helpers and default template
@@ -21,7 +46,11 @@ Every export compiles a document that starts like this:
 #show: template.with(title: "Page Title", properties: (("status", "draft"), ))
 ```
 
-and then holds the blocks. A template defines `template(title: none, properties: (), body)`, which
+A named choice replaces the last import with its own path, for example
+`#import "/templates/Letter/template.typ": *`. The built-in choice omits that import.
+The page blocks follow the show rule.
+
+A template defines `template(title: none, properties: (), body)`, which
 sets the page and text styles, typesets the title and the properties (an array of name and value
 string pairs) and returns `body`. It may also replace any of the built-in helpers by defining one of
 the same name:

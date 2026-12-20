@@ -400,6 +400,8 @@ impl Outliner {
         self.export.busy = true;
         self.export.error = None;
         cx.notify();
+        // The First Page's Own Choice Sets the Whole Document.
+        let template = ids.first().and_then(|page| self.page_export_template(*page));
         // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
         let project = self.typst.project.clone();
         let checked = project.clone();
@@ -432,7 +434,8 @@ impl Outliner {
             let written = cx
                 .background_spawn(async move {
                     let (prepared, blobs) = prepared.map_err(|error| error.to_string())?;
-                    let pdf = Exporter::new().export_project(&prepared.read_images(blobs.as_ref()), &project, standard);
+                    let prepared = prepared.read_images(blobs.as_ref());
+                    let pdf = Exporter::new().export_project(&prepared, &project, template.as_deref(), standard);
                     std::fs::write(&target, pdf.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
                 })
                 .await;

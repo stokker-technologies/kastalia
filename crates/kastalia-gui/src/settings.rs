@@ -79,6 +79,11 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_template: Option<String>,
 
+    /// Whether the PDF templates kept beside the settings were copied to the `typst` folder, which
+    /// happens once, so one deleted there stays deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub templates_moved: bool,
+
     /// The editor Typst folders open in.
     #[serde(skip_serializing_if = "TypstEditor::is_default")]
     pub typst_editor: TypstEditor,

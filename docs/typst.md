@@ -20,7 +20,9 @@ copies of `typst.toml` and `lib.typ`.
 | --- | --- |
 | `typst.toml` | Standard Typst package manifest with `entrypoint = "lib.typ"` under `[package]` |
 | `lib.typ` | Definitions imported before typesetting a block or exporting a page |
-| `template.typ` | [PDF layout and helpers](pdf-templates.md) |
+| `template.typ` | Default [PDF layout and helpers](pdf-templates.md) |
+| `templates/<name>.typ` | Named PDF template in Page Settings |
+| `templates/<name>/template.typ` | Named PDF template with its own sibling modules and assets |
 | `bibliography.yml` | Hayagriva sources for use with Typst |
 | `anki.typ` | Entry point reserved for Anki integration |
 
@@ -37,6 +39,13 @@ libraries load, user first and graph second. When both exist, the user's library
 override a module imported by the user library. Typst modules have their own scope. Import
 a dependency explicitly inside a module that uses it. A template can use
 `#import "/lib.typ": *` to access the effective library. The manifest does not install a package.
+
+Named templates in the graph sync like other project files. When the graph and user
+both define a template named `Letter`, the graph's entry wins. A relative import inside
+`templates/Letter/template.typ` starts in `templates/Letter/`. The root `template.typ`
+remains the default. Page Settings can select a name or the built-in layout instead.
+See [PDF export templates](pdf-templates.md) for examples and migration from the old
+`templates/` folder beside the settings file.
 
 ## Built-in Helpers
 

@@ -244,26 +244,27 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Copies the PDF template chosen before templates moved to the `typst` folder there, once. The
-    /// old folder stays as it is. A template that cannot be copied stays chosen, to be tried again.
+    /// Copies the PDF templates kept beside the settings to the `typst` folder, once, with the chosen
+    /// one as its `template.typ`. The old folder stays as it is. A failed copy is tried again next time.
     fn migrate_export_template(&mut self, user: &Path) {
-        let Some(name) = self.settings.export_template.clone() else { return };
-        let Some(old) = self.config_dir.as_ref().map(|dir| dir.join("templates")) else { return };
-        let found = kastalia_export::template::discover(&old).into_iter().find(|(found, _)| *found == name);
-        let Some((_, path)) = found else {
-            tracing::warn!(%name, "the chosen PDF template is gone, so the built-in one is used");
-            self.settings.export_template = None;
-            return self.save_settings();
-        };
-        match kastalia_export::template::migrate(&path, user) {
-            Ok(copied) => {
+        if self.settings.templates_moved {
+            return;
+        }
+        let Some(old) = self.config_dir.as_ref().map(|dir| dir.join("templates")).filter(|old| old.is_dir()) else { return };
+        let chosen = self.settings.export_template.clone();
+        match kastalia_export::template::migrate(&old, chosen.as_deref(), user) {
+            Ok(moved) => {
+                self.settings.templates_moved = true;
                 self.settings.export_template = None;
                 self.save_settings();
-                if copied {
-                    self.inform(format!("Your PDF template {name} is now template.typ in your Typst folder."));
+                if !moved.skipped.is_empty() {
+                    self.status =
+                        Some(format!("Cannot copy these PDF templates to your Typst folder: {}", moved.skipped.join(", ")).into());
+                } else if !moved.copied.is_empty() || moved.default_copied {
+                    self.inform("Your PDF templates are now in your Typst folder.");
                 }
             }
-            Err(error) => self.status = Some(format!("Cannot move the PDF template {name}: {error}").into()),
+            Err(error) => self.status = Some(format!("Cannot copy your PDF templates to your Typst folder: {error}").into()),
         }
     }
 }
@@ -331,6 +332,7 @@ mod tests {
             assert!(!folder.join("typst").exists(), "nothing is written before the folder is asked for");
             assert_eq!(this.settings.export_template, None, "the old template moved");
             assert!(this.typst.project.files().contains_key("template.typ"));
+            assert_eq!(kastalia_export::template::names(&this.typst.project), ["Report"], "pages can still choose it by name");
             let before = this.typst.project.fingerprint();
             kastalia_typst::scaffold(&this.graph_typst_folder().unwrap()).unwrap();
             std::fs::write(folder.join("typst/lib.typ"), "#let callout(body) = box(body)").unwrap();
