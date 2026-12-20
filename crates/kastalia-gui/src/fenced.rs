@@ -265,14 +265,25 @@ impl Outliner {
                 }))
             });
         HoverTools::new(("diagram-tools", key(id)), content)
-            .tool(ToolButton::new("copy", "copy").on_click(cx.listener(move |this, _, _, cx| {
+            .copy(
+                "Copy Image",
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.copy_diagram(&copied, cx);
+                }),
+            )
+            .expand(
+                "Expand",
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.expand_diagram(id, expanded.clone(), window, cx);
+                }),
+            )
+            .export(self.figure_export_button(id, cx))
+            .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.copy_diagram(&copied, cx);
-            })))
-            .tool(ToolButton::new("expand", "maximize-2").on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.expand_diagram(id, expanded.clone(), window, cx);
-            })))
+                this.edit(id, Caret::End, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -374,12 +385,16 @@ impl Outliner {
         let block = board.block;
         let (image_source, text_source) = (source.clone(), source);
         let toolbar = board::toolbar(palette)
-            .child(ToolButton::new("copy-image", "copy").on_click(cx.listener(move |this, _, _, cx| this.copy_diagram(&image_source, cx))))
-            .child(ToolButton::new("copy-source", "file-code").on_click(cx.listener(move |this, _, _, cx| {
+            .child(
+                ToolButton::new("copy-image", "copy")
+                    .tooltip("Copy Image")
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_diagram(&image_source, cx))),
+            )
+            .child(ToolButton::new("copy-source", "file-code").tooltip("Copy Source").on_click(cx.listener(move |this, _, _, cx| {
                 this.copy_text(text_source.clone(), "diagram source", cx);
             })))
             .child(self.figure_export_button(block, cx))
-            .child(ToolButton::new("edit-source", "square-pen").on_click(cx.listener(move |this, _, window, cx| {
+            .child(ToolButton::new("edit-source", "square-pen").tooltip("Edit Source").on_click(cx.listener(move |this, _, window, cx| {
                 this.close_diagram(cx);
                 this.edit(block, Caret::End, window, cx);
             })))
@@ -451,10 +466,17 @@ impl Outliner {
                     }))
             });
         HoverTools::new(("code-tools", key(id)), content)
-            .tool(ToolButton::new("copy", "copy").on_click(cx.listener(move |this, _, _, cx| {
+            .copy(
+                "Copy Code",
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.copy_text(copied.clone(), "code", cx);
+                }),
+            )
+            .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.copy_text(copied.clone(), "code", cx);
-            })))
+                this.edit(id, Caret::End, window, cx);
+            }))
             .into_any_element()
     }
 }

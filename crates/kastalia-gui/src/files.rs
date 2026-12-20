@@ -338,8 +338,14 @@ impl Outliner {
             }
         };
         let picture = path.filter(|_| image && pixels.is_some()).map(|path| {
+            let (opened, downloaded) = (copied.clone(), copied.clone());
             let copy =
                 cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.copy_file(&copied, cx));
+            let open =
+                cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.open_file(&opened, cx));
+            let download = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.download_file(&downloaded, cx)
+            });
             move |column: f32| {
                 let (width, height) = fitted(column);
                 div()
@@ -357,7 +363,9 @@ impl Outliner {
                                 .h(px(height))
                                 .object_fit(ObjectFit::Contain),
                         )
-                        .tool(ToolButton::new("copy", "copy").on_click(copy)),
+                        .copy("Copy Image", copy)
+                        .expand("Open", open)
+                        .export(ToolButton::new("download", "download").tooltip("Download").on_click(download)),
                     )
                     .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu, editable))
             }

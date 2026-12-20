@@ -49,7 +49,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner, key};
-use crate::components::{Card, h_stack, icon, v_stack};
+use crate::components::{Card, HoverTools, h_stack, icon, v_stack};
 use crate::theme::{MONO, line_px, text_px, ui};
 use kastalia_domain::markup::{self, normalize};
 use kastalia_domain::query::{self, Class, Expect, Field, Problem, Statement, View};
@@ -504,7 +504,7 @@ impl Outliner {
                 View::List | View::Tasks => self.render_query_list(id, &answer.statement, results, cx),
             },
         };
-        v_stack()
+        let shown = v_stack()
             .id(("query", key(id)))
             .w_full()
             .my_0p5()
@@ -517,7 +517,15 @@ impl Outliner {
             .bg(palette.plate.opacity(0.35))
             .child(head)
             .children(errors)
-            .child(body)
+            .child(body);
+        if editing {
+            return shown.into_any_element();
+        }
+        HoverTools::new(("query-tools", key(id)), shown)
+            .edit(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.edit(id, Caret::End, window, cx);
+            }))
             .into_any_element()
     }
 

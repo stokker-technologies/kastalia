@@ -148,16 +148,21 @@ pub struct ToolButton {
     icon: SharedString,
     enabled: bool,
     active: bool,
+    tooltip: Option<SharedString>,
     on_click: Option<Handler>,
 }
 
-/// Content with a small toolbar in its top-right corner that shows on hover, such as Copy on an
-/// image, a diagram or a code block.
+/// Content with a small toolbar in its top-right corner that shows on hover, the same on every
+/// rendered block: Copy, Expand, Export and Edit Source, each where the block has it and always
+/// in that order.
 #[derive(IntoElement)]
 pub struct HoverTools {
     id: ElementId,
     content: AnyElement,
-    tools: Vec<AnyElement>,
+    copy: Option<AnyElement>,
+    expand: Option<AnyElement>,
+    export: Option<AnyElement>,
+    edit: Option<AnyElement>,
 }
 
 /// A heading with a chevron that opens or closes the content below it.
@@ -425,8 +430,15 @@ impl ToolButton {
             icon: icon.into(),
             enabled: true,
             active: false,
+            tooltip: None,
             on_click: None,
         }
+    }
+
+    /// The tool's name, shown when the pointer rests on it.
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -462,6 +474,9 @@ impl RenderOnce for ToolButton {
             .when(!enabled, |tool| tool.opacity(0.35))
             .when(self.active, |tool| tool.bg(palette.plate))
             .child(icon(&self.icon, if self.active { palette.accent } else { palette.muted }, 16.))
+            .when_some(self.tooltip, |tool, tip| {
+                tool.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            })
             .when_some(self.on_click.filter(|_| enabled), |tool, handler| {
                 tool.on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -473,13 +488,35 @@ impl HoverTools {
         Self {
             id: id.into(),
             content: content.into_any_element(),
-            tools: Vec::new(),
+            copy: None,
+            expand: None,
+            export: None,
+            edit: None,
         }
     }
 
-    /// Adds a tool, usually a [`ToolButton`], to the toolbar.
-    pub fn tool(mut self, tool: impl IntoElement) -> Self {
-        self.tools.push(tool.into_any_element());
+    /// Copies the block, as an image or as text: `what` names it in the tooltip, such as `Copy Image`.
+    pub fn copy(mut self, what: &'static str, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.copy = Some(ToolButton::new("copy", "copy").tooltip(what).on_click(handler).into_any_element());
+        self
+    }
+
+    /// Shows the block over the whole window, or opens it with its own app: `what` names how.
+    pub fn expand(mut self, what: &'static str, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        let icon = if what == "Expand" { "maximize-2" } else { "external-link" };
+        self.expand = Some(ToolButton::new("expand", icon).tooltip(what).on_click(handler).into_any_element());
+        self
+    }
+
+    /// Saves the block as a file, usually a button with a menu of formats; see [`menu_tool`].
+    pub fn export(mut self, tool: impl IntoElement) -> Self {
+        self.export = Some(tool.into_any_element());
+        self
+    }
+
+    /// Opens the block's source for editing.
+    pub fn edit(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.edit = Some(ToolButton::new("edit-source", "square-pen").tooltip("Edit Source").on_click(handler).into_any_element());
         self
     }
 }
@@ -487,6 +524,7 @@ impl HoverTools {
 impl RenderOnce for HoverTools {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
+        let tools = [self.copy, self.expand, self.export, self.edit].into_iter().flatten();
         div().id(self.id).relative().group("hover-tools").child(self.content).child(
             h_stack()
                 .absolute()
@@ -502,9 +540,29 @@ impl RenderOnce for HoverTools {
                 .group_hover("hover-tools", |tools| tools.opacity(1.))
                 // A Press on a Tool Stays There, So the Content Below Does Not Also Take It and Open for Editing.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(self.tools),
+                .children(tools),
         )
     }
+}
+
+/// A toolbar button the size of a [`ToolButton`] that opens `menu` below it, such as Export with
+/// its formats.
+pub fn menu_tool(
+    id: impl Into<ElementId>, name: &str, tooltip: &'static str,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static, cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
+    use gpui_kit::component::menu::DropdownMenu;
+    let palette = Palette::get(cx);
+    Button::new(id)
+        .ghost()
+        .rounded(ButtonRounded::Size(px(2.)))
+        .tooltip(tooltip)
+        .child(icon(name, palette.muted, 16.))
+        .size(px(28.))
+        .p_0()
+        .dropdown_menu_with_anchor(Anchor::TopRight, menu)
+        .into_any_element()
 }
 
 impl Disclosure {

@@ -29,9 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 // Third Party Imports
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
 // Local Imports
@@ -239,12 +237,13 @@ impl Outliner {
     /// The Export button of a figure's toolbar, with a menu of the formats for `block`.
     pub(crate) fn figure_export_button(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let outliner = cx.entity().downgrade();
-        Button::new("export-figure")
-            .icon(Icon::empty().path("icons/download.svg"))
-            .ghost()
-            .small()
-            .tooltip("Export")
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| figure_menu(menu, block, outliner.clone()))
+        crate::components::menu_tool(
+            "export-figure",
+            "download",
+            "Export",
+            move |menu, _, _| figure_menu(menu, block, outliner.clone()),
+            cx,
+        )
     }
 }
 
