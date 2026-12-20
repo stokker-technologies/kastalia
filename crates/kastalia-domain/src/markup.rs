@@ -205,6 +205,13 @@ pub struct Call<'a> {
     pub end: usize,
 }
 
+/// A part of a Typst call coloured while a block is edited, by its bytes in the block's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallToken {
+    pub range: Range<usize>,
+    pub kind: CallTokenKind,
+}
+
 /// One block reference found in block text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockRef {
@@ -257,6 +264,18 @@ pub enum InlineKind {
 pub enum ReferenceKind {
     Link,
     Tag,
+}
+
+/// What a [`CallToken`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallTokenKind {
+    /// A function's name: `#name` in markup, or a name called inside an argument list.
+    Function,
+    /// An argument's name, before its colon.
+    Argument,
+    String,
+    /// A number, with its unit if it has one, such as `2pt` or `50%`.
+    Number,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -777,18 +796,7 @@ pub fn prefix(text: &str) -> Option<Prefix> {
 /// followed by one, or a bracket is never closed, so the text stays a tag or plain text.
 pub fn call(text: &str, at: usize) -> Option<Call<'_>> {
     let rest = text.get(at..)?.strip_prefix('#')?;
-    let mut name_end = 0;
-    for (index, c) in rest.char_indices() {
-        let valid = if index == 0 {
-            c.is_alphabetic() || c == '_'
-        } else {
-            c.is_alphanumeric() || matches!(c, '_' | '-') || (c == '.' && rest[index + 1..].starts_with(|next: char| next.is_alphabetic()))
-        };
-        if !valid {
-            break;
-        }
-        name_end = index + c.len_utf8();
-    }
+    let name_end = name_len(rest);
     if name_end == 0 {
         return None;
     }
@@ -807,6 +815,64 @@ pub fn call(text: &str, at: usize) -> Option<Call<'_>> {
         cursor = close + 1;
     }
     (args.is_some() || !bodies.is_empty()).then_some(Call { name, args, bodies, end: cursor })
+}
+
+/// The parts of Typst calls in `text` to colour while it is edited: each `#name` directly followed
+/// by a bracket or parenthesis, as typed, even before the call is closed, and inside a closed
+/// argument list its argument names, strings, numbers and the functions it calls. Raw and math
+/// spans, escapes and fenced blocks hold none.
+pub fn call_tokens(text: &str) -> Vec<CallToken> {
+    let mut out = Vec::new();
+    if fence(text).is_some() {
+        return out;
+    }
+    let mut index = prefix(text).map_or(0, |prefix| prefix.len);
+    while let Some(c) = text[index..].chars().next() {
+        match c {
+            '\\' => {
+                index += 1 + text[index + 1..].chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            '`' | '$' => {
+                if let Some(end) = text[index + 1..].find(c) {
+                    index += end + 2;
+                    continue;
+                }
+            }
+            '#' => {
+                let name_end = name_len(&text[index + 1..]);
+                let after = index + 1 + name_end;
+                if name_end > 0 && text[after..].starts_with(['(', '[']) {
+                    out.push(CallToken {
+                        range: index..after,
+                        kind: CallTokenKind::Function,
+                    });
+                    if text[after..].starts_with('(')
+                        && let Some(close) = scan(text, after, ')')
+                    {
+                        code_tokens(text, after + 1..close, &mut out);
+                        index = close + 1;
+                    } else {
+                        index = after;
+                    }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        index += c.len_utf8();
+    }
+    out
+}
+
+/// The function a call in `text` names at byte `offset`, with the bytes of its name: the `#name`
+/// of a call, or a function called inside an argument list. The name is given without its hash.
+pub fn call_name_at(text: &str, offset: usize) -> Option<(Range<usize>, &str)> {
+    call_tokens(text)
+        .into_iter()
+        .filter(|token| token.kind == CallTokenKind::Function)
+        .find(|token| token.range.start <= offset && offset <= token.range.end)
+        .map(|token| (token.range.clone(), text[token.range].trim_start_matches('#')))
 }
 
 /// Text with Markdown habits written in Kastalia's form: `**strong**` as `*strong*`, `~~gone~~` as
@@ -1020,6 +1086,82 @@ fn position(text: &str) -> Option<u64> {
 /// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
 /// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
 /// it is markup: escapes, raw and math spans are skipped. Brackets of every kind must balance.
+/// The bytes of the function name `rest` starts with: a letter or underscore, then letters, digits,
+/// underscores, hyphens, and dots that lead into another name, as in `calc.max`.
+fn name_len(rest: &str) -> usize {
+    let mut len = 0;
+    for (index, c) in rest.char_indices() {
+        let valid = if index == 0 {
+            c.is_alphabetic() || c == '_'
+        } else {
+            c.is_alphanumeric() || matches!(c, '_' | '-') || (c == '.' && rest[index + 1..].starts_with(|next: char| next.is_alphabetic()))
+        };
+        if !valid {
+            break;
+        }
+        len = index + c.len_utf8();
+    }
+    len
+}
+
+/// The tokens of Typst code in `range` of `text`, an argument list: names before a colon are
+/// arguments, names before a parenthesis are functions, and strings and numbers with their units.
+/// A content block inside is markup again, so calls in it are read as in block text.
+fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
+    let bytes = text.as_bytes();
+    let mut index = range.start;
+    while index < range.end {
+        let Some(c) = text[index..range.end].chars().next() else { break };
+        if c == '(' && block_id(&text[index..range.end]).is_some() {
+            // A Block Reference Is One Id, Not Numbers and Names.
+            index += ID_LEN + 4;
+        } else if c == '"' {
+            let mut at = index + 1;
+            while at < range.end && bytes[at] != b'"' {
+                at += if bytes[at] == b'\\' { 2 } else { 1 };
+            }
+            let end = (at + 1).min(range.end);
+            out.push(CallToken {
+                range: index..end,
+                kind: CallTokenKind::String,
+            });
+            index = end;
+        } else if c.is_ascii_digit() || (c == '.' && text[index + 1..range.end].starts_with(|next: char| next.is_ascii_digit())) {
+            let len = text[index..range.end].find(|c: char| !(c.is_alphanumeric() || c == '.' || c == '%')).unwrap_or(range.end - index);
+            out.push(CallToken {
+                range: index..index + len,
+                kind: CallTokenKind::Number,
+            });
+            index += len;
+        } else if c.is_alphabetic() || c == '_' {
+            let len = name_len(&text[index..range.end]);
+            let after = text[index + len..range.end].trim_start();
+            let kind = if after.starts_with(':') {
+                Some(CallTokenKind::Argument)
+            } else if after.starts_with('(') && after.len() == text[index + len..range.end].len() {
+                Some(CallTokenKind::Function)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                out.push(CallToken { range: index..index + len, kind });
+            }
+            index += len;
+        } else if c == '[' {
+            let Some(close) = scan(text, index, ']').filter(|close| *close < range.end) else { break };
+            for token in call_tokens(&text[index + 1..close]) {
+                out.push(CallToken {
+                    range: token.range.start + index + 1..token.range.end + index + 1,
+                    kind: token.kind,
+                });
+            }
+            index = close + 1;
+        } else {
+            index += c.len_utf8();
+        }
+    }
+}
+
 fn scan(text: &str, open: usize, close: char) -> Option<usize> {
     let mut stack = vec![close];
     let mut index = open + 1;
@@ -1474,6 +1616,49 @@ mod tests {
         // An Unclosed Call Is Still a Tag While It Is Being Typed.
         assert_eq!(titles("#strike[old"), vec![("strike".to_owned(), ReferenceKind::Tag)]);
         assert_eq!(plain(r"\#strike[x]"), "#strike[x]");
+    }
+
+    #[test]
+    fn call_tokens_colour_names_arguments_strings_and_numbers() {
+        let text = r##"see #quote[Don *Q*] and #text(fill: rgb("#f00"), size: 2pt)[#strike[x]]"##;
+        let tokens: Vec<(&str, CallTokenKind)> = call_tokens(text).into_iter().map(|token| (&text[token.range], token.kind)).collect();
+        use CallTokenKind::*;
+        assert_eq!(
+            tokens,
+            vec![
+                ("#quote", Function),
+                ("#text", Function),
+                ("fill", Argument),
+                ("rgb", Function),
+                ("\"#f00\"", String),
+                ("size", Argument),
+                ("2pt", Number),
+                ("#strike", Function),
+            ]
+        );
+    }
+
+    #[test]
+    fn call_tokens_follow_typing_and_skip_tags_raw_and_escapes() {
+        let names = |text: &str| -> Vec<String> { call_tokens(text).into_iter().map(|token| text[token.range].to_owned()).collect() };
+        assert_eq!(names("#quote[Don"), ["#quote"], "an open call is coloured as it is typed");
+        assert_eq!(names("#tag and #[[Multi Word]]"), Vec::<String>::new());
+        assert_eq!(names(r"`#raw[x]` $#m(x)$ \#esc[x]"), Vec::<String>::new());
+        assert_eq!(names("```typst\n#box[x]\n```"), Vec::<String>::new());
+        assert_eq!(names("= #emph[Title]"), ["#emph"]);
+        let stamp = "#time(1:02, ((0190a3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b)))";
+        let tokens: Vec<&str> = call_tokens(stamp).into_iter().map(|token| &stamp[token.range]).collect();
+        assert_eq!(tokens, ["#time", "1", "02"], "a block reference in the arguments stays uncoloured");
+    }
+
+    #[test]
+    fn call_name_at_finds_the_function_under_an_offset() {
+        let text = r##"a #text(fill: rgb("#f00"))[b]"##;
+        assert_eq!(call_name_at(text, 2), Some((2..7, "text")));
+        assert_eq!(call_name_at(text, 5), Some((2..7, "text")));
+        assert_eq!(call_name_at(text, 15), Some((14..17, "rgb")));
+        assert_eq!(call_name_at(text, 10), None, "an argument name is not a function");
+        assert_eq!(call_name_at(text, 0), None);
     }
 
     #[test]

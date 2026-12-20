@@ -720,14 +720,23 @@ impl Outliner {
 
     /// The block editor, its text placed exactly where the rendered text sits, at the size and weight
     /// the block renders in once it is a heading.
-    fn render_editor(&self, cx: &App) -> impl IntoElement {
+    /// Typst calls in it are coloured, and resting on a function's name describes the function.
+    fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (scale, heading) = {
             let value = self.editor.read(cx).value();
             (crate::format::heading_scale(&value), crate::format::is_heading(&value))
         };
+        self.mark_calls(cx);
         div()
+            .id("block-editor")
             .key_context("BlockEditor")
             .w_full()
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.hover_call(event.position, window, cx)))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.close_call_docs(cx);
+                }
+            }))
             .when(heading, |editor| editor.font_weight(FontWeight::BOLD))
             // The multi-line editor pads its text by the medium input insets
             // (10 horizontal, 8 vertical) inside its own layout, so negative

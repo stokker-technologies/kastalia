@@ -14,10 +14,12 @@
 //
 // Formulas typeset here are math only. Typst's `#` code mode is refused in this process, so a formula
 // cannot loop or allocate without end; one that uses code is typeset by a sandboxed worker instead,
-// through [`snippet`], as are the Typst function calls written in block text.
+// through [`snippet`], as are the Typst function calls written in block text. [`docs`] describes
+// the functions a call can name, from Typst's own documentation.
 
 /* === Modules === */
 
+pub mod docs;
 pub mod error;
 pub mod snippet;
 

@@ -166,6 +166,12 @@ pub struct Outliner {
     pub(crate) link_hover: Option<(NodeId, u64)>,
     /// The link the pointer rests on, whose page shows in a card once it has rested long enough.
     pub(crate) link_preview: Option<crate::preview::Preview>,
+
+    /// The Typst function name under the pointer in the editor, for its docs card.
+    pub(crate) call_docs: Option<crate::calls::CallDocs>,
+
+    /// The editor text whose Typst calls are coloured, so they are coloured once per change.
+    pub(crate) marked_calls: RefCell<String>,
     pub(crate) forward: Vec<Route>,
     /// The edited block's text when its edit began or was last committed: the editor is dirty
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
@@ -500,6 +506,8 @@ impl Outliner {
             palette_state,
             main_scroll: ScrollHandle::new(),
             link_preview: None,
+            call_docs: None,
+            marked_calls: RefCell::default(),
             renaming: None,
             title_input,
             new_property,
@@ -1454,6 +1462,8 @@ impl Outliner {
         self.slash_dismissed = None;
         self.completion = None;
         self.completion_dismissed = None;
+        self.call_docs = None;
+        self.marked_calls.borrow_mut().clear();
     }
 
     /// Enter in a fence edited as text: a fence that is only its opening line, as typed, becomes an
@@ -2155,6 +2165,7 @@ impl Render for Outliner {
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
             .children(self.render_link_preview(cx))
+            .children(self.render_call_docs(window.viewport_size().height, cx))
             .children(self.render_vim_badge())
             .into_any_element()
     }
@@ -3209,6 +3220,43 @@ pub(crate) mod tests {
             outliner.update(cx, |this, cx| this.hover_link(run, None, gpui_kit::point(px(400.), px(400.)), window, cx))
         });
         outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "leaving the link closes it"));
+    }
+
+    #[gpui_kit::test]
+    fn typst_calls_are_coloured_while_edited_and_resting_on_one_describes_it(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (odyssey, block) = outliner.update(cx, |this, _| {
+            let odyssey = this.workspace.page("Odyssey").unwrap();
+            let first = this.workspace.read(|graph| graph.node(odyssey).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "See #quote[Don Quixote]".into(),
+                })
+                .unwrap();
+            (odyssey, first)
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(odyssey, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(block, super::Caret::End, window, cx)));
+        let function = outliner.read_with(cx, |this, _| this.palette.syntax.function);
+        let (decorations, bounds) = outliner.read_with(cx, |this, cx| {
+            let editor = this.editor.read(cx);
+            (editor.decorations().to_vec(), editor.range_to_bounds(&(4..10)))
+        });
+        assert_eq!(decorations.len(), 1);
+        assert_eq!((decorations[0].range.clone(), decorations[0].style.color), (4..10, Some(function)), "#quote takes the function colour");
+        let over = bounds.expect("the name is laid out").center();
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.hover_call(over, window, cx)));
+        cx.executor().advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| {
+            let docs = this.call_docs.as_ref().expect("resting on the name opens its card");
+            assert!(docs.shown);
+            assert_eq!(docs.docs.signature(), "quote(body: content) -> content");
+        });
+        outliner.update(cx, |this, cx| assert!(this.render_call_docs(px(800.), cx).is_some(), "the card is drawn"));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.hover_call(gpui_kit::point(px(5.), px(5.)), window, cx)));
+        outliner.read_with(cx, |this, _| assert!(this.call_docs.is_none(), "leaving the name closes it"));
     }
 
     #[gpui_kit::test]
