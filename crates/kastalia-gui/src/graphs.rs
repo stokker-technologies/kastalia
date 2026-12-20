@@ -154,7 +154,12 @@ impl Outliner {
                 .on_click(cx.listener(move |this, _, window, cx| this.switch_graph(&open, window, cx)))
                 .into_any_element(),
         };
-        let row = ListRow::new(row, graph.name.clone()).detail(format!("{where_} · {}", graph.path.display())).leading(star).trailing(open);
+        let held = current.then(|| self.workspace.store().graph_keys().is_ok_and(|keys| !keys.is_empty()));
+        let mut row = ListRow::new(row, graph.name.clone()).detail(format!("{where_} · {}", graph.path.display())).leading(star);
+        if let Some(badge) = crate::security::encryption_badge(("graph-encrypted", index), graph, held, &palette) {
+            row = row.trailing(badge);
+        }
+        let row = row.trailing(open);
         let mut row = row.trailing(
             Button::new(SharedString::from(format!("publish-{}", graph.name)))
                 .label("Publish")
