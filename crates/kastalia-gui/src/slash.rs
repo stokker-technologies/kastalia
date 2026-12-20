@@ -31,7 +31,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::{MONO, ui};
 use kastalia_domain::NodeId;
-use kastalia_domain::markup::fence;
+use kastalia_domain::markup::{LAYOUT_TRACKS, LayoutKind, fence};
 use kastalia_domain::task::Status;
 use kastalia_domain::template::Template;
 use kastalia_runtime::journal;
@@ -124,8 +124,9 @@ pub enum Action {
     /// Writes an empty drawing and opens it for drawing.
     Drawing,
 
-    /// Makes the block this Typst layout call with this many empty columns or cells under it.
-    Layout { call: &'static str, cells: usize },
+    /// Makes the block a Typst layout with empty columns or cells under it, in as many columns as
+    /// the number typed after the command, like `/columns 3`, or `tracks` when none is.
+    Layout { kind: LayoutKind, tracks: usize },
 
     /// Makes the block a task with this status, or a plain block again.
     Task(Option<Status>),
@@ -163,13 +164,16 @@ impl Commands {
 
     /// The commands `query` finds, best first: ids that start with it, then ids or labels with a
     /// word that does, then aliases that do, then ids that hold its letters in order.
+    /// A number after the name, like `/columns 3`, keeps only the commands that take one.
     pub fn matching(&self, query: &str) -> Vec<&Command> {
         let query = query.to_lowercase();
+        let (query, number) = argument(&query);
         let mut found: Vec<(u8, usize, &Command)> = self
             .commands
             .iter()
             .enumerate()
-            .filter_map(|(index, command)| score(command, &query).map(|score| (score, index, command)))
+            .filter(|(_, command)| number.is_none() || matches!(command.action, Action::Layout { .. }))
+            .filter_map(|(index, command)| score(command, query).map(|score| (score, index, command)))
             .collect();
         found.sort_by_key(|(score, index, _)| (*score, *index));
         found.into_iter().map(|(_, _, command)| command).collect()
@@ -294,30 +298,19 @@ impl Default for Commands {
                 command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", Action::Timestamp),
                 command(
                     "columns",
-                    "Two Columns",
+                    "Columns",
                     Group::Layout,
-                    &["layout", "2 columns", "side by side", "split"],
-                    "#columns(2)",
-                    Action::Layout { call: "#columns(2)", cells: 2 },
-                ),
-                command(
-                    "columns-3",
-                    "Three Columns",
-                    Group::Layout,
-                    &["layout", "3 columns", "side by side"],
-                    "#columns(3)",
-                    Action::Layout { call: "#columns(3)", cells: 3 },
+                    &["layout", "side by side", "split"],
+                    "#columns(n) · /columns 3",
+                    Action::Layout { kind: LayoutKind::Columns, tracks: 2 },
                 ),
                 command(
                     "grid",
                     "Grid",
                     Group::Layout,
                     &["layout", "table", "cells", "tiles", "cards"],
-                    "#grid(columns: 3, gutter: 1em)",
-                    Action::Layout {
-                        call: "#grid(columns: 3, gutter: 1em)",
-                        cells: 6,
-                    },
+                    "#grid(columns: n) · /grid 4",
+                    Action::Layout { kind: LayoutKind::Grid, tracks: 3 },
                 ),
                 command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
                 command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
@@ -486,11 +479,17 @@ impl Outliner {
             self.commit_text(window, cx);
             self.name_template(block, window, cx);
         }
-        if let Action::Layout { call, cells } = command.action
+        if let Action::Layout { kind, tracks } = command.action
             && let Some(block) = self.editing
         {
+            let tracks = argument(&slash.query).1.flatten().unwrap_or(tracks).clamp(1, LAYOUT_TRACKS);
+            // A Grid Starts With Two Rows, So It Reads as a Grid and Not as Columns.
+            let (call, cells) = match kind {
+                LayoutKind::Columns => (format!("#columns({tracks})"), tracks),
+                LayoutKind::Grid => (format!("#grid(columns: {tracks}, gutter: 1em)"), tracks * 2),
+            };
             let text = self.editor.read(cx).value().trim().to_owned();
-            self.make_layout(block, call, cells, text, window, cx);
+            self.make_layout(block, &call, cells, text, window, cx);
         }
         if let Action::Template(template) = command.action
             && let Some(block) = self.editing
@@ -593,13 +592,25 @@ impl Outliner {
 /* === Public Functions === */
 
 /// The slash the caret at `cursor` is filtering after, and the filter: a `/` at the start of the
-/// text or after whitespace, followed by at most `QUERY_LIMIT` characters and no whitespace.
+/// text or after whitespace, followed by at most `QUERY_LIMIT` characters and no whitespace but
+/// one space before a number, as in `/columns 3`.
 pub fn detect(text: &str, cursor: usize) -> Option<(usize, String)> {
     let before = text.get(..cursor)?;
     let start = before.rfind('/')?;
     let query = &before[start + 1..];
     let opens = before[..start].chars().next_back().is_none_or(char::is_whitespace);
-    (opens && query.chars().count() <= QUERY_LIMIT && !query.contains(char::is_whitespace)).then(|| (start, query.to_owned()))
+    let (name, number) = query.split_once(' ').unwrap_or((query, ""));
+    let plain = !name.contains(char::is_whitespace) && number.chars().all(|digit| digit.is_ascii_digit());
+    (opens && query.chars().count() <= QUERY_LIMIT && plain).then(|| (start, query.to_owned()))
+}
+
+/// A filter's name and the number typed after it: `None` without a space, `Some(None)` while only
+/// the space is typed.
+fn argument(query: &str) -> (&str, Option<Option<usize>>) {
+    match query.split_once(' ') {
+        Some((name, number)) => (name, Some(number.parse().ok())),
+        None => (query, None),
+    }
 }
 
 /* === Private Functions === */
@@ -655,9 +666,15 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn layout_commands_come_first_for_their_words() {
-        assert_eq!(names("col")[..2], ["Two Columns", "Three Columns"]);
+        assert_eq!(names("col")[0], "Columns");
         assert_eq!(names("grid")[0], "Grid");
-        assert!(names("layout").starts_with(&["Two Columns".to_owned(), "Three Columns".to_owned(), "Grid".to_owned()]));
+        assert!(names("layout").starts_with(&["Columns".to_owned(), "Grid".to_owned()]));
+        assert_eq!(names("columns 3"), ["Columns"], "a number keeps the commands that take one");
+        assert_eq!(names("col "), ["Columns"]);
+        assert!(names("todo 3").is_empty());
+        assert_eq!(detect("/columns 3", 10), Some((0, "columns 3".to_owned())));
+        assert_eq!(detect("/columns x", 10), None);
+        assert_eq!(detect("/to do", 6), None);
     }
 
     #[::core::prelude::v1::test]
