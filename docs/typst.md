@@ -73,7 +73,9 @@ as shared. The user folder stays on this device, but a graph's Typst code can re
 overlay and put its contents into rendered output. Keep secrets out of both folders.
 Review files before trusting a workspace in an external editor.
 
-Use up to 256 files and 64 MiB per tree and in the combined project. The permitted extensions
+Use up to 256 files and 64 MiB per tree and in the combined project. If independent
+changes exceed a limit, remove individual files or reduce their size to make room.
+Kastalia keeps excess files in place while those reductions sync. The permitted extensions
 are `.typ`, `.toml`, `.yaml`, `.yml`, `.bib`, `.csl`, `.json`, `.csv`, `.txt`, `.md`, `.markdown`,
 `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`, `.tif`, `.tiff`, `.ttf`, `.otf` and `.ttc`.
 Paths may use up to 4096 UTF-8 bytes and each name up to 255. Hidden names beginning

@@ -54,8 +54,12 @@ pub struct Template {
 pub struct Migration {
     /// Named templates with at least one newly copied file.
     pub copied: Vec<String>,
-    /// Templates whose source or destination could not be used.
+    /// Refused paths or names. Retrying the same files cannot fix them.
     pub skipped: Vec<String>,
+    /// A choice absent from the old directory. Preserve it for a retry.
+    pub missing_selected: Option<String>,
+    /// Copy failures by template name. Retry these after correcting the problem.
+    pub failed: BTreeMap<String, String>,
     /// The selected template was installed as the root template.
     pub default_copied: bool,
 }
@@ -65,6 +69,17 @@ pub struct Migration {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Migration {
+    fn problem(&mut self, name: String, error: project::Error) {
+        match error {
+            project::Error::Path(_) => self.skipped.push(name),
+            _ => {
+                self.failed.insert(name, error.to_string());
+            }
+        }
+    }
+}
 
 impl Template {
     /// A template of one Typst source.
@@ -76,20 +91,7 @@ impl Template {
 
     /// Reads the template at `path`: a `.typ` file, or a folder holding `template.typ`.
     pub fn load(path: &Path) -> Result<Self> {
-        if path.is_file() {
-            let bytes = kastalia_typst::read_file(path, kastalia_typst::MAX_BYTES).map_err(|e| Error::Template(e.to_string()))?;
-            let source = String::from_utf8(bytes).map_err(|e| Error::Template(format!("{}: {e}", path.display())))?;
-            return Ok(Self::from_source(source));
-        }
-        let folder = project::scan(path).map_err(fail)?;
-        if let Some(skipped) = folder.skipped.first() {
-            return Err(Error::Template(format!("{} contains an unsupported path: {skipped}", path.display())));
-        }
-        let template = Self { files: folder.files };
-        if !template.files.contains_key(ENTRY) {
-            return Err(Error::Template(format!("{} has no {ENTRY}", path.display())));
-        }
-        Ok(template)
+        load_legacy(path).map_err(fail)
     }
 }
 
@@ -103,24 +105,36 @@ pub fn names(project: &Project) -> Vec<String> {
 /// Copy every legacy template by name. The selected one also supplies the root default.
 /// Install entries last and preserve existing files, including edits made between retries.
 pub fn migrate(old: &Path, selected: Option<&str>, user: &Path) -> Result<Migration> {
-    let mut report = Migration::default();
     let candidates = legacy(old)?;
+    let mut report = Migration {
+        missing_selected: selected
+            .filter(|name| *name != BUILT_IN_TEMPLATE && !candidates.iter().any(|(found, _)| found == name))
+            .map(str::to_owned),
+        ..Migration::default()
+    };
     if candidates.is_empty() {
         return Ok(report);
     }
     project::check_roots(old, user).map_err(fail)?;
     let mut sizes: BTreeMap<_, _> = project::scan(user).map_err(fail)?.files.into_iter().map(|(path, bytes)| (path, bytes.len())).collect();
     for (name, path) in candidates {
-        let Ok(template) = Template::load(&path) else {
+        if name.trim() != name {
             report.skipped.push(name);
             continue;
+        }
+        let template = match load_legacy(&path) {
+            Ok(template) => template,
+            Err(error) => {
+                report.problem(name, error);
+                continue;
+            }
         };
         let entry = if path.is_dir() { format!("templates/{name}/{ENTRY}") } else { format!("templates/{name}.typ") };
         match install(user, &mut sizes, &template, &entry) {
             Ok(true) => report.copied.push(name.clone()),
             Ok(false) => {}
-            Err(_) => {
-                report.skipped.push(name);
+            Err(error) => {
+                report.problem(name, error);
                 continue;
             }
         }
@@ -128,7 +142,7 @@ pub fn migrate(old: &Path, selected: Option<&str>, user: &Path) -> Result<Migrat
             let had_default = sizes.contains_key(ENTRY);
             match install(user, &mut sizes, &template, ENTRY) {
                 Ok(_) => report.default_copied |= !had_default,
-                Err(_) => report.skipped.push(name),
+                Err(error) => report.problem(name, error),
             }
         }
     }
@@ -139,7 +153,7 @@ pub fn migrate(old: &Path, selected: Option<&str>, user: &Path) -> Result<Migrat
 
 /// Legacy templates in a settings directory, before migration.
 pub fn discover(directory: &Path) -> Vec<(String, PathBuf)> {
-    legacy(directory).unwrap_or_default()
+    legacy(directory).unwrap_or_default().into_iter().filter(|(name, _)| name.trim() == name).collect()
 }
 
 /* === Private Functions === */
@@ -160,6 +174,22 @@ fn fail(error: impl std::fmt::Display) -> Error {
     Error::Template(error.to_string())
 }
 
+fn load_legacy(path: &Path) -> project::Result<Template> {
+    if path.is_file() {
+        let bytes = project::read_file(path, project::MAX_BYTES)?;
+        let source = String::from_utf8(bytes).map_err(|_| project::Error::Path(path.display().to_string()))?;
+        return Ok(Template::from_source(source));
+    }
+    let folder = project::scan(path)?;
+    if let Some(skipped) = folder.skipped.first() {
+        return Err(project::Error::Path(skipped.clone()));
+    }
+    if !folder.files.contains_key(ENTRY) {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{} has no {ENTRY}", path.display())).into());
+    }
+    Ok(Template { files: folder.files })
+}
+
 fn legacy(directory: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut templates = Vec::new();
     if !project::directory(directory).map_err(fail)? {
@@ -173,8 +203,13 @@ fn legacy(directory: &Path) -> Result<Vec<(String, PathBuf)>> {
             continue;
         }
         if entry.file_type().map_err(fail)?.is_dir() {
-            if project::directory(&path).is_ok_and(|exists| exists) && path.join(ENTRY).is_file() {
-                templates.push((leaf, path));
+            if project::directory(&path).map_err(fail)? {
+                match fs::symlink_metadata(path.join(ENTRY)) {
+                    Ok(meta) if !meta.is_dir() => templates.push((leaf, path)),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(fail(error)),
+                }
             }
         } else if let Some(name) = leaf.strip_suffix(".typ") {
             templates.push((name.to_owned(), path));
@@ -185,30 +220,31 @@ fn legacy(directory: &Path) -> Result<Vec<(String, PathBuf)>> {
 }
 
 /// Check the destination paths and combined project budget before writing the first file.
-fn install(user: &Path, sizes: &mut BTreeMap<String, usize>, template: &Template, entry: &str) -> Result<bool> {
+fn install(user: &Path, sizes: &mut BTreeMap<String, usize>, template: &Template, entry: &str) -> project::Result<bool> {
     let prefix = entry.strip_suffix(ENTRY).unwrap_or_default();
     let mut files = BTreeMap::new();
     let mut combined = sizes.clone();
     for (relative, bytes) in &template.files {
         let path = if relative == ENTRY { entry.to_owned() } else { format!("{prefix}{relative}") };
         if !project::allowed(&path) {
-            return Err(fail(project::Error::Path(path.clone())));
+            return Err(project::Error::Path(path.clone()));
         }
         combined.entry(path.clone()).or_insert(bytes.len());
         files.insert(path, bytes.as_slice());
     }
     if combined.len() > project::MAX_FILES || combined.values().sum::<usize>() > project::MAX_BYTES {
-        return Err(fail(project::Error::Limit));
+        return Err(project::Error::Limit);
     }
     if let Some(path) = project::collisions(combined.keys().map(String::as_str)).first() {
-        return Err(fail(project::Error::Path(path.clone())));
+        return Err(project::Error::Path(path.clone()));
     }
     let mut copied = false;
     for name in files.keys().map(String::as_str).filter(|name| *name != entry).chain([entry]) {
-        let path = project::destination(user, name).map_err(fail)?;
-        if !path.try_exists().map_err(fail)? {
+        // A directory or other obstruction at a valid destination can be moved away.
+        let path = project::destination(user, name).map_err(|error| std::io::Error::other(error.to_string()))?;
+        if !path.try_exists()? {
             let bytes = files[name];
-            project::atomic(&path, bytes).map_err(fail)?;
+            project::atomic(&path, bytes)?;
             sizes.insert(name.to_owned(), bytes.len());
             copied = true;
         }
@@ -320,5 +356,40 @@ mod tests {
         assert_eq!(Template::load(&root.join("Plain.typ")).unwrap().files.len(), 1);
         assert!(matches!(Template::load(&root.join("Empty")), Err(Error::Template(_))));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn surrounding_spaces_do_not_create_selectable_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("graph");
+        fs::create_dir_all(root.join("templates/ Letter")).unwrap();
+        for path in ["Brief.typ", "Brief .typ", " Letter/template.typ"] {
+            fs::write(root.join("templates").join(path), "body").unwrap();
+        }
+        let project = Project::load(&tmp.path().join("user"), &root).unwrap();
+        assert_eq!(names(&project), ["Brief"]);
+        assert!(resolve(&project, Some("Brief ")).is_err());
+    }
+
+    #[test]
+    fn migration_distinguishes_absence_refusal_and_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old");
+        let user = tmp.path().join("user");
+        fs::create_dir_all(old.join("Bad")).unwrap();
+        fs::write(old.join("Bad/template.typ"), "bad").unwrap();
+        fs::write(old.join("Bad/script.exe"), "bad").unwrap();
+        fs::write(old.join("Retry.typ"), "retry").unwrap();
+        fs::write(old.join("Good.typ"), "good").unwrap();
+        fs::create_dir_all(user.join("templates/Retry.typ")).unwrap();
+        let report = migrate(&old, Some("Missing"), &user).unwrap();
+        assert_eq!(report.missing_selected.as_deref(), Some("Missing"));
+        assert_eq!(report.skipped, ["Bad"]);
+        assert!(report.failed.contains_key("Retry"));
+        assert_eq!(report.copied, ["Good"]);
+        fs::remove_dir(user.join("templates/Retry.typ")).unwrap();
+        fs::write(old.join("Missing.typ"), "here").unwrap();
+        let report = migrate(&old, Some("Missing"), &user).unwrap();
+        assert!(report.failed.is_empty() && report.missing_selected.is_none() && report.default_copied);
     }
 }

@@ -707,7 +707,13 @@ impl Outliner {
             }
             return;
         }
-        let local = self.registry.free_name(&name);
+        let local = match self.registry.free_name_in(&name, &self.library()) {
+            Ok(local) => local,
+            Err(error) => {
+                self.server.joining.remove(&id);
+                return self.join_failed(open, &name, error.to_string(), cx);
+            }
+        };
         let folder = self.library().join(&local);
         let server = ServerAddress {
             url: session.url.clone(),

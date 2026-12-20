@@ -36,6 +36,8 @@ use sha2::{Digest, Sha256};
 pub const MAX_FILES: usize = 256;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const USER_LIB: &str = ".kastalia-user-lib.typ";
+/// Local proof of ownership. Never a project file.
+pub const OWNER: &str = ".kastalia-owner";
 pub const LIB: &str = "lib.typ";
 pub const TEMPLATE: &str = "template.typ";
 pub const BIBLIOGRAPHY: &str = "bibliography.yml";
@@ -69,6 +71,8 @@ pub struct Project {
 /// One side of the overlay. A missing directory differs from an empty directory.
 #[derive(Default)]
 pub struct Folder {
+    /// Present on disk but outside this pass's read budget. Never interpret as deletions.
+    pub limited: Vec<String>,
     pub stamp: Stamp,
     pub exists: bool,
     pub files: Files,
@@ -256,7 +260,15 @@ pub fn imports(files: &Files) -> String {
 
 /// Creates only missing starter files. In particular, a graph never gets a shadow template.
 pub fn scaffold(root: &Path) -> Result<()> {
+    scaffold_except(root, |_| false)
+}
+
+/// Leave paths with an incoming graph version alone, including outstanding downloads.
+pub fn scaffold_except(root: &Path, reserved: impl Fn(&str) -> bool) -> Result<()> {
     for (name, text) in [("typst.toml", MANIFEST), (LIB, START)] {
+        if reserved(name) {
+            continue;
+        }
         let path = destination(root, name)?;
         if !path.try_exists()? {
             atomic(&path, text.as_bytes())?;
@@ -344,12 +356,22 @@ pub fn read_file(path: &Path, budget: usize) -> Result<Vec<u8>> {
 
 /// Reads regular files without traversing links or Windows reparse points.
 pub fn scan(root: &Path) -> Result<Folder> {
+    scan_tree(root, None)
+}
+
+/// Read shrinking edits before unchanged files and additions. Leave overflow on disk.
+pub fn scan_for_sync(root: &Path, sizes: &BTreeMap<String, u64>) -> Result<Folder> {
+    scan_tree(root, Some(sizes))
+}
+
+fn scan_tree(root: &Path, sizes: Option<&BTreeMap<String, u64>>) -> Result<Folder> {
     let mut out = Folder::default();
     out.stamp.record(root)?;
     if !directory(root)? {
         return Ok(out);
     }
     out.exists = true;
+    let mut candidates = Vec::new();
     let mut remaining = MAX_BYTES;
     let mut pending = vec![String::new()];
     while let Some(prefix) = pending.pop() {
@@ -357,6 +379,9 @@ pub fn scan(root: &Path) -> Result<Folder> {
             let entry = entry?;
             let raw = entry.file_name();
             let name = format!("{prefix}{}", raw.to_string_lossy());
+            if name == OWNER || name.starts_with(".kastalia-displaced-") {
+                continue;
+            }
             if name.len() > MAX_PATH_BYTES || !raw.to_str().is_some_and(component) {
                 out.skipped.push(name);
                 continue;
@@ -368,21 +393,38 @@ pub fn scan(root: &Path) -> Result<Folder> {
                 out.stamp.0.push((entry.path(), Some(meta)));
                 pending.push(format!("{name}/"));
             } else if meta.is_file() && allowed(&name) {
-                if out.files.len() >= MAX_FILES {
+                if sizes.is_none() && candidates.len() >= MAX_FILES {
                     return Err(Error::Limit);
                 }
+                let priority = match sizes.and_then(|sizes| sizes.get(&name)) {
+                    Some(&size) if meta.len() < size => 0,
+                    Some(_) => 1,
+                    None => 2,
+                };
+                candidates.push((priority, name, meta.len()));
                 out.stamp.0.push((entry.path(), Some(meta)));
-                let bytes = read_file(&entry.path(), remaining)?;
-                remaining -= bytes.len();
-                out.files.insert(name, bytes);
             } else {
                 out.skipped.push(name);
             }
         }
     }
-    for name in collisions(out.files.keys().map(String::as_str)) {
-        out.files.remove(&name);
-        out.skipped.push(name);
+    let bad = collisions(candidates.iter().map(|(_, name, _)| name.as_str()));
+    candidates.sort();
+    for (_, name, len) in candidates {
+        if bad.contains(&name) {
+            out.skipped.push(name);
+            continue;
+        }
+        if out.files.len() >= MAX_FILES || len > remaining as u64 {
+            if sizes.is_none() {
+                return Err(Error::Limit);
+            }
+            out.limited.push(name);
+            continue;
+        }
+        let bytes = read_file(&root.join(&name), remaining)?;
+        remaining -= bytes.len();
+        out.files.insert(name, bytes);
     }
     Ok(out)
 }
@@ -435,6 +477,7 @@ fn template_name(path: &str) -> Option<&str> {
         Some(_) => None,
         None => rest.strip_suffix(".typ"),
     }
+    .filter(|name| !name.is_empty() && name.trim() == *name)
 }
 
 fn component(part: &str) -> bool {
@@ -594,6 +637,12 @@ mod tests {
             fs::write(tmp.path().join(format!("{index}.typ")), "").unwrap();
         }
         assert!(matches!(scan(tmp.path()), Err(Error::Limit)));
+        let sizes = BTreeMap::from([("file.txt".into(), 4)]);
+        let partial = scan_for_sync(tmp.path(), &sizes).unwrap();
+        assert_eq!(partial.files["file.txt"], b"abc");
+        assert_eq!(partial.files.len(), MAX_FILES);
+        assert_eq!(partial.limited.len(), 1);
+        assert!(tmp.path().join(&partial.limited[0]).exists());
     }
 
     #[test]

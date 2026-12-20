@@ -298,8 +298,18 @@ The [project](typst.md) lives in `typst/` beside `graph.db`, or `notes.typst/` b
 `notes.db`. The registry includes it and the adjacent `graph.typst-state` or `notes.typst-state`
 in graph moves and trash. Other extensions keep the complete database name, for example
 `notes.sqlite.typst-project/` and `notes.sqlite.typst-project-state`. The JSON state records
-the carrier and device ids, the common SHA-256 hashes and the local publication counters
-by path. Reconciliation refuses state belonging to another graph. This file stays outside
+the carrier and device ids, the common SHA-256 hashes, pending restores and local publication
+counters by path. After the first successful file sync a private `.kastalia-owner` names the carrier.
+When the database, state and marker agree and the project is disjoint from the personal folder,
+deletion takes only files matching their last synced hashes, along with the marker and state.
+It removes project directories only when empty. Attachments and backups shared with another
+registered graph stay on disk. Beside `graph.db`, deletion takes `files/` and `backups/` only
+in a dedicated graph folder. If the folder also contains unrelated items, the registry leaves
+those two directories in place and reports them. A loose `notes.db` still uses the specific
+`notes.files/` and `notes.backups/` directories.
+
+The marker and temporary holding directories stay out of the overlay and sync.
+Reconciliation refuses state belonging to another graph. This file stays outside
 the synced tree. SQLite snapshots include the committed
 rows. Local backups of the editable folder and blob store require separate copies. Server
 backup archives include uploaded blobs alongside the relay database.

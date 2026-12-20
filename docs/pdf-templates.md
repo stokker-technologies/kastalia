@@ -16,7 +16,7 @@ To add a named choice, put a file or a folder in either [Typst project](typst.md
 
 A graph definition wins over a user definition of the same name, even when one is a
 folder and the other is a single file. If both forms exist in one project, the folder
-wins. Names are case-sensitive. The value `built-in` is reserved. A missing choice
+wins. Names are case-sensitive and cannot start or end with whitespace. The value `built-in` is reserved. A missing choice
 stops export with an error naming the template. Choose another entry or restore the file.
 
 Kastalia imports a named template at its project path. In `templates/Letter/template.typ`,
@@ -31,7 +31,8 @@ Migration copies the old `templates/` directory beside `settings.toml` into the 
 becomes the root `typst/template.typ`, with its supporting files alongside it. These
 are independent copies. Existing files keep their contents, and rerunning migration
 fills in missing files. The old folder stays intact. Migration reports templates with
-unsupported paths by name and continues with the others.
+unsupported paths by name and continues with the others. A missing selection and failed
+copies are reported separately so migration can resume when the files become available.
 
 ## What a Template Defines
 

@@ -27,11 +27,13 @@ use crate::{Error, Result, Workspace, mime};
 /* === Constants === */
 
 pub const PRINCIPAL: &str = "typst";
+const HOLDING: &str = ".kastalia-displaced-";
 
 /* === Type Aliases === */
 
 type Base = BTreeMap<String, String>;
 type Publications = BTreeMap<String, i64>;
+type Restores = BTreeMap<String, Option<String>>;
 
 /// Path, common ancestor, local bytes and graph bytes. None means absence on that side.
 /// Return merged bytes to publish, or None for the normal conflict-copy policy.
@@ -46,7 +48,13 @@ pub struct Report {
     pub conflicts: Vec<String>,
     /// Previously published edits overtaken by an independent write.
     pub superseded: Vec<String>,
+    /// Displaced files retained for another pass, with the cleanup failure.
+    pub held: BTreeMap<PathBuf, String>,
     pub pending: Vec<String>,
+    /// Displayable explanation for every pending path.
+    pub pending_reasons: BTreeMap<String, String>,
+    /// Files outside the graph or snapshot budget, retained for a future pass.
+    pub limited: Vec<String>,
     pub local_only: Vec<String>,
     pub skipped: Vec<String>,
 }
@@ -78,6 +86,7 @@ pub struct Prepared {
     overlay: project::Project,
     stamps: Vec<project::Stamp>,
     staged: Option<tempfile::NamedTempFile>,
+    marker: Option<tempfile::NamedTempFile>,
     check: Publications,
     retry: bool,
 }
@@ -107,8 +116,8 @@ impl Workspace {
             let deleted = graph.tombstone(owner).is_some();
             match graph.node(owner).or_else(|| graph.tombstone(owner)) {
                 None => Ok((false, false, Vec::new())),
-                Some(node) if node.kind == Kind::Page && node.files.len() <= MAX_FILES => Ok((true, deleted, node.files.clone())),
-                Some(_) => Err(Error::Project("invalid or oversized project carrier".into())),
+                Some(node) if node.kind == Kind::Page => Ok((true, deleted, node.files.clone())),
+                Some(_) => Err(Error::Project("invalid project carrier".into())),
             }
         })?;
         Ok(Task {
@@ -139,6 +148,7 @@ impl Workspace {
             overlay,
             stamps,
             staged,
+            marker,
             check,
             retry,
         } = prepared;
@@ -150,7 +160,6 @@ impl Workspace {
             || self.store().local_counter() != task.counter
             || task.writable != (!task.read_only && self.store().can_edit_project()?)
             || task.waiting != self.store().awaiting_blobs()?
-            || stamps.iter().any(|stamp| !stamp.current())
         {
             return Ok(None);
         }
@@ -159,8 +168,14 @@ impl Workspace {
                 report.superseded.push(name);
             }
         }
+        if stamps.iter().any(|stamp| !stamp.current()) {
+            return Ok(None);
+        }
         if !ops.is_empty() {
             self.apply_project(&ops)?;
+        }
+        if let Some(file) = marker {
+            file.persist_noclobber(task.root.join(project::OWNER)).map_err(|err| err.error)?;
         }
         if let Some(file) = staged {
             file.persist(&task.state).map_err(|err| err.error)?;
@@ -186,14 +201,23 @@ impl Task {
         self.run_with(None)
     }
 
+    /// Open a graph project without seeding over pending or restorable graph files.
+    pub fn run_for_open(self) -> Result<Prepared> {
+        self.execute(None, true)
+    }
+
     /// Run one pass at a time. Repeated failures back off on the worker thread.
     pub fn run_with(self, merge: Option<&Merge<'_>>) -> Result<Prepared> {
+        self.execute(merge, false)
+    }
+
+    fn execute(self, merge: Option<&Merge<'_>>, open: bool) -> Result<Prepared> {
         let backoff = self.backoff.clone();
         let mut gate = backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(retry) = gate.retry {
             std::thread::sleep(retry.saturating_duration_since(Instant::now()));
         }
-        let result = self.reconcile(merge);
+        let result = self.reconcile(merge, open);
         if result.as_ref().is_ok_and(|plan| !plan.retry) {
             *gate = Backoff::default();
         } else {
@@ -202,43 +226,25 @@ impl Task {
         result
     }
 
-    fn reconcile(mut self, merge: Option<&Merge<'_>>) -> Result<Prepared> {
+    fn reconcile(mut self, merge: Option<&Merge<'_>>, open: bool) -> Result<Prepared> {
         let root = &self.root;
         let owner = NodeId::project(self.graph);
         project::check_roots(&self.user, root)?;
         let mut state_stamp = project::Stamp::default();
         state_stamp.record(&self.state)?;
-        let (mut base, mut published) = read_base(&self.state, owner, self.device)?;
-        let mut disk = project::scan(root)?;
-        // Forget deletions before the first restore creates the directory. Interrupted
-        // passes must never turn the remaining missing files into local detaches.
-        if !disk.exists && !base.is_empty() {
-            base.clear();
-            let bytes = serde_json::to_vec(&(owner, self.device, &base, &published)).map_err(|e| Error::Project(e.to_string()))?;
-            let file = project::stage(&self.state, &bytes)?;
-            if !state_stamp.current() {
-                return Err(Error::Project("project state changed during restore".into()));
-            }
-            file.persist(&self.state).map_err(|err| err.error)?;
-            state_stamp = project::Stamp::default();
-            state_stamp.record(&self.state)?;
-        }
+        let (mut base, mut published, receipts) = read_base(&self.state, owner, self.device)?;
         let previous = (base.clone(), published.clone());
+        let mut report = Report::default();
         let mut check = Publications::new();
         let mut retry = false;
-        let mut report = Report {
-            skipped: disk.skipped.clone(),
-            ..Report::default()
-        };
-        // A missing root or deleted carrier cannot express file-by-file deletions.
-        if self.deleted {
-            base.clear();
+        if project::directory(root)? {
+            check_owner(root, owner)?;
+            collect_displaced(root, &receipts, &self.files, &mut report, |path| trash::delete(path).map_err(|e| e.to_string()))?;
         }
         let files = std::mem::take(&mut self.files);
         let writable = self.writable;
         let mut remote = BTreeMap::new();
         let mut invalid = BTreeSet::new();
-        let mut budget = MAX_BYTES as u64;
         for file in files {
             if !project::allowed(&file.name) || file.id != file_id(owner, &file.name) || kastalia_blobs::check(&file.hash).is_err() {
                 // A Malformed Replacement Is Not a Detach of the Previous Path.
@@ -246,20 +252,58 @@ impl Task {
                 report.skipped.push(file.name);
                 continue;
             }
-            budget = budget.checked_sub(file.size).ok_or(project::Error::Limit)?;
             remote.insert(file.name.clone(), file);
         }
-        if remote.len() > MAX_FILES {
-            return Err(project::Error::Limit.into());
+        let mut final_sizes: BTreeMap<_, _> = remote.iter().map(|(name, f)| (name.clone(), f.size)).collect();
+        let mut disk = project::scan_for_sync(root, &final_sizes)?;
+        // Only the scan can establish absence. A restore or scaffold may recreate the
+        // directory, so retain the original marker stamp through the final rescan.
+        let marker = root.join(project::OWNER);
+        let mut ownership = project::Stamp::default();
+        ownership.record(&marker)?;
+        let marked = disk.exists && check_owner(root, owner)?;
+        if !disk.stamp.current() || !ownership.current() {
+            return Err(Error::Project("project folder changed during scan, retry".into()));
         }
-        let names: BTreeSet<_> = disk.files.keys().chain(remote.keys()).chain(base.keys()).chain(published.keys()).cloned().collect();
-        let mut bad = project::collisions(names.iter().map(String::as_str));
-        for skipped in &report.skipped {
-            let lower = skipped.to_lowercase();
-            for name in &names {
-                let path = name.to_lowercase();
-                if path == lower || path.starts_with(&format!("{lower}/")) {
-                    bad.insert(name.clone());
+        let reset = (!marked || self.deleted) && !base.is_empty();
+        if reset {
+            base.clear();
+            save_intent(&self, &mut state_stamp, &base, &published, &receipts)?;
+        }
+        if open {
+            if self.waiting {
+                fs::create_dir_all(root)?;
+            } else {
+                project::scaffold_except(root, |name| remote.contains_key(name) || invalid.contains(&file_id(owner, name)))?;
+            }
+            disk = project::scan_for_sync(root, &final_sizes)?;
+            if !disk.exists || !disk.stamp.current() || !ownership.current() {
+                return Err(Error::Project("project folder changed during open, retry".into()));
+            }
+        }
+        report.limited.clone_from(&disk.limited);
+        report.skipped.extend(disk.skipped.iter().cloned());
+        let names: BTreeSet<_> =
+            disk.files.keys().chain(remote.keys()).chain(base.keys()).chain(published.keys()).chain(receipts.keys()).cloned().collect();
+        let mut bad = project::collisions(names.iter().chain(&disk.limited).map(String::as_str));
+        bad.extend(names.iter().filter(|name| skipped(&report.skipped, name)).cloned());
+        bad.extend(disk.limited.iter().cloned());
+        // A worker can finish installs before its edit is rejected. Keep the receipt
+        // until a scan can distinguish those bytes from a later local edit.
+        let mut deferred = Restores::new();
+        if disk.exists {
+            for (name, hash) in &receipts {
+                if bad.contains(name) {
+                    deferred.insert(name.clone(), hash.clone());
+                } else if !self.deleted && disk.files.get(name).map(|data| kastalia_blobs::hash(data)) == *hash {
+                    match hash {
+                        Some(key) => {
+                            base.insert(name.clone(), key.clone());
+                        }
+                        None => {
+                            base.remove(name);
+                        }
+                    }
                 }
             }
         }
@@ -267,8 +311,36 @@ impl Task {
         if self.deleted && writable {
             ops.push(Op::Undelete(UndeleteNode { node: owner }));
         }
-        let mut final_sizes: BTreeMap<_, _> = remote.iter().map(|(name, f)| (name.clone(), f.size)).collect();
-        for name in names {
+        let mut ordered: Vec<_> = names.into_iter().collect();
+        // First free capacity for subsequent writes and downloads.
+        ordered.sort_by_key(|name| {
+            let size = disk.files.get(name).map(|bytes| bytes.len() as u64);
+            let old = final_sizes.get(name).copied();
+            if size < old && base.contains_key(name) {
+                0
+            } else if old.is_some() {
+                1
+            } else {
+                2
+            }
+        });
+        let intents: Restores = ordered
+            .iter()
+            .filter(|name| !bad.contains(*name) && project::allowed(name))
+            .filter_map(|name| {
+                let hash = remote.get(name).map(|f| &f.hash);
+                (base.get(name) != hash).then(|| (name.clone(), hash.cloned()))
+            })
+            .chain(deferred.clone())
+            .collect();
+        // Keep uncommitted local publications out of the recovery record.
+        let before_installs = base.clone();
+        let mut installing = false;
+        let mut disk_sizes: BTreeMap<_, _> = disk.files.iter().map(|(name, bytes)| (name.clone(), bytes.len() as u64)).collect();
+        for name in ordered {
+            if disk.limited.contains(&name) {
+                continue;
+            }
             if bad.contains(&name) || !project::allowed(&name) || invalid.contains(&file_id(owner, &name)) {
                 report.skipped.push(name);
                 continue;
@@ -285,6 +357,7 @@ impl Task {
                 continue;
             }
             if self.waiting && local.as_ref() != hash && changed {
+                report.pending_reasons.insert(name.clone(), "waiting for withheld sync operations".into());
                 report.pending.push(name);
                 continue;
             }
@@ -295,11 +368,12 @@ impl Task {
                         report.skipped.push(name);
                         continue;
                     }
-                    if !self.ensure_blob(bytes, &file.hash)? {
-                        report.pending.push(name);
-                        continue;
-                    }
-                } else if !self.blobs.has(&file.hash)? {
+                    self.ensure_blob(bytes, &file.hash)?;
+                } else if hash != old && file.size > MAX_BYTES as u64 {
+                    report.limited.push(name);
+                    continue;
+                } else if hash != old && !self.blobs.has(&file.hash)? {
+                    report.pending_reasons.insert(name.clone(), format!("waiting for blob {}", file.hash));
                     report.pending.push(name);
                     continue;
                 }
@@ -310,6 +384,12 @@ impl Task {
                 let publish = if hash == old {
                     Some(ours)
                 } else {
+                    if let Some(file) = theirs
+                        && !fits(&disk_sizes, &name, file.size)
+                    {
+                        report.limited.push(name);
+                        continue;
+                    }
                     let bytes = match theirs {
                         Some(file) => match self.blobs.get_limited(&file.hash, file.size) {
                             Ok(bytes) => Some(bytes),
@@ -337,22 +417,44 @@ impl Task {
                         .and_then(|hook| hook(&name, ancestor.as_deref(), ours, bytes.as_deref()));
 
                     let replacement = merged.as_deref().or(bytes.as_deref());
-                    if replacement.is_some_and(|content| content.len() > MAX_BYTES) {
-                        return Err(project::Error::Limit.into());
+                    if replacement.is_some_and(|content| !fits(&disk_sizes, &name, content.len() as u64))
+                        || merged.as_ref().is_some_and(|bytes| !fits(&final_sizes, &name, bytes.len() as u64))
+                    {
+                        report.limited.push(name);
+                        continue;
                     }
                     if let (Some(content), Some(key)) = (ours, &local)
-                        && ((changed && merged.is_none()) || (!changed && !self.ensure_blob(content, key)?))
+                        && ((changed && merged.is_none()) || (!changed && self.ensure_blob(content, key).is_err()))
                     {
                         report.conflicts.push(conflict(root, &name, content)?);
+                    }
+                    if !installing {
+                        save_intent(&self, &mut state_stamp, &before_installs, &previous.1, &intents)?;
+                        installing = true;
                     }
                     if !install(root, &name, ours, replacement, &mut report)? {
                         retry = true;
                         continue;
                     }
+                    disk_sizes.remove(&name);
+                    if let Some(bytes) = replacement {
+                        disk_sizes.insert(name.clone(), bytes.len() as u64);
+                    }
                     report.restored.push(name.clone());
                     merged.as_deref().map(Some)
                 };
                 if let Some(content) = publish {
+                    // Confirm absence independently of directory enumeration.
+                    if content.is_none() && (!marked || root.join(&name).try_exists()?) {
+                        report.skipped.push(name);
+                        continue;
+                    }
+                    if let Some(bytes) = content
+                        && !fits(&final_sizes, &name, bytes.len() as u64)
+                    {
+                        report.limited.push(name);
+                        continue;
+                    }
                     let entry = content.map(|bytes| self.project_file(owner, &name, bytes)).transpose()?;
                     next = entry.as_ref().map(|file| file.hash.clone());
                     final_sizes.remove(&name);
@@ -383,38 +485,50 @@ impl Task {
                 base.remove(&name);
             }
         }
-        if !ops.is_empty() {
-            if final_sizes.len() > MAX_FILES || final_sizes.values().sum::<u64>() > MAX_BYTES as u64 {
-                return Err(project::Error::Limit.into());
-            }
-            if !self.exists {
-                ops.insert(
-                    0,
-                    Op::Create(CreateNode {
-                        id: owner,
-                        kind: Kind::Page,
-                        parent: None,
-                        order: String::new(),
-                        title: NodeId::project_title(self.graph),
-                        content: String::new(),
-                        journal: None,
-                    }),
-                );
-            }
+        if !ops.is_empty() && !self.exists {
+            ops.insert(
+                0,
+                Op::Create(CreateNode {
+                    id: owner,
+                    kind: Kind::Page,
+                    parent: None,
+                    order: String::new(),
+                    title: NodeId::project_title(self.graph),
+                    content: String::new(),
+                    journal: None,
+                }),
+            );
         }
         // A restore invalidates directory timestamps. Verify what is about to be published
         // against the refreshed snapshot, including detaches.
-        if !report.restored.is_empty() {
-            disk = project::scan(root)?;
-            for name in report.published.iter().chain(&report.restored) {
+        // Only mark a folder once files have actually synchronized. A rejected
+        // publication must not leave an ownership claim behind.
+        let marker = if !marked && !base.is_empty() && project::directory(root)? {
+            Some(project::stage(&marker, owner.to_string().as_bytes())?)
+        } else {
+            None
+        };
+        if marker.is_some() || !report.restored.is_empty() {
+            disk = project::scan_for_sync(root, &final_sizes)?;
+            if let Some(temp) = &marker {
+                disk.skipped.retain(|name| root.join(name) != temp.path());
+            }
+            retry |= !disk.exists;
+            let changed = report.published.iter().chain(&report.restored);
+            let collisions = project::collisions(disk.files.keys().chain(&disk.limited).chain(changed.clone()).map(String::as_str));
+            for name in changed {
+                retry |= collisions.contains(name) || disk.limited.contains(name) || skipped(&disk.skipped, name);
                 retry |= disk.files.get(name).map(|content| kastalia_blobs::hash(content)).as_ref() != base.get(name);
             }
         }
         let mut user = project::scan(&self.user)?;
-        let stamps = vec![state_stamp, std::mem::take(&mut disk.stamp), std::mem::take(&mut user.stamp)];
+        trim_overlay(&mut user, &disk, &mut report);
+        report.limited.sort();
+        report.limited.dedup();
+        let stamps = vec![state_stamp, std::mem::take(&mut user.stamp), std::mem::take(&mut disk.stamp), ownership];
         let overlay = project::Project::overlay(user, disk)?;
-        let staged = if previous.0 != base || previous.1 != published {
-            let bytes = serde_json::to_vec(&(owner, self.device, base, published)).map_err(|e| Error::Project(e.to_string()))?;
+        let staged = if reset || receipts != deferred || installing || previous.0 != base || previous.1 != published || marker.is_some() {
+            let bytes = serde_json::to_vec(&(owner, self.device, base, published, deferred)).map_err(|e| Error::Project(e.to_string()))?;
             Some(project::stage(&self.state, &bytes)?)
         } else {
             None
@@ -426,24 +540,38 @@ impl Task {
             overlay,
             stamps,
             staged,
+            marker,
             check,
             retry,
         })
     }
 
     /// A previous hash alone is not evidence that bytes can be recovered.
-    fn ensure_blob(&self, bytes: &[u8], hash: &str) -> Result<bool> {
+    fn ensure_blob(&self, bytes: &[u8], hash: &str) -> Result<()> {
         if !self.blobs.has(hash)? {
             self.blobs.put(bytes)?;
         }
-        Ok(self.blobs.get_limited(hash, bytes.len() as u64).is_ok_and(|stored| stored == bytes))
+        match self.blobs.get_limited(hash, bytes.len() as u64) {
+            Ok(stored) if stored == bytes => return Ok(()),
+            Err(error) if !matches!(error, kastalia_blobs::Error::Corrupt(_) | kastalia_blobs::Error::Limit(_)) => return Err(error.into()),
+            _ => {}
+        }
+        if kastalia_blobs::hash(bytes) != hash
+            || self.blobs.repair(bytes)? != hash
+            || self.blobs.get_limited(hash, bytes.len() as u64)? != bytes
+        {
+            return Err(Error::Project(format!("cannot repair project blob {hash}")));
+        }
+        Ok(())
     }
 
     fn project_file(&self, owner: NodeId, name: &str, bytes: &[u8]) -> Result<File> {
+        let hash = kastalia_blobs::hash(bytes);
+        self.ensure_blob(bytes, &hash)?;
         Ok(File {
             id: file_id(owner, name),
             name: name.into(),
-            hash: self.blobs.put(bytes)?,
+            hash,
             mime: mime(name).into(),
             size: bytes.len() as u64,
         })
@@ -457,24 +585,171 @@ pub fn file_id(owner: NodeId, name: &str) -> FileId {
     FileId(NodeId::derive(owner, name).0)
 }
 
+/// Only the last synchronized bytes belong to a closed graph. Never return a directory.
+pub fn synced_files(database: &Path, user: &Path) -> Result<Vec<PathBuf>> {
+    let root = project::folder_for(database);
+    let state = project::state_for(database);
+    if !state.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let store = kastalia_storage::Store::open_read_only(database)?;
+    let owner = NodeId::project(store.graph_id());
+    let Ok((base, _, _)) = read_base(&state, owner, store.device_id()) else {
+        // An unrelated or unrecognizable state file is not ours to remove.
+        return Ok(Vec::new());
+    };
+    let mut paths = vec![state];
+    if project::check_roots(user, &root).is_err() || !project::directory(&root)? || !check_owner(&root, owner).unwrap_or(false) {
+        return Ok(paths);
+    }
+    let sizes = base.keys().map(|name| (name.clone(), 0)).collect();
+    let disk = project::scan_for_sync(&root, &sizes)?;
+    for (name, bytes) in disk.files {
+        if base.get(&name).is_some_and(|hash| *hash == kastalia_blobs::hash(&bytes)) {
+            paths.push(root.join(name));
+        }
+    }
+    paths.push(root.join(project::OWNER));
+    Ok(paths)
+}
+
 /* === Private Functions === */
 
-fn read_base(path: &Path, owner: NodeId, device: NodeId) -> Result<(Base, Publications)> {
+fn check_owner(root: &Path, owner: NodeId) -> Result<bool> {
+    match project::read_file(&root.join(project::OWNER), 128) {
+        Ok(id) if id == owner.to_string().as_bytes() => Ok(true),
+        Err(project::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(Error::Project("project folder belongs to another graph".into())),
+    }
+}
+
+/// Persist the graph versions a worker may install, independently of publishing local edits.
+fn save_intent(task: &Task, stamp: &mut project::Stamp, base: &Base, published: &Publications, restores: &Restores) -> Result<()> {
+    let bytes = serde_json::to_vec(&(NodeId::project(task.graph), task.device, base, published, restores))
+        .map_err(|e| Error::Project(e.to_string()))?;
+    let file = project::stage(&task.state, &bytes)?;
+    if !stamp.current() {
+        return Err(Error::Project("project state changed during restore".into()));
+    }
+    file.persist(&task.state).map_err(|err| err.error)?;
+    *stamp = project::Stamp::default();
+    stamp.record(&task.state)?;
+    Ok(())
+}
+
+/// A skipped directory also hides its descendants.
+fn skipped(paths: &[String], name: &str) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let name = name.to_lowercase();
+    paths.iter().any(|path| {
+        let path = path.to_lowercase();
+        name == path || name.starts_with(&format!("{path}/"))
+    })
+}
+
+/// Reductions always make progress, even after two offline adds overflow the combined budget.
+fn fits(sizes: &BTreeMap<String, u64>, name: &str, size: u64) -> bool {
+    if let Some(&old) = sizes.get(name) {
+        if size <= old {
+            return true;
+        }
+    } else if sizes.len() >= MAX_FILES {
+        return false;
+    }
+    sizes
+        .iter()
+        .filter(|(key, _)| key.as_str() != name)
+        .try_fold(MAX_BYTES as u64, |left, (_, n)| left.checked_sub(*n))
+        .is_some_and(|left| size <= left)
+}
+
+fn trim_overlay(user: &mut project::Folder, disk: &project::Folder, report: &mut Report) {
+    let mut slots = MAX_FILES - disk.files.len();
+    let mut remaining = MAX_BYTES - disk.files.values().map(Vec::len).sum::<usize>();
+    user.files.retain(|name, bytes| {
+        if name != project::LIB && disk.files.contains_key(name) {
+            return true;
+        }
+        if slots == 0 || bytes.len() > remaining {
+            report.limited.push(name.clone());
+            return false;
+        }
+        slots -= 1;
+        remaining -= bytes.len();
+        true
+    });
+}
+
+/// Only inspect holdings from earlier passes. The original directory entry stays linked
+/// through a late in-place save, even when the workspace is closed between passes.
+fn collect_displaced(
+    root: &Path, receipts: &Restores, files: &[File], report: &mut Report, discard: impl Fn(&Path) -> std::result::Result<(), String>,
+) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(HOLDING) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        if !project::directory(&dir)? {
+            continue;
+        }
+        let record = dir.join(".origin");
+        let Ok(data) = project::read_file(&record, 32768) else { continue };
+        let Ok((name, hash)) = serde_json::from_slice::<(String, String)>(&data) else { continue };
+        if !project::allowed(&name) || kastalia_blobs::check(&hash).is_err() {
+            continue;
+        }
+        let saved = dir.join(name.rsplit('/').next().expect("project file"));
+        if saved.try_exists()? {
+            let actual = project::read_file(&saved, MAX_BYTES)?;
+            // A pending replacement and an empty destination mean the process
+            // may have stopped after the rename. Recover before inferring deletions.
+            if matches!(receipts.get(&name), Some(Some(_))) && !root.join(&name).try_exists()? {
+                if files.iter().any(|file| file.name == name) {
+                    recover(root, &name, &project::destination(root, &name)?, &actual, report)?;
+                } else {
+                    // Respect a subsequent remote detach without losing the held bytes.
+                    report.conflicts.push(conflict(root, &name, &actual)?);
+                }
+            } else if kastalia_blobs::hash(&actual) != hash {
+                report.conflicts.push(conflict(root, &name, &actual)?);
+            }
+            // Preserve the inode via the recoverable route, including a save during disposal.
+            if let Err(reason) = discard(&saved) {
+                report.held.insert(saved, reason);
+                continue;
+            }
+        }
+        fs::remove_file(record)?;
+        fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+fn read_base(path: &Path, owner: NodeId, device: NodeId) -> Result<(Base, Publications, Restores)> {
     let bytes = match project::read_file(path, MAX_BYTES) {
         Ok(bytes) => bytes,
         Err(project::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e.into()),
     };
 
-    let (page, replica, base, published): (NodeId, NodeId, Base, Publications) = serde_json::from_slice(&bytes)
+    let (page, replica, base, published, restores): (NodeId, NodeId, Base, Publications, Restores) = serde_json::from_slice(&bytes)
         .or_else(|_| {
-            serde_json::from_slice::<(NodeId, NodeId, Base)>(&bytes).map(|(id, device, base)| (id, device, base, Publications::new()))
+            serde_json::from_slice::<(NodeId, NodeId, Base, Publications)>(&bytes)
+                .map(|(id, dev, base, pubs)| (id, dev, base, pubs, Restores::new()))
+        })
+        .or_else(|_| {
+            serde_json::from_slice::<(NodeId, NodeId, Base)>(&bytes)
+                .map(|(id, dev, base)| (id, dev, base, Publications::new(), Restores::new()))
         })
         .map_err(|e| Error::Project(e.to_string()))?;
     if page != owner {
         return Err(Error::Project("project folder belongs to another graph".into()));
     }
-    Ok(if replica == device { (base, published) } else { Default::default() })
+    Ok(if replica == device { (base, published, restores) } else { Default::default() })
 }
 
 /// Move the actual directory entry aside first. Never replace a subsequent editor save.
@@ -493,45 +768,31 @@ fn install(root: &Path, name: &str, expected: Option<&[u8]>, replacement: Option
             },
         };
     };
-    let holding = tempfile::Builder::new().prefix(".kastalia-displaced-").tempdir_in(path.parent().expect("project file"))?;
+    let holding = tempfile::Builder::new().prefix(HOLDING).tempdir_in(root)?;
     let saved = holding.path().join(path.file_name().expect("project file"));
+    let record = serde_json::to_vec(&(name, kastalia_blobs::hash(expected))).map_err(|e| Error::Project(e.to_string()))?;
+    project::atomic(&holding.path().join(".origin"), &record)?;
     match fs::rename(&path, &saved) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
         Ok(()) => {}
     }
-    let holding = holding.keep();
-    let result = (|| -> Result<bool> {
-        let actual = project::read_file(&saved, MAX_BYTES)?;
-        if actual != expected {
-            // Restore the editor's newer version exclusively. A second save may have arrived too.
-            recover(root, name, &path, &actual, report)?;
-            fs::remove_file(&saved)?;
+    let _ = holding.keep();
+    let actual = project::read_file(&saved, MAX_BYTES)?;
+    if actual != expected {
+        recover(root, name, &path, &actual, report)?;
+        return Ok(false);
+    }
+    if let Some(file) = staged
+        && let Err(error) = file.persist_noclobber(&path)
+    {
+        recover(root, name, &path, &actual, report)?;
+        if error.error.kind() == ErrorKind::AlreadyExists {
             return Ok(false);
         }
-        if let Some(file) = staged {
-            if let Err(error) = file.persist_noclobber(&path) {
-                recover(root, name, &path, &actual, report)?;
-                fs::remove_file(&saved)?;
-                if error.error.kind() == ErrorKind::AlreadyExists {
-                    return Ok(false);
-                }
-                return Err(error.error.into());
-            }
-            fs::remove_file(&saved)?;
-        } else {
-            if let Err(error) = trash::delete(&saved) {
-                recover(root, name, &path, &actual, report)?;
-                fs::remove_file(&saved)?;
-                return Err(Error::Project(error.to_string()));
-            }
-        }
-        Ok(true)
-    })();
-    if fs::remove_dir(&holding).is_err() && saved.exists() {
-        return Err(Error::Project(format!("displaced file preserved at {}", saved.display())));
+        return Err(error.error.into());
     }
-    result
+    Ok(true)
 }
 
 fn recover(root: &Path, name: &str, path: &Path, bytes: &[u8], report: &mut Report) -> Result<()> {
@@ -643,6 +904,7 @@ mod tests {
         fs::remove_file(&root).unwrap();
         let report = ws.sync_project(&tmp.path().join("user"), false).unwrap();
         assert_eq!(report.pending, [project::LIB]);
+        assert!(report.pending_reasons[project::LIB].contains(&hash));
         assert_eq!(report.restored, ["typst.toml"]);
         ws.blobs().put(&bytes).unwrap();
         assert_eq!(ws.sync_project(&tmp.path().join("user"), false).unwrap().restored, [project::LIB]);
@@ -711,7 +973,7 @@ mod tests {
         ws.apply_project(&ops).unwrap();
         let report = ws.sync_project(&tmp.path().join("user"), false).unwrap();
         assert!(names.iter().all(|name| report.skipped.iter().any(|s| s == name)));
-        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+        assert_eq!(project::scan(&root).unwrap().files.len(), 2);
         assert!(!tmp.path().join("bad.typ").exists());
     }
 
@@ -755,6 +1017,7 @@ mod tests {
         project::scaffold(&tmp.path().join("typst")).unwrap();
         let report = ws.sync_project(&user, false).unwrap();
         assert_eq!(report.pending, ["lib.typ", "typst.toml"]);
+        assert!(report.pending.iter().all(|name| report.pending_reasons.contains_key(name)));
         assert!(report.published.is_empty());
         assert!(ws.read(|graph| graph.nodes.is_empty()));
         ws.store_mut().connected(link, "two", 0, "editor", "graph").unwrap();
@@ -794,13 +1057,14 @@ mod tests {
         assert_eq!(ws.blobs().get(&hash).unwrap(), b"first");
         assert_eq!(fs::read(root.join("lib.typ")).unwrap(), b"next");
 
-        // A Corrupt Blob Cannot Serve as the Only Backup.
+        // Repair a Corrupt Previous Blob Before Displacing Its Only Good Copy.
         let path = ws.blobs().local_path(&kastalia_blobs::hash(b"next")).unwrap();
         fs::write(path, b"lost").unwrap();
         let last = ws.prepare_project(&user, false).unwrap().project_file(owner, "lib.typ", b"last").unwrap();
         ws.apply_project(&[set(last)]).unwrap();
         let report = ws.sync_project(&user, false).unwrap();
-        assert_eq!(fs::read(root.join(&report.conflicts[0])).unwrap(), b"next");
+        assert!(report.conflicts.is_empty());
+        assert_eq!(ws.blobs().get(&kastalia_blobs::hash(b"next")).unwrap(), b"next");
         assert_eq!(fs::read(root.join("lib.typ")).unwrap(), b"last");
     }
 
@@ -891,5 +1155,268 @@ mod tests {
         assert!(ws.commit_project(plan).unwrap().is_none());
         let plan = run(&ws);
         assert_eq!(ws.commit_project(plan).unwrap().unwrap().0.published.len(), 2);
+    }
+
+    #[test]
+    fn writes_through_displaced_handles_survive_restart() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("graph.db");
+        let user = tmp.path().join("user");
+        let root = tmp.path().join("typst");
+        fs::create_dir(&root).unwrap();
+        let path = root.join("lib.typ");
+        let mut editor = fs::File::create(&path).unwrap();
+        editor.write_all(b"old").unwrap();
+        let mut ws = Workspace::open(&db).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        let file = ws.prepare_project(&user, false).unwrap().project_file(owner, "lib.typ", b"new").unwrap();
+        ws.apply_project(&[Op::File(SetFile {
+            node: owner,
+            file: file.id,
+            entry: Some(file),
+        })])
+        .unwrap();
+        ws.sync_project(&user, false).unwrap();
+        editor.write_all(b" and late").unwrap();
+        drop(editor);
+        ws.close().unwrap();
+        let mut ws = Workspace::open(&db).unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert_eq!(report.conflicts.len(), 1);
+        assert_eq!(fs::read(root.join(&report.conflicts[0])).unwrap(), b"old and late");
+        assert_eq!(fs::read(path).unwrap(), b"new");
+        assert!(ws.sync_project(&user, false).unwrap().conflicts.is_empty());
+        assert!(!fs::read_dir(root).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".kastalia-displaced-")));
+    }
+
+    #[test]
+    fn rejected_restore_does_not_resurrect_a_detach() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("graph.db");
+        let user = tmp.path().join("user");
+        let root = tmp.path().join("typst");
+        let mut ws = Workspace::open(&db).unwrap();
+        project::scaffold(&root).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        fs::rename(&root, tmp.path().join("moved")).unwrap();
+        let plan = ws.prepare_project(&user, false).unwrap().run().unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        ws.apply_project(&[Op::File(SetFile {
+            node: owner,
+            file: file_id(owner, "lib.typ"),
+            entry: None,
+        })])
+        .unwrap();
+        assert!(ws.commit_project(plan).unwrap().is_none());
+        ws.close().unwrap();
+        let mut ws = Workspace::open(db).unwrap();
+        // A Successful Retry Cannot Consume a Receipt for Bytes It Did Not Read.
+        let extras = root.join("a");
+        fs::create_dir(&extras).unwrap();
+        for index in 0..MAX_FILES {
+            fs::write(extras.join(format!("{index}.typ")), "").unwrap();
+        }
+        assert!(ws.sync_project(&user, true).unwrap().limited.contains(&"lib.typ".into()));
+        fs::rename(extras, tmp.path().join("extras")).unwrap();
+        assert!(ws.sync_project(&user, false).unwrap().published.is_empty());
+        assert!(!root.join("lib.typ").exists());
+    }
+
+    #[test]
+    fn corrupt_current_blob_is_repaired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let root = tmp.path().join("typst");
+        project::scaffold(&root).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let bytes = fs::read(root.join("lib.typ")).unwrap();
+        let hash = kastalia_blobs::hash(&bytes);
+        fs::write(ws.blobs().local_path(&hash).unwrap(), b"bad").unwrap();
+        assert!(ws.sync_project(&user, false).unwrap().pending.is_empty());
+        assert_eq!(ws.blobs().get(&hash).unwrap(), bytes);
+    }
+
+    #[test]
+    fn an_oversized_carrier_can_shrink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let root = tmp.path().join("typst");
+        project::scaffold(&root).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        let task = ws.prepare_project(&user, false).unwrap();
+        let ops: Vec<_> = (0..MAX_FILES)
+            .map(|i| {
+                let f = task.project_file(owner, &format!("remote{i}.typ"), b"x").unwrap();
+                Op::File(SetFile { node: owner, file: f.id, entry: Some(f) })
+            })
+            .collect();
+        ws.apply_project(&ops).unwrap();
+        fs::remove_file(root.join("lib.typ")).unwrap();
+        fs::write(root.join("extra.typ"), "new").unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert_eq!(report.published, ["lib.typ"]);
+        assert!(report.limited.iter().any(|path| path == "extra.typ"));
+        assert_eq!(ws.read(|graph| graph.nodes[&owner].files.len()), MAX_FILES + 1);
+    }
+
+    #[test]
+    fn opening_a_missing_folder_restores_before_scaffolding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("typst");
+        let user = tmp.path().join("user");
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("lib.typ"), "custom").unwrap();
+        fs::write(root.join("other.typ"), "module").unwrap();
+        ws.sync_project(&user, false).unwrap();
+        fs::rename(&root, tmp.path().join("elsewhere")).unwrap();
+        let plan = ws.prepare_project(&user, false).unwrap().run_for_open().unwrap();
+        let (report, _) = ws.commit_project(plan).unwrap().unwrap();
+        assert_eq!(report.published, ["typst.toml"]);
+        assert_eq!(fs::read(root.join("lib.typ")).unwrap(), b"custom");
+        assert_eq!(fs::read(root.join("other.typ")).unwrap(), b"module");
+    }
+
+    #[test]
+    fn byte_overflow_holds_additions_but_allows_shrinking_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("typst");
+        let user = tmp.path().join("user");
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        project::scaffold(&root).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        // A full incoming file does not fit alongside the existing files. No allocation
+        // or download should be needed to accept the smaller local version.
+        let mut file = ws.prepare_project(&user, false).unwrap().project_file(owner, "large.txt", b"remote").unwrap();
+        file.size = MAX_BYTES as u64;
+        ws.apply_project(&[Op::File(SetFile {
+            node: owner,
+            file: file.id,
+            entry: Some(file),
+        })])
+        .unwrap();
+        fs::write(root.join("lib.typ"), "x").unwrap();
+        fs::write(root.join("extra.typ"), "new").unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert_eq!(report.published, ["lib.typ"]);
+        assert_eq!(report.limited, ["extra.typ", "large.txt"]);
+        assert!(!root.join("large.txt").exists());
+    }
+
+    #[test]
+    fn moving_the_root_during_a_restore_cannot_publish_detaches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let root = tmp.path().join("typst");
+        let user = tmp.path().join("user");
+        project::scaffold(&root).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        let file = ws.prepare_project(&user, false).unwrap().project_file(owner, "lib.typ", b"new").unwrap();
+        ws.apply_project(&[Op::File(SetFile {
+            node: owner,
+            file: file.id,
+            entry: Some(file),
+        })])
+        .unwrap();
+        fs::remove_file(root.join("typst.toml")).unwrap();
+        fs::remove_file(root.join("lib.typ")).unwrap();
+        let rev = ws.revision();
+        let result = ws.sync_project_with(
+            &user,
+            false,
+            Some(&|_, _, _, _| {
+                fs::rename(&root, tmp.path().join("moved")).unwrap();
+                None
+            }),
+        );
+        assert!(result.is_err());
+        ws.sync_project(&user, false).unwrap();
+        assert_eq!(ws.revision(), rev);
+        assert!(root.join("typst.toml").is_file());
+        assert_eq!(fs::read(root.join("lib.typ")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn unavailable_trash_keeps_the_displaced_file_without_blocking_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut report = Report::default();
+        for name in ["one.typ", "two.typ"] {
+            fs::write(root.join(name), "before").unwrap();
+            assert!(install(root, name, Some(b"before"), Some(b"after"), &mut report).unwrap());
+        }
+        collect_displaced(root, &Restores::new(), &[], &mut report, |path| {
+            if path.ends_with("one.typ") {
+                return Err("trash unavailable".into());
+            }
+            fs::remove_file(path).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(report.held.len(), 1);
+        let (saved, reason) = report.held.first_key_value().unwrap();
+        assert_eq!(reason, "trash unavailable");
+        assert_eq!(fs::read(saved).unwrap(), b"before");
+        assert!(saved.parent().unwrap().join(".origin").exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn an_unread_path_does_not_publish_a_deletion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let user = tmp.path().join("user");
+        let root = tmp.path().join("typst");
+        project::scaffold(&root).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        fs::remove_file(root.join("lib.typ")).unwrap();
+        fs::File::create(root.join("LIB.typ")).unwrap().set_len(MAX_BYTES as u64 + 1).unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert_eq!(report.limited, ["LIB.typ"]);
+        assert!(report.published.is_empty());
+        fs::remove_file(root.join("LIB.typ")).unwrap();
+        fs::create_dir(root.join("lib.typ")).unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert!(report.published.is_empty());
+        assert_eq!(report.skipped, ["lib.typ"]);
+    }
+
+    #[test]
+    fn interrupted_replacement_cannot_publish_a_detach_after_reversion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("graph.db");
+        let user = tmp.path().join("user");
+        let root = tmp.path().join("typst");
+        let path = root.join("lib.typ");
+        fs::create_dir(&root).unwrap();
+        fs::write(&path, "A").unwrap();
+        let mut ws = Workspace::open(&db).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        let task = ws.prepare_project(&user, false).unwrap();
+        let set = |bytes| {
+            let file = task.project_file(owner, "lib.typ", bytes).unwrap();
+            Op::File(SetFile {
+                node: owner,
+                file: file.id,
+                entry: Some(file),
+            })
+        };
+        ws.apply_project(&[set(b"B")]).unwrap();
+        // Recreate the crash window with the original in holding and the install receipt on disk.
+        drop(ws.prepare_project(&user, false).unwrap().run().unwrap());
+        fs::remove_file(&path).unwrap();
+        ws.close().unwrap();
+        let mut ws = Workspace::open(db).unwrap();
+        ws.apply_project(&[set(b"A")]).unwrap();
+        assert!(ws.sync_project(&user, false).unwrap().published.is_empty());
+        assert_eq!(fs::read(path).unwrap(), b"A");
+        assert_eq!(ws.read(|graph| graph.nodes[&owner].files.len()), 1);
     }
 }

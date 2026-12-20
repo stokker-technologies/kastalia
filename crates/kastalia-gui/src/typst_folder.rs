@@ -31,6 +31,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::settings::TypstEditor;
+use kastalia_export::template::Migration;
 use kastalia_runtime::project::Report;
 use kastalia_typst::{Editor, Project, Watch};
 
@@ -41,6 +42,12 @@ const SETTLE: Duration = Duration::from_millis(400);
 
 /// How soon files whose bytes have not arrived yet are tried again.
 const RETRY: Duration = Duration::from_secs(5);
+
+/// The longest wait between two tries.
+const RETRY_AT_MOST: Duration = Duration::from_secs(60);
+
+/// After how many tries in a row the person is told why files are missing.
+const PATIENCE: u32 = 3;
 
 /* === Macros === */
 
@@ -55,6 +62,9 @@ gpui_kit::actions!(kastalia, [OpenTypstFolder, OpenUserTypstFolder]);
 pub struct TypstFolder {
     pub project: Arc<Project>,
 
+    /// Whether `project` holds the files as they are, rather than nothing yet or an older state.
+    loaded: bool,
+
     /// Why the folders could not be read or reconciled, said once until it changes.
     problem: Option<String>,
     _watches: Vec<Watch>,
@@ -64,6 +74,12 @@ pub struct TypstFolder {
     /// The pass under way, and whether something changed since it began.
     pass: Option<Task<()>>,
     again: bool,
+
+    /// Whether the person asked for the folder, which opens once a pass made it ready.
+    opening: bool,
+
+    /// Passes in a row that left files waiting.
+    waits: u32,
 }
 
 /* === Enums === */
@@ -88,7 +104,6 @@ impl Outliner {
         self.typst = TypstFolder::default();
         self.snippets.set_project(Arc::default());
         let (Some(graph), Some(user)) = (self.graph_typst_folder(), self.user_typst_folder()) else { return };
-        self.migrate_export_template(&user);
         // Watching Wakes the App From Another Thread, Which GPUI's Test Scheduler Refuses.
         if !cfg!(test) {
             self.watch_typst_folders(&graph, &user, cx);
@@ -144,42 +159,69 @@ impl Outliner {
         }
         let task = match self.workspace.prepare_project(&user, self.read_only()) {
             Ok(task) => task,
-            Err(error) => return self.typst_problem(Some(format!("Cannot sync the Typst folder: {error}")), cx),
+            Err(error) => {
+                self.typst.loaded = false;
+                if std::mem::take(&mut self.typst.opening) {
+                    self.status = Some(format!("Cannot open the Typst folder: {error}").into());
+                }
+                return self.typst_problem(Some(format!("Cannot sync the Typst folder: {error}")), cx);
+            }
         };
-        let working = cx.background_spawn(async move { task.run() });
+        let (opening, migration) = (self.typst.opening, self.old_templates());
+        let working = cx.background_spawn(async move {
+            // Before the Pass, Which Loads the Person's Folder Along With the Graph's.
+            let moved = migration
+                .map(|(old, chosen)| kastalia_export::template::migrate(&old, chosen.as_deref(), &user).map_err(|error| error.to_string()));
+            (moved, if opening { task.run_for_open() } else { task.run() })
+        });
         // Switching Graphs Replaces This State, Which Drops the Pass Before It Can Reach the Next Graph.
         self.typst.pass = Some(cx.spawn(async move |this, cx| {
-            let prepared = working.await;
+            let (moved, prepared) = working.await;
             this.update(cx, |this, cx| {
                 let done = prepared.and_then(|prepared| this.workspace.commit_project(prepared));
-                this.finish_typst_pass(done, cx);
+                this.finish_typst_pass(done, opening, cx);
+                if let Some(moved) = moved {
+                    this.finish_migration(moved);
+                }
             })
             .ok();
         }));
     }
 
-    fn finish_typst_pass(&mut self, done: kastalia_runtime::Result<Option<(Report, Project)>>, cx: &mut Context<Self>) {
+    fn finish_typst_pass(&mut self, done: kastalia_runtime::Result<Option<(Report, Project)>>, opening: bool, cx: &mut Context<Self>) {
         self.typst.pass = None;
         let again = std::mem::take(&mut self.typst.again);
         match done {
             Ok(Some((report, project))) => {
+                // A File Still on Its Way May Be the Template, So a PDF Waits for It.
+                self.typst.loaded = report.pending.is_empty();
                 if project.fingerprint() != self.typst.project.fingerprint() {
                     self.typst.project = Arc::new(project);
                     self.snippets.set_project(self.typst.project.clone());
                 }
-                if !report.pending.is_empty() {
-                    self.schedule_typst(RETRY, cx);
+                self.typst.waits = if report.pending.is_empty() { 0 } else { self.typst.waits + 1 };
+                if self.typst.waits > 0 {
+                    let wait = RETRY * 2u32.pow((self.typst.waits - 1).min(4));
+                    self.schedule_typst(wait.min(RETRY_AT_MOST), cx);
                 }
                 if let Some(news) = news(&report) {
                     self.inform(news);
                 }
-                self.typst_problem(problem(&report), cx);
+                self.typst_problem(problem(&report, self.typst.waits >= PATIENCE), cx);
+                if opening && let Some(folder) = self.graph_typst_folder() {
+                    self.typst.opening = false;
+                    self.open_in_editor(&folder, cx);
+                }
             }
             // The Graph or the Files Moved During the Pass, So It Starts Over.
             Ok(None) => self.schedule_typst(SETTLE, cx),
             // The Last Project That Loaded Stays, So a Half-Written Folder Does Not Blank the Page.
             Err(error) => {
+                self.typst.loaded = false;
                 self.typst_problem(Some(format!("Cannot sync the Typst folder: {error}")), cx);
+                if std::mem::take(&mut self.typst.opening) {
+                    self.status = Some(format!("Cannot open the Typst folder: {error}").into());
+                }
                 self.schedule_typst(RETRY, cx);
             }
         }
@@ -187,6 +229,17 @@ impl Outliner {
             self.schedule_typst(SETTLE, cx);
         }
         cx.notify();
+    }
+
+    /// The files to typeset a PDF with, or why they are not known: a PDF must not quietly lose its
+    /// template because the folder is still being read or cannot be.
+    pub(crate) fn typst_project(&self) -> Result<Arc<Project>, String> {
+        let followed = self.graph_typst_folder().is_some() && self.user_typst_folder().is_some();
+        match (&self.typst.problem, self.typst.loaded || !followed) {
+            (_, true) => Ok(self.typst.project.clone()),
+            (Some(problem), false) => Err(problem.clone()),
+            (None, false) => Err("Some Typst files are still loading. Try again in a moment.".into()),
+        }
     }
 
     /// Shows `problem` in the status line when it is a new one.
@@ -201,7 +254,8 @@ impl Outliner {
         }
     }
 
-    /// Opens the open graph's folder in the chosen editor, with its starter files.
+    /// Opens the open graph's folder in the chosen editor, with its starter files. A pass comes
+    /// first, so the graph's own files are there before any starter file could take their place.
     pub(crate) fn open_typst_folder(&mut self, cx: &mut Context<Self>) {
         match self.graph_typst_folder() {
             Some(folder) => {
@@ -210,7 +264,11 @@ impl Outliner {
                     self.status = Some(format!("Cannot open {}: {error}", folder.display()).into());
                     return cx.notify();
                 }
-                self.open_in_editor(&folder, !self.read_only(), cx);
+                if self.config_dir.is_none() {
+                    return self.open_in_editor(&folder, cx);
+                }
+                self.typst.opening = true;
+                self.refresh_typst(cx);
             }
             None => {
                 self.status = Some("This graph is not saved to a folder, so it has no Typst files.".into());
@@ -222,16 +280,16 @@ impl Outliner {
     /// Opens the person's own folder, whose files apply to every graph.
     pub(crate) fn open_user_typst_folder(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = self.user_typst_folder() {
-            self.open_in_editor(&folder, true, cx);
+            if let Err(error) = kastalia_typst::scaffold(&folder) {
+                self.status = Some(format!("Cannot open {}: {error}", folder.display()).into());
+                return cx.notify();
+            }
+            self.open_in_editor(&folder, cx);
         }
     }
 
-    fn open_in_editor(&mut self, folder: &Path, starters: bool, cx: &mut Context<Self>) {
-        let made = match starters {
-            true => kastalia_typst::scaffold(folder),
-            false => Ok(()),
-        };
-        if let Err(error) = made.and_then(|()| kastalia_typst::open(folder, self.settings.typst_editor.into())) {
+    fn open_in_editor(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        if let Err(error) = kastalia_typst::open(folder, self.settings.typst_editor.into()) {
             self.status = Some(format!("Cannot open {}: {error}. Choose another editor in Settings > Typst.", folder.display()).into());
         }
         cx.notify();
@@ -244,27 +302,37 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Copies the PDF templates kept beside the settings to the `typst` folder, once, with the chosen
-    /// one as its `template.typ`. The old folder stays as it is. A failed copy is tried again next time.
-    fn migrate_export_template(&mut self, user: &Path) {
-        if self.settings.templates_moved {
-            return;
-        }
-        let Some(old) = self.config_dir.as_ref().map(|dir| dir.join("templates")).filter(|old| old.is_dir()) else { return };
-        let chosen = self.settings.export_template.clone();
-        match kastalia_export::template::migrate(&old, chosen.as_deref(), user) {
+    /// The folder of PDF templates kept beside the settings and the one chosen from it, until they
+    /// are copied to the person's `typst` folder.
+    fn old_templates(&self) -> Option<(PathBuf, Option<String>)> {
+        let old = self.config_dir.as_ref().filter(|_| !self.settings.templates_moved)?.join("templates");
+        old.is_dir().then(|| (old, self.settings.export_template.clone()))
+    }
+
+    /// Takes note of copied templates. Copies that failed are tried again with the next pass; a
+    /// template the folder cannot hold, or a chosen one that is gone, is said once.
+    fn finish_migration(&mut self, moved: Result<Migration, String>) {
+        let moved = match moved {
+            Ok(moved) if moved.failed.is_empty() => moved,
             Ok(moved) => {
-                self.settings.templates_moved = true;
-                self.settings.export_template = None;
-                self.save_settings();
-                if !moved.skipped.is_empty() {
-                    self.status =
-                        Some(format!("Cannot copy these PDF templates to your Typst folder: {}", moved.skipped.join(", ")).into());
-                } else if !moved.copied.is_empty() || moved.default_copied {
-                    self.inform("Your PDF templates are now in your Typst folder.");
-                }
+                let names: Vec<_> = moved.failed.iter().map(|(name, why)| format!("{name} ({why})")).collect();
+                self.status = Some(format!("Cannot copy these PDF templates to your Typst folder yet: {}", names.join(", ")).into());
+                return;
             }
-            Err(error) => self.status = Some(format!("Cannot copy your PDF templates to your Typst folder: {error}").into()),
+            Err(error) => {
+                self.status = Some(format!("Cannot copy your PDF templates to your Typst folder yet: {error}").into());
+                return;
+            }
+        };
+        self.settings.templates_moved = true;
+        self.settings.export_template = None;
+        self.save_settings();
+        if let Some(name) = moved.missing_selected {
+            self.status = Some(format!("Your PDF template {name} is gone. Exports now use template.typ, or the built-in layout.").into());
+        } else if !moved.skipped.is_empty() {
+            self.status = Some(format!("Your Typst folder cannot hold these PDF templates: {}", moved.skipped.join(", ")).into());
+        } else if !moved.copied.is_empty() || moved.default_copied {
+            self.inform("Your PDF templates are now in your Typst folder.");
         }
     }
 }
@@ -295,13 +363,24 @@ fn news(report: &Report) -> Option<String> {
         .then(|| format!("Another device's version of these Typst files replaced yours: {}.", report.superseded.join(", ")))
 }
 
-/// What keeps files from syncing.
-fn problem(report: &Report) -> Option<String> {
+/// What keeps files from syncing. Files still on their way are only worth a word when `overdue`.
+fn problem(report: &Report, overdue: bool) -> Option<String> {
+    if overdue && !report.pending_reasons.is_empty() {
+        let waiting: Vec<_> = report.pending_reasons.iter().map(|(path, why)| format!("{path} ({why})")).collect();
+        return Some(format!("These Typst files are not here yet: {}", waiting.join(", ")));
+    }
+    if !report.limited.is_empty() {
+        return Some(format!("The Typst folder is full, so these files do not sync: {}", report.limited.join(", ")));
+    }
     if !report.local_only.is_empty() {
         return Some(format!(
             "You can only read this graph, so your changes to its Typst files stay on this device: {}",
             report.local_only.join(", ")
         ));
+    }
+    if !report.held.is_empty() {
+        let held: Vec<_> = report.held.iter().map(|(path, why)| format!("{} ({why})", path.display())).collect();
+        return Some(format!("Replaced Typst files could not go to the trash and were kept: {}", held.join(", ")));
     }
     (!report.skipped.is_empty()).then(|| format!("These Typst files do not sync: {}", report.skipped.join(", ")))
 }

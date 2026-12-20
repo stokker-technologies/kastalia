@@ -390,6 +390,14 @@ impl Outliner {
     /// Draws the diagrams of `pages` in the workers, then typesets the PDF in the background,
     /// writes it to `path` and closes the dialog. Only reading the graph and its files runs here.
     fn export_to(&mut self, pages: Vec<(NodeId, usize)>, standard: Standard, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
+        let project = match self.typst_project() {
+            Ok(project) => project,
+            Err(reason) => {
+                self.export.error = Some(format!("Export failed: {reason}"));
+                return cx.notify();
+            }
+        };
         let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
         let (sources, snippet_sources) = self.workspace.read(|graph| {
             (kastalia_export::document::diagram_sources_of(graph, &ids), kastalia_export::document::snippet_sources_of(graph, &ids))
@@ -402,8 +410,6 @@ impl Outliner {
         cx.notify();
         // The First Page's Own Choice Sets the Whole Document.
         let template = ids.first().and_then(|page| self.page_export_template(*page));
-        // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
-        let project = self.typst.project.clone();
         let checked = project.clone();
         let exported = self.workspace.path().map(Path::to_path_buf);
         let drawing =

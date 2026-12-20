@@ -104,11 +104,18 @@ impl Outliner {
     }
 
     fn restore_from(&mut self, backup_file: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.registry.free_name(&format!("{} (Restored)", self.graph_name));
-        let created = self.registry.create_in(&name, &self.library()).map(|graph| graph.path.clone());
+        let library = self.library();
+        let name = match self.registry.free_name_in(&format!("{} (Restored)", self.graph_name), &library) {
+            Ok(name) => name,
+            Err(error) => {
+                self.status = Some(format!("Cannot restore {}: {error}", backup_file.display()).into());
+                return cx.notify();
+            }
+        };
+        let created = self.registry.create_in(&name, &library).map(|graph| graph.path.clone());
         let restored = created.map_err(|error| error.to_string()).and_then(|database: PathBuf| {
             backup::restore_copy(backup_file, &database).map_err(|error| {
-                let _ = self.registry.remove(&name);
+                let _ = self.registry.cancel_create(&name);
                 error.to_string()
             })
         });

@@ -152,6 +152,13 @@ impl BlobStore for S3 {
         Ok(hash)
     }
 
+    fn repair(&self, bytes: &[u8]) -> Result<String> {
+        let hash = hash(bytes);
+        let key = self.key(&hash)?;
+        self.runtime.block_on(self.bucket.put(&key, PutPayload::from(bytes.to_vec()))).map_err(remote)?;
+        self.cache.repair(bytes)
+    }
+
     fn get(&self, hash: &str) -> Result<Vec<u8>> {
         self.fetch(hash)?;
         self.cache.get(hash)

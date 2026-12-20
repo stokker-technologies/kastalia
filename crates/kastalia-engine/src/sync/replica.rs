@@ -397,7 +397,9 @@ async fn build(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::create_dir(folder)?;
-        let files = Folder::open(files_folder(&target))?;
+        let files = Folder::open(files_folder(&target)).inspect_err(|_| {
+            let _ = std::fs::remove_dir(folder);
+        })?;
         let mut workspace = Workspace::open(&target)?;
         workspace.store_mut().adopt_graph_id(graph)?;
         let link = values.install(workspace.store_mut())?;

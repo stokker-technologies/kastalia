@@ -188,7 +188,14 @@ Compare each local file and each winning attachment with this device's last comm
 Identical bytes advance the base. Local changes alone publish a put or detach. Remote changes
 alone install files exclusively or send deletions to the system trash. First move the actual
 destination aside and compare its bytes with the scan. Restore an intervening save or preserve
-it as a conflict copy. Verify the previous blob or retain a copy before discarding any bytes.
+it as a conflict copy. The displaced file stays in a hidden holding directory until a later
+pass, including across restarts. Recheck its bytes for writes through an open editor handle
+and save changes as a conflict copy before moving the held file to the system trash.
+Record intended restores in private state before installing them. If a replacement was
+interrupted after the move, recover the held bytes before interpreting a missing destination
+as a deletion. A subsequent remote detach leaves those bytes in a conflict copy. A retry recognizes a
+completed restore by its exact content hash even if the workspace rejected the previous
+commit. A different hash still represents a local edit.
 A concurrent local edit is saved in a dated conflict copy before applying the graph version.
 Retries back off and reuse identical copies. A merge hook
 may supply combined bytes for a path such as `bibliography.yml` when the ancestor is available.
@@ -201,8 +208,13 @@ as `superseded` when the chain cannot establish ancestry, including older or tru
 While a replica withholds operations for unavailable blobs, record the highest withheld
 receipt per link in local sync state. Defer local publications until the cursor catches up.
 Check stored size before reading a project blob and bound the read by the declared size.
-Matching disk bytes can repair a missing blob. Other missing blobs postpone their paths. An unreadable folder aborts the scan. A missing folder
-resets the base for restoration, so an incomplete download cannot delete the remaining files.
+Matching disk bytes repair missing and corrupt blobs. Other missing blobs postpone their
+paths, with a reason for each pending path. An unreadable folder aborts the scan. A missing
+folder resets the base before opening or restoring it. Opening reserves the names of
+incoming files before writing starters. While operations are withheld, starters wait.
+When offline additions exceed the combined limits, reconcile deletions and shrinking
+edits first. Keep over-budget files in place and report them separately. An omitted file
+in a bounded snapshot never counts as a detach.
 Readers retain and report local edits. A replica needs a confirmed writable link to publish.
 Only the graph's own [project](typst.md) participates.
 

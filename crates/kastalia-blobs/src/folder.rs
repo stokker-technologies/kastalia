@@ -138,6 +138,18 @@ impl BlobStore for Folder {
         Ok(hash)
     }
 
+    fn repair(&self, bytes: &[u8]) -> Result<String> {
+        let key = hash(bytes);
+        let path = self.root.join(relative(&key)?);
+        let folder = path.parent().unwrap_or(&self.root);
+        fs::create_dir_all(folder)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+        temporary.write_all(bytes)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(path).map_err(|error| error.error)?;
+        Ok(key)
+    }
+
     fn get(&self, hash: &str) -> Result<Vec<u8>> {
         self.get_limited(hash, u64::MAX)
     }

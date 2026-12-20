@@ -704,13 +704,19 @@ impl Outliner {
 
     /// Moves all of a graph's data to the system's trash and then forgets the graph, saying `notice`.
     pub(crate) fn delete_graph(&mut self, name: &str, notice: String, cx: &mut Context<Self>) {
-        self.delete_graph_with(name, notice, Registry::trash, cx);
+        // The Person's Own Typst Folder Can Sit Beside a Graph and Must Outlive It.
+        let Some(user) = self.user_typst_folder() else {
+            self.status = Some("This window has no settings folder, so it cannot delete graphs.".into());
+            return cx.notify();
+        };
+        let registry = self.registry.clone();
+        self.delete_graph_with(name, notice, move |graph| registry.trash(graph, &user), cx);
     }
 
     /// Runs `trash` away from the main thread, for the reason [`Self::open_path`] gives. The graph
     /// stays listed until its data is gone, so one that cannot be deleted is not lost.
     fn delete_graph_with(
-        &mut self, name: &str, notice: String, trash: impl FnOnce(&Graph) -> kastalia_registry::Result<()> + Send + 'static,
+        &mut self, name: &str, notice: String, trash: impl FnOnce(&Graph) -> kastalia_registry::Result<Vec<PathBuf>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if name.eq_ignore_ascii_case(&self.graph_name) {
@@ -730,14 +736,23 @@ impl Outliner {
             let result = trashing.await;
             this.update(cx, |this, cx| {
                 this.deleting.retain(|deleting| *deleting != name);
-                match result.and_then(|()| this.registry.remove(&name)) {
-                    Ok(graph) => {
+                match result.and_then(|shared| Ok((this.registry.remove(&name)?, shared))) {
+                    Ok((graph, shared)) => {
                         for remote in &graph.remotes {
                             if let Err(error) = this.secrets.delete(&remote.secret_key(&graph.name)) {
                                 tracing::warn!(%error, "cannot delete a deleted graph's secret");
                             }
                         }
-                        this.inform(notice);
+                        this.inform(match shared.is_empty() {
+                            true => notice,
+                            false => {
+                                let kept: Vec<_> = shared.iter().map(|path| path.display().to_string()).collect();
+                                format!(
+                                    "{notice} These stay, because they may hold other things or another graph uses them: {}.",
+                                    kept.join(", ")
+                                )
+                            }
+                        });
                         this.save_registry();
                     }
                     Err(error) => this.status = Some(format!("Cannot delete {name}: {error}").into()),
@@ -4012,7 +4027,7 @@ pub(crate) mod tests {
                     let trash = move |graph: &kastalia_registry::Graph| {
                         assert_eq!(graph.name, "Old");
                         seen.store(true, Ordering::SeqCst);
-                        if fails { Err(kastalia_registry::Error::Trash("busy".into())) } else { Ok(()) }
+                        if fails { Err(kastalia_registry::Error::Trash("busy".into())) } else { Ok(Vec::new()) }
                     };
                     this.delete_graph_with("old", "Gone.".into(), trash, cx);
                     assert!(!asked.load(Ordering::SeqCst), "the system is not called while the app is borrowed");

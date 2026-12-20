@@ -61,6 +61,11 @@ pub trait BlobStore: StorageLayout {
     /// Stores `bytes` and returns their hash. Storing bytes the store already has does nothing.
     fn put(&self, bytes: &[u8]) -> Result<String>;
 
+    /// Replace a damaged copy with verified bytes under their own content hash.
+    fn repair(&self, bytes: &[u8]) -> Result<String> {
+        self.put(bytes)
+    }
+
     /// The bytes stored under `hash`.
     fn get(&self, hash: &str) -> Result<Vec<u8>>;
 

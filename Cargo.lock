@@ -6452,6 +6452,7 @@ dependencies = [
 name = "kastalia-registry"
 version = "0.1.8"
 dependencies = [
+ "kastalia-runtime",
  "kastalia-typst",
  "keyring",
  "serde",

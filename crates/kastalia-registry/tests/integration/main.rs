@@ -50,13 +50,16 @@ fn a_loose_database_owns_only_its_project_and_state() {
     let db = root.join("notes.db");
     let folder = root.join("notes.typst");
     let state = root.join("notes.typst-state");
-    std::fs::write(&db, "db").unwrap();
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::write(&state, "state").unwrap();
+    let mut ws = kastalia_runtime::Workspace::open(&db).unwrap();
+    kastalia_typst::scaffold(&folder).unwrap();
+    ws.sync_project(&root.join("typst"), false).unwrap();
+    ws.close().unwrap();
     std::fs::create_dir(root.join("typst")).unwrap();
     let mut registry = Registry::default();
     let graph = registry.add("Notes", &db).unwrap();
-    assert_eq!(Registry::data_of(graph), [db, folder, state]);
+    let paths = Registry::data_of(graph, &root.join("typst")).unwrap();
+    assert!(paths.contains(&db) && paths.contains(&folder.join("lib.typ")) && paths.contains(&state));
+    assert!(!paths.contains(&root.join("typst")));
 }
 
 #[test]
