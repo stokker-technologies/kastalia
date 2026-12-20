@@ -241,6 +241,19 @@ pub struct Envelope {
     /// The host's sequence number, 0 until it is sequenced.
     #[prost(int64, tag = "10")]
     pub seq: i64,
+    /// The graph key epoch `sealed` is sealed under.
+    #[prost(uint32, tag = "11")]
+    pub epoch: u32,
+    /// The end-to-end encrypted operation. When set, `at`, `actor`, `cause`, `edit`, `batch` and `op`
+    /// travel inside it and are empty here; only the graph's members can open it.
+    #[prost(bytes = "vec", tag = "12")]
+    pub sealed: ::prost::alloc::vec::Vec<u8>,
+    /// The device's Ed25519 signature over `sealed`.
+    #[prost(bytes = "vec", tag = "13")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
+    /// The device's Ed25519 public key, which its account enrolled.
+    #[prost(bytes = "vec", tag = "14")]
+    pub signer: ::prost::alloc::vec::Vec<u8>,
 }
 /// The sequence number given to one pushed operation.
 #[allow(clippy::all)]

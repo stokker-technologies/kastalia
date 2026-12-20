@@ -36,7 +36,7 @@ use crate::store::now;
 const MADE_OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 const V1: &str = "
 CREATE TABLE accounts (
@@ -127,7 +127,57 @@ CREATE TABLE agent_tokens (
 );
 ";
 
+/// Version 4: end-to-end encryption keys. The server keeps only public keys and wrapped secrets:
+/// each account's public keys, its account key wrapped once per recovery method, each graph's keys
+/// wrapped to each member account, each device's signing key with the account's enrollment, and
+/// for a sign-in approved elsewhere the waiting device's request key and the account key the
+/// approving device sealed to it.
+const V4: &str = "
+CREATE TABLE account_public_keys (
+    account TEXT PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    exchange BLOB NOT NULL,
+    signing BLOB NOT NULL
+);
+CREATE TABLE account_keys (
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    wrapped BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (account, method)
+);
+CREATE TABLE graph_keys (
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL,
+    wrapped BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (graph, account, epoch)
+);
+CREATE TABLE device_keys (
+    device TEXT PRIMARY KEY REFERENCES devices (id) ON DELETE CASCADE,
+    signing BLOB NOT NULL UNIQUE,
+    enrollment BLOB NOT NULL
+);
+ALTER TABLE sign_ins ADD COLUMN request_key BLOB;
+ALTER TABLE sign_ins ADD COLUMN sealed_key BLOB;
+";
+
 /* === Structs === */
+
+/// An account's public keys, which members use to seal graph keys to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountPublicKeys {
+    pub exchange: Vec<u8>,
+    pub signing: Vec<u8>,
+}
+
+/// A graph key wrapped to one member account for one epoch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrappedGraphKey {
+    pub account: String,
+    pub epoch: u32,
+    pub wrapped: Vec<u8>,
+}
 
 /// The server's control database.
 pub struct Control {
@@ -264,6 +314,9 @@ pub enum SignIn {
     Approved {
         account: String,
         device_name: String,
+
+        /// The account key the approving device sealed to the waiting device's request key.
+        sealed_key: Option<Vec<u8>>,
     },
     Denied,
 
@@ -311,7 +364,7 @@ impl Control {
         if found > VERSION {
             return Err(crate::Error::NeedsMigration { found, supported: VERSION });
         }
-        for (version, step) in [(1, V1), (2, V2), (3, V3)] {
+        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4)] {
             if found < version {
                 let transaction = connection.transaction()?;
                 transaction.execute_batch(step)?;
@@ -642,19 +695,37 @@ impl Control {
 
     // --- Sign-ins Approved Elsewhere ---
 
-    pub fn begin_sign_in(&mut self, request_hash: &str, user_code: &str, device_name: &str, expires_at: i64) -> Result<()> {
+    /// Starts a sign-in that a signed-in device approves. `request_key` is the waiting device's
+    /// one-time public key, which the approving device seals the account key to.
+    pub fn begin_sign_in(
+        &mut self, request_hash: &str, user_code: &str, device_name: &str, request_key: Option<&[u8]>, expires_at: i64,
+    ) -> Result<()> {
         let at = now();
         self.connection.execute("DELETE FROM sign_ins WHERE expires_at <= ?1", [at])?;
         self.connection.execute(
-            "INSERT INTO sign_ins (request_hash, user_code, device_name, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![request_hash, user_code, device_name, at, expires_at],
+            "INSERT INTO sign_ins (request_hash, user_code, device_name, request_key, created_at, expires_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![request_hash, user_code, device_name, request_key, at, expires_at],
         )?;
         Ok(())
     }
 
+    /// The name and request key of the live, waiting sign-in showing `user_code`.
+    pub fn waiting_sign_in(&self, user_code: &str) -> Result<Option<(String, Option<Vec<u8>>)>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT device_name, request_key FROM sign_ins WHERE user_code = ?1 AND state = 'pending' AND expires_at > ?2",
+                params![user_code, now()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Approves or denies the waiting sign-in showing `user_code` for `account`; returns the
     /// device's name, or `None` when no live sign-in shows that code.
-    pub fn decide_sign_in(&mut self, user_code: &str, account: &str, approve: bool) -> Result<Option<String>> {
+    /// `sealed_key` is the account key sealed to the waiting device, handed to it once.
+    pub fn decide_sign_in(&mut self, user_code: &str, account: &str, approve: bool, sealed_key: Option<&[u8]>) -> Result<Option<String>> {
         let state = if approve { "approved" } else { "denied" };
         let transaction = self.connection.transaction()?;
         let name: Option<String> = transaction
@@ -665,7 +736,11 @@ impl Control {
             )
             .optional()?;
         if name.is_some() {
-            transaction.execute("UPDATE sign_ins SET state = ?2, account = ?3 WHERE user_code = ?1", params![user_code, state, account])?;
+            let sealed_key = sealed_key.filter(|_| approve);
+            transaction.execute(
+                "UPDATE sign_ins SET state = ?2, account = ?3, sealed_key = ?4 WHERE user_code = ?1",
+                params![user_code, state, account, sealed_key],
+            )?;
         }
         transaction.commit()?;
         Ok(name)
@@ -677,17 +752,25 @@ impl Control {
         let transaction = self.connection.transaction()?;
         let found = transaction
             .query_row(
-                "SELECT state, account, device_name FROM sign_ins WHERE request_hash = ?1 AND expires_at > ?2",
+                "SELECT state, account, device_name, sealed_key FROM sign_ins WHERE request_hash = ?1 AND expires_at > ?2",
                 params![request_hash, now()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?,
+                    ))
+                },
             )
             .optional()?;
         let outcome = match found {
-            Some((state, _, _)) if state == "pending" => SignIn::Pending,
-            Some((state, _, _)) if state == "denied" => SignIn::Denied,
-            Some((state, Some(account), device_name)) if state == "approved" => {
-                transaction.execute("UPDATE sign_ins SET state = 'done' WHERE request_hash = ?1", [request_hash])?;
-                SignIn::Approved { account, device_name }
+            Some((state, ..)) if state == "pending" => SignIn::Pending,
+            Some((state, ..)) if state == "denied" => SignIn::Denied,
+            Some((state, Some(account), device_name, sealed_key)) if state == "approved" => {
+                // The Sealed Key Is Handed Out Once, Like the Approval.
+                transaction.execute("UPDATE sign_ins SET state = 'done', sealed_key = NULL WHERE request_hash = ?1", [request_hash])?;
+                SignIn::Approved { account, device_name, sealed_key }
             }
             _ => SignIn::Expired,
         };
@@ -972,6 +1055,133 @@ fn role(row: &Row<'_>, index: usize) -> rusqlite::Result<Role> {
     Role::parse(&text).ok_or_else(|| rusqlite::Error::InvalidColumnType(index, text, rusqlite::types::Type::Text))
 }
 
+/// End-to-end encryption keys. Nothing here opens a graph: the server stores what devices sealed.
+impl Control {
+    /// Sets an account's public keys once. Changing them would let the server swap in a key it
+    /// controls, so a second, different set is refused.
+    pub fn set_account_public_keys(&mut self, account: &str, keys: &AccountPublicKeys) -> Result<bool> {
+        let existing = self.account_public_keys(account)?;
+        match existing {
+            Some(existing) => Ok(existing == *keys),
+            None => {
+                self.connection.execute(
+                    "INSERT INTO account_public_keys (account, exchange, signing) VALUES (?1, ?2, ?3)",
+                    params![account, keys.exchange, keys.signing],
+                )?;
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn account_public_keys(&self, account: &str) -> Result<Option<AccountPublicKeys>> {
+        Ok(self
+            .connection
+            .query_row("SELECT exchange, signing FROM account_public_keys WHERE account = ?1", [account], |row| {
+                Ok(AccountPublicKeys {
+                    exchange: row.get(0)?,
+                    signing: row.get(1)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// Stores the account key wrapped for one recovery method, replacing that method's earlier copy.
+    pub fn put_account_key(&mut self, account: &str, method: &str, wrapped: &[u8]) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO account_keys (account, method, wrapped, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account, method) DO UPDATE SET wrapped = excluded.wrapped, created_at = excluded.created_at",
+            params![account, method, wrapped, now()],
+        )?;
+        Ok(())
+    }
+
+    /// The account key's wrapped copies by method.
+    pub fn account_keys(&self, account: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut statement = self.connection.prepare("SELECT method, wrapped FROM account_keys WHERE account = ?1 ORDER BY method")?;
+        let rows = statement.query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_account_key(&mut self, account: &str, method: &str) -> Result<bool> {
+        Ok(self.connection.execute("DELETE FROM account_keys WHERE account = ?1 AND method = ?2", params![account, method])? > 0)
+    }
+
+    /// Stores graph keys wrapped to member accounts. An existing (graph, account, epoch) keeps
+    /// its first value, so a later upload cannot replace a key members already use.
+    pub fn put_graph_keys(&mut self, graph: &str, keys: &[WrappedGraphKey]) -> Result<()> {
+        let transaction = self.connection.transaction()?;
+        for key in keys {
+            transaction.execute(
+                "INSERT INTO graph_keys (graph, account, epoch, wrapped, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (graph, account, epoch) DO NOTHING",
+                params![graph, key.account, key.epoch, key.wrapped, now()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The keys of `graph` wrapped to `account`, every epoch, oldest first.
+    pub fn graph_keys(&self, graph: &str, account: &str) -> Result<Vec<WrappedGraphKey>> {
+        let mut statement =
+            self.connection.prepare("SELECT account, epoch, wrapped FROM graph_keys WHERE graph = ?1 AND account = ?2 ORDER BY epoch")?;
+        let rows = statement.query_map(params![graph, account], |row| {
+            Ok(WrappedGraphKey {
+                account: row.get(0)?,
+                epoch: row.get(1)?,
+                wrapped: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The public keys of `graph`'s owner and members, by account; accounts without keys are left out.
+    pub fn member_keys(&self, graph: &str) -> Result<Vec<(String, AccountPublicKeys)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT k.account, k.exchange, k.signing FROM account_public_keys k
+             WHERE k.account IN (SELECT owner FROM graphs WHERE id = ?1 UNION SELECT account FROM members WHERE graph = ?1)
+             ORDER BY k.account",
+        )?;
+        let rows = statement.query_map([graph], |row| {
+            Ok((
+                row.get(0)?,
+                AccountPublicKeys {
+                    exchange: row.get(1)?,
+                    signing: row.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest epoch of `graph`, if it has keys.
+    pub fn graph_epoch(&self, graph: &str) -> Result<Option<u32>> {
+        Ok(self.connection.query_row("SELECT MAX(epoch) FROM graph_keys WHERE graph = ?1", [graph], |row| row.get(0))?)
+    }
+
+    /// Records a device's signing key with its account's signature over it.
+    pub fn enroll_device(&mut self, device: &str, signing: &[u8], enrollment: &[u8]) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO device_keys (device, signing, enrollment) VALUES (?1, ?2, ?3)
+             ON CONFLICT (device) DO UPDATE SET signing = excluded.signing, enrollment = excluded.enrollment",
+            params![device, signing, enrollment],
+        )?;
+        Ok(())
+    }
+
+    /// The account and revocation state of the device that enrolled `signing`.
+    pub fn device_for_signer(&self, signing: &[u8]) -> Result<Option<(String, String, bool)>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT d.id, d.account, d.revoked_at IS NOT NULL FROM device_keys k JOIN devices d ON d.id = k.device WHERE k.signing = ?1",
+                [signing],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?)
+    }
+}
+
 /* === Tests === */
 
 /// `limit` for SQL, where a negative limit means no limit.
@@ -1104,15 +1314,18 @@ mod tests {
     fn a_sign_in_is_approved_once() {
         let mut control = Control::open_in_memory().unwrap();
         control.create_account("a1", "Dana", "", false).unwrap();
-        control.begin_sign_in("r1", "ABCD-EFGH", "Phone", now() + DAY).unwrap();
+        control.begin_sign_in("r1", "ABCD-EFGH", "Phone", Some(&[7; 32]), now() + DAY).unwrap();
         assert_eq!(control.complete_sign_in("r1").unwrap(), SignIn::Pending);
-        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true).unwrap().as_deref(), Some("Phone"));
-        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true).unwrap(), None, "decided already");
+        assert_eq!(control.waiting_sign_in("ABCD-EFGH").unwrap(), Some(("Phone".into(), Some(vec![7; 32]))));
+        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true, Some(&[8; 48])).unwrap().as_deref(), Some("Phone"));
+        assert_eq!(control.waiting_sign_in("ABCD-EFGH").unwrap(), None, "no longer waiting");
+        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true, Some(&[8; 48])).unwrap(), None, "decided already");
         assert_eq!(
             control.complete_sign_in("r1").unwrap(),
             SignIn::Approved {
                 account: "a1".into(),
-                device_name: "Phone".into()
+                device_name: "Phone".into(),
+                sealed_key: Some(vec![8; 48]),
             }
         );
         assert_eq!(control.complete_sign_in("r1").unwrap(), SignIn::Expired, "an approval is handed out once");
@@ -1273,5 +1486,53 @@ mod tests {
         assert!(control.remove_agent_token("agent:claude-code").unwrap());
         assert!(!control.remove_agent_token("agent:claude-code").unwrap());
         assert!(control.agent_tokens().unwrap().is_empty());
+    }
+
+    #[test]
+    fn encryption_keys_are_stored_but_never_replaced_silently() {
+        let mut control = Control::open_in_memory().unwrap();
+        control.create_account("a1", "Dana", "", false).unwrap();
+        control.add_device("d1", "a1", "Laptop", "t1").unwrap();
+        control.add_graph("g1", "a1", "Notes", "").unwrap();
+        let keys = AccountPublicKeys {
+            exchange: vec![1; 32],
+            signing: vec![2; 32],
+        };
+        assert!(control.set_account_public_keys("a1", &keys).unwrap());
+        assert!(control.set_account_public_keys("a1", &keys).unwrap(), "the same keys again are fine");
+        assert!(
+            !control
+                .set_account_public_keys(
+                    "a1",
+                    &AccountPublicKeys {
+                        exchange: vec![9; 32],
+                        signing: vec![2; 32]
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(control.account_public_keys("a1").unwrap(), Some(keys));
+
+        control.put_account_key("a1", "password", b"first").unwrap();
+        control.put_account_key("a1", "password", b"second").unwrap();
+        control.put_account_key("a1", "kit", b"kit").unwrap();
+        assert_eq!(control.account_keys("a1").unwrap(), [("kit".to_owned(), b"kit".to_vec()), ("password".to_owned(), b"second".to_vec())]);
+        assert!(control.delete_account_key("a1", "kit").unwrap());
+
+        let wrapped = |epoch, bytes: &[u8]| WrappedGraphKey {
+            account: "a1".into(),
+            epoch,
+            wrapped: bytes.to_vec(),
+        };
+        control.put_graph_keys("g1", &[wrapped(0, b"k0")]).unwrap();
+        control.put_graph_keys("g1", &[wrapped(0, b"evil"), wrapped(1, b"k1")]).unwrap();
+        assert_eq!(control.graph_keys("g1", "a1").unwrap(), [wrapped(0, b"k0"), wrapped(1, b"k1")]);
+        assert_eq!(control.graph_epoch("g1").unwrap(), Some(1));
+        assert_eq!(control.graph_epoch("g2").unwrap(), None);
+
+        control.enroll_device("d1", &[3; 32], &[4; 64]).unwrap();
+        assert_eq!(control.device_for_signer(&[3; 32]).unwrap(), Some(("d1".into(), "a1".into(), false)));
+        control.revoke_device("a1", "d1").unwrap();
+        assert!(control.device_for_signer(&[3; 32]).unwrap().unwrap().2);
     }
 }

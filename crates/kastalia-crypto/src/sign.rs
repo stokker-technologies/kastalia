@@ -81,6 +81,20 @@ impl Signature {
     }
 }
 
+/* === Public Functions === */
+
+/// What an account key signs to enroll a device's signing key: the device's id and key, so an
+/// enrollment cannot be moved to another device or key.
+pub fn enrollment(device: &str, signing: &DevicePublic) -> Vec<u8> {
+    const DOMAIN: &[u8] = b"kastalia device enrollment v1";
+    let mut message = Vec::with_capacity(DOMAIN.len() + 2 + device.len() + KEY_LEN);
+    message.extend_from_slice(DOMAIN);
+    message.extend_from_slice(&u16::try_from(device.len()).unwrap_or(u16::MAX).to_be_bytes());
+    message.extend_from_slice(device.as_bytes());
+    message.extend_from_slice(&signing.0);
+    message
+}
+
 /* === Crate Functions === */
 
 pub(crate) fn verify_raw(public: &[u8; KEY_LEN], message: &[u8], signature: &Signature) -> Result<()> {

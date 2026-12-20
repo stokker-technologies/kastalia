@@ -216,6 +216,15 @@ message Envelope {
   kastalia.model.v1.Op op = 9;
   // The host's sequence number, 0 until it is sequenced.
   int64 seq = 10;
+  // The graph key epoch `sealed` is sealed under.
+  uint32 epoch = 11;
+  // The end-to-end encrypted operation. When set, `at`, `actor`, `cause`, `edit`, `batch` and `op`
+  // travel inside it and are empty here; only the graph's members can open it.
+  bytes sealed = 12;
+  // The device's Ed25519 signature over `sealed`.
+  bytes signature = 13;
+  // The device's Ed25519 public key, which its account enrolled.
+  bytes signer = 14;
 }
 
 // The sequence number given to one pushed operation.

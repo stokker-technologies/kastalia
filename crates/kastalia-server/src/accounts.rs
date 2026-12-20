@@ -22,6 +22,7 @@ use tonic::{Request, Response, Status};
 // Local Imports
 use crate::secret;
 use crate::server::{Error, Server, Session, clean_name, now};
+use kastalia_crypto::{AccountPublic, DevicePublic, Signature, enrollment};
 use kastalia_domain::NodeId;
 use kastalia_storage::Role;
 use kastalia_storage::control::{self, CodeKind, SignIn};
@@ -40,6 +41,12 @@ const INVITE_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long a device may wait for its sign-in to be approved, and how often it asks.
 const SIGN_IN_LIFE: Duration = Duration::from_secs(10 * 60);
 const SIGN_IN_INTERVAL: Duration = Duration::from_secs(3);
+
+/// The length of a public key.
+const KEY_LEN: usize = 32;
+
+/// The longest wrapped or sealed key the server stores.
+const MAX_WRAPPED: usize = 1024;
 
 /// How many rows a list call returns when it names no page size, and at most.
 const DEFAULT_PAGE: usize = 100;
@@ -144,12 +151,18 @@ impl AccountService for Accounts {
     }
 
     async fn begin_sign_in(&self, request: Request<pb::BeginSignInRequest>) -> Result<Response<pb::BeginSignInResponse>, Status> {
-        let device_name = clean_name(&request.into_inner().device_name, "Device");
+        let request = request.into_inner();
+        let device_name = clean_name(&request.device_name, "Device");
+        let request_key = match request.request_key.len() {
+            0 => None,
+            KEY_LEN => Some(request.request_key),
+            _ => return Err(Status::invalid_argument("the request key must be 32 bytes")),
+        };
         let (request, user_code) = (secret::token(), secret::code(2));
         let expires_at = now() + i64::try_from(SIGN_IN_LIFE.as_millis()).unwrap_or(i64::MAX);
         self.server
             .control()
-            .begin_sign_in(&secret::hash(&request), &secret::normalize_code(&user_code), &device_name, expires_at)
+            .begin_sign_in(&secret::hash(&request), &secret::normalize_code(&user_code), &device_name, request_key.as_deref(), expires_at)
             .map_err(internal)?;
         Ok(Response::new(pb::BeginSignInResponse {
             request,
@@ -161,21 +174,32 @@ impl AccountService for Accounts {
 
     async fn complete_sign_in(&self, request: Request<pb::CompleteSignInRequest>) -> Result<Response<pb::CompleteSignInResponse>, Status> {
         let found = self.server.control().complete_sign_in(&secret::hash(&request.into_inner().request)).map_err(internal)?;
-        let (state, signed_in) = match found {
-            SignIn::Pending => (pb::SignInState::Pending, None),
-            SignIn::Denied => (pb::SignInState::Denied, None),
-            SignIn::Expired => (pb::SignInState::Expired, None),
-            SignIn::Approved { account, device_name } => (pb::SignInState::Approved, Some(self.signed_in(&account, &device_name)?)),
+        let (state, signed_in, sealed_account_key) = match found {
+            SignIn::Pending => (pb::SignInState::Pending, None, None),
+            SignIn::Denied => (pb::SignInState::Denied, None, None),
+            SignIn::Expired => (pb::SignInState::Expired, None, None),
+            SignIn::Approved { account, device_name, sealed_key } => {
+                (pb::SignInState::Approved, Some(self.signed_in(&account, &device_name)?), sealed_key)
+            }
         };
-        Ok(Response::new(pb::CompleteSignInResponse { state: state as i32, signed_in }))
+        Ok(Response::new(pb::CompleteSignInResponse {
+            state: state as i32,
+            signed_in,
+            sealed_account_key: sealed_account_key.unwrap_or_default(),
+        }))
     }
 
     async fn approve_sign_in(&self, request: Request<pb::ApproveSignInRequest>) -> Result<Response<pb::ApproveSignInResponse>, Status> {
         let session = session(&request)?;
         let request = request.into_inner();
+        let sealed = Some(request.sealed_account_key.as_slice()).filter(|sealed| !sealed.is_empty());
+        if sealed.is_some_and(|sealed| sealed.len() > MAX_WRAPPED) {
+            return Err(Status::invalid_argument("the sealed account key is too long"));
+        }
         let mut control = self.server.control();
-        let decided =
-            control.decide_sign_in(&secret::normalize_code(&request.user_code), &session.account.id, request.approve).map_err(internal)?;
+        let decided = control
+            .decide_sign_in(&secret::normalize_code(&request.user_code), &session.account.id, request.approve, sealed)
+            .map_err(internal)?;
         let device_name = decided.ok_or_else(|| Status::not_found("no device is waiting with this code"))?;
         let action = if request.approve { "device.approve" } else { "device.deny" };
         control.audit(Some(&session.account.id), Some(&session.device.id), action, &device_name).map_err(internal)?;
@@ -417,9 +441,200 @@ impl AccountService for Accounts {
         })?;
         Ok(Response::new(pb::RevokeShareCodeResponse {}))
     }
+    async fn get_sign_in(&self, request: Request<pb::GetSignInRequest>) -> Result<Response<pb::GetSignInResponse>, Status> {
+        session(&request)?;
+        let code = secret::normalize_code(&request.into_inner().user_code);
+        let found = self.server.control().waiting_sign_in(&code).map_err(internal)?;
+        let (device_name, request_key) = found.ok_or_else(|| Status::not_found("no device is waiting with this code"))?;
+        Ok(Response::new(pb::GetSignInResponse {
+            device_name,
+            request_key: request_key.unwrap_or_default(),
+        }))
+    }
+
+    async fn set_account_keys(&self, request: Request<pb::SetAccountKeysRequest>) -> Result<Response<pb::SetAccountKeysResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        for wrapped in &request.wrapped {
+            check_method(&wrapped.method)?;
+            check_wrapped(&wrapped.wrapped)?;
+        }
+        let account = &session.account.id;
+        let mut control = self.server.control();
+        if let Some(keys) = request.public_keys {
+            let keys = public_keys_from_pb(keys)?;
+            if !control.set_account_public_keys(account, &keys).map_err(internal)? {
+                return Err(Status::failed_precondition("the account already has different keys"));
+            }
+        } else if control.account_public_keys(account).map_err(internal)?.is_none() {
+            return Err(Status::failed_precondition("set the account's public keys first"));
+        }
+        for wrapped in &request.wrapped {
+            control.put_account_key(account, &wrapped.method, &wrapped.wrapped).map_err(internal)?;
+            control.audit(Some(account), Some(&session.device.id), "account.key", &wrapped.method).map_err(internal)?;
+        }
+        Ok(Response::new(pb::SetAccountKeysResponse {}))
+    }
+
+    async fn get_account_keys(&self, request: Request<pb::GetAccountKeysRequest>) -> Result<Response<pb::GetAccountKeysResponse>, Status> {
+        let session = session(&request)?;
+        let control = self.server.control();
+        let public_keys = control.account_public_keys(&session.account.id).map_err(internal)?.map(public_keys_to_pb);
+        let wrapped = control.account_keys(&session.account.id).map_err(internal)?;
+        Ok(Response::new(pb::GetAccountKeysResponse {
+            public_keys,
+            wrapped: wrapped.into_iter().map(|(method, wrapped)| pb::WrappedAccountKey { method, wrapped }).collect(),
+        }))
+    }
+
+    async fn delete_account_key(
+        &self, request: Request<pb::DeleteAccountKeyRequest>,
+    ) -> Result<Response<pb::DeleteAccountKeyResponse>, Status> {
+        let session = session(&request)?;
+        let method = request.into_inner().method;
+        let mut control = self.server.control();
+        if !control.delete_account_key(&session.account.id, &method).map_err(internal)? {
+            return Err(Status::not_found("the account has no key for this method"));
+        }
+        control.audit(Some(&session.account.id), Some(&session.device.id), "account.key.delete", &method).map_err(internal)?;
+        Ok(Response::new(pb::DeleteAccountKeyResponse {}))
+    }
+
+    async fn get_member_keys(&self, request: Request<pb::GetMemberKeysRequest>) -> Result<Response<pb::GetMemberKeysResponse>, Status> {
+        let session = session(&request)?;
+        let graph = request.into_inner().graph;
+        let control = self.server.control();
+        member_role(&control, &graph, &session.account.id)?;
+        let members = control.member_keys(&graph).map_err(internal)?;
+        let epoch = control.graph_epoch(&graph).map_err(internal)?.unwrap_or(0);
+        Ok(Response::new(pb::GetMemberKeysResponse {
+            members: members
+                .into_iter()
+                .map(|(account, keys)| pb::MemberKeys {
+                    account,
+                    public_keys: Some(public_keys_to_pb(keys)),
+                })
+                .collect(),
+            epoch,
+        }))
+    }
+
+    async fn put_graph_keys(&self, request: Request<pb::PutGraphKeysRequest>) -> Result<Response<pb::PutGraphKeysResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        let mut control = self.server.control();
+        if member_role(&control, &request.graph, &session.account.id)? < Role::Editor {
+            return Err(Status::permission_denied("viewers cannot share a graph's keys"));
+        }
+        let mut keys = Vec::with_capacity(request.keys.len());
+        for key in request.keys {
+            check_wrapped(&key.wrapped)?;
+            if control.role(&request.graph, &key.account).map_err(internal)?.is_none() {
+                return Err(Status::invalid_argument("a key is sealed to someone who is not a member"));
+            }
+            keys.push(control::WrappedGraphKey {
+                account: key.account,
+                epoch: key.epoch,
+                wrapped: key.wrapped,
+            });
+        }
+        control.put_graph_keys(&request.graph, &keys).map_err(internal)?;
+        Ok(Response::new(pb::PutGraphKeysResponse {}))
+    }
+
+    async fn get_graph_keys(&self, request: Request<pb::GetGraphKeysRequest>) -> Result<Response<pb::GetGraphKeysResponse>, Status> {
+        let session = session(&request)?;
+        let graph = request.into_inner().graph;
+        let control = self.server.control();
+        member_role(&control, &graph, &session.account.id)?;
+        let keys = control.graph_keys(&graph, &session.account.id).map_err(internal)?;
+        Ok(Response::new(pb::GetGraphKeysResponse {
+            keys: keys
+                .into_iter()
+                .map(|key| pb::WrappedGraphKey {
+                    account: key.account,
+                    epoch: key.epoch,
+                    wrapped: key.wrapped,
+                })
+                .collect(),
+        }))
+    }
+
+    async fn enroll_device(&self, request: Request<pb::EnrollDeviceRequest>) -> Result<Response<pb::EnrollDeviceResponse>, Status> {
+        let session = session(&request)?;
+        let request = request.into_inner();
+        let signing = DevicePublic(
+            request.signing_key.as_slice().try_into().map_err(|_| Status::invalid_argument("the signing key must be 32 bytes"))?,
+        );
+        let signature =
+            Signature::from_slice(&request.enrollment).map_err(|_| Status::invalid_argument("the enrollment must be a signature"))?;
+        let mut control = self.server.control();
+        let keys = control
+            .account_public_keys(&session.account.id)
+            .map_err(internal)?
+            .ok_or_else(|| Status::failed_precondition("set the account's public keys first"))?;
+        let account = AccountPublic {
+            exchange: keys.exchange.as_slice().try_into().map_err(internal)?,
+            signing: keys.signing.as_slice().try_into().map_err(internal)?,
+        };
+        account
+            .verify(&enrollment(&session.device.id, &signing), &signature)
+            .map_err(|_| Status::permission_denied("the account key did not sign this enrollment"))?;
+        control.enroll_device(&session.device.id, &signing.0, &signature.0).map_err(|error| match error {
+            kastalia_storage::Error::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Status::already_exists("another device enrolled this signing key")
+            }
+            error => internal(error),
+        })?;
+        control.audit(Some(&session.account.id), Some(&session.device.id), "device.enroll", "").map_err(internal)?;
+        Ok(Response::new(pb::EnrollDeviceResponse {}))
+    }
 }
 
 /* === Private Functions === */
+
+/// The recovery methods an account key may be wrapped by.
+const METHODS: [&str; 3] = ["password", "passkey", "recovery_kit"];
+
+fn check_method(method: &str) -> Result<(), Status> {
+    match METHODS.contains(&method) {
+        true => Ok(()),
+        false => Err(Status::invalid_argument("unknown recovery method")),
+    }
+}
+
+fn check_wrapped(wrapped: &[u8]) -> Result<(), Status> {
+    match wrapped.len() {
+        0 => Err(Status::invalid_argument("a wrapped key is empty")),
+        length if length > MAX_WRAPPED => Err(Status::invalid_argument("a wrapped key is too long")),
+        _ => Ok(()),
+    }
+}
+
+/// The caller's role on a live graph; not found when they have none, so outsiders cannot tell
+/// which graphs exist.
+fn member_role(control: &control::Control, graph: &str, account: &str) -> Result<Role, Status> {
+    control.role(graph, account).map_err(internal)?.ok_or_else(|| Status::not_found("no such graph of yours"))
+}
+
+fn public_keys_from_pb(keys: pb::AccountPublicKeys) -> Result<control::AccountPublicKeys, Status> {
+    if keys.exchange.len() != KEY_LEN || keys.signing.len() != KEY_LEN {
+        return Err(Status::invalid_argument("account public keys must be 32 bytes each"));
+    }
+    Ok(control::AccountPublicKeys {
+        exchange: keys.exchange,
+        signing: keys.signing,
+    })
+}
+
+fn public_keys_to_pb(keys: control::AccountPublicKeys) -> pb::AccountPublicKeys {
+    pb::AccountPublicKeys {
+        exchange: keys.exchange,
+        signing: keys.signing,
+    }
+}
 
 /// The page size a list call asked for, with 0 meaning the default and capped at [`MAX_PAGE`].
 fn page_size(asked: u32) -> usize {

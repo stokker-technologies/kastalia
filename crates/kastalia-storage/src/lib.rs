@@ -19,6 +19,7 @@ pub mod error;
 pub mod layout;
 mod ledger;
 mod migration;
+pub mod relay;
 pub mod schema;
 pub mod store;
 pub mod sync;
