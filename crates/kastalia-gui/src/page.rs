@@ -652,14 +652,19 @@ impl Outliner {
                 self.render_diagram_editor(editor, cx)
             }
         };
-        // A Task Shows Its Status Marker Before the Text, Its Chips and Time Log Under It, and Fades Once Closed.
+        // A Task Shows Its Status Marker Before the Text, Its Chips at the Right End of Its First Line, Its
+        // Time Log Under It, and Fades Once Closed. The Chips Sit at the Block's Edge at Every Depth.
         let closed = task.as_ref().is_some_and(|task| task.status.closed()) && !editing;
+        let line_height = line_px(cx) * scale;
         let text = match &task {
             Some(task) => h_stack()
                 .items_start()
                 .w_full()
                 .child(self.render_task_marker(id, task, cx))
                 .child(div().flex_1().min_w_0().when(closed, |text| text.opacity(0.55)).child(text))
+                .when_some(self.render_task_chips(id, task, cx), |line, chips| {
+                    line.child(div().flex_none().h(line_height).flex().items_center().pl_2().child(chips))
+                })
                 .into_any_element(),
             None => text,
         };
@@ -676,13 +681,11 @@ impl Outliner {
         };
         let referrers = (references > 0 && self.refs_open.contains(&id)).then(|| self.render_referrers(id, hosts, cx));
         let badge = template.map(|name| self.render_template_badge(id, name, cx).into_any_element());
-        let chips = task.as_ref().and_then(|task| self.render_task_chips(id, task, cx));
         let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));
         let body = v_stack()
             .w_full()
             .child(text)
             .when_some(badge, |body, badge| body.child(badge))
-            .when_some(chips, |body, chips| body.child(div().pl(px(22.)).child(chips)))
             .when_some(logbook, |body, logbook| body.child(div().pl(px(22.)).child(logbook)))
             .when(!files.is_empty(), |body| body.child(self.render_files(id, host, files, cx)))
             .when(!problems.is_empty(), |body| body.child(self.render_problems(id, problems, cx)))

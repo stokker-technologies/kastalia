@@ -195,12 +195,12 @@ impl RenderOnce for TaskChip {
         h_stack()
             .id(self.id)
             .gap_1()
-            .px_1p5()
+            .px_1()
             .rounded_md()
-            .bg(palette.plate)
-            .text_size(ui(12.))
+            .when(self.on_click.is_some(), |chip| chip.hover(move |chip| chip.bg(palette.plate)))
+            .text_size(ui(11.))
             .text_color(color)
-            .child(icon(self.icon, color, 12.))
+            .child(icon(self.icon, color, 11.))
             .child(div().font_family(MONO).child(self.text))
             .when_some(self.on_click, |chip, handler| {
                 chip.cursor_pointer().on_click(move |event, window, cx| {
@@ -387,7 +387,7 @@ impl Outliner {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_logbook(block, cx)));
             chips.push(if running { chip.color(palette.accent) } else { chip }.into_any_element());
         }
-        (!chips.is_empty()).then(|| h_stack().flex_wrap().gap_1p5().pt_0p5().children(chips))
+        (!chips.is_empty()).then(|| h_stack().gap_1p5().children(chips))
     }
 
     /// A task's time log, newest first, when it is open.
