@@ -6326,6 +6326,7 @@ dependencies = [
  "kastalia-update",
  "regex",
  "robius-authentication",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

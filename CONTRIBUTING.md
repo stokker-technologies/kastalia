@@ -67,6 +67,12 @@ token, which needs Actions allowed to create pull requests (Settings > Actions >
 Workflow permissions), and GitHub then holds the review's CI until a maintainer approves it. Publish stages the GitHub
 release as a draft and publishes it once its assets match what the run built, as dokime does.
 
+Each release also gets a **What's New** page: `assets/whats-new/pages/<version>.md`, written as a
+Kastalia outline with drawings, diagrams and small pictures or GIFs, which the app shows on the first
+start after updating. Add it to the release pull request, or to `dev` before merging it; a release
+without one falls back to the latest page. [assets/whats-new/README.md](assets/whats-new/README.md)
+describes the format.
+
 ## Reporting Issues
 
 Open an issue with your platform, the Kastalia version (Help > About) and the steps to reproduce.

@@ -281,6 +281,11 @@ pub struct Outliner {
     /// New releases: the install kind, the update key and the phase of a check or download.
     pub(crate) updates: crate::updates::Updates,
 
+    /// Whether this is the What's New window's read-only outliner rather than the app's own.
+    pub(crate) reader: bool,
+    /// The What's New window, while the main window has one open.
+    pub(crate) whats_new_window: Option<(AnyWindowHandle, WeakEntity<Outliner>)>,
+
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
     _subscriptions: Vec<Subscription>,
@@ -316,8 +321,30 @@ pub enum Caret {
 /* === Implementations === */
 
 impl Outliner {
-    pub fn new(
-        mut workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>,
+    pub fn new(workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::construct(workspace, graph_name, config_dir, None, window, cx);
+        let first_launch = !this.settings.welcomed;
+        this.adopt_all_tags();
+        this.welcome_once(cx);
+        this.whats_new_once(first_launch, window, cx);
+        this.serve(window, cx);
+        this.connect_peers(window, cx);
+        this.sync_servers(window, cx);
+        this.schedule_updates(cx);
+        this.schedule_backups(cx);
+        this.start_app_lock(window, cx);
+        // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
+        if !this.lock.locked {
+            window.focus(&this.focus, cx);
+        }
+        this
+    }
+
+    /// The outliner over `workspace` with its theme applied and nothing started: the main window's,
+    /// or with `reader` settings, the What's New window's, which never saves them.
+    pub(crate) fn construct(
+        mut workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, reader: Option<Settings>, window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let format_bar = cx.new(|cx| crate::format::FormatBar::new(editor.clone(), cx));
@@ -362,7 +389,8 @@ impl Outliner {
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
-        let settings = config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml"))).unwrap_or_default();
+        let is_reader = reader.is_some();
+        let settings = reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml")))).unwrap_or_default();
         let pack = crate::pack::Pack::get(cx);
         let (themes, mut problems) =
             config_dir.as_ref().map_or_else(|| (pack.themes().to_vec(), Vec::new()), |dir| theme::discover(&dir.join("themes"), &pack));
@@ -373,7 +401,17 @@ impl Outliner {
         let focus = cx.focus_handle();
         window.on_window_should_close(cx, {
             let this = cx.entity().downgrade();
-            move |window, cx| this.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.ready_to_leave(window, cx)))
+            move |window, cx| {
+                this.upgrade().is_none_or(|this| {
+                    this.update(cx, |this, cx| {
+                        let leaving = this.ready_to_leave(window, cx);
+                        if leaving {
+                            this.close_whats_new(cx);
+                        }
+                        leaving
+                    })
+                })
+            }
         });
         // Diagrams Are Cached on Disk Only When Settings Are, So Tests Leave No Files Behind.
         let config_dir_cache = config_dir.is_some();
@@ -484,22 +522,12 @@ impl Outliner {
             peers: crate::peers::Peers::default(),
             outside_redraw: None,
             updates: crate::updates::Updates::new(),
+            reader: is_reader,
+            whats_new_window: None,
             pressed: None,
             _subscriptions: subscriptions,
         };
         this.apply_theme(window, cx);
-        this.adopt_all_tags();
-        this.welcome_once(cx);
-        this.serve(window, cx);
-        this.connect_peers(window, cx);
-        this.sync_servers(window, cx);
-        this.schedule_updates(cx);
-        this.schedule_backups(cx);
-        this.start_app_lock(window, cx);
-        // Focus Starts in the Outliner, So Shortcuts and Menu Commands Work Before the First Click.
-        if !this.lock.locked {
-            window.focus(&this.focus, cx);
-        }
         this
     }
 
@@ -559,6 +587,10 @@ impl Outliner {
 
     /// Installs the menus, with the current theme checked, and shows them in the menu bar.
     pub(crate) fn refresh_menus(&mut self, cx: &mut Context<Self>) {
+        // The Menus Belong to the App; the What's New Window Shows None of Its Own.
+        if self.reader {
+            return;
+        }
         Menus::standard(&self.settings.theme, self.settings.panel).install(cx);
         if cfg!(target_os = "macos") {
             return;
@@ -1320,7 +1352,15 @@ impl Outliner {
         true
     }
 
+    /// Whether the open graph can only be read: the What's New notes, or a graph shared as Viewer.
+    pub(crate) fn read_only(&self) -> bool {
+        self.reader || self.peers.read_only()
+    }
+
     pub(crate) fn edit(&mut self, block: NodeId, caret: Caret, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader {
+            return;
+        }
         if self.peers.read_only() {
             self.notice = Some("You can view this graph but not change it.".into());
             return cx.notify();
@@ -1924,6 +1964,9 @@ impl Render for Outliner {
         if self.lock.locked {
             return self.render_lock(cx);
         }
+        if self.reader {
+            return self.render_reader(cx);
+        }
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
@@ -2012,6 +2055,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
             .on_action(cx.listener(|this, _: &crate::palette::OpenCommandPalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &crate::welcome::ShowWelcome, window, cx| this.show_welcome(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, _, cx| this.show_whats_new(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))

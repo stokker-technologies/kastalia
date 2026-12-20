@@ -46,7 +46,7 @@ impl Outliner {
         else {
             return;
         };
-        if self.peers.read_only() {
+        if self.read_only() {
             self.notice = Some("You can view this graph but not change it.".into());
             return cx.notify();
         }

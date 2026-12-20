@@ -192,7 +192,7 @@ impl Outliner {
     }
 
     /// One page in the main column.
-    fn render_page(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_page(&self, page: NodeId, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let shown = self.workspace.read(|graph| {
             let node = graph.node(page)?;
@@ -241,22 +241,26 @@ impl Outliner {
                                 .child("Tag"),
                         )
                     })
-                    .child(
-                        div()
-                            .id("favorite")
-                            .cursor_pointer()
-                            .when(!favorite, |star| star.opacity(0.).group_hover("title", |style| style.opacity(1.)))
-                            .child(icon("star", if favorite { palette.bronze } else { palette.faint }, 18.))
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(page, cx))),
-                    )
-                    .child(
-                        Button::new("page-more")
-                            .icon(Icon::empty().path("icons/ellipsis.svg"))
-                            .ghost()
-                            .small()
-                            .tooltip("More")
-                            .dropdown_menu_with_anchor(Anchor::TopLeft, self.page_menu(page, cx)),
-                    ),
+                    // The What's New Notes Are Read Only: No Star, Page Menu or New Properties.
+                    .when(!self.reader, |title| {
+                        title
+                            .child(
+                                div()
+                                    .id("favorite")
+                                    .cursor_pointer()
+                                    .when(!favorite, |star| star.opacity(0.).group_hover("title", |style| style.opacity(1.)))
+                                    .child(icon("star", if favorite { palette.bronze } else { palette.faint }, 18.))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(page, cx))),
+                            )
+                            .child(
+                                Button::new("page-more")
+                                    .icon(Icon::empty().path("icons/ellipsis.svg"))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("More")
+                                    .dropdown_menu_with_anchor(Anchor::TopLeft, self.page_menu(page, cx)),
+                            )
+                    }),
             )
             .when_some(description, |page_column, description| {
                 page_column.child(
@@ -316,7 +320,11 @@ impl Outliner {
                             cx.listener(move |this, _, _, cx| this.remove_property(page, removed.clone(), cx)),
                         )
                     }))
-                    .child(div().w(px(320.)).pt_1().child(Input::new(&self.new_property).small().appearance(false).text_size(ui(13.)))),
+                    .when(!self.reader, |properties| {
+                        properties.child(
+                            div().w(px(320.)).pt_1().child(Input::new(&self.new_property).small().appearance(false).text_size(ui(13.))),
+                        )
+                    }),
             )
             .child(div().h_px().bg(palette.rule).mb_3())
             .child(self.render_outline(page, cx))

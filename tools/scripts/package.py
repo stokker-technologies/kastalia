@@ -11,8 +11,9 @@
 
 Windows gets an NSIS setup and an MSI, macOS a DMG (universal by default), Linux a deb, an rpm
 and an AppImage; every platform also gets a portable archive. All of them carry the license,
-the notice, the font licenses and the generated third-party notices, and the theme pack from
-assets/theme as theme/ beside the app. Outputs land in
+the notice, the font licenses and the generated third-party notices, the theme pack from
+assets/theme as theme/ and the What's New pages from assets/whats-new as whats-new/ beside the
+app. Outputs land in
 target/package as <name>-<version>-<os>-<arch>.<ext>.
 """
 
@@ -53,6 +54,8 @@ PACKAGE = Path("target/package")
 NOTICES = PACKAGE / "notices"
 # The default theme pack, which every package installs beside the app as `theme/`.
 THEME = Path("assets/theme")
+# The What's New pages the app shows after an update, installed beside the app as `whats-new/`.
+WHATS_NEW = Path("assets/whats-new")
 WORK = PACKAGE / "work"
 UNIVERSAL = "universal-apple-darwin"
 MAC_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
@@ -243,9 +246,10 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
                 archive.write(release / f"{name}.exe", f"{stem}/{name}.exe")
             for path in sorted(NOTICES.iterdir()):
                 archive.write(path, f"{stem}/notices/{path.name}")
-            for path in sorted(THEME.rglob("*")):
-                if path.is_file():
-                    archive.write(path, f"{stem}/theme/{path.relative_to(THEME).as_posix()}")
+            for folder, name in [(THEME, "theme"), (WHATS_NEW, "whats-new")]:
+                for path in sorted(folder.rglob("*")):
+                    if path.is_file():
+                        archive.write(path, f"{stem}/{name}/{path.relative_to(folder).as_posix()}")
         return
     with tarfile.open(PACKAGE / f"{stem}.tar.gz", "w:gz") as archive:
         if system == "macos":
@@ -254,6 +258,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
         else:
             archive.add(release / binary, f"{stem}/{binary}")
             archive.add(THEME, f"{stem}/theme")
+            archive.add(WHATS_NEW, f"{stem}/whats-new")
         # The App Bundle Carries the Tools and the Theme Pack Too; the Archive Also Puts Them at the Top for the PATH.
         for name in tools():
             archive.add(release / name, f"{stem}/{name}")
