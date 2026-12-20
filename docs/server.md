@@ -109,9 +109,32 @@ docker exec kastalia kastalia-server pair <account id>      # signs a device in 
 
 ### Backups
 
-Back up the whole data folder. `server.key` matters as much as the databases: every account's key
-on its graphs derives from it, so a server restored without it no longer recognizes graph owners.
-Stop the container, or copy with SQLite's backup tools, so the databases are consistent.
+The server backs itself up once `KASTALIA_BACKUP_RECIPIENTS` is set. Each run takes consistent
+snapshots of `control.db` and every graph's `graph.db` (`VACUUM INTO`, while the server runs),
+seals them to the recipients and writes them to the target, with each attached file uploaded once.
+The server holds only public keys, so neither it nor the bucket can read the backups.
+
+```sh
+kastalia-server backup-key        # prints a secret (keep it offline) and its recipient
+```
+
+| Variable | `[backup]` key | Default | Meaning |
+| --- | --- | --- | --- |
+| `KASTALIA_BACKUP_RECIPIENTS` | `recipients` | none: backups off | `kastalia-backup-public-` keys, separated by commas; any one secret opens a backup |
+| `KASTALIA_BACKUP_TARGET` | `target` | `$KASTALIA_DATA/backups` | A folder, or `s3://bucket/prefix` with credentials, region and endpoint from the `AWS_*` variables |
+| `KASTALIA_BACKUP_INTERVAL` | `interval` | `24h` | `30m`, `6h`, `1d`; at least ten minutes |
+| `KASTALIA_BACKUP_KEEP` | `keep` | `7,4,12` | The newest archive of each of the last 7 days, 4 weeks and 12 months, plus the newest |
+
+A target or schedule without recipients stops the start. A folder target on the same disk only
+guards against mistakes; use another volume or a bucket. `GET /backupz` reports the last success,
+the last error after it and `overdue` once two intervals pass without one; `/healthz` never
+depends on it, so a late backup restarts nothing.
+
+`kastalia-server backup` runs one now and `kastalia-server backups` lists them. To restore, start
+with an empty data folder, the same backup settings and `KASTALIA_BACKUP_SECRET`: `serve` restores
+the newest backup before it opens, which works on hosts without a shell, and
+`kastalia-server restore [<archive>]` does it by hand. Every file is checked against the archive's
+manifest before it lands.
 
 ## Exactly One Process per Volume
 

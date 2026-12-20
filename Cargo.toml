@@ -29,6 +29,7 @@ publish = false
 [workspace.dependencies]
 # Local
 kastalia-blobs = { path = "crates/kastalia-blobs" }
+kastalia-crypto = { path = "crates/kastalia-crypto" }
 kastalia-diagram = { path = "crates/kastalia-diagram" }
 kastalia-domain = { path = "crates/kastalia-domain" }
 kastalia-engine = { path = "crates/kastalia-engine" }
