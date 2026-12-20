@@ -28,7 +28,7 @@ use tonic::Status;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
-use crate::relay::{Relays, SyncRouter};
+use crate::relay::{Released, Relays, SyncRouter};
 use crate::secret;
 use kastalia_domain::NodeId;
 use kastalia_engine::Host;
@@ -60,6 +60,9 @@ const STAGING: &str = ".new-";
 
 /// Where deleted graphs go, so an operator can still recover one by hand.
 const DELETED: &str = "deleted";
+/// How long a deleted graph waits for the streams still following it before the next start has to
+/// move its folder aside.
+const RELEASE_PATIENCE: Duration = Duration::from_secs(60);
 
 /// How long a printed setup code works.
 const SETUP_CODE_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -499,10 +502,17 @@ impl Server {
         if let Some(graph) = NodeId::parse(id) {
             self.shared.sync.unshare(graph);
         }
-        self.shared.relays.close(id);
-        // Streams Still Following the Graph Can Hold Its Log Open a Moment; the Next Start Retries.
+        let released = self.shared.relays.close(id);
+        // Streams Still Following the Graph Hold Its Log Open Until They End, and Windows Will Not
+        // Move an Open Folder: Wait for Them Off the Call, and Leave the Rest to the Next Start.
         if let Err(error) = self.retire(&record) {
-            tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries");
+            match released.filter(Released::held) {
+                Some(released) => {
+                    let server = self.clone();
+                    std::thread::spawn(move || server.retire_once_released(&record, &released));
+                }
+                None => tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries"),
+            }
         }
         Ok(true)
     }
@@ -535,6 +545,17 @@ impl Server {
         match self.owns_folder(record) {
             true => self.retire_folder(&record.id, &self.graph_folder(record)),
             false => Ok(()),
+        }
+    }
+
+    /// Moves a deleted graph's folder aside once nothing follows it, within `RELEASE_PATIENCE`.
+    fn retire_once_released(&self, record: &GraphRecord, released: &Released) {
+        let started = std::time::Instant::now();
+        while released.held() && started.elapsed() < RELEASE_PATIENCE {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Err(error) = self.retire(record) {
+            tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries");
         }
     }
 

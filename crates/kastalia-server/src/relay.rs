@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 // Third Party Imports
 use kastalia_crypto::envelope::{Header, signing_message};
@@ -65,6 +65,16 @@ pub(crate) struct Relays {
 pub(crate) struct SyncRouter {
     pub(crate) host: HostService,
     pub(crate) relays: Relays,
+}
+
+/// A closed graph, until the last stream following it lets go of its log and files.
+pub(crate) struct Released(Weak<Graph>);
+
+impl Released {
+    /// Whether a stream still holds the graph open.
+    pub(crate) fn held(&self) -> bool {
+        self.0.strong_count() > 0
+    }
 }
 
 struct Shared {
@@ -121,11 +131,12 @@ impl Relays {
         Ok(())
     }
 
-    /// Stops relaying a graph; its streams end and its log closes once they have.
-    pub(crate) fn close(&self, id: &str) {
-        if let Some(graph) = self.shared.graphs.write().expect("graphs lock").remove(id) {
-            graph.closed.send_replace(true);
-        }
+    /// Stops relaying a graph; its streams end and its log closes once they have, which the
+    /// returned handle tells.
+    pub(crate) fn close(&self, id: &str) -> Option<Released> {
+        let graph = self.shared.graphs.write().expect("graphs lock").remove(id)?;
+        graph.closed.send_replace(true);
+        Some(Released(Arc::downgrade(&graph)))
     }
 
     pub(crate) fn close_all(&self) {
