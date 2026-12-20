@@ -251,6 +251,11 @@ unchanged and never use the repair ids to issue new ones. Joined copies recover
 originals from receipt zero.
 New replicas pull pages of originals from the start.
 
+Upgrading a graph to schema 7 is one way. Opening it in a build with schema 7 writes the
+pre-upgrade backup and then migrates it, and older builds refuse the upgraded file. When a
+graph syncs with a server, sync every device first, then upgrade the app and the server
+together. Delete Everywhere is hidden for a graph that syncs with more than one server.
+
 To follow a graph live, remember the last `seq` you processed and poll
 `SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `(device, batch)`
 came from one commit. The `refs` table and other derived indexes are never logged.
