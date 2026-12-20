@@ -165,6 +165,10 @@ graph's blob store under the file's hash, never in SQLite or the change log.
 | `created_at` | INTEGER | When the row was first written, in Unix milliseconds |
 | `deleted_at` | INTEGER NULL | Set when the file was detached; the row stays as a tombstone |
 
+When `mime` is empty or `application/octet-stream` (ASCII case-insensitive), readers infer the
+type from the file name extension. Unknown extensions resolve to `application/octet-stream`.
+A specific stored type takes precedence. This lookup leaves SQLite and wire values unchanged.
+
 Readers filter `deleted_at IS NULL`. A file on a deleted node keeps its row, so it comes back when
 the node is undeleted. Two files with the same bytes share one blob.
 

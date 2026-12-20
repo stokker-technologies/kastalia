@@ -303,7 +303,7 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
     for file in &node.files {
         let link = format!("{up}{}", assets.link(&file.hash, &file.name));
         let link = link.replace(' ', "%20");
-        let bang = if file.mime.starts_with("image/") { "!" } else { "" };
+        let bang = if file.media_type().starts_with("image/") { "!" } else { "" };
         let written = format!("{bang}[{}]({link})", file.name.replace(['[', ']'], ""));
         match (file_block, lines.as_mut_slice()) {
             (true, [first]) => {

@@ -163,6 +163,13 @@ impl NodeId {
     }
 }
 
+impl File {
+    /// The stored media type, falling back to the name for files saved without a specific type.
+    pub fn media_type(&self) -> &str {
+        if self.mime.is_empty() || self.mime.eq_ignore_ascii_case("application/octet-stream") { mime(&self.name) } else { &self.mime }
+    }
+}
+
 /// The canonical lowercase hyphenated UUID form.
 impl FileId {
     /// A new UUIDv7 identifier from the current time and fresh randomness.
@@ -525,6 +532,41 @@ impl Graph {
 }
 
 /* === Public Functions === */
+
+/// The media type of a file named `name`, from its extension; unknown kinds are plain bytes.
+pub fn mime(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "m4a" => "audio/mp4",
+        "aac" | "adts" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mkv" => "video/matroska",
+        "ogv" => "video/ogg",
+        "avi" => "video/x-msvideo",
+        "mpeg" | "mpg" => "video/mpeg",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
 
 /// The page property that pins a page to the sidebar's Favorites.
 pub const FAVORITE: &str = "favorite";

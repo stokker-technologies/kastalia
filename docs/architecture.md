@@ -26,6 +26,22 @@ Kastalia is nineteen crates with dependencies pointing down the list, plus the c
 
 ## Audio
 
+The default `media` feature gives each outliner window a `MediaPlayer` entity. The file
+block and the compact bar share one stream. Controls subscribe to playback events and
+refresh the active clock every 100 ms while playing. The outline only needs a redraw
+when a probe completes or a file error needs a card. At most two background probes run
+per window, with results cached by blob hash. Video uses only the duration, when available.
+
+The audio tile puts the file caption below the controls. A drag previews the time in both
+players and seeks once on release. Losing the view or window focus cancels the preview.
+Focused sliders move by five seconds or five percentage points with the arrow keys.
+At the end, the clock shows the duration. Replay and later visits start at zero.
+
+Changing pages leaves playback alone. Switching graphs, deleting the block, changing
+its source or closing the player drops the stream. Positions by blob hash, speed and
+volume live in the window and never enter the graph or its undo history. Without
+`media`, recordings use ordinary file tiles.
+
 `kastalia-media` reads a local file incrementally. It knows nothing about graphs, storage,
 Harmos or GPUI. A blob has no extension, so the reader examines the bytes. Symphonia decodes
 WAV PCM, MP3, FLAC and Ogg Vorbis, with libopus for Ogg Opus. AAC and MP4 stay disabled
@@ -78,7 +94,7 @@ backlinks are derived, not stored as edits. A node can carry attached files: row
 of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
 then adds one child block per file in a single undoable `InsertFiles` edit. Each block holds
 its file row and a `file` fence with a `source blob:<sha-256>` line. Audio and video recordings
-use the same format. The matching row's media type identifies a recording.
+use the same format. The matching row's media type identifies a recording. A missing or generic type falls back to the file name extension.
 
 A named page can be filed under another through its `parent` page property, which
 `kastalia_domain::namespace` reads as a tree for All Pages, the path above a page's title and its
@@ -357,6 +373,7 @@ unchanged.
 | `app` | The `Outliner` view state, actions, key bindings and every command that commits an edit |
 | `sidebar` | Graph switcher, finder, navigation, favorites, recent pages and the create button |
 | `page` | Page, journal and reference rendering |
+| `media` | Recording probes, session playback, inline audio controls and the compact player |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | All pages, tags, properties and the graph view |
 | `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker and the Tasks view |

@@ -27,6 +27,8 @@ path = "src/main.rs"
 # === Features === #
 
 [features]
+default = ["media"]
+media = ["dep:kastalia-media"]
 # Lets an agent or a person drive the running debug app for screenshots: `GPUI_KIT_DRIVER=stdin`.
 driver = ["gpui-kit/driver"]
 
@@ -41,6 +43,7 @@ kastalia-protocol = { workspace = true }
 kastalia-engine = { workspace = true }
 kastalia-export = { workspace = true }
 kastalia-import = { workspace = true }
+kastalia-media = { workspace = true, optional = true }
 kastalia-math = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-server = { workspace = true }
@@ -216,6 +219,7 @@ minimum-system-version = "11.0"
 [package.metadata.packager.deb]
 section = "editors"
 depends = [
+  "libasound2 | libasound2t64",
   "libfontconfig1",
   "libfreetype6",
   "libvulkan1",
@@ -247,3 +251,10 @@ assets = [
   { source = "../../assets/theme/logos/*", dest = "/usr/lib/kastalia/theme/logos/", mode = "644" },
   { source = "../../assets/theme/icons/*", dest = "/usr/lib/kastalia/theme/icons/", mode = "644" },
 ]
+
+[package.metadata.generate-rpm.requires]
+"libasound.so.2()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+gstreamer1-plugins-good = "*"
+gstreamer1-plugin-libav = "*"

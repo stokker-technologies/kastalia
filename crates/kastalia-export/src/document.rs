@@ -362,7 +362,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         }
         for file in &node.files {
             let attachment = format!("#attachment({}, {:?})\n\n", string(&file.name), size_text(file.size));
-            if is_image(&file.mime) {
+            if is_image(file.media_type()) {
                 let start = out.source.len();
                 // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
                 let path = format!("\"/files/{}\"", file.hash);

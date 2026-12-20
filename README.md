@@ -87,6 +87,7 @@ every day, pages linked by `[[links]]`, `#tags` and block references, tasks, and
 - **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
 - **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with variables such as `<% today %>`.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
+- **Recordings**: Play audio in a file block, seek, adjust speed and volume, and keep listening while browsing other pages. Drag to preview a time and release to seek. Arrow keys on the focused sliders move five seconds or adjust volume by five percentage points. Click the name in the bottom player to return to the block. Video opens in your system player.
 - **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`. Use `/audio` or `/video` to add recordings and `/timestamp` to insert `#time()`.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
@@ -275,6 +276,12 @@ every desktop platform, plus a portable archive:
 | Windows x86_64 | `-setup.exe` (NSIS, per user), `.msi`, portable `.zip` |
 | macOS 11+ (Apple Silicon and Intel) | Universal `.dmg`, portable `.tar.gz` |
 | Linux x86_64 and arm64 | `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz` |
+
+Linux audio output requires ALSA (`libasound2` or `libasound2t64` on Debian and Ubuntu,
+`alsa-lib` on Fedora). Only AAC, M4A and MP4 audio need GStreamer at runtime.
+Install `gstreamer1.0-plugins-good` and `gstreamer1.0-libav` on Debian or Ubuntu,
+or `gstreamer1-plugins-good` and `gstreamer1-plugin-libav` on Fedora.
+WAV PCM, MP3, FLAC, Ogg Vorbis and Ogg Opus work without GStreamer.
 
 `SHA256SUMS` lists every file's digest, and each file carries a GitHub build provenance
 attestation; see [SECURITY.md](SECURITY.md#verifying-releases) to check a download.

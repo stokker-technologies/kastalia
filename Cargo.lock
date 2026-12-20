@@ -6198,7 +6198,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tonic",
- "tracing",
 ]
 
 [[package]]
@@ -6229,6 +6228,7 @@ dependencies = [
  "kastalia-import",
  "kastalia-ink",
  "kastalia-math",
+ "kastalia-media",
  "kastalia-protocol",
  "kastalia-registry",
  "kastalia-runtime",

@@ -243,6 +243,8 @@ pub struct Outliner {
     /// The attachments of each block as last laid out, by the embed it is shown in and the block,
     /// and the pixel size of each attached image, read once per blob.
     pub(crate) attachments: crate::files::Attachments,
+    /// Audio playback belongs to the window across page changes.
+    pub(crate) media: Entity<crate::media::MediaPlayer>,
 
     /// The slash-command palette, when open, the slash Escape closed it at, and its commands.
     pub(crate) slash: Option<crate::slash::Slash>,
@@ -447,6 +449,7 @@ impl Outliner {
             preview_task: None,
             last_preview: RefCell::default(),
             attachments: crate::files::Attachments::default(),
+            media: cx.new(|_| crate::media::MediaPlayer::default()),
             slash: None,
             slash_dismissed: None,
             completion: None,
@@ -1118,12 +1121,15 @@ impl Outliner {
     /// Saves a file to the Downloads folder under its own name, numbered when the name is taken.
     /// Copies an attached image to the clipboard, as PNG, for pasting into chats and documents.
     pub(crate) fn copy_file(&mut self, file: &File, cx: &mut Context<Self>) {
-        let copied = self
-            .workspace
-            .blobs()
-            .get(&file.hash)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| crate::clipboard::copy(crate::clipboard::Copy::Image { bytes, kind: file.mime.clone() }, cx));
+        let copied = self.workspace.blobs().get(&file.hash).map_err(|error| error.to_string()).and_then(|bytes| {
+            crate::clipboard::copy(
+                crate::clipboard::Copy::Image {
+                    bytes,
+                    kind: file.media_type().to_owned(),
+                },
+                cx,
+            )
+        });
         match copied {
             Ok(()) => self.inform(format!("Copied {}.", file.name)),
             Err(error) => self.status = Some(error.into()),
@@ -1625,6 +1631,7 @@ impl Outliner {
         // The Service and the Sync Run Calls on the Open Workspace, So They Stop Before the Graph Changes.
         self.service = None;
         self.peers.stop();
+        self.media.update(cx, |player, cx| player.close(cx));
         let previous = std::mem::replace(&mut self.workspace, workspace);
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
@@ -1872,6 +1879,7 @@ impl Focusable for Outliner {
 impl Render for Outliner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        self.check_recording(cx);
         self.diagrams.set_scale(window.scale_factor());
         self.diagrams.release(window);
         if let Some(pressed) = self.pressed.take() {
@@ -2049,7 +2057,7 @@ fn infer_kind(value: &str) -> PropertyKind {
 /* === Tests === */
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
     use super::{Outliner, Route, Workspace, key};
     use crate::slash::FileKind;
@@ -2061,7 +2069,7 @@ mod tests {
     use kastalia_domain::{EditBlock, InsertBlock, NodeId};
     use kastalia_registry::{Auth, Remote};
 
-    fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
+    pub(crate) fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Outliner>) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::keymap::bind(None, cx);
@@ -2081,7 +2089,7 @@ mod tests {
         format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
     }
 
-    fn act(window: WindowHandle<Root>, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App)) {
+    pub(crate) fn act(window: WindowHandle<Root>, cx: &mut TestAppContext, action: impl FnOnce(&mut Window, &mut App)) {
         cx.update_window(window.into(), |_, window, cx| action(window, cx)).unwrap();
         cx.run_until_parked();
     }

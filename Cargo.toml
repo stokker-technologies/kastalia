@@ -35,6 +35,7 @@ kastalia-engine = { path = "crates/kastalia-engine" }
 kastalia-export = { path = "crates/kastalia-export" }
 kastalia-import = { path = "crates/kastalia-import" }
 kastalia-ink = { path = "crates/kastalia-ink" }
+kastalia-media = { path = "crates/kastalia-media" }
 kastalia-math = { path = "crates/kastalia-math" }
 kastalia-mcp = { path = "crates/kastalia-mcp" }
 kastalia-protocol = { path = "crates/kastalia-protocol" }
