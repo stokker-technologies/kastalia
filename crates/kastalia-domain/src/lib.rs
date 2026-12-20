@@ -30,6 +30,7 @@ pub mod rename;
 pub mod tag;
 pub mod task;
 pub mod template;
+pub mod toc;
 
 /* === Re-Exports === */
 

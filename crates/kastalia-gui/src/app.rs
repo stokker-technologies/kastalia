@@ -39,8 +39,8 @@ use crate::menu::{
     About, AddServer, CheckForUpdates, ConnectToServer, DecreaseTextSize, ExportGraphMarkdown, ExportMarkdown, ExportPdf, ExportPdfA,
     FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown,
     IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph, ResetTextSize,
-    RestoreBackup, ShowAgentEdits, ShowBackups, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem, ToggleFullScreen,
-    ToggleRightSidebar,
+    RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem,
+    ToggleFullScreen, ToggleRightSidebar,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::slash::FileKind;
@@ -2040,6 +2040,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ToggleRightSidebar, _, cx| this.toggle_right(cx)))
             .on_action(cx.listener(|this, _: &ShowPagesPanel, _, cx| this.show_panel(Panel::Pages, cx)))
             .on_action(cx.listener(|this, _: &ShowAgentEdits, _, cx| this.show_panel(Panel::AgentEdits, cx)))
+            .on_action(cx.listener(|this, _: &ShowOutline, _, cx| this.show_panel(Panel::Outline, cx)))
             .on_action(cx.listener(|this, _: &ThemeSystem, window, cx| this.set_theme(Choice::System, window, cx)))
             .on_action(cx.listener(|this, _: &ThemeLight, window, cx| this.set_theme(Choice::Named("Light".into()), window, cx)))
             .on_action(cx.listener(|this, _: &ThemeDark, window, cx| this.set_theme(Choice::Named("Dark".into()), window, cx)))
@@ -2741,6 +2742,29 @@ pub(crate) mod tests {
             assert!(this.editor.read(cx).value().ends_with("#fresh"));
             assert!(this.workspace.read(|graph| graph.find_page("fresh").is_none()), "a new tag makes no page");
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_outline_panel_lists_headings_and_goes_to_one(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (notes, first) = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let first = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block: first, content: "== Plans".into() }).unwrap();
+            (notes, first)
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(notes, window, cx)));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::menu::ShowOutline), cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(
+                this.settings.right_sidebar && this.settings.panel == crate::settings::Panel::Outline,
+                "View > Panels > Outline opens it"
+            );
+            let headings = this.workspace.read(|graph| kastalia_domain::toc::headings(graph, notes));
+            assert_eq!(headings.iter().map(|heading| heading.text.as_str()).collect::<Vec<_>>(), ["Plans"]);
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.go_to_heading(notes, first, window, cx)));
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(first), "a heading's row puts the caret in it"));
     }
 
     #[gpui_kit::test]

@@ -54,6 +54,7 @@ gpui_kit::actions!(
         ToggleRightSidebar,
         ShowPagesPanel,
         ShowAgentEdits,
+        ShowOutline,
         ThemeSystem,
         ThemeLight,
         ThemeDark,
@@ -146,6 +147,7 @@ impl Menus {
                 MenuItem::submenu(Menu::new("Panels").items(Panel::ALL.map(|each| match each {
                     Panel::Pages => checked(each.title(), ShowPagesPanel, panel == each),
                     Panel::AgentEdits => checked(each.title(), ShowAgentEdits, panel == each),
+                    Panel::Outline => checked(each.title(), ShowOutline, panel == each),
                 }))),
                 MenuItem::separator(),
                 MenuItem::action("Zoom Into Block", ZoomIn),
