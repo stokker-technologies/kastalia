@@ -61,6 +61,11 @@ pub fn register(
     guest: &str, version: &str, dependencies: impl FnOnce(&mut Registrar<'_>) -> Result<()>,
     invoke: impl AsyncFn(&Context, InvokeCommandRequest) -> Result<InvokeCommandResponse> + Send + Sync + 'static,
 ) -> Result<Registration> {
+    if !guest.starts_with(|c: char| c.is_ascii_lowercase())
+        || !guest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(Error::Invalid("expected a Harmos guest id matching [a-z][a-z0-9_]*".into()));
+    }
     let plugin = Plugin::new(guest, version).register(|ctx| {
         dependencies(ctx)?;
         ctx.register(Operation::new(InvokeCommandRequest::ID, invoke).visibility(Visibility::Public))
@@ -90,6 +95,19 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(harmos_protocol::schema::host_fingerprint(id, &contract).unwrap(), fingerprint);
+    }
+
+    #[test]
+    fn invalid_guest_ids() {
+        for guest in ["org.example", "1anki"] {
+            let result = register(
+                guest,
+                "1.0.0",
+                |_| panic!("invalid guest reached dependency registration"),
+                async |_, _| Ok(InvokeCommandResponse {}),
+            );
+            assert!(matches!(result, Err(Error::Invalid(_))), "{guest}");
+        }
     }
 
     #[test]

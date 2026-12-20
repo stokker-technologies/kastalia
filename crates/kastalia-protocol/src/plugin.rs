@@ -84,8 +84,23 @@ include!("plugin/sdk.rs");
 
 #[cfg(feature = "plugin-host")]
 fn pool() -> &'static prost_reflect::DescriptorPool {
+    use harmos_protocol::model::Callers;
+    use prost_reflect::prost_types::FileDescriptorSet;
+
     static POOL: std::sync::OnceLock<prost_reflect::DescriptorPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| prost_reflect::DescriptorPool::decode(DESCRIPTORS).expect("generated plugin descriptors"))
+    POOL.get_or_init(|| {
+        let types: FileDescriptorSet = prost::Message::decode(DESCRIPTORS).expect("generated plugin descriptors");
+        let mut callers = std::collections::BTreeMap::new();
+        for file in types.file.iter().filter(|file| file.package() == "kastalia.host.v1") {
+            for service in &file.service {
+                for method in &service.method {
+                    let id = format!("{}.{}/{}", file.package(), service.name(), method.name());
+                    callers.insert(id, Callers::Plugins);
+                }
+            }
+        }
+        harmos_protocol::schema::with_method_callers(types, &callers).expect("plugin host caller options")
+    })
 }
 
 /* === Tests === */
@@ -94,6 +109,19 @@ fn pool() -> &'static prost_reflect::DescriptorPool {
 mod tests {
     use super::v1::{GetOwnPropertiesResponse, Property, SetOwnPropertiesRequest};
     use prost::Message;
+
+    #[cfg(feature = "plugin-host")]
+    #[test]
+    fn host_method_callers() {
+        use prost_reflect::ReflectMessage;
+
+        let descriptor = super::v1::HttpPostJsonRequest::default().descriptor();
+        let service = descriptor.parent_pool().get_service_by_name("kastalia.host.v1.HostService").unwrap();
+        assert_eq!(service.methods().len(), 8);
+        for method in service.methods() {
+            assert_eq!(harmos_protocol::schema::method_callers(&method).unwrap(), harmos_protocol::model::Callers::Plugins);
+        }
+    }
 
     #[test]
     fn device_entries_and_empty_values_survive_the_wire() {

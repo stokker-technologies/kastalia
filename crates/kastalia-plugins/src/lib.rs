@@ -263,6 +263,9 @@ impl Network {
 
     fn validate(&self) -> Result<(), Error> {
         let address = self.host.parse::<Ipv4Addr>().ok();
+        if address.is_some_and(|ip| ip.is_unspecified()) {
+            return Err(Error::Invalid("unspecified IPv4 addresses are not valid network destinations"));
+        }
         if address.is_none() && !dns_name(&self.host) || self.port == 0 || self.methods != [Method::Post] {
             return Err(Error::Invalid("expected an exact host, port and POST method"));
         }

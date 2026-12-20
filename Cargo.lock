@@ -6499,6 +6499,7 @@ name = "kastalia-protocol"
 version = "0.1.8"
 dependencies = [
  "harmos",
+ "harmos-protocol",
  "prost",
  "prost-build",
  "prost-reflect",

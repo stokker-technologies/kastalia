@@ -23,7 +23,7 @@ publish.workspace = true
 # === Features === #
 
 [features]
-plugin-host = ["dep:prost-reflect"]
+plugin-host = ["dep:harmos-protocol", "dep:prost-reflect"]
 plugin-sdk = ["dep:harmos"]
 
 # === Dependencies === #
@@ -33,6 +33,7 @@ plugin-sdk = ["dep:harmos"]
 
 # Git
 harmos = { workspace = true, optional = true }
+harmos-protocol = { workspace = true, optional = true }
 
 # Error Handling
 thiserror = { workspace = true }

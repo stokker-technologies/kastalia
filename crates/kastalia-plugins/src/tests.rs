@@ -142,6 +142,17 @@ fn restricts_network_authority() {
 }
 
 #[test]
+fn rejects_unspecified_ipv4() {
+    let mut manifest = Manifest::parse(SAMPLE).unwrap();
+    let network = &mut manifest.permissions.network[0];
+    network.host = "0.0.0.0".into();
+    network.port = 8765;
+    network.loopback = false;
+    network.actions = None;
+    assert!(manifest.validate().is_err());
+}
+
+#[test]
 fn generic_json_restriction_is_optional_and_unambiguous() {
     let base =
         SAMPLE.replace("127.0.0.1", "api.example.org").replace("8765", "443").replace("http", "https").replace("loopback = true", "");
