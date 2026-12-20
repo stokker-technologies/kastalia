@@ -46,6 +46,8 @@
 use std::fmt::Write as _;
 
 // Third Party Imports
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use tiny_skia::{FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 // Local Imports
@@ -643,30 +645,83 @@ pub fn png(
 /// `strokes` as an SVG document the size of `drawing`'s canvas, in the light theme's colours, for
 /// exports, which paint each of the drawing's `layers` in turn and place its pictures themselves.
 pub fn svg(drawing: &Drawing, strokes: &[&Stroke]) -> String {
-    let (width, height) = (number(drawing.width), number(drawing.height));
-    let mut out =
-        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">");
+    let mut out = svg_start(drawing);
     for stroke in strokes {
-        let shape = outline(stroke);
-        if shape.is_empty() {
-            continue;
+        write_stroke(&mut out, stroke, stroke.colour.light());
+    }
+    out.push_str("</svg>");
+    out
+}
+
+/// The whole drawing as one SVG document, in stacking order, for saving: pictures embedded with the
+/// bytes `picture` finds for their hash, strokes in the colours `colour` gives, on `background` or
+/// on a transparent canvas. A picture that is missing or does not decode is left out.
+pub fn svg_document(
+    drawing: &Drawing, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>, picture: impl Fn(&str) -> Option<Vec<u8>>,
+) -> String {
+    let mut out = svg_start(drawing);
+    if let Some([r, g, b]) = background {
+        let _ = write!(out, "<rect width=\"100%\" height=\"100%\" fill=\"#{r:02x}{g:02x}{b:02x}\"/>");
+    }
+    for item in &drawing.items {
+        match item {
+            Item::Picture(placed) => {
+                let Some((kind, bytes)) = picture(&placed.hash).and_then(|bytes| embeddable(bytes)) else { continue };
+                let _ = write!(
+                    out,
+                    "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"data:{kind};base64,{}\"/>",
+                    number(placed.x),
+                    number(placed.y),
+                    number(placed.width),
+                    number(placed.height),
+                    BASE64.encode(bytes),
+                );
+            }
+            Item::Stroke(stroke) => write_stroke(&mut out, stroke, colour(stroke.colour)),
         }
-        let [r, g, b] = stroke.colour.light();
-        out.push_str("<path d=\"");
-        for (index, (x, y)) in shape.iter().enumerate() {
-            let _ = write!(out, "{}{:.2} {:.2}", if index == 0 { "M" } else { "L" }, x, y);
-        }
-        let _ = write!(out, "Z\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-rule=\"nonzero\"");
-        if stroke.tool.alpha() < 1. {
-            let _ = write!(out, " fill-opacity=\"{}\"", stroke.tool.alpha());
-        }
-        out.push_str("/>");
     }
     out.push_str("</svg>");
     out
 }
 
 /* === Private Functions === */
+
+/// The opening tag of an SVG document the size of `drawing`'s canvas.
+fn svg_start(drawing: &Drawing) -> String {
+    let (width, height) = (number(drawing.width), number(drawing.height));
+    format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">")
+}
+
+/// Writes `stroke` as a filled SVG path in `[r, g, b]`.
+fn write_stroke(out: &mut String, stroke: &Stroke, [r, g, b]: [u8; 3]) {
+    let shape = outline(stroke);
+    if shape.is_empty() {
+        return;
+    }
+    out.push_str("<path d=\"");
+    for (index, (x, y)) in shape.iter().enumerate() {
+        let _ = write!(out, "{}{:.2} {:.2}", if index == 0 { "M" } else { "L" }, x, y);
+    }
+    let _ = write!(out, "Z\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-rule=\"nonzero\"");
+    if stroke.tool.alpha() < 1. {
+        let _ = write!(out, " fill-opacity=\"{}\"", stroke.tool.alpha());
+    }
+    out.push_str("/>");
+}
+
+/// A picture's media type and bytes as an SVG viewer reads them: PNG, JPEG and GIF as they are,
+/// anything else that decodes turned into PNG.
+fn embeddable(bytes: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
+    if bytes.starts_with(b"\x89PNG") {
+        Some(("image/png", bytes))
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        Some(("image/jpeg", bytes))
+    } else if bytes.starts_with(b"GIF8") {
+        Some(("image/gif", bytes))
+    } else {
+        Some(("image/png", decode(&bytes)?.encode_png().ok()?))
+    }
+}
 
 /// The points eased toward their neighbours, so a hand's jitter does not show; the first and last
 /// points stay where they are, so a stroke starts and ends where the pen did.
@@ -956,5 +1011,25 @@ mod tests {
         };
         assert_eq!(pixel(&covered), [255, 0, 0, 255]);
         assert_eq!(pixel(&shown), [0x16, 0x16, 0x16, 255]);
+    }
+    #[::core::prelude::v1::test]
+    fn whole_drawings_save_as_svg_with_their_pictures_in_order() {
+        let hash = "e".repeat(64);
+        let mut red = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut red), image::ImageFormat::Png)
+            .unwrap();
+        let drawing = Drawing::parse(&format!(
+            "size 100 80\npen ink 6 10,50 90,50\nimage blob:{hash} 5 5 40 20\nimage blob:{} 0 0 9 9",
+            "f".repeat(64)
+        ));
+        let svg = svg_document(&drawing, |_| [1, 2, 3], Some([255, 255, 255]), |found| (found == hash).then(|| red.clone()));
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"80\""));
+        assert!(svg.contains("<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>"));
+        assert_eq!(svg.matches("<image").count(), 1, "a missing picture is left out");
+        assert!(svg.contains("x=\"5\" y=\"5\" width=\"40\" height=\"20\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,iVBOR"));
+        assert!(svg.find("<path").unwrap() < svg.find("<image").unwrap(), "the stroke stays under the picture");
+        assert!(svg.contains("fill=\"#010203\""));
+        assert!(svg_document(&drawing, Colour::light, None, |_| None).find("<rect").is_none(), "no background is transparent");
     }
 }

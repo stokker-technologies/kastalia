@@ -1937,6 +1937,15 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &ShowBackups, _, cx| this.show_backups(cx)))
             .on_action(cx.listener(|this, _: &ExportPdf, window, cx| this.open_export(None, Format::Pdf, window, cx)))
             .on_action(cx.listener(|this, _: &ExportPdfA, window, cx| this.open_export(None, Format::PdfA, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::figure::ExportFigurePng, window, cx| {
+                this.export_current_figure(crate::figure::FigureFormat::Png, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::figure::ExportFigureSvg, window, cx| {
+                this.export_current_figure(crate::figure::FigureFormat::Svg, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::figure::ExportFigurePdf, window, cx| {
+                this.export_current_figure(crate::figure::FigureFormat::Pdf, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ExportMarkdown, window, cx| this.open_export(None, Format::Markdown, window, cx)))
             .on_action(cx.listener(|this, _: &ExportGraphMarkdown, window, cx| {
                 this.open_export(None, Format::Markdown, window, cx);
@@ -3492,6 +3501,18 @@ pub(crate) mod tests {
             let sharp = this.diagram_board.as_ref().unwrap().sharp_scale();
             assert!(sharp.is_some_and(|scale| scale > this.diagrams.scale()), "{sharp:?}");
         });
+        // Export Acts on the Diagram in Full Screen and Writes It in Each Format
+        let folder = tempfile::tempdir().unwrap();
+        for (format, extension) in [(crate::figure::FigureFormat::Svg, "svg"), (crate::figure::FigureFormat::Pdf, "pdf")] {
+            let path = folder.path().join(format!("diagram.{extension}"));
+            act(window, cx, {
+                let (outliner, path) = (outliner.clone(), path.clone());
+                move |window, cx| outliner.update(cx, |this, cx| this.save_current_figure(format, path, window, cx))
+            });
+            cx.run_until_parked();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(bytes.starts_with(if extension == "svg" { b"<svg" } else { b"%PDF" }), "{extension}");
+        }
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| {
             assert!(this.diagram_board.is_none());

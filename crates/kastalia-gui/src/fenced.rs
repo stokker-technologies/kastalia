@@ -41,6 +41,7 @@ use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::{Shown, State};
+use crate::figure::figure_menu;
 use crate::theme::{MONO, line_px, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
@@ -230,7 +231,7 @@ impl Outliner {
             .context_menu(move |popup, _, _| {
                 let (expand, image, text, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
                 let (expand_source, image_source, text_source) = (menu_source.clone(), menu_source.clone(), menu_source.clone());
-                popup
+                let popup = popup
                     .item(PopupMenuItem::new("Expand").on_click(move |_, window, cx| {
                         expand.update(cx, |this, cx| this.expand_diagram(id, expand_source.clone(), window, cx)).ok();
                     }))
@@ -241,10 +242,10 @@ impl Outliner {
                     .item(PopupMenuItem::new("Copy Source").on_click(move |_, _, cx| {
                         text.update(cx, |this, cx| this.copy_text(text_source.clone(), "diagram source", cx)).ok();
                     }))
-                    .separator()
-                    .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
-                        delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
-                    }))
+                    .separator();
+                figure_menu(popup, id, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
+                    delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
+                }))
             });
         HoverTools::new(("diagram-tools", key(id)), content)
             .tool(ToolButton::new("copy", "copy").on_click(cx.listener(move |this, _, _, cx| {
@@ -360,6 +361,7 @@ impl Outliner {
             .child(ToolButton::new("copy-source", "file-code").on_click(cx.listener(move |this, _, _, cx| {
                 this.copy_text(text_source.clone(), "diagram source", cx);
             })))
+            .child(self.figure_export_button(block, cx))
             .child(ToolButton::new("edit-source", "square-pen").on_click(cx.listener(move |this, _, window, cx| {
                 this.close_diagram(cx);
                 this.edit(block, Caret::End, window, cx);

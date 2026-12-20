@@ -6320,6 +6320,7 @@ dependencies = [
 name = "kastalia-ink"
 version = "0.1.7"
 dependencies = [
+ "base64 0.22.1",
  "criterion",
  "image",
  "tiny-skia",

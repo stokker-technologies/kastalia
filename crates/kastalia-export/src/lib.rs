@@ -64,6 +64,9 @@ const FONTS: [&[u8]; 5] = [
 /// The built-in helpers and default page style every export imports before its template.
 const HELPERS: &str = include_str!("kastalia.typ");
 
+/// The document of a figure: one page the size of the picture, with no margin.
+const FIGURE: &str = "#set page(width: auto, height: auto, margin: 0pt)\n#image(\"/figure.svg\")\n";
+
 /// Compiles before the export gives up on swapping in fallbacks; Typst reports some errors only once
 /// earlier ones are gone, so a page with several kinds of failure takes a few rounds.
 const ATTEMPTS: usize = 8;
@@ -150,6 +153,25 @@ impl Exporter {
             assets.fonts = Some((LazyHash::new(FontBook::from_fonts(&fonts)), fonts));
         }
         self.pdf(&prepared.document, &assets, standard)
+    }
+
+    /// A PDF of one page holding `svg` at its own size and nothing else, for saving one diagram or
+    /// drawing. Text in `svg` must already be outlines: the page brings no fonts for it.
+    pub fn figure(&self, svg: &str, standard: Standard) -> Result<Vec<u8>> {
+        let figure = path_id("/figure.svg");
+        let assets = Assets {
+            files: HashMap::from([(figure, Bytes::new(svg.as_bytes().to_vec()))]),
+            ..Assets::default()
+        };
+        let sheet = Sheet {
+            exporter: self,
+            source: Source::new(main_id(), FIGURE.to_owned()),
+            assets: &assets,
+        };
+        match typst::compile::<PagedDocument>(&sheet).output {
+            Ok(compiled) => typst_pdf::pdf(&compiled, &options(standard)?).map_err(|errors| Error::Pdf(messages(&errors))),
+            Err(errors) => Err(Error::Typst(sheet.messages(&errors))),
+        }
     }
 
     /// Compiles `document`, swapping in fallbacks for the parts that fail, and writes the PDF.
@@ -401,6 +423,28 @@ mod tests {
         graph.nodes.get_mut(&parent).unwrap().children.push(child);
         graph.nodes.insert(page, node);
         (graph, page)
+    }
+
+    #[::core::prelude::v1::test]
+    fn figures_export_as_one_page_the_size_of_the_picture() {
+        let picture = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><rect width=\"200\" height=\"100\" fill=\"#c23b22\"/><image x=\"10\" y=\"10\" width=\"20\" height=\"20\" href=\"data:image/png;base64,{}\"/></svg>",
+            base64_png()
+        );
+        let exporter = Exporter::new();
+        for standard in [Standard::Pdf, Standard::PdfA] {
+            let pdf = exporter.figure(&picture, standard).unwrap();
+            assert!(pdf.starts_with(b"%PDF-"));
+            assert!(contains(&pdf, b"/Type/Pages/Count 1/"), "one page");
+            // Typst Sets an SVG Pixel as Three Quarters of a Point.
+            assert!(contains(&pdf, b"/MediaBox[0 0 150 75]"));
+        }
+        assert!(exporter.figure("not svg", Standard::Pdf).is_err());
+    }
+
+    fn base64_png() -> String {
+        // A 1x1 PNG.
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==".to_owned()
     }
 
     /// A drawing of a pen stroke and a highlighter stroke.
