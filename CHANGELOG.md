@@ -2,6 +2,44 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.8] - 2026-12-20
+
+
+### Added
+
+- Expand diagrams to full screen with the canvas toolbar (#193)
+- Add end-to-end encryption primitives (#190)
+- Add encrypted scheduled backups (#194)
+- Export drawings and diagrams as PNG, SVG or PDF (#195)
+- Store and exchange end-to-end encryption keys (#196)
+- Relay end-to-end encrypted graphs (#197)
+- Rotate graph keys when a member is removed (#198)
+- Carry graph keys in share links (#199)
+- Recover encrypted accounts from Settings > Security (#200)
+- Show a lock on end-to-end encrypted graphs (#201)
+- Lock the app with Windows Hello, Touch ID or a PIN (#202)
+- Show What's New pages after an update (#205)
+- Page aliases (#206)
+- Outline panel with the open page's headings (#207)
+- Daily task reminders (#208)
+- Turn a block into a page and merge pages (#209)
+- Unused Files lists, restores and purges orphaned files (#210)
+
+
+### Changed
+
+- Design onboarding, accounts and security (#191)
+- Record the trusted-devices recovery decision (#192)
+- **Breaking:** Upgrade notes for end-to-end encrypted sync (#203): every server graph is now end-to-end encrypted and the server stores only sealed operations and files, so old and new servers and apps can't sync with each other. Back up and upgrade the server first, then open the new app on each device to upload its server graphs again, sealed, and set up a recovery password and Recovery Kit in Settings > Security right away. Share links carry the graph key after #, so send them privately
+
+
+### Fixed
+
+- Free deleted attachments after 30 days in unsynced graphs (#188)
+- Sync backup files through the handle that wrote them (#204)
+- Move a deleted graph aside once its last stream lets go (#211)
+- Keep retrying a deleted graph's move aside, and format the import (#214)
+
 ## [0.1.7] - 2026-12-20
 
 
