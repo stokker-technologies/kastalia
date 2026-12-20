@@ -1361,20 +1361,10 @@ impl Outliner {
     /// Converts the open graph to tags as their own kind: every page something tags becomes a tag,
     /// and `#` references to journal days become links. A backup is taken first when anything changes.
     fn adopt_all_tags(&mut self) {
-        // Tags Written the Old, Looser Way, Such as `#to-do`, Take Brackets First, So They Keep Their Title.
-        let mut backed_up = false;
-        if let Some(edit) = self.workspace.read(tag::bracket_loose) {
-            if !self.backup_before_converting() {
-                return;
-            }
-            backed_up = true;
-            let result = self.workspace.apply(edit);
-            self.report(result);
-        }
         let titles: Vec<String> = self.workspace.index().tags().into_iter().map(|(title, _)| title).collect();
         let workspace = &self.workspace;
         let Some(edit) = workspace.read(|graph| tag::adopt(graph, workspace.index(), titles.iter().map(String::as_str))) else { return };
-        if !backed_up && !self.backup_before_converting() {
+        if !self.backup_before_converting() {
             return;
         }
         let result = self.workspace.apply(edit);
@@ -2740,7 +2730,7 @@ pub(crate) mod tests {
                     block: child,
                     parent: template,
                     order,
-                    content: "Notes for <% current page %>".into(),
+                    content: "Notes for #page.title".into(),
                 })
                 .unwrap();
             (today, first, template, page)
@@ -2798,7 +2788,7 @@ pub(crate) mod tests {
             this.workspace
                 .apply(EditBlock {
                     block: note,
-                    content: "filed #[[Big Project]]".into(),
+                    content: "filed #tag(\"Big Project\")".into(),
                 })
                 .unwrap();
             let today = this.workspace.today().unwrap();
@@ -2817,10 +2807,10 @@ pub(crate) mod tests {
             assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]]");
         });
 
-        // A Tag of Two Words Is Written in Brackets; Escape Leaves the Text as Typed
+        // A Tag of Two Words Is Written With the Tag Function; Escape Leaves the Text as Typed
         act(window, cx, |window, cx| window.input(" #big", cx));
         act(window, cx, |window, cx| window.press("tab", cx));
-        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]]"));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #tag(\"Big Project\")"));
         act(window, cx, |window, cx| window.input(" #od", cx));
         outliner.read_with(cx, |this, _| {
             let open = this.completion.as_ref().expect("a tag nothing uses yet is offered as new");
@@ -2834,13 +2824,14 @@ pub(crate) mod tests {
         outliner.read_with(cx, |this, cx| {
             assert!(this.completion.is_none());
             assert_eq!(this.editing, Some(first), "Escape closes the list before it stops editing");
-            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #tag(\"Big Project\") #od");
         });
 
         // Typing [[ Closes It, and a Title No Page Has Is Offered as a New Page That the Pick Creates.
         act(window, cx, |window, cx| window.input(" and [[", cx));
-        outliner
-            .read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od and [[]]"));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #tag(\"Big Project\") #od and [[]]")
+        });
         act(window, cx, |window, cx| window.input("Anoth", cx));
         outliner.read_with(cx, |this, _| {
             let open = this.completion.as_ref().expect("a title nothing has still opens the list");
@@ -2848,7 +2839,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #[[Big Project]] #od and [[Anoth]]");
+            assert_eq!(this.editor.read(cx).value().as_ref(), "read [[Odyssey]] #tag(\"Big Project\") #od and [[Anoth]]");
             assert!(this.workspace.read(|graph| graph.find_page("Anoth").is_some()), "picking New Page creates it");
         });
         act(window, cx, |window, cx| window.input(" #fresh", cx));
@@ -3285,7 +3276,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn loose_tags_take_brackets_when_the_graph_opens(cx: &mut TestAppContext) {
+    fn hyphenated_tags_keep_their_title_when_the_graph_opens(cx: &mut TestAppContext) {
         let (_window, outliner) = open(cx);
         outliner.update(cx, |this, _| {
             let notes = this.workspace.page("Notes").unwrap();
@@ -3297,7 +3288,7 @@ pub(crate) mod tests {
                 })
                 .unwrap();
             this.adopt_all_tags();
-            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().content.clone()), "plan #[[to-do]] and #rust");
+            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().content.clone()), "plan #to-do and #rust");
             let tags: Vec<String> = this.workspace.index().tags().into_iter().map(|(title, _)| title).collect();
             assert!(tags.iter().any(|tag| tag == "to-do") && !tags.iter().any(|tag| tag == "to"), "the tag keeps its title: {tags:?}");
         });
@@ -3377,7 +3368,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| window.input("Big Project", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
-        assert_eq!(text(&outliner, cx), "see [[Big Project]] #[[Big Project]]");
+        assert_eq!(text(&outliner, cx), "see [[Big Project]] #tag(\"Big Project\")");
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.renaming, None);
             assert_eq!(this.workspace.read(|graph| graph.node(project).unwrap().name.clone()), "Big Project");

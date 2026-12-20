@@ -83,7 +83,7 @@ impl Outliner {
                 div()
                     .text_size(ui(12.))
                     .text_color(palette.faint)
-                    .child("Variables fill in on insert: <% today %>, <% yesterday %>, <% tomorrow %>, <% time %> and <% current page %>."),
+                    .child("Variables fill in on insert: #today, #yesterday, #tomorrow, #time and #page.title."),
             )
             .into_any_element()
     }

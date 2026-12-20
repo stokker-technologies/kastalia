@@ -42,7 +42,8 @@ const PAGE_SCHEME: &str = "kastalia://page/";
 const TODAY: &str = "kastalia://journal/today";
 
 const INSTRUCTIONS: &str = "Tools for one Kastalia graph: an outliner of pages made of nested blocks, plus daily \
-journal pages. Block text uses Kastalia markup: *strong*, _emph_, `raw`, $math$, [[Page]] links and #tags; \
+journal pages. Block text is plain Typst markup: *strong*, _emph_, `raw`, $math$, [[Page]] links and #tags \
+(#rust, or #tag(\"Machine Learning\") for a name with spaces or one Typst defines, such as #tag(\"quote\")); \
 ((block-id)) quotes another block by its id and {{embed ((block-id))}} or {{embed [[Page]]}} as a whole block embeds it. \
 Find things with search, then read them with get_page or get_journal; results carry ids, which the editing \
 tools take. Edits appear in the person's app at once and undo only your own changes; prefer one create_page or \

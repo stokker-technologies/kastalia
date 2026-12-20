@@ -415,8 +415,8 @@ pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
     let hash = line.rfind('#')?;
     let query = &line[hash + 1..];
     let opens = line[..hash].chars().next_back().is_none_or(char::is_whitespace);
-    // A Bare Tag Is Letters and Digits, So Anything Else Typed After `#` Closes the List.
-    let word = query.chars().all(char::is_alphanumeric) && query.chars().count() <= QUERY_LIMIT;
+    // A Bare Tag Is a Typst Name, So Anything Else Typed After `#` Closes the List.
+    let word = query.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) && query.chars().count() <= QUERY_LIMIT;
     (opens && word && !inside_raw(&line[..hash])).then(|| Trigger {
         start: line_start + hash,
         query: query.to_owned(),
@@ -438,7 +438,7 @@ pub fn replacement(value: &str, cursor: usize, trigger: &Trigger, title: &str) -
         Marker::Block => format!("(({title}))"),
         Marker::Link => format!("[[{title}]]"),
         Marker::Tag => kastalia_domain::markup::tag_markup(title),
-        Marker::BracketTag => format!("#[[{title}]]"),
+        Marker::BracketTag => kastalia_domain::markup::tag_markup(title),
     };
     (trigger.start..end, text)
 }
@@ -504,9 +504,10 @@ mod tests {
         assert_eq!(replacement("see [[Pro]] later", 9, &link, "Projects"), (4..11, "[[Projects]]".into()));
         let tag = detect("filed #proj", 11).unwrap();
         assert_eq!(replacement("filed #proj", 11, &tag, "Projects"), (6..11, "#Projects".into()));
-        assert_eq!(replacement("filed #proj", 11, &tag, "Big Project"), (6..11, "#[[Big Project]]".into()));
+        assert_eq!(replacement("filed #proj", 11, &tag, "Big Project"), (6..11, "#tag(\"Big Project\")".into()));
+        assert_eq!(replacement("filed #quo", 10, &detect("filed #quo", 10).unwrap(), "quote"), (6..10, "#tag(\"quote\")".into()));
         let bracket = detect("#[[Big", 6).unwrap();
-        assert_eq!(replacement("#[[Big", 6, &bracket, "Big Project"), (0..6, "#[[Big Project]]".into()));
+        assert_eq!(replacement("#[[Big", 6, &bracket, "Big Project"), (0..6, "#tag(\"Big Project\")".into()));
         let block = detect("see ((dec))", 9).unwrap();
         assert_eq!(replacement("see ((dec))", 9, &block, "abc"), (4..11, "((abc))".into()));
     }

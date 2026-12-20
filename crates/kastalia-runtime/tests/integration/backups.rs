@@ -114,3 +114,39 @@ fn pruning_keeps_the_recent_backups_and_one_per_day() {
     assert_eq!(removed, 12);
     assert!(folder.join("notes.txt").exists(), "other files stay");
 }
+
+#[test]
+fn a_graph_from_before_typst_markup_is_converted_once_after_a_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("default").join("graph.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let block = {
+        let mut workspace = Workspace::open(&path).unwrap();
+        let page = workspace.page("Notes").unwrap();
+        let block = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+        workspace
+            .apply(EditBlock {
+                block,
+                content: "plan #[[Big Plan]] on <% today %>".into(),
+            })
+            .unwrap();
+        workspace.close().unwrap();
+        block
+    };
+    // As a Graph From Before Holds It: No Mark That Its Text Is Typst Markup.
+    rusqlite::Connection::open(&path).unwrap().execute("DELETE FROM meta WHERE key = 'markup'", []).unwrap();
+
+    let workspace = Workspace::open(&path).unwrap();
+    let content = workspace.read(|graph| graph.node(block).unwrap().content.clone());
+    assert_eq!(content, "plan #tag(\"Big Plan\") on #today");
+    assert!(!workspace.reversals().unwrap().undoable, "no undo takes the conversion back");
+    assert_eq!(backup::list(&backup::folder_for(&path)).unwrap().len(), 1, "a backup is taken first");
+    workspace.close().unwrap();
+
+    // Converted Once: Text Written the Old Way Afterwards Is Left as Written.
+    let mut workspace = Workspace::open(&path).unwrap();
+    workspace.apply(EditBlock { block, content: "#[[kept]]".into() }).unwrap();
+    workspace.close().unwrap();
+    let workspace = Workspace::open(&path).unwrap();
+    assert_eq!(workspace.read(|graph| graph.node(block).unwrap().content.clone()), "#[[kept]]");
+}

@@ -3,7 +3,7 @@ description:: Templates for /template commands.
 - Type `/template` in any block to insert one.
 - Meeting Notes
   template:: Meeting Notes
-	- Meeting on <% today %> about <% current page %>
+	- Meeting on #today about #page.title
 		- Attendees: 
 		- == Notes
 		- == Decisions

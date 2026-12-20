@@ -57,15 +57,15 @@ pub fn mark(page: NodeId) -> SetProperty {
     }
 }
 
-/// The edit that writes every tag a block names the old, looser way, such as `#to-do`, as
-/// `#[[to-do]]`, now that a bare tag is letters and digits only; `None` when no block has one.
-pub fn bracket_loose(graph: &Graph) -> Option<EditBlocks> {
+/// The edit that writes every block of a graph from before Kastalia's markup was plain Typst the
+/// current way, as [`markup::from_legacy`] does; `None` when no block changes.
+pub fn to_typst(graph: &Graph) -> Option<EditBlocks> {
     let blocks: Vec<EditBlock> = graph
         .pages()
         .into_iter()
         .flat_map(|page| graph.subtree(page).into_iter().skip(1))
         .filter_map(|block| {
-            let content = markup::bracket_loose_tags(&graph.node(block)?.content)?;
+            let content = markup::from_legacy(&graph.node(block)?.content)?;
             Some(EditBlock { block, content })
         })
         .collect();
@@ -128,29 +128,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loose_tags_in_blocks_take_brackets() {
+    fn blocks_from_before_typst_markup_are_converted() {
         let mut graph = Graph::default();
         let page = NodeId::generate();
-        let (loose, fine) = (NodeId::generate(), NodeId::generate());
+        let (old, fine) = (NodeId::generate(), NodeId::generate());
         graph.nodes.insert(
             page,
             Node {
-                children: vec![loose, fine],
+                children: vec![old, fine],
                 ..Node::page("Notes", None)
             },
         );
-        graph.nodes.insert(loose, Node::block(page, "plan #to-do"));
+        graph.nodes.insert(old, Node::block(page, "plan #[[Big Plan]] on <% today %>"));
         graph.nodes.insert(fine, Node::block(page, "learn #rust"));
-        let edit = bracket_loose(&graph).unwrap();
+        let edit = to_typst(&graph).unwrap();
         assert_eq!(
             edit.blocks,
             [EditBlock {
-                block: loose,
-                content: "plan #[[to-do]]".into()
+                block: old,
+                content: "plan #tag(\"Big Plan\") on #today".into()
             }]
         );
-        graph.nodes.get_mut(&loose).unwrap().content = "plan #[[to-do]]".into();
-        assert!(bracket_loose(&graph).is_none(), "nothing is left to convert");
+        graph.nodes.get_mut(&old).unwrap().content = "plan #tag(\"Big Plan\") on #today".into();
+        assert!(to_typst(&graph).is_none(), "converted text converts to itself");
     }
 
     #[test]
@@ -168,7 +168,7 @@ mod tests {
         let plain = add(&mut graph, Node::page("Plain", None));
         let day = add(&mut graph, Node::page("Dec 19th, 2026", Some(20261219)));
         let notes = add(&mut graph, Node::page("Notes", None));
-        let block = add(&mut graph, Node::block(notes, "learn #rust on #[[Dec 19th, 2026]] see [[Plain]]"));
+        let block = add(&mut graph, Node::block(notes, "learn #rust on #tag(\"Dec 19th, 2026\") see [[Plain]]"));
         let index = Index::build(&graph);
         let titles: Vec<String> = index.tags().into_iter().map(|(title, _)| title).collect();
         let edit = adopt(&graph, &index, titles.iter().map(String::as_str)).unwrap();

@@ -165,6 +165,8 @@ pub fn decorations(text: &str, palette: &Palette) -> Vec<TextDecoration> {
                 CallTokenKind::Argument => palette.syntax.property,
                 CallTokenKind::String => palette.syntax.string,
                 CallTokenKind::Number => palette.syntax.number,
+                CallTokenKind::Tag => palette.syntax.tag,
+                CallTokenKind::Variable => palette.syntax.kind,
             };
             TextDecoration::new(
                 token.range,
@@ -207,7 +209,7 @@ pub fn lookup(name: &str) -> Option<FunctionDocs> {
         }),
         "tag" => Some(FunctionDocs {
             name: "tag".into(),
-            summary: "Tags the block with a tag of any name. <name> is the short form for names a label can hold.".into(),
+            summary: "Tags the block with a tag of any name. #name is the short form for a name that is a Typst identifier Typst itself does not define.".into(),
             params: vec![ParamDocs {
                 name: "name".into(),
                 types: "str".into(),

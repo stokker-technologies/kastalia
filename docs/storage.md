@@ -217,7 +217,7 @@ References are derived from block text on every write, so they never disagree wi
 | `source` | TEXT | The block whose text holds the reference |
 | `position` | INTEGER | Order within the block |
 | `target_name` | TEXT | The referenced title, as written in the text (`Projects/Acme` for a namespaced page), trimmed, lowercased and with no spaces around `/` |
-| `kind` | TEXT | `link` for `[[Page]]`, `tag` for `#tag` or `#[[Multi Word]]` |
+| `kind` | TEXT | `link` for `[[Page]]`, `tag` for `#tag` or `#tag("Multi Word")` |
 
 A reference can name a page that does not exist yet. A top-level page resolves by joining on
 `pages.name`; a namespaced one resolves by walking its `parent` chain:
@@ -344,7 +344,8 @@ Block text uses Typst markup:
 | `` `raw` `` | Raw text; nothing inside is markup or a reference |
 | `$math$` | Typst math, typeset; spaces inside both dollars make display math; nothing inside is markup or a reference. A formula that uses `#` code is typeset in the sandbox, like a function call |
 | `[[Page]]` | Link to a page |
-| `#tag`, `#[[Multi Word]]` | Tag, a reference to the page of that name |
+| `#tag`, `#tag("Multi Word")` | Tag, a reference to the page of that name |
+| `#today`, `#yesterday`, `#tomorrow`, `#time`, `#page.title` | A template variable, filled in when a template is inserted |
 | `#time(12:34)`, `#time(12:34, ((uuid)))` | A position in a recording, optionally naming the recording by block id |
 | `#name[…]`, `#name(…)`, `#name(…)[…]` | A Typst function call: a name directly followed by a bracket or parenthesis (see below) |
 | `= `, `== ` … `====== ` at the start | The block is a heading of that level |
@@ -368,16 +369,20 @@ or is not a recording, the timestamp stays unbound. Without a reference, the clo
 recording wins. Otherwise the timestamp uses the last recording before its block in depth-first
 page order, including folded branches and skipping deleted blocks.
 
-**Tags and Typst calls.** In Typst, `#` enters code mode. Kastalia block text is notes, and tags are
-the main way an outliner files them, so the character after the name decides. A bare tag is
-letters and digits only, at least one of them a letter (`#rust`, `#café`, `#v2`): the first other
-character ends it, so `#to-do` is the tag `to` followed by `-do`. Any other title, with spaces,
-hyphens, slashes or only digits, is written `#[[Multi Word]]` or `#[[to-do]]`; completion and
-renames write that form for such titles, imports convert Logseq's and Obsidian's looser tags to it,
-and opening a graph converts tags written the looser way before (a backup is taken first). A
-name directly followed by `[` or `(` is a Typst function call, so `#strike[old]` is a call and
-`#rust [1]` a tag followed by text. A `#` inside a word (`issue#42`), inside raw or math, or escaped
-as `\#` is never a tag. Arguments are Typst code: strings, nested parentheses and content blocks
+**Tags, variables and Typst calls.** Block text is plain Typst. `#` enters code mode: a name
+directly followed by `[` or `(` is a function call, and a bare `#name` is a variable. Kastalia
+defines a variable for each tag, so `#rust` tags a block and stays valid Typst. A bare tag is a
+Typst identifier with at least one letter (`#rust`, `#café`, `#v2`, `#to-do`, `#a_b`); the first
+other character ends it, and a hyphen at the end belongs to the text after it. A name Typst or
+Kastalia already defines is not a tag: `#today`, `#yesterday`, `#tomorrow`, `#time` and
+`#page.title` are template variables, and Typst's own names such as `#quote`, `#red` or
+`#sym.arrow` are typeset like a call. Any other title, with spaces, slashes, only digits or one of
+those names, is written with the `tag` function, `#tag("Multi Word")` or `#tag("quote")`.
+Completion, renames, Markdown habits (typing `#quote ` or `#[[Two Words]]`) and imports write that
+form for such titles, and opening a graph written before converts its text once (a backup is
+taken first): `#[[…]]` tags become `#tag("…")` and `<% today %>` placeholders `#today`. So
+`#strike[old]` is a call and `#rust [1]` a tag followed by text. A `#` before a digit (`#42`),
+inside raw or math, or escaped as `\#` is never a tag. Arguments are Typst code: strings, nested parentheses and content blocks
 must balance, and a call that is never closed stays text.
 
 These calls are drawn as styled text, with their content read as markup again:

@@ -8,12 +8,15 @@
  */
 
 // Inline markup in block text, in Typst style: `*strong*`, `_emph_`, `` `raw` `` and `$math$`, plus
-// the graph's own references, `[[Page]]` links and `#tag` / `#[[Multi Word]]` tags.
+// the graph's own references, `[[Page]]` links and tags.
 //
-// Typst uses `#` to enter code mode. Block text is notes, not a Typst document, and tags are how an
-// outliner files them, so the character after the name decides: `#name[…]` or `#name(…)`, a name
-// directly followed by a bracket or parenthesis, is a Typst function call, while a bare `#name` and
-// `#[[Multi Word]]` are tags. A few calls are read here and drawn as styled text: `strong`, `emph`,
+// `#` enters Typst code, as in Typst: `#name[…]` or `#name(…)` is a function call and a bare `#name`
+// a variable. Kastalia defines a variable for each tag, so `#project` tags a block and stays valid
+// Typst; a tag of any name is written with the `tag` function, `#tag("Machine Learning")`. A name
+// Typst or Kastalia already defines is not a tag: Kastalia's own variables, `#today`, `#yesterday`,
+// `#tomorrow`, `#time` and `#page.title`, are filled in when a template is inserted, and Typst's,
+// such as `#sym.arrow`, are typeset like a call. A tag with such a name is written `#tag("quote")`.
+// A few calls are read here and drawn as styled text: `strong`, `emph`,
 // `strike`, `underline`, `highlight`, `link`, `quote`, `sub`, `super` and `text(fill: …)`, with their
 // content read as markup again. A timestamp shows its time. Any call this does not read
 // is a [`InlineKind::Typst`] run of its source, which the app typesets with Typst in a sandbox.
@@ -77,7 +80,7 @@ use crate::graph::NodeId;
 /* === Constants === */
 
 /// Characters a backslash makes literal.
-const ESCAPABLE: &[char] = &['\\', '*', '_', '`', '$', '#', '[', ']', '=', '+', '~'];
+const ESCAPABLE: &[char] = &['\\', '*', '_', '`', '$', '#', '[', ']', '=', '+', '~', '<', '@'];
 
 /// What opens an embed; `}}` closes it.
 const EMBED: &str = "{{embed ";
@@ -85,11 +88,34 @@ const EMBED: &str = "{{embed ";
 /// The length of a block id in its hyphenated form.
 const ID_LEN: usize = 36;
 
-/// Characters that end a bare `#tag`.
+/// Characters that end a bare `#tag` as Markdown habits and older Kastalia text write it.
 const TAG_END: &[char] = &[',', '.', ';', ':', '!', '?', '(', ')', '[', ']', '*', '`', '$', '"', '\''];
 
 /// The Typst functions drawn as styled text, offered first when a `#` name is typed.
 pub const NATIVE: &[&str] = &["strike", "highlight", "underline", "link", "quote", "sub", "super", "text", "strong", "emph"];
+
+/// The variables Kastalia fills in when a template is inserted, written `#today` and so on.
+pub const VARIABLES: &[&str] = &["today", "yesterday", "tomorrow", "time", "page", "page.title"];
+
+/// The names Typst's standard library and keywords take, with Kastalia's own functions, sorted, so
+/// none of them is read as a tag. Taken from Typst 0.15's global scope.
+#[rustfmt::skip]
+const TYPST_SCOPE: &[&str] = &[
+    "align", "alignment", "and", "angle", "aqua", "arguments", "array", "as", "assert", "auto", "bibliography", "black", "block",
+    "blue", "bool", "bottom", "box", "break", "btt", "bytes", "calc", "cbor", "center", "circle", "cite", "cmyk", "colbreak",
+    "color", "columns", "content", "context", "continue", "counter", "csv", "curve", "datetime", "decimal", "dictionary",
+    "direction", "divider", "document", "duration", "eastern", "ellipse", "else", "emoji", "emph", "end", "enum", "eval", "false",
+    "figure", "float", "footnote", "for", "fraction", "fuchsia", "function", "gradient", "gray", "green", "grid", "h", "heading",
+    "here", "hide", "highlight", "horizon", "if", "image", "import", "in", "include", "int", "json", "label", "layout", "left",
+    "length", "let", "lime", "line", "linebreak", "link", "list", "locate", "location", "lorem", "lower", "ltr", "luma", "maroon",
+    "math", "measure", "metadata", "module", "move", "navy", "none", "not", "numbering", "oklab", "oklch", "olive", "or",
+    "orange", "outline", "overline", "pad", "page", "pagebreak", "panic", "par", "parbreak", "path", "pdf", "place", "plugin",
+    "polygon", "purple", "query", "quote", "range", "ratio", "raw", "read", "rect", "red", "ref", "regex", "relative", "repeat",
+    "repr", "return", "rgb", "right", "rotate", "rtl", "scale", "selector", "set", "show", "silver", "skew", "smallcaps",
+    "smartquote", "square", "stack", "start", "state", "str", "strike", "stroke", "strong", "sub", "super", "sym", "symbol",
+    "sys", "table", "tag", "target", "teal", "terms", "text", "tiling", "time", "title", "toml", "top", "true", "ttb", "type",
+    "underline", "upper", "v", "version", "while", "white", "xml", "yaml", "yellow",
+];
 
 /// The colour Typst highlights with when no fill is given.
 pub const HIGHLIGHT: Color = Color([0xff, 0xfd, 0x11, 0xa1]);
@@ -258,6 +284,8 @@ pub enum InlineKind {
         millis: u64,
         target: Option<NodeId>,
     },
+    /// One of Kastalia's [`VARIABLES`], written `#today`, filled in when a template is inserted.
+    Variable(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +304,10 @@ pub enum CallTokenKind {
     String,
     /// A number, with its unit if it has one, such as `2pt` or `50%`.
     Number,
+    /// A bare tag, `#rust`, or a call of the `tag` function's name.
+    Tag,
+    /// One of Kastalia's template variables, such as `#today`.
+    Variable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,9 +422,9 @@ struct Parser<'a> {
     pending: String,
     pending_start: usize,
 
-    /// Reads bare tags as they were before tags were limited to letters and digits: up to a space
-    /// or punctuation, so `#to-do` is one tag. Only the migration to the bracket form reads so.
-    loose_tags: bool,
+    /// Reads text as Kastalia wrote it before it was plain Typst: `#tag` and `#[[Multi Word]]`
+    /// are tags, and `<…>`, `@…` and bare `#name` are plain text. Only the migration reads so.
+    legacy: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -406,7 +438,7 @@ impl<'a> Parser<'a> {
             out: Vec::new(),
             pending: String::new(),
             pending_start: start,
-            loose_tags: false,
+            legacy: false,
         }
     }
 
@@ -521,7 +553,8 @@ impl<'a> Parser<'a> {
                 self.push(title.to_owned(), self.style, kind, self.cursor + width);
                 true
             }
-            '#' => self.call() || self.tag(rest),
+            '#' if self.legacy => self.call() || self.legacy_tag(rest),
+            '#' => self.call() || self.variable(rest),
             'h' => self.url(rest),
             '(' => {
                 let Some(id) = block_id(rest) else { return false };
@@ -609,6 +642,17 @@ impl<'a> Parser<'a> {
                 }
                 style.script = Some(if call.name == "sub" { Script::Sub } else { Script::Super });
             }
+            ("tag", 0) if !self.legacy => {
+                let Some(title) = string_literal(args).map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()) else {
+                    return false;
+                };
+                let kind = InlineKind::Reference {
+                    title: title.clone(),
+                    kind: ReferenceKind::Tag,
+                };
+                self.push(format!("#{title}"), self.style, kind, call.end);
+                return true;
+            }
             ("link", 0 | 1) => {
                 let Some(url) = string_literal(args) else { return false };
                 if url.is_empty() {
@@ -687,7 +731,10 @@ impl<'a> Parser<'a> {
         true
     }
 
-    fn tag(&mut self, rest: &'a str) -> bool {
+    /// A tag as Kastalia wrote it before it was plain Typst: `#[[Multi Word]]`, or a bare `#name` up to a space
+    /// or punctuation, which may be `#to-do` or `#Projects/Acme` from before bare tags were letters
+    /// and digits; at least one letter makes it a tag, so `#42` stays text.
+    fn legacy_tag(&mut self, rest: &'a str) -> bool {
         if !self.previous().is_none_or(char::is_whitespace) {
             return false;
         }
@@ -699,21 +746,42 @@ impl<'a> Parser<'a> {
             self.push(format!("#{title}"), self.style, kind, self.cursor + width + 1);
             return true;
         }
-        // A Bare Tag Is Letters and Digits; Anything Else Ends It, and Other Titles Take `#[[…]]`.
-        let end = match self.loose_tags {
-            true => rest[1..].find(|c: char| c.is_whitespace() || TAG_END.contains(&c)),
-            false => rest[1..].find(|c: char| !c.is_alphanumeric()),
-        }
-        .unwrap_or(rest.len() - 1);
-        if end == 0 || (!self.loose_tags && !bare_tag(&rest[1..=end])) {
+        let end = rest[1..].find(|c: char| c.is_whitespace() || TAG_END.contains(&c)).unwrap_or(rest.len() - 1);
+        let title = &rest[1..=end];
+        // Text Already Written the New Way Is Left Alone: a Variable, or Typst's `#sym.arrow`.
+        let field = rest[end + 1..].strip_prefix('.').is_some_and(|after| after.starts_with(char::is_alphabetic));
+        let variable = matches!(title, "today" | "yesterday" | "tomorrow" | "time");
+        if end == 0 || !title.chars().any(char::is_alphabetic) || field || variable {
             return false;
         }
-        let title = &rest[1..=end];
         let kind = InlineKind::Reference {
             title: title.to_owned(),
             kind: ReferenceKind::Tag,
         };
         self.push(format!("#{title}"), self.style, kind, self.cursor + end + 1);
+        true
+    }
+
+    /// A bare `#name` or `#name.field`: a tag, a Kastalia variable, or Typst's own, typeset like a
+    /// call.
+    fn variable(&mut self, rest: &'a str) -> bool {
+        let len = name_len(&rest[1..]);
+        if len == 0 {
+            return false;
+        }
+        let name = &rest[1..=len];
+        let end = self.cursor + 1 + len;
+        if VARIABLES.contains(&name) {
+            self.push(format!("#{name}"), self.style, InlineKind::Variable(name.to_owned()), end);
+        } else if tag_name(name) {
+            let kind = InlineKind::Reference {
+                title: name.to_owned(),
+                kind: ReferenceKind::Tag,
+            };
+            self.push(format!("#{name}"), self.style, kind, end);
+        } else {
+            self.push(format!("#{name}"), Style::default(), InlineKind::Typst, end);
+        }
         true
     }
 }
@@ -735,48 +803,75 @@ pub fn parse(text: &str) -> Vec<Inline> {
     Parser::new(text, start).run()
 }
 
-/// Whether `title` can be written as a bare `#tag`: letters and digits only, at least one a letter.
-/// Any other tag is written `#[[Title]]`.
-pub fn bare_tag(title: &str) -> bool {
-    title.chars().all(char::is_alphanumeric) && title.chars().any(char::is_alphabetic)
+/// Whether `name` can be written as a bare tag, `#name`: a Typst identifier (letters, digits, `_`
+/// and `-`, opening with a letter or `_`) with at least one letter, that neither Kastalia's
+/// [`VARIABLES`] nor Typst's own scope already name. Any other tag is written `#tag("Name")`.
+pub fn tag_name(name: &str) -> bool {
+    name_len(name) == name.len()
+        && !name.contains('.')
+        && name.chars().any(char::is_alphabetic)
+        && !VARIABLES.contains(&name)
+        && TYPST_SCOPE.binary_search(&name).is_err()
 }
 
-/// A tag as written: `#rust`, or `#[[Machine Learning]]` for a title that is not [`bare_tag`].
+/// A tag as written: `#rust`, or `#tag("Machine Learning")` for a name that is not a [`tag_name`].
 pub fn tag_markup(title: &str) -> String {
-    if bare_tag(title) { format!("#{title}") } else { format!("#[[{title}]]") }
+    if tag_name(title) { format!("#{title}") } else { format!("#tag({})", typst_string(title)) }
 }
 
-/// `text` with every bare tag that only the old, looser reading took as one, such as `#to-do` or
-/// `#Projects/Acme`, rewritten as `#[[to-do]]`, so it keeps naming the same tag now that bare tags
-/// are letters and digits only; `None` when there is none.
-pub fn bracket_loose_tags(text: &str) -> Option<String> {
-    if fence(text).is_some() || !text.contains('#') {
+/// `text` written as a Typst string literal.
+pub fn typst_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `text` as Kastalia writes it now that it is plain Typst, when it was written before: tags
+/// `#[[Machine Learning]]`, `#Projects/Acme` or `#quote` become `#tag("Machine Learning")` and so on
+/// (`#rust` stays), template placeholders `<% today %>` become `#today`, and a bare `#name` that
+/// was text before, such as the one in `a#b`, is escaped so it reads as it did; `None` when nothing
+/// changes.
+pub fn from_legacy(text: &str) -> Option<String> {
+    if fence(text).is_some() || !text.contains(['#', '<', '@']) {
         return None;
     }
     let start = prefix(text).map_or(0, |prefix| prefix.len);
     let mut parser = Parser::new(text, start);
-    parser.loose_tags = true;
-    let loose: Vec<(Range<usize>, String)> = parser
+    parser.legacy = true;
+    let mut edits: Vec<(Range<usize>, String)> = parser
         .run()
         .into_iter()
         .filter_map(|inline| match inline.kind {
-            InlineKind::Reference { title, kind: ReferenceKind::Tag } => Some((inline.source, title)),
+            InlineKind::Reference { title, kind: ReferenceKind::Tag } => Some((inline.source, tag_markup(&title))),
             _ => None,
         })
-        .filter(|(source, title)| !text[source.clone()].starts_with("#[[") && !bare_tag(title))
         .collect();
-    if loose.is_empty() {
-        return None;
-    }
-    let mut out = String::with_capacity(text.len() + loose.len() * 4);
+    edits.extend(placeholders(text));
+    edits.sort_by_key(|(range, _)| range.start);
+    let mut out = String::with_capacity(text.len() + 8);
     let mut last = 0;
-    for (source, title) in loose {
-        out.push_str(&text[last..source.start]);
-        out.push_str(&format!("#[[{title}]]"));
-        last = source.end;
+    for (range, replacement) in &edits {
+        if range.start < last {
+            continue;
+        }
+        escape_new(&text[last..range.start], &mut out);
+        out.push_str(replacement);
+        last = range.end;
     }
-    out.push_str(&text[last..]);
-    Some(out)
+    escape_new(&text[last..], &mut out);
+    (out != text).then_some(out)
 }
 
 /// The block markup `text` opens with: `= ` to `====== ` for a heading, `+ ` for a numbered item.
@@ -857,6 +952,19 @@ pub fn call_tokens(text: &str) -> Vec<CallToken> {
                     }
                     continue;
                 }
+                // A Bare Name Is a Tag or a Template Variable; Typst's Own Names Are Left Plain.
+                let name = &text[index + 1..after];
+                let kind = match () {
+                    _ if name_end == 0 => None,
+                    _ if VARIABLES.contains(&name) => Some(CallTokenKind::Variable),
+                    _ if tag_name(name) => Some(CallTokenKind::Tag),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    out.push(CallToken { range: index..after, kind });
+                    index = after;
+                    continue;
+                }
             }
             _ => {}
         }
@@ -882,7 +990,7 @@ pub fn from_habits(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     while cursor < text.len() {
-        if let Some((end, replacement)) = habit(text, cursor) {
+        if let Some((end, replacement)) = habit(text, cursor, false) {
             out.push_str(&replacement);
             cursor = end;
             continue;
@@ -900,8 +1008,10 @@ pub fn habit_before(text: &str, caret: usize) -> Option<(Range<usize>, String)> 
     let line_start = text[..caret].rfind('\n').map_or(0, |index| index + 1);
     let mut cursor = line_start;
     while cursor < caret {
-        if let Some((end, replacement)) = habit(text, cursor) {
-            if end == caret {
+        if let Some((end, replacement)) = habit(text, cursor, true) {
+            // A Tag Habit Ends Where the Space Typed After It Starts.
+            let spaced = text[end..caret].chars().next().is_some_and(char::is_whitespace) && text[end..caret].chars().count() == 1;
+            if end == caret || (spaced && text[cursor..].starts_with('#')) {
                 return Some((cursor..end, replacement));
             }
             cursor = end;
@@ -965,7 +1075,8 @@ pub fn references(text: &str) -> Vec<Reference> {
             | InlineKind::Link(_)
             | InlineKind::Typst
             | InlineKind::BlockRef(_)
-            | InlineKind::Timestamp { .. } => None,
+            | InlineKind::Timestamp { .. }
+            | InlineKind::Variable(_) => None,
         })
         .collect()
 }
@@ -1046,6 +1157,64 @@ pub fn normalize(title: &str) -> String {
 
 /* === Private Functions === */
 
+/// The bytes of the Typst identifier, with any `.field`s, that `rest` opens with; 0 when none.
+fn name_len(rest: &str) -> usize {
+    let mut name_end = 0;
+    for (index, c) in rest.char_indices() {
+        let valid = if index == 0 {
+            c.is_alphabetic() || c == '_'
+        } else {
+            c.is_alphanumeric() || matches!(c, '_' | '-') || (c == '.' && rest[index + 1..].starts_with(|next: char| next.is_alphabetic()))
+        };
+        if !valid {
+            break;
+        }
+        name_end = index + c.len_utf8();
+    }
+    // A Hyphen Ending the Name Is Text After It, as in `#yesterday-#tomorrow`.
+    rest[..name_end].trim_end_matches('-').len()
+}
+
+/// The template placeholders in `text` written the way Kastalia wrote them before variables were
+/// Typst's, `<% today %>`, with the variable each becomes, `#today`. Unknown ones stay as written.
+fn placeholders(text: &str) -> Vec<(Range<usize>, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = text[from..].find("<%").map(|at| from + at) {
+        let Some(close) = text[open + 2..].find("%>").map(|at| open + 2 + at) else { break };
+        let name = text[open + 2..close].split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let variable = match name.as_str() {
+            "today" | "yesterday" | "tomorrow" | "time" => Some(format!("#{name}")),
+            "page" | "current page" => Some("#page.title".to_owned()),
+            _ => None,
+        };
+        if let Some(variable) = variable {
+            out.push((open..close + 2, variable));
+        }
+        from = close + 2;
+    }
+    out
+}
+
+/// Appends `text` to `out` with a backslash before each bare `#name`, so text written before a
+/// bare name was markup reads as it did.
+fn escape_new(text: &str, out: &mut String) {
+    let mut last = 0;
+    for inline in Parser::new(text, 0).run() {
+        // After a Space a Bare Name Was a Tag, Converted Already, or Is Left Alone as the New Way Writes It.
+        let glued = text[..inline.source.start].chars().next_back().is_some_and(|previous| !previous.is_whitespace());
+        let bare = glued && text[inline.source.clone()].starts_with('#') && call(text, inline.source.start).is_none();
+        // A Variable Is Left as It Is: Converting Writes Them, So Converted Text Converts to Itself.
+        let new = bare && matches!(inline.kind, InlineKind::Reference { kind: ReferenceKind::Tag, .. } | InlineKind::Typst);
+        if new {
+            out.push_str(&text[last..inline.source.start]);
+            out.push('\\');
+            last = inline.source.start;
+        }
+    }
+    out.push_str(&text[last..]);
+}
+
 fn time_label(millis: u64) -> String {
     let minutes = millis / 60_000;
     let seconds = millis / 1000 % 60;
@@ -1081,27 +1250,6 @@ fn position(text: &str) -> Option<u64> {
         None => digits(prefix)?,
     };
     minutes.checked_mul(60_000)?.checked_add(pair(seconds)? * 1000 + fraction)
-}
-
-/// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
-/// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
-/// it is markup: escapes, raw and math spans are skipped. Brackets of every kind must balance.
-/// The bytes of the function name `rest` starts with: a letter or underscore, then letters, digits,
-/// underscores, hyphens, and dots that lead into another name, as in `calc.max`.
-fn name_len(rest: &str) -> usize {
-    let mut len = 0;
-    for (index, c) in rest.char_indices() {
-        let valid = if index == 0 {
-            c.is_alphabetic() || c == '_'
-        } else {
-            c.is_alphanumeric() || matches!(c, '_' | '-') || (c == '.' && rest[index + 1..].starts_with(|next: char| next.is_alphabetic()))
-        };
-        if !valid {
-            break;
-        }
-        len = index + c.len_utf8();
-    }
-    len
 }
 
 /// The tokens of Typst code in `range` of `text`, an argument list: names before a colon are
@@ -1162,6 +1310,9 @@ fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
     }
 }
 
+/// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
+/// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
+/// it is markup: escapes, raw and math spans are skipped. Brackets of every kind must balance.
 fn scan(text: &str, open: usize, close: char) -> Option<usize> {
     let mut stack = vec![close];
     let mut index = open + 1;
@@ -1250,11 +1401,14 @@ fn skip_atomic(text: &str, cursor: usize) -> usize {
 }
 
 /// A Markdown habit starting at byte `start` of `text`: where it ends and its Kastalia form.
-fn habit(text: &str, start: usize) -> Option<(usize, String)> {
+fn habit(text: &str, start: usize, typing: bool) -> Option<(usize, String)> {
     let rest = &text[start..];
     let previous = text[..start].chars().next_back();
     if previous == Some('\\') {
         return None;
+    }
+    if rest.starts_with('#') && previous.is_none_or(char::is_whitespace) {
+        return tag_habit(text, start, typing);
     }
     for (marker, open, close) in [("**", "*", "*"), ("~~", "#strike[", "]"), ("==", "#highlight[", "]")] {
         let Some(after) = rest.strip_prefix(marker) else { continue };
@@ -1285,6 +1439,28 @@ fn habit(text: &str, start: usize) -> Option<(usize, String)> {
         return valid.then(|| (start + label_end + 2 + url_end + 1, format!("#link(\"{url}\")[{}]", from_habits(label))));
     }
     None
+}
+
+/// A tag written as Markdown and older Kastalia write one, starting at byte `start` of `text`:
+/// `#[[Machine Learning]]`, or a bare `#name` that is not a Typst name, such as `#Projects/Acme` or
+/// `#quote`, followed by a space (while `typing`) or the end of the text. A variable, a field such as
+/// `#sym.arrow` and a call stay as written.
+fn tag_habit(text: &str, start: usize, typing: bool) -> Option<(usize, String)> {
+    let rest = &text[start + 1..];
+    if let Some((title, width)) = bracketed(rest) {
+        return Some((start + 1 + width, tag_markup(title)));
+    }
+    if call(text, start).is_some() {
+        return None;
+    }
+    let end = rest.find(|c: char| c.is_whitespace() || TAG_END.contains(&c)).unwrap_or(rest.len());
+    let word = &rest[..end];
+    let closed = match rest[end..].chars().next() {
+        Some(next) => next.is_whitespace(),
+        None => !typing,
+    };
+    let valid = closed && word.chars().any(char::is_alphabetic) && !word.contains('.') && !tag_name(word) && !VARIABLES.contains(&word);
+    valid.then(|| (start + 1 + end, tag_markup(word)))
 }
 
 /// A `[[title]]` at the start of `text`: its trimmed title and the bytes it spans.
@@ -1346,16 +1522,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loose_tags_are_bracketed_and_bare_ones_kept() {
+    fn text_from_before_typst_markup_is_converted() {
+        let convert = |text: &str| from_legacy(text);
         assert_eq!(
-            bracket_loose_tags("plan #to-do and #Projects/Acme, see #rust. `#not-me` #[[as-is]]").as_deref(),
-            Some("plan #[[to-do]] and #[[Projects/Acme]], see #rust. `#not-me` #[[as-is]]")
+            convert("plan #to-do and #Projects/Acme, see #rust. `#not-me` #[[Big Plan]]").as_deref(),
+            Some("plan #to-do and #tag(\"Projects/Acme\"), see #rust. `#not-me` #tag(\"Big Plan\")")
         );
-        assert_eq!(bracket_loose_tags("only #rust and #café"), None);
-        assert_eq!(bracket_loose_tags("```\n#to-do\n```"), None, "fences hold no tags");
+        assert_eq!(convert("only #rust and #café"), None);
+        assert_eq!(convert("```\n#[[x]]\n```"), None, "fences hold no tags");
+        assert_eq!(convert("a #quote and a #page").as_deref(), Some("a #tag(\"quote\") and a #tag(\"page\")"), "Typst's names");
+        assert_eq!(convert("issue#done, C# and #42").as_deref(), Some("issue\\#done, C# and #42"), "text stays text");
+        assert_eq!(
+            convert("<% today %> at <%TIME%> on <% Current  Page %>, <% weather %>").as_deref(),
+            Some("#today at #time on #page.title, <% weather %>")
+        );
+        assert_eq!(convert("#strike[old] #link(\"https://a.b\")[x]"), None, "calls stay");
+        for converted in ["plan #to-do and #tag(\"Projects/Acme\")", "#today at #time on #page.title", "a #sym.arrow b"] {
+            assert_eq!(convert(converted), None, "{converted} is already current");
+        }
+    }
+
+    #[test]
+    fn tags_are_typst_variables_or_the_tag_function() {
+        let tags = |text: &str| -> Vec<(String, String)> {
+            parse(text)
+                .into_iter()
+                .filter_map(|inline| match inline.kind {
+                    InlineKind::Reference { title, kind: ReferenceKind::Tag } => Some((title, inline.text)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            tags("learn #rust and #to-do, now #tag(\"Machine Learning\")"),
+            [
+                ("rust".to_owned(), "#rust".to_owned()),
+                ("to-do".to_owned(), "#to-do".to_owned()),
+                ("Machine Learning".to_owned(), "#Machine Learning".to_owned())
+            ]
+        );
+        assert!(tags("#quote #red #sym.arrow #today #42 \\#rust").is_empty(), "Typst's names, variables, numbers and escapes");
+        let kinds: Vec<InlineKind> = parse("#today #page.title #sym.arrow")
+            .into_iter()
+            .map(|inline| inline.kind)
+            .filter(|kind| *kind != InlineKind::Plain)
+            .collect();
+        assert_eq!(kinds, [InlineKind::Variable("today".into()), InlineKind::Variable("page.title".into()), InlineKind::Typst]);
         assert_eq!(tag_markup("rust"), "#rust");
-        assert_eq!(tag_markup("Machine Learning"), "#[[Machine Learning]]");
-        assert_eq!(tag_markup("2026"), "#[[2026]]");
+        assert_eq!(tag_markup("to-do"), "#to-do");
+        assert_eq!(tag_markup("Machine Learning"), "#tag(\"Machine Learning\")");
+        assert_eq!(tag_markup("2026"), "#tag(\"2026\")");
+        assert_eq!(tag_markup("quote"), "#tag(\"quote\")");
+        assert_eq!(tag_markup("say \"hi\""), "#tag(\"say \\\"hi\\\"\")");
+        assert!(TYPST_SCOPE.windows(2).all(|pair| pair[0] < pair[1]), "sorted for binary search");
     }
 
     #[test]
@@ -1400,7 +1619,7 @@ mod tests {
 
     #[test]
     fn finds_links_and_tags_in_order() {
-        let found = titles("Met [[Ada Lovelace]] about #engines and #[[Analytical Engine]].");
+        let found = titles("Met [[Ada Lovelace]] about #engines and #tag(\"Analytical Engine\").");
         assert_eq!(
             found,
             vec![
@@ -1594,27 +1813,25 @@ mod tests {
     #[test]
     fn a_name_followed_by_a_bracket_is_a_call_and_a_bare_name_a_tag() {
         assert_eq!(
-            titles("#rust and #[[Machine Learning]] and #highlight"),
-            vec![
-                ("rust".to_owned(), ReferenceKind::Tag),
-                ("Machine Learning".to_owned(), ReferenceKind::Tag),
-                ("highlight".to_owned(), ReferenceKind::Tag),
-            ]
+            titles("#rust and #tag(\"Machine Learning\") and #highlight"),
+            vec![("rust".to_owned(), ReferenceKind::Tag), ("Machine Learning".to_owned(), ReferenceKind::Tag)],
+            "a name Typst defines is not a tag"
         );
         assert!(titles("#strike[old] #text(fill: red)[warn] #rust[1]").is_empty());
         assert_eq!(
-            titles("#to-do #Projects/Acme #café #42 #v2"),
+            titles("#to-do #Projects/Acme #café #42 #v2 #a_b"),
             vec![
-                ("to".to_owned(), ReferenceKind::Tag),
+                ("to-do".to_owned(), ReferenceKind::Tag),
                 ("Projects".to_owned(), ReferenceKind::Tag),
                 ("café".to_owned(), ReferenceKind::Tag),
-                ("v2".to_owned(), ReferenceKind::Tag)
+                ("v2".to_owned(), ReferenceKind::Tag),
+                ("a_b".to_owned(), ReferenceKind::Tag)
             ],
-            "a bare tag is letters and digits, at least one a letter; anything else ends it"
+            "a bare tag is a Typst identifier with at least one letter; anything else ends it"
         );
         assert_eq!(titles("#rust [1]"), vec![("rust".to_owned(), ReferenceKind::Tag)]);
-        // An Unclosed Call Is Still a Tag While It Is Being Typed.
-        assert_eq!(titles("#strike[old"), vec![("strike".to_owned(), ReferenceKind::Tag)]);
+        // An Unclosed Call Is Typst's Own Name While It Is Being Typed.
+        assert!(titles("#strike[old").is_empty());
         assert_eq!(plain(r"\#strike[x]"), "#strike[x]");
     }
 
@@ -1649,6 +1866,17 @@ mod tests {
         let stamp = "#time(1:02, ((0190a3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b)))";
         let tokens: Vec<&str> = call_tokens(stamp).into_iter().map(|token| &stamp[token.range]).collect();
         assert_eq!(tokens, ["#time", "1", "02"], "a block reference in the arguments stays uncoloured");
+    }
+
+    #[test]
+    fn call_tokens_colour_bare_tags_and_template_variables() {
+        let text = "#rust on #today, #page.title, #sym.arrow and \\#esc";
+        let tokens: Vec<(&str, CallTokenKind)> = call_tokens(text).into_iter().map(|token| (&text[token.range], token.kind)).collect();
+        assert_eq!(
+            tokens,
+            [("#rust", CallTokenKind::Tag), ("#today", CallTokenKind::Variable), ("#page.title", CallTokenKind::Variable)],
+            "Typst's own names and escapes stay plain"
+        );
     }
 
     #[test]
@@ -1738,5 +1966,18 @@ mod tests {
         assert_eq!(habit_before("so ~~old~", 9), None);
         assert_eq!(habit_before("[x](https://a.b) then", 21), None);
         assert_eq!(habit_before("go [x](https://a.b)", 19), Some((3..19, r#"#link("https://a.b")[x]"#.into())));
+    }
+
+    #[test]
+    fn tags_typed_or_pasted_the_markdown_way_become_typst() {
+        assert_eq!(
+            from_habits("#[[Big Plan]] #Projects/Acme #quote #rust #today #sym.arrow #strike[x] #quote, a#b"),
+            r#"#tag("Big Plan") #tag("Projects/Acme") #tag("quote") #rust #today #sym.arrow #strike[x] #quote, a#b"#
+        );
+        assert_eq!(from_habits("end #table"), r#"end #tag("table")"#);
+        assert_eq!(habit_before("a #quote ", 9), Some((2..8, r#"#tag("quote")"#.into())));
+        assert_eq!(habit_before("a #quote", 8), None, "not while the name is being typed");
+        assert_eq!(habit_before("a #rust ", 8), None, "a bare tag is written as typed");
+        assert_eq!(habit_before("a #[[Two Words]]", 16), Some((2..16, r#"#tag("Two Words")"#.into())));
     }
 }

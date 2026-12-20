@@ -131,7 +131,10 @@ async fn search_tags_and_references() {
     let mut graph = served.client("agent:test").await;
     let homer = graph.create_page("Homer", &[Outline::new("Poet")]).await.unwrap();
     graph
-        .create_page("Notes", &[Outline::new("Read [[Homer]] #todo"), Outline::new("homer was blind"), Outline::new("#todo #[[Big Idea]]")])
+        .create_page(
+            "Notes",
+            &[Outline::new("Read [[Homer]] #todo"), Outline::new("homer was blind"), Outline::new("#todo #tag(\"Big Idea\")")],
+        )
         .await
         .unwrap();
 
