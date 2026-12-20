@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 // Third Party Imports
@@ -89,7 +89,9 @@ pub struct ReplicaOptions {
 #[derive(Clone)]
 struct Link {
     options: ReplicaOptions,
-    sealer: Option<Arc<Sealer>>,
+
+    /// Swapped for a new one when the graph gains a key, such as after a member's removal.
+    sealer: Option<Arc<RwLock<Arc<Sealer>>>>,
 }
 
 /// The outcome of [`join_server`].
@@ -151,6 +153,25 @@ impl Deref for Link {
 
     fn deref(&self) -> &ReplicaOptions {
         &self.options
+    }
+}
+
+impl Link {
+    fn new(options: ReplicaOptions, sealer: Option<Arc<Sealer>>) -> Self {
+        Self {
+            options,
+            sealer: sealer.map(|sealer| Arc::new(RwLock::new(sealer))),
+        }
+    }
+
+    fn sealer(&self) -> Option<Arc<Sealer>> {
+        self.sealer.as_ref().map(|sealer| Arc::clone(&sealer.read().expect("sealer lock")))
+    }
+
+    fn replace_sealer(&self, next: Sealer) {
+        if let Some(sealer) = &self.sealer {
+            *sealer.write().expect("sealer lock") = Arc::new(next);
+        }
     }
 }
 
@@ -337,8 +358,8 @@ async fn build(
         if let Some(sealer) = &sealer {
             workspace.store_mut().add_graph_keys(&sealer.stored_keys())?;
         }
-        let options = Link {
-            options: ReplicaOptions {
+        let options = Link::new(
+            ReplicaOptions {
                 check_interval: None,
                 graph,
                 link,
@@ -348,7 +369,7 @@ async fn build(
                 identity,
             },
             sealer,
-        };
+        );
         let mut after = 0;
         let mut missing = Vec::new();
         loop {
@@ -362,7 +383,7 @@ async fn build(
                 .into_inner();
             // Page past a missing attachment without crossing its durable cursor
             // gap. Subscribe retries it and can still deliver all later operations.
-            let envelopes = sequenced(options.sealer.as_deref(), page.ops)?;
+            let envelopes = sequenced(options.sealer().as_deref(), page.ops)?;
             let cursor = envelopes.last().and_then(|e| e.server_seq).unwrap_or(after);
             let (ready, unavailable) = handle.block_on(available(&options, &files, envelopes))?;
             missing.extend(unavailable);
@@ -518,6 +539,22 @@ async fn sealer_for(
     Ok(Some(Arc::new(Sealer::new(state.graph, keys, &identity.device)?)))
 }
 
+/// Picks up keys the graph gained since the session started, such as a new epoch after a member's
+/// removal, and shares every key with members who joined since, when the role may edit.
+async fn refresh_keys(host: &Host, options: &Link, role: Role) -> Result<()> {
+    let (Some(current), Some(identity)) = (options.sealer(), options.identity.as_deref()) else { return Ok(()) };
+    let keys = sealed::fetch_keys(&options.server, identity, options.graph, current.keys().to_vec()).await?;
+    if keys.len() > current.keys().len() {
+        let stored = sealed::keys_to_store(&keys);
+        run(host, move |graph| Ok(graph.workspace_mut()?.store_mut().add_graph_keys(&stored)?)).await?;
+        options.replace_sealer(Sealer::new(options.graph, keys.clone(), &identity.device)?);
+    }
+    if role.can_edit() {
+        sealed::share_keys(&options.server, options.graph, &keys).await?;
+    }
+    Ok(())
+}
+
 /// Runs `call` on the local graph's owner.
 async fn run<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut crate::Graph<'w>) -> Result<R> + Send + 'static) -> Result<R> {
     match host.run(PRINCIPAL.to_owned(), Access::Write, call).await {
@@ -571,7 +608,7 @@ async fn session(
         let keys = sealer.stored_keys();
         run(host, move |graph| Ok(graph.workspace_mut()?.store_mut().add_graph_keys(&keys)?)).await?;
     }
-    let options = &Link { options: options.clone(), sealer };
+    let options = &Link::new(options.clone(), sealer);
     let role = state.role;
     let initial_head = state.head;
     state.host_name.clone_into(host_name);
@@ -637,12 +674,7 @@ async fn session(
             }
             _ = check.tick() => {
                 let fresh = hello(&mut client, &options.server, options.graph).await?;
-                // Members Who Joined Since Get the Graph's Keys From Whoever Edits It Next.
-                if let Some(sealer) = &options.sealer
-                    && role.can_edit()
-                {
-                    sealed::share_keys(&options.server, options.graph, sealer.keys()).await?;
-                }
+                refresh_keys(host, options, role).await?;
                 let head = fresh.head;
                 fresh.host_name.clone_into(host_name);
                 let after = run(host, move |graph| {
@@ -715,7 +747,7 @@ fn report(status: &watch::Sender<Status>, name: &str, role: Role, pending: i64, 
 /// Race authorized sources so an unreachable server cannot hold up another source.
 async fn recover(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<Vec<u8>> {
     // A Sealed Graph Asks Only by Locator, So No Server Learns Which File It Holds.
-    let places = match &options.sealer {
+    let places = match &options.sealer() {
         Some(sealer) => sealer.file_locators(hash)?.into_iter().map(|(epoch, locator)| (Some(epoch), locator)).collect(),
         None => vec![(None, hash.to_owned())],
     };
@@ -731,7 +763,7 @@ async fn recover(options: &Link, files: &Folder, hash: &str, size: u64) -> Resul
             requests.spawn(async move { client.get_blob(request).await.map(|response| (epoch, response.into_inner().data)) });
         }
     }
-    let sealer = options.sealer.clone();
+    let sealer = options.sealer();
     let found = tokio::time::timeout(transfer_time(size), async {
         while let Some(result) = requests.join_next().await {
             let Ok(Ok((epoch, data))) = result else { continue };
@@ -801,7 +833,7 @@ impl Transfers {
 
     async fn receive(&mut self, host: &Host, options: &Link, files: &Folder, ops: Vec<pb::Envelope>) -> Result<i64> {
         let mut last = 0;
-        for e in sequenced(options.sealer.as_deref(), ops)? {
+        for e in sequenced(options.sealer().as_deref(), ops)? {
             let seq = e.server_seq.expect("sequenced operation");
             last = last.max(seq);
             if let Some(old) = self.waiting.get(&seq)
@@ -866,7 +898,7 @@ async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result
         Err(_) => recover(options, files, hash, size).await?,
     };
     // A Sealed File Goes Up Under Its Locator; the Same File Always Seals the Same Way.
-    let (place, data, locator) = match &options.sealer {
+    let (place, data, locator) = match &options.sealer() {
         Some(sealer) => {
             let (locator, sealed) = sealer.seal_file(hash, &data)?;
             (locator.clone(), sealed, locator)
@@ -964,7 +996,7 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
             }
             let request = pb::PushRequest {
                 graph: options.graph.to_string(),
-                ops: match &options.sealer {
+                ops: match &options.sealer() {
                     Some(sealer) => batch.iter().map(|e| sealer.seal(e)).collect::<Result<_>>()?,
                     None => batch.iter().map(|e| envelope_to_pb(e)).collect(),
                 },

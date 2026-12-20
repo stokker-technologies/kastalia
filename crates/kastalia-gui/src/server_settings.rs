@@ -77,6 +77,8 @@ pub(crate) struct Entry {
 pub(crate) struct Account {
     url: String,
     token: String,
+    /// This device's encryption keys for the account, to move graphs to new keys after a removal.
+    identity: Option<std::sync::Arc<kastalia_engine::sync::Identity>>,
 }
 
 /// The server built into this app, read in process as the account of the person who owns this PC.
@@ -276,9 +278,15 @@ impl Source for Account {
     }
 
     fn revoke(&self, kind: Kind, id: String) -> Call<()> {
-        let (url, token) = (self.url.clone(), self.token.clone());
+        let (url, token, identity) = (self.url.clone(), self.token.clone(), self.identity.clone());
         Box::pin(async move {
             let mut client = crate::connect::accounts(&url, &token)?;
+            if let (Kind::People, Some(identity)) = (kind, identity) {
+                // Their graphs move to new keys once they are gone, so later writes stay closed to them.
+                let graphs = crate::connect::graphs_with(&mut client, &id).await?;
+                client.remove_person(pb::RemovePersonRequest { account: id }).await.map_err(crate::connect::status)?;
+                return crate::connect::rotate_keys(&url, &token, &identity, &graphs).await;
+            }
             match kind {
                 Kind::Devices => client.revoke_device(pb::RevokeDeviceRequest { id }).await.map(drop),
                 Kind::People => client.remove_person(pb::RemovePersonRequest { account: id }).await.map(drop),
@@ -375,7 +383,8 @@ impl Outliner {
             Shown::Account(url, account) => {
                 let server = self.registry.server(&url, &account)?;
                 let token = self.secrets.get(&server.secret_key())?;
-                Some(Box::new(Account { url, token }))
+                let identity = self.stored_identity(&url, &account);
+                Some(Box::new(Account { url, token, identity }))
             }
         }
     }
