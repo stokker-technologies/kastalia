@@ -1,0 +1,63 @@
+# Typst Projects
+
+Edit a graph's Typst files in your usual editor. For a graph in its own folder, open
+`typst/` beside `graph.db`. A loose database such as `notes.db` uses `notes.typst/`.
+To share defaults across your graphs on this device, use the `typst/` folder beside
+`settings.toml`. Both folders can be absent. Creating a starter project writes only missing
+copies of `typst.toml` and `lib.typ`.
+
+## Files
+
+| Optional file | Use |
+| --- | --- |
+| `typst.toml` | Standard Typst package manifest with `entrypoint = "lib.typ"` under `[package]` |
+| `lib.typ` | Definitions imported before typesetting a block or exporting a page |
+| `template.typ` | [PDF layout and helpers](pdf-templates.md) |
+| `bibliography.yml` | Hayagriva sources for use with Typst |
+| `anki.typ` | Entry point reserved for Anki integration |
+
+Other modules, images, fonts and data may live in subfolders. For example, put this in
+`lib.typ` and use `#callout[Check the units]` in a block.
+
+```typst
+#let callout(body) = box(stroke: blue, inset: 4pt, body)
+```
+
+The two trees form one virtual root. At each relative path the graph's file wins. Both
+libraries load, user first and graph second. When both exist, the user's library is served as
+`/.kastalia-user-lib.typ` so its relative imports still start at the root. A graph can therefore
+override a module imported by the user library. Typst modules have their own scope. Import
+a dependency explicitly inside a module that uses it. A template can use
+`#import "/lib.typ": *` to access the effective library. The manifest does not install a package.
+
+For the Anki integration, use the same `Project::load(user, graph)` snapshot, resolve
+`ANKI` in `Project::files()`, and send the snapshot to a bounded worker. Use the content
+fingerprint in cache keys. Reload on changes to either folder. The project loader never
+evaluates `anki.typ` or runs code from a graph in the application process.
+
+## What Travels
+
+Only the graph folder participates in [sync](sync.md#typst-projects). Treat every file there
+as shared. The user folder stays on this device, but a graph's Typst code can read the effective
+overlay and put its contents into rendered output. Keep secrets out of both folders.
+Review files before trusting a workspace in an external editor.
+
+Use up to 256 files and 64 MiB per tree and in the combined project. The permitted extensions
+are `.typ`, `.toml`, `.yaml`, `.yml`, `.bib`, `.csl`, `.json`, `.csv`, `.txt`, `.md`, `.markdown`,
+`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`, `.tif`, `.tiff`, `.ttf`, `.otf` and `.ttc`.
+The renderer reserves `/kastalia.typ`. Paths may use up to 4096 UTF-8 bytes and each name up to 255. Hidden names beginning
+with a dot, links, junctions, nonportable names and case collisions are skipped and reported.
+Use slash-separated relative paths. A leading slash in Typst code refers to the virtual root.
+
+On a conflict, look beside the original for a file such as `lib (conflict 2026-12-20).typ`.
+Review it before the next sync, which treats it like any other project file. Delete individual
+files to remove them on other devices. Removing the entire directory triggers restoration.
+
+**Back up the whole graph folder.** Rolling and migration backups snapshot the SQLite database,
+including committed file rows and hashes. They exclude the editable folder, pending edits,
+blob bytes and the per-user folder. Back up the latter separately. For a loose database include
+its sibling project and blob folders. The device's reconciliation state is disposable.
+
+The server's built-in backup archives its databases and stored attachment blobs, including
+project files that have reached the server. Unsynced files, conflict copies waiting to
+upload and per-user defaults still need a local backup.

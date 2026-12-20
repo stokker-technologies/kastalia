@@ -41,7 +41,7 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /// The start of every document: the built-in helpers, then the chosen template's, which win, then
 /// the template applied to the page.
-const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template/template.typ\": *\n";
+const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template.typ\": *\n";
 
 /// Page properties that are app bookkeeping, not content, so exports leave them out.
 const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
@@ -64,7 +64,7 @@ pub type Snippets = HashSet<String>;
 /* === Structs === */
 
 /// A page written as Typst, with what the exporter needs to compile it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Document {
     pub source: String,
 
@@ -84,7 +84,7 @@ pub struct Diagram {
 }
 
 /// A span of the source that may not compile, and the plain text that replaces it if it does not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Fallback {
     pub range: Range<usize>,
     pub text: String,
@@ -149,7 +149,10 @@ pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Do
 /// each later one starts with the `section` helper, its title set by its depth, then its blocks.
 /// `None` when the graph has none of the pages. Typst code runs only in the `snippets` given.
 pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Option<Document> {
-    let pages: Vec<_> = pages.iter().filter_map(|&(page, depth)| Some((graph.node(page)?, depth, graph.display_title(page)))).collect();
+    let pages: Vec<_> = pages
+        .iter()
+        .filter_map(|&(page, depth)| Some((graph.node(page).filter(|node| !node.is_project(page))?, depth, graph.display_title(page))))
+        .collect();
     let (first, _, first_title) = pages.first()?;
     let mut out = Document {
         source: PREAMBLE.to_owned(),

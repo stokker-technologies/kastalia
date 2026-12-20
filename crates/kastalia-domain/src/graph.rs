@@ -137,6 +137,16 @@ pub enum PropertyKind {
 /* === Implementations === */
 
 impl NodeId {
+    /// The stable owner of the graph's Typst project files.
+    pub fn project(graph: Self) -> Self {
+        Self::derive(graph, "typst")
+    }
+
+    /// The graph itself carries no graph id, so the carrier names its scope.
+    pub fn project_title(graph: Self) -> String {
+        format!("kastalia:typst:{graph}")
+    }
+
     /// A new UUIDv7 identifier from the current time and fresh randomness.
     pub fn generate() -> Self {
         Self(uuid::Uuid::now_v7().as_u128())
@@ -216,6 +226,12 @@ impl PropertyKind {
 }
 
 impl Node {
+    /// Bookkeeping pages stay in the merge and blob indexes, outside the user outline.
+    pub fn is_project(&self, id: NodeId) -> bool {
+        self.kind == Kind::Page
+            && self.name.strip_prefix("kastalia:typst:").and_then(NodeId::parse).is_some_and(|graph| NodeId::project(graph) == id)
+    }
+
     /// The attached file `id`.
     pub fn file(&self, id: FileId) -> Option<&File> {
         self.files.binary_search_by_key(&id, |file| file.id).ok().map(|index| &self.files[index])
@@ -327,8 +343,12 @@ impl Graph {
 
     /// Every page, journals newest first, then named pages by title.
     pub fn pages(&self) -> Vec<NodeId> {
-        let mut pages: Vec<(NodeId, Option<u32>)> =
-            self.nodes.iter().filter(|(_, node)| node.kind == Kind::Page).map(|(id, node)| (*id, node.journal)).collect();
+        let mut pages: Vec<(NodeId, Option<u32>)> = self
+            .nodes
+            .iter()
+            .filter(|(id, node)| node.kind == Kind::Page && !node.is_project(**id))
+            .map(|(id, node)| (*id, node.journal))
+            .collect();
         pages.sort_by_cached_key(|(id, journal)| (std::cmp::Reverse(*journal), normalize(&self.page_title(*id)), *id));
         pages.into_iter().map(|(id, _)| id).collect()
     }

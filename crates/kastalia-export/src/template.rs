@@ -10,7 +10,7 @@
 // An export template: a Typst file, or a folder whose `template.typ` is the entry and whose other
 // files (logos, imported modules) it may read by relative path. Every export imports the built-in
 // helpers (`kastalia.typ`) and then the template, so a template defines `template` and may replace
-// any helper by defining one of the same name. Its files are served under `/template/`.
+// any helper by defining one of the same name. Project files are served at the virtual root.
 
 /* === Modules === */
 
@@ -32,12 +32,6 @@ use crate::{Error, Result};
 /// The entry file of a template folder, and the name a single-file template is served under.
 pub const ENTRY: &str = "template.typ";
 
-/// The most files a template folder may hold, so a mistaken folder cannot load a whole disk.
-const MAX_FILES: usize = 256;
-
-/// The most bytes a template may hold in all.
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
-
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -46,7 +40,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A template's files by path relative to its root, `template.typ` among them. The default template
 /// has none and pages look as the built-in helpers style them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Template {
     pub files: BTreeMap<String, Vec<u8>>,
 }
@@ -67,36 +61,14 @@ impl Template {
 
     /// Reads the template at `path`: a `.typ` file, or a folder holding `template.typ`.
     pub fn load(path: &Path) -> Result<Self> {
-        let failed = |error: std::io::Error| Error::Template(format!("{}: {error}", path.display()));
         if path.is_file() {
-            return Ok(Self::from_source(std::fs::read_to_string(path).map_err(failed)?));
+            let bytes = kastalia_typst::read_file(path, kastalia_typst::MAX_BYTES).map_err(|e| Error::Template(e.to_string()))?;
+            let source = String::from_utf8(bytes).map_err(|e| Error::Template(format!("{}: {e}", path.display())))?;
+            return Ok(Self::from_source(source));
         }
-        let mut template = Self::default();
-        let mut bytes = 0;
-        let mut pending = vec![(path.to_path_buf(), String::new())];
-        while let Some((folder, prefix)) = pending.pop() {
-            for entry in std::fs::read_dir(&folder).map_err(failed)? {
-                let entry = entry.map_err(failed)?;
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-                if name.starts_with('.') {
-                    continue;
-                }
-                let relative = format!("{prefix}{name}");
-                let kind = entry.file_type().map_err(failed)?;
-                if kind.is_dir() {
-                    pending.push((entry.path(), format!("{relative}/")));
-                    continue;
-                }
-                if !kind.is_file() {
-                    continue;
-                }
-                bytes += entry.metadata().map_err(failed)?.len();
-                if template.files.len() >= MAX_FILES || bytes > MAX_BYTES {
-                    return Err(Error::Template(format!("{} holds more than {MAX_FILES} files or 64 MB", path.display())));
-                }
-                template.files.insert(relative, std::fs::read(entry.path()).map_err(failed)?);
-            }
-        }
+        let template = Self {
+            files: kastalia_typst::scan(path).map_err(|e| Error::Template(e.to_string()))?.files,
+        };
         if !template.files.contains_key(ENTRY) {
             return Err(Error::Template(format!("{} has no {ENTRY}", path.display())));
         }
@@ -105,6 +77,24 @@ impl Template {
 }
 
 /* === Public Functions === */
+
+/// Migrates one selected legacy template. Keep the old files and install the entry last.
+/// An existing project file is never overwritten.
+pub fn migrate(selected: &Path, user: &Path) -> Result<bool> {
+    let fail = |e: kastalia_typst::Error| Error::Template(e.to_string());
+    if kastalia_typst::scan(user).map_err(fail)?.files.contains_key(ENTRY) {
+        return Ok(false);
+    }
+    let mut template = Template::load(selected)?;
+    let entry = template.files.remove(ENTRY).ok_or_else(|| Error::Template("missing template.typ".into()))?;
+    for (name, bytes) in template.files.into_iter().chain(std::iter::once((ENTRY.into(), entry))) {
+        let path = kastalia_typst::destination(user, &name).map_err(fail)?;
+        if !path.try_exists().map_err(|e| Error::Template(e.to_string()))? {
+            kastalia_typst::atomic(&path, &bytes, false).map_err(fail)?;
+        }
+    }
+    Ok(true)
+}
 
 /// The templates in `directory`, by name, sorted: each `.typ` file by its stem and each folder that
 /// holds `template.typ` by its name.
@@ -136,6 +126,25 @@ pub fn discover(directory: &Path) -> Vec<(String, std::path::PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_preserves_both_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("Letter");
+        let new = tmp.path().join("typst");
+        std::fs::create_dir_all(old.join("assets")).unwrap();
+        std::fs::write(old.join(ENTRY), "letter").unwrap();
+        std::fs::write(old.join("assets/logo.svg"), "image").unwrap();
+        std::fs::write(old.join("lib.typ"), "old").unwrap();
+        kastalia_typst::scaffold(&new).unwrap();
+        assert!(migrate(&old, &new).unwrap());
+        assert_eq!(std::fs::read(new.join("assets/logo.svg")).unwrap(), b"image");
+        assert_eq!(std::fs::read(old.join(ENTRY)).unwrap(), b"letter");
+        assert_ne!(std::fs::read(new.join("lib.typ")).unwrap(), b"old");
+        std::fs::write(new.join(ENTRY), "edited").unwrap();
+        assert!(!migrate(&old, &new).unwrap());
+        assert_eq!(std::fs::read(new.join(ENTRY)).unwrap(), b"edited");
+    }
 
     #[::core::prelude::v1::test]
     fn files_and_folders_are_templates() {

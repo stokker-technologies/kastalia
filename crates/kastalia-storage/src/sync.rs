@@ -203,6 +203,19 @@ impl Store {
         Ok(())
     }
 
+    /// Local graphs are writable. Replicas need an active link with a confirmed editing role.
+    pub fn can_edit_project(&self) -> Result<bool> {
+        let mut roles = self.connection.prepare("SELECT role FROM sync_links WHERE server<>'' AND status<>'disconnected'")?;
+        let mut found = false;
+        for role in roles.query_map([], |row| row.get::<_, String>(0))? {
+            found = true;
+            if crate::Role::parse(&role?).is_some_and(crate::Role::can_edit) {
+                return Ok(true);
+            }
+        }
+        Ok(!found)
+    }
+
     pub fn has_links(&self) -> Result<bool> {
         Ok(self
             .connection

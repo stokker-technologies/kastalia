@@ -33,6 +33,7 @@ ignored = ["notify"]
 kastalia-blobs = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-storage = { workspace = true }
+kastalia-typst = { workspace = true }
 
 # Git
 harmos-runtime = { workspace = true }
@@ -46,10 +47,12 @@ thiserror = { workspace = true, default-features = true }
 time = { workspace = true }
 
 # Serialization
+serde_json = { workspace = true }
 
 # Configuration
 
 # Filesystem
+trash = { workspace = true }
 
 # Parsing
 

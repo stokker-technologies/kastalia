@@ -292,6 +292,21 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
   is within five minutes. A pull can advance once these bytes and its receipt are durable.
   A hosting graph assigns no receipt until admission.
 
+## Typst Projects
+
+The [project](typst.md) lives in `typst/` beside `graph.db`, or `notes.typst/` beside
+`notes.db`. The registry includes it and the adjacent `graph.typst-state` or `notes.typst-state`
+in graph moves and trash. The state holds the carrier and device ids and a relative path to
+SHA-256 map in JSON. It stays outside the synced tree. SQLite snapshots include the committed
+rows. Local backups of the editable folder and blob store require separate copies. Server
+backup archives include uploaded blobs alongside the relay database.
+
+The carrier is an ordinary non-journal page with UUIDv5 derived from the graph id and
+`typst`. Its name is `kastalia:typst:<graph-uuid>` so `Node::is_project` can verify its id
+without a store. Omit this page from user-facing listings. Each project file is attached
+directly to it. The file id is UUIDv5 of the carrier id and the exact slash-separated relative
+path, which also goes in `files.name`. See [sync](sync.md#typst-projects) for reconciliation.
+
 ## Page Namespaces
 
 A named page can sit under another named page. The link is the child's `parent` page property, a
@@ -400,7 +415,7 @@ These calls are drawn as styled text, with their content read as markup again:
 A colour is a Typst named colour (`red`, `blue`, `eastern`…), `rgb("#rrggbb")` with optional alpha,
 `rgb("#rgb")` or `rgb(r, g, b)`. Any other call, or one of these with other arguments, is typeset by
 Typst and shown inline like a formula, with its source while the block is edited. It runs in a
-worker process with no files, no packages, no network and no clock, which is stopped after 3
+worker process with only the [project](typst.md) files and no packages, network or clock, which is stopped after 3
 seconds or once it holds 512 MB; a call that fails shows its source underlined, with Typst's message
 on hover. PDF export runs only calls that typeset in that sandbox and prints the rest as source.
 

@@ -177,6 +177,25 @@ Gate writers at cutover. Keep late legacy replacements for explicit import as fr
 never mix whole-string overwrites into an active document. Undo targets local text changes and
 restore generates a new delta against the current text.
 
+## Typst Projects
+
+The [carrier](storage.md#typst-projects) uses existing file operations and encrypted blob
+transfer. The earliest put fixes the owner. The greatest version for that file id wins,
+including a detach or a later put at the same path. Different paths have separate registers.
+Reconciliation commits one patch as `typst`, outside personal outline history.
+
+Compare each local file and each winning attachment with this device's last common hash.
+Identical bytes advance the base. Local changes alone publish a put or detach. Remote changes
+alone replace files by atomic rename or send deletions to the system trash. A concurrent local
+edit is saved in a unique dated conflict copy before applying the graph version. A merge hook
+may supply combined bytes for a path such as `bibliography.yml` when the ancestor is available.
+Once two writers have both published, ordinary file version ordering decides the winner.
+
+Missing blobs postpone their paths. An unreadable folder aborts the scan. A missing folder
+resets the base for restoration, so an incomplete download cannot delete the remaining files.
+Readers retain and report local edits. A replica needs a confirmed writable link to publish.
+Only the graph's own [project](typst.md) participates.
+
 ## Workspace and Undo
 
 Start with `Hlc`, version comparison, field keys and the pure merge planner in

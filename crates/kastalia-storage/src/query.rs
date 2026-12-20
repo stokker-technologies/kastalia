@@ -171,9 +171,12 @@ impl Store {
             select.sql.push_str(", ");
             select.value(&column.field.value);
         }
-        select.sql.push_str(" FROM query_nodes n WHERE ");
+        select.sql.push_str(" FROM query_nodes n WHERE n.page IS NOT ");
+        select.param(NodeId::project(self.graph_id()).to_string());
+        select.sql.push_str(" AND (");
         let mut filter = Builder::new(scope);
         filter.conditions(statement);
+        filter.sql.push(')');
         let mut order = Builder::new(scope);
         order.order(statement);
         let limit = statement.limit.unwrap_or(scope.rows).min(scope.rows);

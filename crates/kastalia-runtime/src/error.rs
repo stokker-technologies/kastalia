@@ -35,6 +35,12 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("Typst project: {0}")]
+    Project(String),
+
+    #[error(transparent)]
+    ProjectFolder(#[from] kastalia_typst::Error),
+
     #[error(transparent)]
     Storage(#[from] kastalia_storage::Error),
 

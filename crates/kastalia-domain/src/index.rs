@@ -219,7 +219,7 @@ impl Index {
     pub(crate) fn index(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
         for id in ids {
             self.forget(id);
-            let Some(node) = graph.node(id) else { continue };
+            let Some(node) = graph.node(id).filter(|node| !node.is_project(id)) else { continue };
             let owned: Vec<(String, String)> = metadata::property_tags(node)
                 .map(|(member, property)| {
                     let tag = if property.value.trim().is_empty() { member } else { property.value.trim() };

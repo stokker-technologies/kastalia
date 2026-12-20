@@ -261,7 +261,7 @@ impl Registry {
     }
 
     /// Everything that belongs to `graph` on disk: its folder when it has one of its own, or else its
-    /// database, journal files, files folder and backups.
+    /// database, journal files, blobs, Typst folder, local state and backups.
     pub fn data_of(graph: &Graph) -> Vec<PathBuf> {
         let database = &graph.path;
         let Some(folder) = database.parent() else { return vec![database.clone()] };
@@ -274,6 +274,8 @@ impl Registry {
             suffixed(database, "-wal"),
             suffixed(database, "-shm"),
             database.with_file_name(format!("{stem}.files")),
+            kastalia_typst::folder_for(database),
+            kastalia_typst::state_for(database),
         ];
         if let Ok(entries) = std::fs::read_dir(folder) {
             paths.extend(
@@ -494,8 +496,10 @@ fn is_graph_folder(database: &Path) -> bool {
     let Some(Ok(entries)) = database.parent().map(std::fs::read_dir) else { return false };
     entries.filter_map(std::result::Result::ok).all(|entry| {
         let file = entry.file_name().to_string_lossy().into_owned();
-        matches!(file.as_str(), "graph.db" | "graph.db-wal" | "graph.db-shm" | "graph.db.lock" | "files" | "backups")
-            || is_backup_of(&file, "graph")
+        matches!(
+            file.as_str(),
+            "graph.db" | "graph.db-wal" | "graph.db-shm" | "graph.db.lock" | "files" | "typst" | "graph.typst-state" | "backups"
+        ) || is_backup_of(&file, "graph")
     })
 }
 

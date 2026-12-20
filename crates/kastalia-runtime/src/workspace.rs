@@ -287,7 +287,7 @@ impl Workspace {
         self.read(|graph| edit.check(graph))?;
         let ops = edit.ops();
         let inverse = self.local(principal, Cause::Edit, &snake(edit.name()), &ops, &BTreeMap::new())?;
-        if principal != SYNC && principal != UPKEEP {
+        if principal != SYNC && principal != UPKEEP && principal != crate::project::PRINCIPAL {
             let mut dropped = Vec::new();
             self.history.redo.retain(|step| {
                 if step.principal != principal {
@@ -978,7 +978,9 @@ impl Workspace {
 
     /// The metadata of the live node `id`: identity, label, description, tags, attributes and times.
     pub fn metadata(&self, id: NodeId) -> Option<Metadata> {
-        self.read(|graph| graph.node(id).map(|node| self.index().metadata(graph, id, node, self.store.stamp(id))))
+        self.read(|graph| {
+            graph.node(id).filter(|node| !node.is_project(id)).map(|node| self.index().metadata(graph, id, node, self.store.stamp(id)))
+        })
     }
 
     /// The live nodes `query` selects, in its order.
@@ -1098,8 +1100,12 @@ pub fn mime(name: &str) -> &'static str {
 /// page then takes the last part as its name and goes under the page the rest names.
 fn plan_names(graph: &Graph, graph_id: NodeId) -> ArrangePages {
     let mut arrange = ArrangePages::default();
-    let pages: Vec<NodeId> =
-        graph.nodes.iter().filter(|(_, node)| node.kind == Kind::Page && node.journal.is_none()).map(|(id, _)| *id).collect();
+    let pages: Vec<NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|(id, node)| !node.is_project(**id) && node.kind == Kind::Page && node.journal.is_none())
+        .map(|(id, _)| *id)
+        .collect();
     if !pages.iter().any(|page| graph.node(*page).is_some_and(|node| namespace::parts(&node.name).is_some())) {
         return arrange;
     }

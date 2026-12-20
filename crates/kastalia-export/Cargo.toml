@@ -30,6 +30,8 @@ publish.workspace = true
 kastalia-blobs = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-ink = { workspace = true }
+kastalia-math = { workspace = true }
+kastalia-typst = { workspace = true }
 
 # Git
 
@@ -42,6 +44,8 @@ thiserror = { workspace = true, default-features = true }
 time = { workspace = true }
 
 # Serialization
+bincode = { workspace = true }
+serde = { workspace = true }
 
 # Configuration
 
@@ -101,6 +105,7 @@ kastalia-domain = { workspace = true, features = ["fixtures"] }
 
 # Testing
 criterion = { workspace = true }
+tempfile = { workspace = true, default-features = true }
 
 # === Target Dependencies === #
 

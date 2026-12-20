@@ -389,6 +389,95 @@ fn shape(workspace: &Workspace) -> Graph {
 /* === Tests === */
 
 #[test]
+fn concurrent_project_registers() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Workspace::open(dir.path().join("host.db")).unwrap();
+    host.start_hosting().unwrap();
+    let mut peer = join_into(&host, Workspace::open(dir.path().join("peer.db")).unwrap());
+    let a = dir.path().join("host.typst");
+    let b = dir.path().join("peer.typst");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let a = a.join("lib.typ");
+    let b = b.join("lib.typ");
+    // Both Replicas Have Already Committed Before They Exchange Operations.
+    for (ours, theirs) in [("one", Some("two")), ("three", None), ("four", Some("five"))] {
+        fs::write(&a, ours).unwrap();
+        peer.blobs().put(ours.as_bytes()).unwrap();
+        if let Some(content) = theirs {
+            fs::write(&b, content).unwrap();
+            host.blobs().put(content.as_bytes()).unwrap();
+        } else {
+            fs::remove_file(&b).unwrap();
+        }
+        host.sync_project(false).unwrap();
+        peer.sync_project(false).unwrap();
+        push(&mut peer, &mut host);
+        pull(&mut peer, &host);
+        assert_eq!(shape(&host), shape(&peer));
+        assert!(host.sync_project(false).unwrap().published.is_empty());
+        assert!(peer.sync_project(false).unwrap().published.is_empty());
+        assert_eq!(fs::read(&a).ok(), fs::read(&b).ok());
+        assert!(theirs.is_none() || a.exists());
+    }
+}
+
+#[test]
+fn project_replicas() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Workspace::open(dir.path().join("host.db")).unwrap();
+    host.start_hosting().unwrap();
+    let mut peer = join_into(&host, Workspace::open(dir.path().join("peer.db")).unwrap());
+    let a = dir.path().join("host.typst");
+    let b = dir.path().join("peer.typst");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    fs::write(a.join("lib.typ"), "first").unwrap();
+    fs::write(b.join("anki.typ"), "other").unwrap();
+    host.sync_project(false).unwrap();
+    peer.sync_project(false).unwrap();
+    push(&mut peer, &mut host);
+    pull(&mut peer, &host);
+    assert_eq!(shape(&host), shape(&peer));
+    assert_eq!(peer.sync_project(false).unwrap().pending, ["lib.typ"]);
+    host.blobs().put(b"other").unwrap();
+    peer.blobs().put(b"first").unwrap();
+    peer.sync_project(false).unwrap();
+    host.sync_project(false).unwrap();
+    assert_eq!(fs::read(a.join("anki.typ")).unwrap(), b"other");
+    assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"first");
+
+    // A Local Save and an Incoming Save.
+    fs::write(a.join("lib.typ"), "remote").unwrap();
+    fs::write(b.join("lib.typ"), "local").unwrap();
+    host.sync_project(false).unwrap();
+    pull(&mut peer, &host);
+    peer.blobs().put(b"remote").unwrap();
+    let conflict = peer.sync_project(false).unwrap().conflicts.remove(0);
+    assert_eq!(fs::read(b.join(&conflict)).unwrap(), b"local");
+    assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"remote");
+
+    // An Incoming Delete Preserves an Unpublished Edit.
+    fs::remove_file(a.join("lib.typ")).unwrap();
+    fs::write(b.join("lib.typ"), "saved").unwrap();
+    host.sync_project(false).unwrap();
+    pull(&mut peer, &host);
+    let conflict = peer.sync_project(false).unwrap().conflicts.remove(0);
+    assert_eq!(fs::read(b.join(&conflict)).unwrap(), b"saved");
+    assert!(!b.join("lib.typ").exists());
+
+    // The Same File Register Can Be Reattached.
+    fs::write(a.join("lib.typ"), "again").unwrap();
+    host.sync_project(false).unwrap();
+    pull(&mut peer, &host);
+    peer.blobs().put(b"again").unwrap();
+    peer.sync_project(false).unwrap();
+    assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"again");
+}
+
+#[test]
 fn a_joined_replica_starts_from_originals_and_follows_edits() {
     let mut host = Workspace::open_in_memory().unwrap();
     let (page, block) = (NodeId::generate(), NodeId::generate());

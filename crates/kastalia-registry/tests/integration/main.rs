@@ -44,6 +44,22 @@ use kastalia_registry::{Auth, Registry, Remote, Secrets, Server, Session, name_f
 /* === Tests === */
 
 #[test]
+fn a_loose_database_owns_only_its_project_and_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = root.join("notes.db");
+    let folder = root.join("notes.typst");
+    let state = root.join("notes.typst-state");
+    std::fs::write(&db, "db").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&state, "state").unwrap();
+    std::fs::create_dir(root.join("typst")).unwrap();
+    let mut registry = Registry::default();
+    let graph = registry.add("Notes", &db).unwrap();
+    assert_eq!(Registry::data_of(graph), [db, folder, state]);
+}
+
+#[test]
 fn graphs_get_folders_of_their_own_and_removing_forgets_only() {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path();
@@ -98,6 +114,7 @@ fn renaming_a_graph_moves_its_own_folder_and_keeps_it_the_default() {
     let mut registry = Registry::default();
     let path = registry.create("Notes", data).unwrap().path.clone();
     std::fs::write(&path, b"db").unwrap();
+    std::fs::create_dir(path.with_file_name("typst")).unwrap();
     registry.set_default("Notes").unwrap();
     registry.add("Other", Path::new("other.db")).unwrap();
 
@@ -108,6 +125,7 @@ fn renaming_a_graph_moves_its_own_folder_and_keeps_it_the_default() {
     assert_eq!(renamed.name, "Work: Notes");
     assert_eq!(renamed.path, data.join("graphs").join("Work_ Notes").join("graph.db"));
     assert!(renamed.path.exists() && !path.exists(), "the folder moved");
+    assert!(renamed.path.with_file_name("typst").is_dir());
     assert!(registry.is_default("Work: Notes"));
 
     // The Open Graph Keeps Its Folder; Only Its Name Changes.
