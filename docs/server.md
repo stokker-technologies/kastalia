@@ -150,6 +150,21 @@ the newest backup before it opens, which works on hosts without a shell, and
 `kastalia-server restore [<archive>]` does it by hand. Every file is checked against the archive's
 manifest before it lands.
 
+## Upgrading to End-to-End Encrypted Sync
+
+Every server graph is end-to-end encrypted, and the server stores only sealed operations and
+files. Servers and apps from before this change cannot sync with servers and apps after it, so
+upgrade them together:
+
+1. Take a backup, then upgrade the server first. It moves its control database to version 5.
+2. Open the new app on each device. A device that has a server graph uploads it again, sealed.
+   The server no longer reads the graph data it stored before.
+3. Set up recovery right away in Settings > Security: a recovery password, the 24-word Recovery
+   Kit and Unlock This Device. The same page shows the encryption fingerprint.
+
+Encrypted graphs show a lock. A share link carries the graph key after `#`, so send it privately.
+Removing someone from a graph rotates its key.
+
 ## Exactly One Process per Volume
 
 Each graph's log is written by one process. Run one replica per volume; two servers writing the
