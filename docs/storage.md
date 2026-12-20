@@ -180,19 +180,20 @@ A blob is the file `<folder>/<first two hash characters>/<hash>`, holding the ex
 extension. Blobs are written to a temporary file and renamed into place, so a blob is always whole,
 and they are never changed. A reader can verify a blob by hashing it.
 
-Blobs are never deleted when a file is detached or its attach is undone, because a redo or an
-undelete needs them again. A detached file's original put can still travel to a new server.
-It retains the bytes indefinitely on local-only graphs and on linked graphs, even after
-every server has acknowledged the put and detach. Inline drawing references also retain
-their bytes.
+Detaching a file or replacing a drawing leaves its bytes available for undo. On opening
+a graph, the app keeps bytes referenced by live nodes, hidden nodes and deferred operations.
+A graph linked to any server or hosting peers also keeps the bytes named in its retained
+history for relay. Disconnecting the last link ends that extra retention unless the graph
+still hosts peers.
 
-On opening a graph, the app moves blobs absent from live and hidden nodes, retained
-originals and deferred operations to the trash. A later collection restores referenced
-blobs before purging anything that has spent at least 30 days in the trash. A store that
-cannot list its blobs, such as a bucket, collects nothing yet. Builds with the `s3` feature
-of `kastalia-blobs` can keep blobs in
-an S3-compatible bucket under `<prefix>/<first two hash characters>/<hash>`, with a local cache
-laid out like the folder.
+Collection moves unused blobs to the trash and purges them on a later collection after
+at least 30 days there. Linking a graph before purge restores the bytes its history names
+even if they have spent more than 30 days in the trash. If the bytes are already gone,
+the original operation can still sync once a newer write supersedes its references.
+
+A store that cannot list its blobs, such as a bucket, collects nothing yet. Builds with
+the `s3` feature of `kastalia-blobs` can keep blobs in an S3-compatible bucket under
+`<prefix>/<first two hash characters>/<hash>`, with a local cache laid out like the folder.
 
 Every blob root carries a stamp, `kastalia-blobs.format` at its top (an object under the prefix in a
 bucket), holding `kastalia.blobs <version>`. It is the root's Harmos layout: this build writes

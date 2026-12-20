@@ -309,6 +309,7 @@ async fn build(client: &mut Client, server: ServerAddress, database: &Path, valu
             sources: Vec::new(),
         };
         let mut after = 0;
+        let mut missing = Vec::new();
         loop {
             let page = handle
                 .block_on(timed(client.pull(pb::PullRequest {
@@ -322,9 +323,12 @@ async fn build(client: &mut Client, server: ServerAddress, database: &Path, valu
             // gap. Subscribe retries it and can still deliver all later operations.
             let envelopes = sequenced(page.ops)?;
             let cursor = envelopes.last().and_then(|e| e.server_seq).unwrap_or(after);
-            let (ready, _) = handle.block_on(available(&options, &files, envelopes))?;
+            let (ready, unavailable) = handle.block_on(available(&options, &files, envelopes))?;
+            missing.extend(unavailable);
             workspace.apply_remote(Some(link), &ready)?;
             if cursor >= page.head {
+                // A later page may contain the detach or replacement.
+                apply_superseded(&mut workspace, link, missing)?;
                 break;
             }
             if cursor <= after {
@@ -372,10 +376,10 @@ fn hello_status(status: tonic::Status) -> Error {
 
 /// Fetch at most FETCHES hashes at a time. Missing bytes leave a gap only
 /// for the operations which reference them, including during a first join.
-async fn available(options: &ReplicaOptions, files: &Folder, mut page: Vec<Envelope>) -> Result<(Vec<Envelope>, Option<String>)> {
+async fn available(options: &ReplicaOptions, files: &Folder, page: Vec<Envelope>) -> Result<(Vec<Envelope>, Vec<Envelope>)> {
     let hashes: BTreeMap<_, _> = page.iter().flat_map(attachments).collect();
     if hashes.is_empty() {
-        return Ok((page, None));
+        return Ok((page, Vec::new()));
     }
     let mut fetching = tokio::task::JoinSet::new();
     let mut missing = BTreeSet::new();
@@ -394,10 +398,17 @@ async fn available(options: &ReplicaOptions, files: &Folder, mut page: Vec<Envel
             missing.insert(hash);
         }
     }
-    if !missing.is_empty() {
-        page.retain(|e| !blob_hashes(&e.op).iter().any(|h| missing.contains(h)));
+    Ok(page.into_iter().partition(|e| !blob_hashes(&e.op).iter().any(|h| missing.contains(h))))
+}
+
+/// Apply only after the other writes have passed validation and future-clock checks.
+/// Unresolved receipts stay behind a cursor gap and are retried by the stream.
+fn apply_superseded(workspace: &mut Workspace, link: i64, missing: Vec<Envelope>) -> Result<Vec<Envelope>> {
+    let (old, waiting): (Vec<_>, Vec<_>) = missing.into_iter().partition(|e| e.blob_superseded(workspace.store().merge(), &[]));
+    if !old.is_empty() {
+        workspace.apply_remote(Some(link), &old)?;
     }
-    Ok((page, missing.first().map(|hash| format!("Missing file {hash}"))))
+    Ok(waiting)
 }
 
 /// The operations of a page of the host's sequenced log. A malformed one, or one without its
@@ -495,7 +506,8 @@ async fn session(
                 pending = log.pending(link)?;
             }
             let refusal = if role.can_edit() { log.refusal(link)? } else { None };
-            report(status, host_name, role, pending, transfers.errors.values().next().cloned().or(refusal));
+            let download = transfers.errors.iter().find_map(|(job, error)| matches!(job, Transfer::Download(_)).then(|| error.to_string()));
+            report(status, host_name, role, pending, download.or(refusal));
         }
         send = false;
         tokio::select! {
@@ -505,7 +517,7 @@ async fn session(
                 send = true;
                 match result {
                     Err(Error::SignIn) => return Err(Error::SignIn),
-                    Err(e) => { transfers.errors.insert(job, e.to_string()); }
+                    Err(e) => { transfers.errors.insert(job, e); }
                     Ok(()) => if let Transfer::Upload(hash) = job {
                         transfers.uploaded.insert(hash);
                     }
@@ -614,7 +626,7 @@ async fn recover(options: &ReplicaOptions, files: &Folder, hash: &str, size: u64
         None
     })
     .await;
-    let Ok(Some(data)) = found else { return Err(Error::Sync(format!("Missing file {hash}"))) };
+    let Ok(Some(data)) = found else { return Err(kastalia_storage::Error::MissingBlob(hash.to_owned()).into()) };
     files.put(&data)?;
     Ok(data)
 }
@@ -645,7 +657,7 @@ struct Transfers {
     tasks: tokio::task::JoinSet<(Transfer, Result<()>)>,
     active: BTreeSet<Transfer>,
     uploaded: BTreeSet<String>,
-    errors: BTreeMap<Transfer, String>,
+    errors: BTreeMap<Transfer, Error>,
     waiting: BTreeMap<i64, Envelope>,
 }
 
@@ -677,23 +689,46 @@ impl Transfers {
             self.waiting.insert(seq, e);
         }
         let mut ready = Vec::new();
+        let mut unavailable = Vec::new();
         for (seq, e) in std::mem::take(&mut self.waiting) {
+            let mut fetching = false;
             let mut missing = false;
             for (hash, size) in attachments(&e) {
                 if !files.has(&hash)? {
-                    missing = true;
-                    self.start(options, files, Transfer::Download(hash), size);
+                    let job = Transfer::Download(hash);
+                    if self.errors.contains_key(&job) {
+                        missing = true;
+                    } else {
+                        fetching = true;
+                        self.start(options, files, job, size);
+                    }
                 }
             }
-            if missing {
+            if fetching {
                 self.waiting.insert(seq, e);
+            } else if missing {
+                unavailable.push(e);
             } else {
                 ready.push(e);
             }
         }
-        if !ready.is_empty() {
+        if !ready.is_empty() || !unavailable.is_empty() {
             let link = options.link;
-            run(host, move |graph| Ok(graph.workspace_mut()?.apply_remote(Some(link), &ready)?)).await?;
+            let waiting = run(host, move |graph| {
+                let workspace = graph.workspace_mut()?;
+                if !ready.is_empty() {
+                    workspace.apply_remote(Some(link), &ready)?;
+                }
+                apply_superseded(workspace, link, unavailable)
+            })
+            .await?;
+            for e in waiting {
+                self.waiting.insert(e.server_seq.expect("sequenced operation"), e);
+            }
+            self.errors.retain(|job, _| match job {
+                Transfer::Download(hash) => self.waiting.values().any(|e| blob_hashes(&e.op).contains(hash)),
+                Transfer::Upload(_) => true,
+            });
         }
         Ok(last)
     }
@@ -748,21 +783,47 @@ async fn push(
         after = last;
         let mut ready = Vec::new();
         let mut refused = Vec::new();
-        for e in &page {
-            let mut waiting = false;
+        let mut unavailable = Vec::new();
+        'op: for e in &page {
+            let mut fetching = false;
+            let mut missing = None;
             for (hash, size) in attachments(e) {
                 if !transfers.uploaded.contains(&hash) {
-                    waiting = true;
                     let job = Transfer::Upload(hash);
-                    if let Some(error) = transfers.errors.get(&job) {
-                        refused.push((e.device, e.counter, error.clone()));
-                        break;
+                    match transfers.errors.get(&job) {
+                        Some(error @ Error::Storage(kastalia_storage::Error::MissingBlob(_))) => missing = Some(error.to_string()),
+                        Some(error) => {
+                            refused.push((e.device, e.counter, error.to_string()));
+                            continue 'op;
+                        }
+                        None => {
+                            fetching = true;
+                            transfers.start(options, files, job, size);
+                        }
                     }
-                    transfers.start(options, files, job, size);
                 }
             }
-            if !waiting {
-                ready.push(e);
+            if !fetching {
+                if let Some(reason) = missing {
+                    unavailable.push((e, reason));
+                } else {
+                    ready.push(e);
+                }
+            }
+        }
+        if !unavailable.is_empty() {
+            let check: Vec<_> = unavailable.iter().map(|(e, _)| (*e).clone()).collect();
+            let old = run(host, move |graph| {
+                let merge = graph.workspace_mut()?.store().merge();
+                Ok(check.iter().map(|e| e.blob_superseded(merge, &[])).collect::<Vec<_>>())
+            })
+            .await?;
+            for ((e, reason), superseded) in unavailable.into_iter().zip(old) {
+                if superseded {
+                    ready.push(e);
+                } else {
+                    refused.push((e.device, e.counter, reason));
+                }
             }
         }
         let mut batches = vec![ready.as_slice()];

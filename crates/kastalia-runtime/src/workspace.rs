@@ -16,7 +16,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -165,7 +165,7 @@ impl Workspace {
         Self::open_inner(path.as_ref(), blobs, principal, None)
     }
 
-    /// Match the graph's registered accounts before any automatic namespace edit.
+    /// Match the registered accounts before namespace edits and blob collection.
     pub fn open_registered(path: &Path, links: &[(&str, &str)]) -> Result<Self> {
         Self::open_inner(path, Box::new(Folder::open(files_folder(path))?), LOCAL, Some(links))
     }
@@ -416,8 +416,15 @@ impl Workspace {
     }
 
     pub fn apply_remote_at(&mut self, link: Option<i64>, envelopes: &[Envelope], wall_ms: i64) -> Result<Applied> {
+        self.apply_remote_with_missing(link, envelopes, wall_ms, &BTreeSet::new())
+    }
+
+    /// Validate any unavailable blobs against the writes admitted at this wall time.
+    pub fn apply_remote_with_missing(
+        &mut self, link: Option<i64>, envelopes: &[Envelope], wall_ms: i64, missing: &BTreeSet<String>,
+    ) -> Result<Applied> {
         self.save_pending()?;
-        let batch = self.store.prepare_remote(link, envelopes, wall_ms)?;
+        let batch = self.store.prepare_with_missing(link, envelopes, wall_ms, missing)?;
         let winners: std::collections::BTreeSet<_> = batch.delta.fields.values().flatten().collect();
         let applied = batch.delta.accepted.iter().filter(|v| winners.contains(v)).count();
         let result = Applied {
@@ -772,7 +779,7 @@ impl Workspace {
         self.apply(DetachFile { node, file })
     }
 
-    /// Moves blobs absent from the graph, hidden nodes and retained operations to
+    /// Moves blobs absent from live and hidden nodes, deferred writes and any required relay history to
     /// the store's trash, and returns how many went. Blobs named again are brought back from the trash,
     /// and blobs that have waited there for [`BLOB_TRASH_KEPT`] are deleted for good. Only names this
     /// build can read count, so the trash is what keeps a newer build's files safe from an older one.
@@ -791,7 +798,7 @@ impl Workspace {
         });
         let held: std::collections::HashSet<String> = self.blobs.list()?.into_iter().collect();
         // Include bytes in the trash of an earlier version before purging it.
-        referenced.extend(self.store.historical_blobs()?);
+        referenced.extend(self.store.retained_blobs()?);
         // A Blob Moved to the Trash That Something Names Again, Such as an Older Build's Graph, Comes Back.
         for hash in referenced.difference(&held) {
             if kastalia_blobs::check(hash).is_ok() {

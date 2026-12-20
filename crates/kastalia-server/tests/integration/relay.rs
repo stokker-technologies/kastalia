@@ -467,6 +467,99 @@ async fn slow_files_leave_the_same_link_writable_in_both_directions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn publish_after_local_purge() {
+    let root = tempfile::tempdir().unwrap();
+    let id = NodeId::generate();
+    let site = Site::new(&root.path().join("server"), id).await;
+    let path = root.path().join("publisher");
+    let publisher = Bridge::open(&path, id).await;
+    let page = publisher.page("Local").await;
+    let file = on(&publisher.host, move |g| {
+        let file = g.attach(page, "gone.txt", b"gone").unwrap();
+        g.detach(page, file.id).unwrap();
+        let blobs = g.workspace_mut().unwrap().blobs();
+        let first = blobs.put(b"initial picture").unwrap();
+        let second = blobs.put(b"updated picture").unwrap();
+        let block = g.insert_block(page, Position::Last, &format!("blob:{first}")).unwrap();
+        g.set_content(block, &format!("blob:{second}")).unwrap();
+        g.set_content(block, "no picture").unwrap();
+        file
+    })
+    .await;
+    publisher.close().await;
+    let mut publisher = Bridge::open(&path, id).await;
+    on(&publisher.host, |g| {
+        let ws = g.workspace_mut().unwrap();
+        assert_eq!(ws.collect_blobs().unwrap(), 3);
+        assert_eq!(ws.blobs().purge(Duration::ZERO).unwrap(), 3);
+        assert!(ws.blobs().list().unwrap().is_empty());
+    })
+    .await;
+    let total = count(&publisher.db);
+    let mut live = Bridge::open(&root.path().join("live"), id).await;
+    live.connect(&[&site]).await;
+    let synced = |bridge: &Bridge| matches!(*bridge.links[0].1.status().borrow(), Status::Online { pending: 0, refusal: None, .. });
+    eventually("the receiver to subscribe", || async { synced(&live) }).await;
+    publisher.connect(&[&site]).await;
+    settled(&[&site], &[&publisher, &live], total).await;
+    eventually("the historical references to settle", || async { synced(&publisher) && synced(&live) }).await;
+    let joined = join_server(&site.address, id, &root.path().join("joined")).await.unwrap();
+    let reader = Store::open_read_only(&joined.database).unwrap();
+    let server = Store::open_read_only(&site.db).unwrap();
+    assert_eq!(reader.cursor(joined.link).unwrap(), total);
+    assert_eq!(reader.graph(), server.graph());
+    assert_eq!(reader.merge().ledger(), server.merge().ledger());
+    assert!(reader.graph().node(page).unwrap().file(file.id).is_none());
+    assert!(reader.changes_since(0).unwrap().iter().any(|e| {
+        matches!(&e.op.op,Some(kastalia_protocol::model::v1::op::Op::File(put)) if put.id==file.id.to_string() && put.file.is_none())
+    }));
+    drop((reader, server));
+    live.close().await;
+    publisher.close().await;
+    site.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_an_admitted_detach_can_supersede_a_missing_put() {
+    let root = tempfile::tempdir().unwrap();
+    let id = NodeId::generate();
+    let site = Site::new(&root.path().join("server"), id).await;
+    let source = Bridge::open(&root.path().join("source"), id).await;
+    let page = source.page("Files").await;
+    on(&source.host, move |g| {
+        let file = g.attach(page, "missing", b"not uploaded").unwrap();
+        g.detach(page, file.id).unwrap();
+    })
+    .await;
+    let rows = Store::open_read_only(&source.db).unwrap().unsent(1, 100).unwrap();
+    let mut ops: Vec<_> = rows.iter().map(kastalia_engine::sync::convert::envelope_to_pb).collect();
+    let detach = ops.pop().unwrap();
+    let put = ops.pop().unwrap();
+    let (transport, origin) = server_transport(&site.address).unwrap();
+    let mut client = SyncServiceClient::with_origin(transport, origin);
+    let request = |ops| PushRequest { graph: id.to_string(), ops };
+    client.push(request(ops)).await.unwrap();
+    let head = count(&site.db);
+    let mut future = detach.clone();
+    future.hlc = i64::MAX;
+    let mut invalid = detach.clone();
+    let Some(kastalia_protocol::model::v1::op::Op::File(write)) = &mut invalid.op.as_mut().unwrap().op else { panic!("expected detach") };
+    write.node = "invalid".into();
+    for batch in [vec![put.clone()], vec![put.clone(), future], vec![put.clone(), invalid]] {
+        let error = client.push(request(batch)).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("Missing file"));
+        assert_eq!(count(&site.db), head);
+    }
+    let acks = client.push(request(vec![put, detach])).await.unwrap().into_inner().acks;
+    assert_eq!(acks.len(), 2);
+    assert_eq!(count(&site.db), head + 2);
+    assert!(Store::open_read_only(&site.db).unwrap().graph().node(page).unwrap().files.is_empty());
+    source.close().await;
+    site.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn missing_attachment() {
     let root = tempfile::tempdir().unwrap();
     let id = NodeId::generate();

@@ -96,16 +96,16 @@ impl From<ChangeRecord> for Envelope {
 }
 
 impl Store {
-    /// Retained originals can be requested by a server years after a detach.
-    pub fn historical_blobs(&self) -> Result<std::collections::HashSet<String>> {
+    /// Deferred writes always need their bytes. Only linked graphs and hosts also retain originals for relay.
+    pub fn retained_blobs(&self) -> Result<std::collections::HashSet<String>> {
         let mut stmt = self.connection.prepare(
             // Deferred envelopes have no op column. A File oneof starts with the protobuf
             // length-delimited field 9 tag (0x4a).
-            "SELECT payload FROM changes WHERE provisional=0 AND
+            "SELECT payload FROM changes WHERE ?1 AND provisional=0 AND
              (op='file' OR (op IN ('text','create') AND instr(payload,CAST('blob:' AS BLOB))>0))
              UNION ALL SELECT payload FROM deferred WHERE substr(payload,1,1)=x'4a' OR instr(payload,CAST('blob:' AS BLOB))>0",
         )?;
-        let mut rows = stmt.query([])?;
+        let mut rows = stmt.query([self.is_hosting() || self.has_links()?])?;
         let mut hashes = std::collections::HashSet::new();
         while let Some(row) = rows.next()? {
             let op = kastalia_protocol::decode(&row.get::<_, Vec<u8>>(0)?)?;
@@ -454,7 +454,7 @@ impl Log {
 
 /* === Public Functions === */
 
-/// File puts and inline drawing references both need their bytes on each server.
+/// File puts and inline drawing references share the same byte transfer path.
 pub fn blob_hashes(op: &proto::Op) -> Vec<String> {
     use proto::op::Op as Variant;
     let text = match &op.op {
