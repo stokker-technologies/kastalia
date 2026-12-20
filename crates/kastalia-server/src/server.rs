@@ -28,7 +28,7 @@ use tonic::Status;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
-use crate::relay::{Released, Relays, SyncRouter};
+use crate::relay::{Relays, Released, SyncRouter};
 use crate::secret;
 use kastalia_domain::NodeId;
 use kastalia_engine::Host;
