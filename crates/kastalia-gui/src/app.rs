@@ -198,6 +198,8 @@ pub struct Outliner {
     pub(crate) query_cell: Entity<InputState>,
     pub(crate) query_cell_edit: Option<crate::query::CellEdit>,
     pub(crate) code_language: Entity<InputState>,
+    /// Holds the code box, so focus inside it, its toolbar's menus included, keeps it editing.
+    pub(crate) code_box: FocusHandle,
     /// The search palette, opened with Ctrl+K.
     pub(crate) search: crate::search::Search,
     /// The find and replace bar, opened with Ctrl+F.
@@ -495,6 +497,7 @@ impl Outliner {
             query_cell,
             query_cell_edit: None,
             code_language,
+            code_box: cx.focus_handle(),
             search,
             find,
             palette_state,
