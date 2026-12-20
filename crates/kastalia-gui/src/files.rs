@@ -118,6 +118,13 @@ impl Outliner {
         let mut at = 0;
         while at < rows.len() {
             let (id, depth) = rows[at];
+            // A Layout Block Takes Its Subtree Along, to Draw Its Children Side by Side.
+            if let Some(layout) = self.layout_of(id) {
+                let end = rows[at + 1..].iter().position(|(_, level)| *level <= depth).map_or(rows.len(), |offset| at + 1 + offset);
+                out.push(self.render_layout(id, depth, layout, &rows[at + 1..end], hosts, cx));
+                at = end;
+                continue;
+            }
             if self.gallery_file(id, host, cx).is_none() {
                 out.push(self.render_block_in(id, depth, hosts, cx));
                 at += 1;

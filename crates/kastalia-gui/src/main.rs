@@ -54,6 +54,7 @@ mod find;
 mod format;
 mod graphs;
 mod keymap;
+mod layouts;
 mod lock;
 mod math;
 #[cfg_attr(not(feature = "media"), path = "media_disabled.rs")]

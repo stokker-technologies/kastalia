@@ -528,10 +528,12 @@ impl Outliner {
             // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup, with Formulas
             // Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
             let scale = crate::format::heading_scale(&node.content);
+            let layout = markup::layout(&node.content).map(|layout| (layout.kind, layout.tracks));
             let rendered = (!editing).then(|| match Fenced::of(&node.content) {
                 Some(fenced) => Err(AtRest::Fenced(fenced)),
                 None => match kastalia_domain::markup::embed(&node.content) {
                     Some(embed) => Err(AtRest::Embed(embed)),
+                    None if layout.is_some() => Err(AtRest::Layout(layout.unwrap_or((markup::LayoutKind::Columns, 2)))),
                     None => Ok((
                         text::body(&node.content, &self.palette, &self.math, &self.snippets, scale, &|target| graph.ref_text(target)),
                         scale,
@@ -551,8 +553,12 @@ impl Outliner {
             });
             // An Empty Leaf Among Siblings Is a Spacer: Only Its Row Is Stored, and It Is Drawn as a Gap.
             // An Only Child Stays Visible, So an Empty Page Still Shows Where to Write.
-            let siblings = node.parent.and_then(|parent| graph.node(parent)).map_or(0, |parent| parent.children.len());
+            // A Column or Cell of a Layout Is Never a Spacer: an Empty One Still Shows Where to Write.
+            let parent_node = node.parent.and_then(|parent| graph.node(parent));
+            let siblings = parent_node.map_or(0, |parent| parent.children.len());
+            let cell = parent_node.is_some_and(|parent| markup::layout(&parent.content).is_some());
             let spacer = siblings > 1
+                && !cell
                 && node.content.trim().is_empty()
                 && node.children.is_empty()
                 && node.files.is_empty()
@@ -580,6 +586,7 @@ impl Outliner {
             Some(Ok((rendered, scale, heading))) => self.render_text(id, rendered, scale, heading, cx).into_any_element(),
             Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, host, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
+            Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_head(id, kind, tracks, cx),
             None => {
                 // The Slash Palette and the Link List Open Under the Editor, Painted Above the Blocks That Follow.
                 let top = line_px(cx) + px(6.);
@@ -977,6 +984,7 @@ impl Outliner {
 enum AtRest {
     Fenced(Fenced),
     Embed(kastalia_domain::markup::Embed),
+    Layout((markup::LayoutKind, usize)),
 }
 
 /* === Public Functions === */

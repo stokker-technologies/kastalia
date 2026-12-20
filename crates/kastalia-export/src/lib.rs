@@ -582,6 +582,36 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn layout_blocks_export_their_children_as_the_typst_call_body() {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        let mut node = Node::page("Layouts", None);
+        let add = |graph: &mut Graph, parent: NodeId, content: &str| {
+            let id = NodeId::generate();
+            graph.nodes.insert(id, Node::block(parent, content));
+            id
+        };
+        let columns = add(&mut graph, page, "#columns(2)");
+        let grid = add(&mut graph, page, "#grid(columns: 3, gutter: 1em)");
+        node.children = vec![columns, grid];
+        let cells: Vec<NodeId> = ["Left", "Right"].iter().map(|text| add(&mut graph, columns, text)).collect();
+        graph.nodes.get_mut(&columns).unwrap().children = cells;
+        let cells: Vec<NodeId> = ["A", "B", "C", "D"].iter().map(|text| add(&mut graph, grid, text)).collect();
+        let under = add(&mut graph, cells[0], "Under A");
+        graph.nodes.get_mut(&cells[0]).unwrap().children.push(under);
+        graph.nodes.get_mut(&grid).unwrap().children = cells;
+        graph.nodes.insert(page, node);
+        assert!(document::snippet_sources_of(&graph, &[page]).is_empty(), "layouts are not sandbox snippets");
+        let prepared = Prepared::without_images(&graph, &[(page, 0)], &Diagrams::new(), &Snippets::new()).unwrap();
+        let source = &prepared.document.source;
+        assert!(source.contains("#columns(2)[\n#\"Left\"\n\n#colbreak()\n\n#\"Right\"\n\n]"), "{source}");
+        assert!(source.contains("#grid(columns: 3, gutter: 1em, [\n#\"A\"\n\n#nested(1)["), "{source}");
+        assert!(source.contains("[\n#\"D\"\n\n])"), "{source}");
+        let pdf = Exporter::new().export(&prepared, &Template::default(), Standard::Pdf).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+
+    #[::core::prelude::v1::test]
     fn pages_export_to_pdf() {
         let blobs = Memory::default();
         let (graph, page) = graph(&blobs);

@@ -90,6 +90,7 @@ pub enum Group {
     Diagrams,
     Tasks,
     Insert,
+    Layout,
     Format,
     Templates,
 }
@@ -123,6 +124,9 @@ pub enum Action {
     /// Writes an empty drawing and opens it for drawing.
     Drawing,
 
+    /// Makes the block this Typst layout call with this many empty columns or cells under it.
+    Layout { call: &'static str, cells: usize },
+
     /// Makes the block a task with this status, or a plain block again.
     Task(Option<Status>),
 
@@ -144,6 +148,7 @@ impl Group {
             Self::Tasks => "Tasks",
             Self::Insert => "Insert",
             Self::Format => "Format",
+            Self::Layout => "Layout",
             Self::Templates => "Templates",
         }
     }
@@ -287,6 +292,33 @@ impl Default for Commands {
                 command("audio", "Audio", Group::Insert, &["recording", "sound"], "Add a Recording", Action::Attach(FileKind::Audio)),
                 command("video", "Video", Group::Insert, &["movie", "film"], "Add a Video", Action::Attach(FileKind::Video)),
                 command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", Action::Timestamp),
+                command(
+                    "columns",
+                    "Two Columns",
+                    Group::Layout,
+                    &["layout", "2 columns", "side by side", "split"],
+                    "#columns(2)",
+                    Action::Layout { call: "#columns(2)", cells: 2 },
+                ),
+                command(
+                    "columns-3",
+                    "Three Columns",
+                    Group::Layout,
+                    &["layout", "3 columns", "side by side"],
+                    "#columns(3)",
+                    Action::Layout { call: "#columns(3)", cells: 3 },
+                ),
+                command(
+                    "grid",
+                    "Grid",
+                    Group::Layout,
+                    &["layout", "table", "cells", "tiles", "cards"],
+                    "#grid(columns: 3, gutter: 1em)",
+                    Action::Layout {
+                        call: "#grid(columns: 3, gutter: 1em)",
+                        cells: 6,
+                    },
+                ),
                 command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
                 command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
                 command("raw", "Raw", Group::Format, &["inline code", "monospace", "verbatim"], "` … `", wrap("`", "`")),
@@ -419,7 +451,12 @@ impl Outliner {
                 let length = link.len();
                 (link, length)
             }
-            Action::Attach(_) | Action::Task(_) | Action::MakeTemplate | Action::Template(_) | Action::Prefix(_) => (String::new(), 0),
+            Action::Attach(_)
+            | Action::Task(_)
+            | Action::MakeTemplate
+            | Action::Template(_)
+            | Action::Prefix(_)
+            | Action::Layout { .. } => (String::new(), 0),
             Action::Drawing => {
                 let fence = kastalia_ink::Drawing::new().fence();
                 let length = fence.len();
@@ -448,6 +485,12 @@ impl Outliner {
         {
             self.commit_text(window, cx);
             self.name_template(block, window, cx);
+        }
+        if let Action::Layout { call, cells } = command.action
+            && let Some(block) = self.editing
+        {
+            let text = self.editor.read(cx).value().trim().to_owned();
+            self.make_layout(block, call, cells, text, window, cx);
         }
         if let Action::Template(template) = command.action
             && let Some(block) = self.editing
@@ -608,6 +651,13 @@ mod tests {
         }
         assert_eq!(names("code-")[0], "Code Block");
         assert_eq!(names("page-ref"), vec!["Page Reference"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn layout_commands_come_first_for_their_words() {
+        assert_eq!(names("col")[..2], ["Two Columns", "Three Columns"]);
+        assert_eq!(names("grid")[0], "Grid");
+        assert!(names("layout").starts_with(&["Two Columns".to_owned(), "Three Columns".to_owned(), "Grid".to_owned()]));
     }
 
     #[::core::prelude::v1::test]
