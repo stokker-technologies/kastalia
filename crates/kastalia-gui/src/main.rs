@@ -44,6 +44,7 @@ mod drawing;
 mod error;
 mod export;
 mod fenced;
+mod figure;
 mod files;
 mod find;
 mod format;

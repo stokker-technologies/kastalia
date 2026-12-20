@@ -666,7 +666,7 @@ fn file_name(title: &str, format: Format) -> String {
 }
 
 /// `title` with the characters that file systems refuse replaced, never empty.
-fn file_stem(title: &str) -> String {
+pub(crate) fn file_stem(title: &str) -> String {
     let safe: String = title
         .chars()
         .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })

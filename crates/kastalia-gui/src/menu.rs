@@ -114,6 +114,10 @@ impl Menus {
                 MenuItem::action("Pages as PDF…", ExportPdf),
                 MenuItem::action("Pages as Markdown…", ExportMarkdown),
                 MenuItem::action("Graph as Markdown…", ExportGraphMarkdown),
+                MenuItem::separator(),
+                MenuItem::action("Drawing or Diagram as PNG…", crate::figure::ExportFigurePng),
+                MenuItem::action("Drawing or Diagram as SVG…", crate::figure::ExportFigureSvg),
+                MenuItem::action("Drawing or Diagram as PDF…", crate::figure::ExportFigurePdf),
             ])),
             MenuItem::submenu(
                 Menu::new("Backups")

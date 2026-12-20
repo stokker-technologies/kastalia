@@ -45,6 +45,7 @@ use crate::app::{Caret, Outliner, key};
 use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
+use crate::figure::figure_menu;
 use crate::theme::{Palette, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
@@ -687,17 +688,17 @@ impl Outliner {
             .context_menu(move |popup, _, _| {
                 let (image, source, delete) = (outliner.clone(), outliner.clone(), outliner.clone());
                 let image_body = menu_body.clone();
-                popup
+                let popup = popup
                     .item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
                         image.update(cx, |this, cx| this.copy_drawing(&image_body, cx)).ok();
                     }))
                     .item(PopupMenuItem::new("Edit Source").on_click(move |_, window, cx| {
                         source.update(cx, |this, cx| this.edit(id, Caret::End, window, cx)).ok();
                     }))
-                    .separator()
-                    .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
-                        delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
-                    }))
+                    .separator();
+                figure_menu(popup, id, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
+                    delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
+                }))
             });
         HoverTools::new(("drawing-tools", key(id)), content)
             .tool(ToolButton::new("copy", "copy").on_click(cx.listener(move |this, _, _, cx| {
@@ -787,6 +788,7 @@ impl Outliner {
                     this.delete_selected(cx);
                 })))
             })
+            .child(self.figure_export_button(sketch.block, cx))
             .child(ToolButton::new("undo", "undo-2").on_click(cx.listener(|this, _, window, cx| this.history(true, window, cx))))
             .child(separator())
             .child(view)
@@ -1107,7 +1109,7 @@ fn decode_picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 }
 
 /// A colour as 8-bit RGB.
-fn rgb(colour: Hsla) -> [u8; 3] {
+pub(crate) fn rgb(colour: Hsla) -> [u8; 3] {
     let rgba = Rgba::from(colour);
     [rgba.r, rgba.g, rgba.b].map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8)
 }

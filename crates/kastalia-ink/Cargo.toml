@@ -26,6 +26,7 @@ publish.workspace = true
 
 [dependencies]
 # UI
+base64 = { workspace = true }
 image = { workspace = true }
 tiny-skia = { workspace = true }
 
