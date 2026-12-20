@@ -34,6 +34,7 @@ pub fn envelope_to_pb(envelope: &Envelope) -> pb::Envelope {
         batch: envelope.batch,
         op: Some(envelope.op.clone()),
         seq: envelope.server_seq.unwrap_or(0),
+        ..pb::Envelope::default()
     }
 }
 

@@ -434,7 +434,8 @@ impl Outliner {
             async move {
                 let mut client = accounts(&url, "")?;
                 let info = client.get_server_info(pb::GetServerInfoRequest {}).await.map_err(status)?.into_inner();
-                let begun = client.begin_sign_in(pb::BeginSignInRequest { device_name }).await.map_err(status)?.into_inner();
+                let begun =
+                    client.begin_sign_in(pb::BeginSignInRequest { device_name, ..Default::default() }).await.map_err(status)?.into_inner();
                 Ok((info.name, begun))
             }
         };
@@ -770,7 +771,11 @@ impl Outliner {
         }
         let approving = async move {
             let mut client = accounts(&session.url, &session.token)?;
-            let request = pb::ApproveSignInRequest { user_code, approve: true };
+            let request = pb::ApproveSignInRequest {
+                user_code,
+                approve: true,
+                ..Default::default()
+            };
             Ok(client.approve_sign_in(request).await.map_err(status)?.into_inner().device_name)
         };
         self.server_call(false, approving, window, cx, |this, device, window, cx| {

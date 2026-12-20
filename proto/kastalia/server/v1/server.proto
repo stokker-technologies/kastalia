@@ -63,6 +63,23 @@ service AccountService {
   rpc ListShareCodes(ListShareCodesRequest) returns (ListShareCodesResponse);
   // Withdraws one of the caller's share codes, so nobody can redeem it any more.
   rpc RevokeShareCode(RevokeShareCodeRequest) returns (RevokeShareCodeResponse);
+  // Shows a waiting sign-in's device name and request key, so the approving device can show the
+  // matching code and seal the account key to it.
+  rpc GetSignIn(GetSignInRequest) returns (GetSignInResponse);
+  // Records the caller's account public keys, once, and stores wrapped copies of its account key.
+  rpc SetAccountKeys(SetAccountKeysRequest) returns (SetAccountKeysResponse);
+  // Reads the caller's account public keys and the wrapped copies of its account key.
+  rpc GetAccountKeys(GetAccountKeysRequest) returns (GetAccountKeysResponse);
+  // Removes one wrapped copy of the caller's account key, such as a replaced recovery password.
+  rpc DeleteAccountKey(DeleteAccountKeyRequest) returns (DeleteAccountKeyResponse);
+  // Reads the public keys of a graph's owner and members, to seal its graph key to them.
+  rpc GetMemberKeys(GetMemberKeysRequest) returns (GetMemberKeysResponse);
+  // Stores a graph's key sealed to member accounts; an existing copy is never replaced.
+  rpc PutGraphKeys(PutGraphKeysRequest) returns (PutGraphKeysResponse);
+  // Reads the caller's sealed copies of a graph's keys, every epoch.
+  rpc GetGraphKeys(GetGraphKeysRequest) returns (GetGraphKeysResponse);
+  // Records the calling device's signing key, enrolled by its account key.
+  rpc EnrollDevice(EnrollDeviceRequest) returns (EnrollDeviceResponse);
 }
 
 // === Requests and Responses === //
@@ -102,6 +119,8 @@ message RedeemCodeResponse {
 message BeginSignInRequest {
   // The device's name, shown to the person who approves it.
   string device_name = 1;
+  // A one-time X25519 public key the approving device seals the account key to.
+  bytes request_key = 2;
 }
 
 // What the new device shows and polls with.
@@ -128,6 +147,8 @@ message CompleteSignInResponse {
   SignInState state = 1;
   // The new device and its token, once, when the state is approved.
   SignedIn signed_in = 2;
+  // The account key sealed to the request key, once, when the approving device sent it.
+  bytes sealed_account_key = 3;
 }
 
 // Approves or denies a waiting sign-in.
@@ -136,6 +157,8 @@ message ApproveSignInRequest {
   string user_code = 1;
   // Whether to approve it; false denies it.
   bool approve = 2;
+  // The account key sealed to the waiting device's request key, when approving.
+  bytes sealed_account_key = 3;
 }
 
 // The sign-in that was approved or denied.
@@ -350,6 +373,99 @@ message RevokeShareCodeRequest {
 // The share code no longer works.
 message RevokeShareCodeResponse {}
 
+// Asks for a waiting sign-in.
+message GetSignInRequest {
+  // The code the waiting device shows.
+  string user_code = 1;
+}
+
+// A waiting sign-in.
+message GetSignInResponse {
+  // The name the waiting device gave.
+  string device_name = 1;
+  // The waiting device's one-time public key; empty when it sent none.
+  bytes request_key = 2;
+}
+
+// The caller's account keys.
+message SetAccountKeysRequest {
+  // The account's public keys. They are set once and cannot change.
+  AccountPublicKeys public_keys = 1;
+  // Wrapped copies of the account key to add or replace, one per recovery method.
+  repeated WrappedAccountKey wrapped = 2;
+}
+
+// The account keys were stored.
+message SetAccountKeysResponse {}
+
+// Asks for the caller's account keys.
+message GetAccountKeysRequest {}
+
+// The caller's account keys.
+message GetAccountKeysResponse {
+  // The account's public keys; unset before the account has any.
+  AccountPublicKeys public_keys = 1;
+  // The wrapped copies of the account key.
+  repeated WrappedAccountKey wrapped = 2;
+}
+
+// Removes a wrapped copy of the caller's account key.
+message DeleteAccountKeyRequest {
+  // The recovery method whose copy to remove.
+  string method = 1;
+}
+
+// The copy was removed.
+message DeleteAccountKeyResponse {}
+
+// Asks for the public keys of a graph's members.
+message GetMemberKeysRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The public keys of a graph's owner and members.
+message GetMemberKeysResponse {
+  // One entry per account that has public keys; members without keys are left out.
+  repeated MemberKeys members = 1;
+  // The graph's latest key epoch on the server; 0 before it has a key.
+  uint32 epoch = 2;
+}
+
+// Stores sealed graph keys.
+message PutGraphKeysRequest {
+  // The graph's id.
+  string graph = 1;
+  // The graph key sealed to member accounts.
+  repeated WrappedGraphKey keys = 2;
+}
+
+// The graph keys were stored.
+message PutGraphKeysResponse {}
+
+// Asks for the caller's graph keys.
+message GetGraphKeysRequest {
+  // The graph's id.
+  string graph = 1;
+}
+
+// The caller's sealed graph keys.
+message GetGraphKeysResponse {
+  // The caller's copies, oldest epoch first.
+  repeated WrappedGraphKey keys = 1;
+}
+
+// Enrolls the calling device's signing key.
+message EnrollDeviceRequest {
+  // The device's Ed25519 public key.
+  bytes signing_key = 1;
+  // The account signing key's signature over the device id and its signing key.
+  bytes enrollment = 2;
+}
+
+// The device's signing key was recorded.
+message EnrollDeviceResponse {}
+
 // === Messages === //
 
 // A signed-in device and its token.
@@ -457,6 +573,40 @@ message ShareCode {
   int64 expires_at = 6;
   // How many more people can use it; unset for any number until it expires.
   optional uint32 uses_left = 7;
+}
+
+// An account's public keys.
+message AccountPublicKeys {
+  // The X25519 key graph keys are sealed to.
+  bytes exchange = 1;
+  // The Ed25519 key that enrolls the account's devices.
+  bytes signing = 2;
+}
+
+// The account key wrapped by one recovery method.
+message WrappedAccountKey {
+  // The method: "password", "passkey" or "recovery_kit".
+  string method = 1;
+  // The wrapped account key.
+  bytes wrapped = 2;
+}
+
+// A member's public keys.
+message MemberKeys {
+  // The member's account id.
+  string account = 1;
+  // Their public keys.
+  AccountPublicKeys public_keys = 2;
+}
+
+// A graph key sealed to one account for one epoch.
+message WrappedGraphKey {
+  // The account it is sealed to.
+  string account = 1;
+  // The key's epoch.
+  uint32 epoch = 2;
+  // The sealed key.
+  bytes wrapped = 3;
 }
 
 // === Enums === //

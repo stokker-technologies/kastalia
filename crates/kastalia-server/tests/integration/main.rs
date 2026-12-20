@@ -28,6 +28,7 @@ use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, follow_state,
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_server::{Config, Server};
 
+mod keys;
 mod relay;
 
 /* === Structs === */
@@ -224,15 +225,28 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     let nobody = ServerAddress { url: url.clone(), token: String::new() };
     assert!(join_server(&nobody, id, &tempfile::tempdir().unwrap().path().join("Notes")).await.is_err());
 
-    // A Device Signs In by Showing a Code the Laptop Approves.
+    // A Device Signs In by Showing a Code the Laptop Approves, Which Seals the Account Key to It.
+    let account_key = kastalia_crypto::AccountKey::generate().unwrap();
+    let (request_secret, request_key) = kastalia_crypto::seal::request_key().unwrap();
     let mut tablet = accounts(&url, "");
-    let begun = tablet.begin_sign_in(pb::BeginSignInRequest { device_name: "Tablet".into() }).await.unwrap().into_inner();
+    let begun = tablet
+        .begin_sign_in(pb::BeginSignInRequest {
+            device_name: "Tablet".into(),
+            request_key: request_key.to_vec(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
     let waiting = tablet.complete_sign_in(pb::CompleteSignInRequest { request: begun.request.clone() }).await.unwrap().into_inner();
     assert_eq!(waiting.state, pb::SignInState::Pending as i32);
+    let shown = client.get_sign_in(pb::GetSignInRequest { user_code: begun.user_code.clone() }).await.unwrap().into_inner();
+    assert_eq!((shown.device_name.as_str(), shown.request_key.as_slice()), ("Tablet", request_key.as_slice()));
+    let sealed = kastalia_crypto::seal::seal_to(&request_key, account_key.seed().as_bytes(), b"sign-in").unwrap();
     let approved = client
         .approve_sign_in(pb::ApproveSignInRequest {
             user_code: begun.user_code.clone(),
             approve: true,
+            sealed_account_key: sealed,
         })
         .await
         .unwrap()
@@ -240,9 +254,12 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
     assert_eq!(approved.device_name, "Tablet");
     let done = tablet.complete_sign_in(pb::CompleteSignInRequest { request: begun.request.clone() }).await.unwrap().into_inner();
     assert_eq!(done.state, pb::SignInState::Approved as i32);
+    let opened = kastalia_crypto::seal::open(&request_secret, &done.sealed_account_key, b"sign-in").unwrap();
+    assert_eq!(opened, account_key.seed().as_bytes());
     let tablet_token = done.signed_in.unwrap().token;
     let twice = tablet.complete_sign_in(pb::CompleteSignInRequest { request: begun.request }).await.unwrap().into_inner();
     assert_eq!(twice.state, pb::SignInState::Expired as i32, "an approval is collected once");
+    assert!(twice.sealed_account_key.is_empty());
 
     // Revoking the Phone Stops Its Token.
     let devices = client.list_devices(pb::ListDevicesRequest::default()).await.unwrap().into_inner().devices;

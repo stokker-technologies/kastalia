@@ -38,4 +38,4 @@ pub mod unlock;
 
 pub use error::{Error, Result};
 pub use key::{AccountKey, AccountPublic, GraphKey, Key, fingerprint};
-pub use sign::{DeviceKey, DevicePublic, Signature};
+pub use sign::{DeviceKey, DevicePublic, Signature, enrollment};
