@@ -2153,6 +2153,7 @@ impl Render for Outliner {
                     .child(self.render_main(cx))
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
+            .children(self.render_status())
             .children(self.render_whiteboard(cx))
             .children(self.render_diagram_board(cx))
             .children(self.render_search(cx))

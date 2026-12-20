@@ -218,7 +218,7 @@ impl Outliner {
     pub(crate) fn render_lock(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let pack = crate::pack::Pack::get(cx);
-        let logo = pack.logo(crate::pack::Treatment::Transparent, palette.dark);
+        let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, px(64.));
         let pin = self.settings.lock.with == Unlock::Pin;
         let checking = self.lock.checking;
         let label = if checking { "Checking…" } else { "Unlock" };

@@ -110,7 +110,7 @@ impl Outliner {
     fn render_banner(&self, cx: &App) -> impl IntoElement {
         let palette = self.palette;
         let pack = crate::pack::Pack::get(cx);
-        let logo = pack.logo(crate::pack::Treatment::Transparent, palette.dark);
+        let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, px(28.));
         h_stack()
             .id("sidebar-banner")
             .gap_2p5()

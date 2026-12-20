@@ -242,7 +242,7 @@ pub fn about(window: &mut Window, cx: &mut App) {
         let link = |label: &'static str, url: &'static str| {
             div().id(label).text_color(palette.link).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(url))
         };
-        let logo = pack.logo(crate::pack::Treatment::Transparent, palette.dark);
+        let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, ui(64.));
         v_stack()
             .gap_2()
             .text_size(ui(14.))
