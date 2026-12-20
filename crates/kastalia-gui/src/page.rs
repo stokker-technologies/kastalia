@@ -75,7 +75,6 @@ const EDITOR_INSET_Y: f32 = 8.;
 
 impl Outliner {
     pub(crate) fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.palette;
         let body: AnyElement = match self.route {
             Route::Journals => self.render_journals(cx).into_any_element(),
             Route::Page(page) => self.render_page(page, cx).into_any_element(),
@@ -104,24 +103,27 @@ impl Outliner {
                 None => main.child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body)),
             })
             .children(self.compact_player(cx))
-            .when_some(
-                self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false))),
-                |main, (status, problem)| {
-                    main.child(
-                        h_stack()
-                            .px_4()
-                            .py_1p5()
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(palette.rule)
-                            .text_size(ui(13.))
-                            // Problems in the Danger Color; Reports in the Muted One.
-                            .text_color(if problem { palette.danger } else { palette.muted })
-                            .child(label(if problem { "Problem" } else { "Note" }, &palette))
-                            .child(status_text(status)),
-                    )
-                },
-            )
+    }
+
+    /// The status bar across the whole window's foot, under the sidebars too, while there is a
+    /// problem or a note to show.
+    pub(crate) fn render_status(&self) -> Option<impl IntoElement> {
+        let palette = self.palette;
+        let (status, problem) = self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false)))?;
+        Some(
+            h_stack()
+                .flex_none()
+                .px_4()
+                .py_1p5()
+                .gap_2()
+                .border_t_1()
+                .border_color(palette.rule)
+                .text_size(ui(13.))
+                // Problems in the Danger Color; Reports in the Muted One.
+                .text_color(if problem { palette.danger } else { palette.muted })
+                .child(label(if problem { "Problem" } else { "Note" }, &palette))
+                .child(status_text(status)),
+        )
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {

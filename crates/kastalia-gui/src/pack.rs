@@ -19,8 +19,9 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 // Third Party Imports
 use gpui_kit::*;
@@ -68,6 +69,8 @@ struct Inner {
     themes: Vec<Named>,
     // Logos by treatment, then surface: light, then dark.
     logos: [[Option<Arc<Image>>; 2]; 2],
+    // SVG logos drawn at exact device pixels, by treatment row, surface and size.
+    rasters: Mutex<HashMap<(usize, bool, u32), Arc<RenderImage>>>,
     problems: Vec<String>,
 }
 
@@ -182,6 +185,7 @@ impl Pack {
             dark: dark.palette,
             themes,
             logos,
+            rasters: Mutex::default(),
             problems,
         }))
     }
@@ -206,18 +210,51 @@ impl Pack {
         &self.0.themes
     }
 
-    /// The logo of `treatment` for a light or `dark` surface, ready for `img`.
+    /// The logo of `treatment` for a light or `dark` surface, as the pack holds it.
     pub fn logo(&self, treatment: Treatment, dark: bool) -> Option<Arc<Image>> {
-        let row = match treatment {
-            Treatment::Transparent => 0,
-            Treatment::Contained => 1,
-        };
-        self.0.logos[row][usize::from(dark)].clone()
+        self.0.logos[row(treatment)][usize::from(dark)].clone()
+    }
+
+    /// The logo for `img` at `length`, kept sharp: an SVG logo is drawn at exactly the window's device
+    /// pixels, since GPUI would otherwise draw it at its own size and shrink that on the GPU.
+    pub fn crisp_logo(&self, treatment: Treatment, dark: bool, length: impl Into<AbsoluteLength>) -> Option<ImageSource> {
+        let logo = self.logo(treatment, dark)?;
+        if logo.format != ImageFormat::Svg {
+            return Some(logo.into());
+        }
+        let pack = self.clone();
+        let length = length.into();
+        Some(ImageSource::Custom(Arc::new(move |window, cx| {
+            let side = (f32::from(length.to_pixels(window.rem_size())) * window.scale_factor()).round().max(1.) as u32;
+            let key = (row(treatment), dark, side);
+            if let Some(raster) = pack.0.rasters.lock().ok()?.get(&key) {
+                return Some(Ok(raster.clone()));
+            }
+            let renderer = cx.svg_renderer();
+            let device = DevicePixels(side as i32);
+            let raster =
+                renderer.parse_svg(logo.bytes()).and_then(|svg| renderer.render_parsed(&svg, SvgSize::ExactSize(size(device, device))));
+            match raster {
+                Ok(raster) => {
+                    pack.0.rasters.lock().ok()?.insert(key, raster.clone());
+                    Some(Ok(raster))
+                }
+                Err(error) => Some(Err(ImageCacheError::Usvg(Arc::new(error)))),
+            }
+        })))
     }
 
     /// What could not be read, each already replaced by the compiled-in default.
     pub fn problems(&self) -> &[String] {
         &self.0.problems
+    }
+}
+
+/// A logo treatment's row in the pack's logo table.
+fn row(treatment: Treatment) -> usize {
+    match treatment {
+        Treatment::Transparent => 0,
+        Treatment::Contained => 1,
     }
 }
 
@@ -409,5 +446,28 @@ mod tests {
         assert_eq!(found[0], bin.join("theme"));
         assert_eq!(found[1], bin.join("../Resources/theme"));
         assert_eq!(found[2], bin.join("../lib/kastalia/theme"));
+    }
+}
+
+#[cfg(test)]
+mod drawing_tests {
+    // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
+    use super::{Pack, Treatment};
+    use gpui_kit::{DevicePixels, ImageSource, TestAppContext, px, size};
+    use std::sync::Arc;
+
+    #[gpui_kit::test]
+    fn an_svg_logo_is_drawn_at_the_window_s_own_device_pixels(cx: &mut TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let Some(ImageSource::Custom(load)) = Pack::embedded().crisp_logo(Treatment::Transparent, false, px(28.)) else {
+                panic!("the default logo is an SVG, drawn on demand");
+            };
+            let side = DevicePixels((28. * window.scale_factor()).round() as i32);
+            let raster = load(window, cx).expect("drawn").expect("parsed");
+            assert_eq!(raster.size(0), size(side, side));
+            let again = load(window, cx).expect("drawn").expect("parsed");
+            assert!(Arc::ptr_eq(&raster, &again), "the second frame reuses the first drawing");
+        });
     }
 }
