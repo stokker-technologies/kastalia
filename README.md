@@ -323,8 +323,11 @@ sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvul
   libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
 ```
 
+Playing AAC, M4A and MP4 audio on Linux also needs the GStreamer plugins listed under
+[Install](#install).
+
 On Windows it needs the Visual Studio C++ build tools, and on macOS Xcode. Then, from the
-repository root:
+repository root, run `mise install` first (and again after pulling, since the pinned tools change):
 
 ```sh
 mise install
