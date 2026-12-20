@@ -32,11 +32,11 @@ brings back the built-in four. The value lists the statuses in cycle order, each
 what it counts as:
 
 ```text
-Todo, Next, Delegated, Doing: active, Done: done, Won't Do: canceled
+To-Do, Next, Delegated, Doing: active, Done: done, Won't Do: canceled
 ```
 
-`open` and `active` mean Todo and Doing; a name that is a built-in status or marker counts as it
-(Waiting and Later as Todo, In Review and Now as Doing), and any other name as open. A list always
+`open` and `active` mean To-Do and Doing; a name that is a built-in status or marker counts as it
+(Waiting and Later as To-Do, In Review and Now as Doing), and any other name as open. A list always
 keeps an open and a done status. The `status` property holds the name in lower case with hyphens
 (`won't-do`), and what a status counts as drives clocks, filters, reminders, the Tasks view groups
 and the done date, so tools that only know the four built-in statuses still read every task:
@@ -71,7 +71,7 @@ status together with the clock it started or stopped:
 - Entering a done status sets `completed` to today; staying done keeps the day, and moving to an
   open, active or canceled status clears it. `set_status` names a built-in status and moves to the
   graph's first status that counts as it.
-- Marking a task with a `repeat` and a date done keeps it Todo and moves its scheduled and deadline
+- Marking a task with a `repeat` and a date done keeps it To-Do and moves its scheduled and deadline
   dates on, as Logseq's repeaters do. A month step on the 31st lands on a shorter month's last day.
 
 The entry id and the time are chosen by the caller and carried in the edit, so applying an edit is
@@ -83,7 +83,7 @@ deterministic, as undo, redo and sync require.
   `CANCELED `, or a graph status in capitals such as `DELEGATED `) makes it a task and removes the
   marker, as in Logseq.
 - Ctrl+Enter (Cmd+Enter on macOS) while editing cycles through the graph's statuses, by default
-  plain, Todo, Doing, Done, plain. Inside a
+  plain, To-Do, Doing, Done, plain. Inside a
   fence it writes a new line instead, since Enter always starts the next block. The binding is
   `CycleTask` in `keybindings/default.toml`.
 - The slash commands `/todo`, `/doing`, `/done` and `/canceled` set a status.

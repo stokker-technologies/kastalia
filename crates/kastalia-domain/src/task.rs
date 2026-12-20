@@ -51,7 +51,7 @@ pub const REPEAT: &str = "repeat";
 pub const COMPLETED: &str = "completed";
 
 /// The property of the graph's statuses page listing its task statuses, in order, as
-/// `Todo, Next, Waiting, Doing: active, Done: done, Canceled: canceled`; see [`Workflow`].
+/// `To-Do, Next, Waiting, Doing: active, Done: done, Canceled: canceled`; see [`Workflow`].
 pub const STATUSES: &str = "statuses";
 
 /// The page holding the graph's task statuses in its `statuses` property: an ordinary page, so the
@@ -110,11 +110,11 @@ pub struct State {
     /// The name as the graph writes it, `Waiting`.
     pub label: String,
 
-    /// What it counts as: open (Todo), active (Doing), done or canceled.
+    /// What it counts as: open (To-Do), active (Doing), done or canceled.
     pub category: Status,
 }
 
-/// A graph's task statuses in cycle order. Without its own list a graph has Todo, Doing, Done and
+/// A graph's task statuses in cycle order. Without its own list a graph has To-Do, Doing, Done and
 /// Canceled. It always has an open status and a done one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workflow {
@@ -146,7 +146,7 @@ pub struct Task {
 
 /* === Enums === */
 
-/// Where a task stands. Logseq's `LATER` and `NOW` read as `Todo` and `Doing`.
+/// Where a task stands. Logseq's `LATER` and `NOW` read as To-Do and `Doing`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Status {
     Todo,
@@ -205,7 +205,7 @@ impl Status {
     /// The label the app shows.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Todo => "Todo",
+            Self::Todo => "To-Do",
             Self::Doing => "Doing",
             Self::Done => "Done",
             Self::Canceled => "Canceled",
@@ -216,7 +216,7 @@ impl Status {
     /// `doing`, `now`, `in-progress`, `done`, `canceled` and `cancelled`, among others.
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text.trim().to_ascii_lowercase().replace([' ', '_'], "-").as_str() {
-            "todo" | "later" | "backlog" | "wait" | "waiting" => Self::Todo,
+            "todo" | "to-do" | "later" | "backlog" | "wait" | "waiting" => Self::Todo,
             "doing" | "now" | "in-progress" | "in-review" => Self::Doing,
             "done" => Self::Done,
             "canceled" | "cancelled" => Self::Canceled,
@@ -229,7 +229,7 @@ impl Status {
         matches!(self, Self::Done | Self::Canceled)
     }
 
-    /// The status a click on the task's marker moves to: Todo, Doing, Done, and back to Todo.
+    /// The status a click on the task's marker moves to: To-Do, Doing, Done, and back to To-Do.
     pub const fn next(self) -> Self {
         match self {
             Self::Todo => Self::Doing,
@@ -238,7 +238,7 @@ impl Status {
         }
     }
 
-    /// The step the cycle shortcut takes from `status`: a plain block becomes a Todo, then Doing, then
+    /// The step the cycle shortcut takes from `status`: a plain block becomes a To-Do, then Doing, then
     /// Done, then a plain block again.
     pub const fn cycle(status: Option<Self>) -> Option<Self> {
         match status {
@@ -552,11 +552,11 @@ impl Default for Workflow {
 }
 
 impl Workflow {
-    /// Reads a status list, `Todo, Next, Waiting, Doing: active, Done: done, Canceled: canceled`: each
+    /// Reads a status list, `To-Do, Next, Waiting, Doing: active, Done: done, Canceled: canceled`: each
     /// name may say what it counts as (`open`, `active`, `done` or `canceled`, or a built-in name);
     /// without one, a built-in name or marker counts as itself and any other name as open. Repeats
     /// are dropped. An empty list is the built-in four; a list with no open or no done status gains
-    /// Todo or Done.
+    /// To-Do or Done.
     pub fn parse(text: &str) -> Self {
         let mut states: Vec<State> = Vec::new();
         for item in text.split([',', '\n']) {
@@ -575,7 +575,11 @@ impl Workflow {
                 })
                 .or_else(|| Status::parse(name))
                 .unwrap_or(Status::Todo);
-            let key = key_of(name);
+            // A built-in label, such as `To-Do`, keeps the built-in key, so it names the same tasks.
+            let key = match Status::parse(name) {
+                Some(status) if key_of(name) == key_of(status.label()) => status.as_str().to_owned(),
+                _ => key_of(name),
+            };
             if !states.iter().any(|state| state.key == key) {
                 states.push(State { key, label: name.to_owned(), category });
             }
@@ -844,7 +848,7 @@ pub fn set_date(node: NodeId, key: &str, date: Option<&str>) -> SetProperties {
 }
 
 /// Splits a leading task marker off block text, as typed or imported: `TODO buy milk` gives
-/// `(Todo, "buy milk")`. Markers are upper case words followed by a space, as Logseq writes them.
+/// `(Status::Todo, "buy milk")`. Markers are upper case words followed by a space, as Logseq writes them.
 pub fn strip_marker(text: &str) -> Option<(Status, &str)> {
     let (word, rest) = text.split_once(' ')?;
     if word.is_empty() || !word.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'-') {
@@ -981,8 +985,12 @@ mod tests {
         let lean = Workflow::parse("Backlog: open, Shipped: done");
         assert_eq!(lean.states.len(), 2, "a list with an open and a done status gains nothing");
         let keys: Vec<String> = Workflow::parse("Doing").states.into_iter().map(|state| state.key).collect();
-        assert_eq!(keys, ["todo", "doing", "done"], "a list gains Todo and Done when it lacks them");
+        assert_eq!(keys, ["todo", "doing", "done"], "a list gains To-Do and Done when it lacks them");
         assert_eq!(Workflow::parse(" , "), Workflow::default());
+        assert_eq!(Workflow::default().states[0].label, "To-Do");
+        assert_eq!(Workflow::default().to_text(), "To-Do, Doing, Done, Canceled", "built-in labels need no category");
+        let spelled: Vec<String> = Workflow::parse("To Do, Doing, Done").states.into_iter().map(|state| state.key).collect();
+        assert_eq!(spelled, ["todo", "doing", "done"], "To-Do keeps the built-in key");
     }
 
     #[test]
@@ -1013,7 +1021,7 @@ mod tests {
         let edit = set_state(&graph, NodeId(2), Some("waiting"), 0, "local", NodeId(14), "2026-12-21").unwrap();
         apply(&mut graph, edit);
         let task = graph.task(NodeId(2)).unwrap();
-        assert_eq!((task.state.as_str(), task.status), ("todo", Status::Todo), "a foreign word for open names Todo");
+        assert_eq!((task.state.as_str(), task.status), ("todo", Status::Todo), "a foreign word for open names To-Do");
         apply(
             &mut graph,
             SetProperties {

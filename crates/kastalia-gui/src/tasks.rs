@@ -71,7 +71,7 @@ pub struct Tasks {
     pub(crate) ticking: Cell<bool>,
 }
 
-/// The status marker of a task: an outline for Todo, a dot for Doing, a check for Done and a slash for
+/// The status marker of a task: an outline for To-Do, a dot for Doing, a check for Done and a slash for
 /// Canceled.
 #[derive(IntoElement)]
 pub struct TaskMarker {
@@ -95,7 +95,7 @@ pub struct TaskChip {
 /// Which tasks the Tasks view lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
-    /// Doing and Todo.
+    /// Doing and To-Do.
     #[default]
     Open,
     Only(Status),
@@ -556,7 +556,7 @@ impl Outliner {
                 .child(div().text_size(ui(13.)).child(
                     "Statuses in the order a click on a task's marker moves through them, separated by commas. \
                      Say what a status counts as after a colon: open, active (starts the clock), done (records \
-                     the day) or canceled. Todo, Doing, Done and Canceled count as themselves; other names count \
+                     the day) or canceled. To-Do, Doing, Done and Canceled count as themselves; other names count \
                      as open.",
                 ))
                 .child(Input::new(&body_input))
@@ -564,7 +564,7 @@ impl Outliner {
                     div()
                         .text_size(ui(12.))
                         .text_color(palette.faint)
-                        .child("Todo, Next, Waiting, Doing: active, Done: done, Canceled: canceled"),
+                        .child("To-Do, Next, Waiting, Doing: active, Done: done, Canceled: canceled"),
                 )
                 .into_any_element()
         })
