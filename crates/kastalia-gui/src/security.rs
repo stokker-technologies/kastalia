@@ -283,6 +283,32 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: 
     })
 }
 
+/// A lock beside a graph synced end-to-end encrypted, naming its servers on hover; `None` for a
+/// graph kept only here or shared from a PC, whose sync is not sealed. `held_keys` says whether
+/// the open graph holds keys, which is certain; other graphs go by their links.
+pub(crate) fn encryption_badge(
+    id: impl Into<ElementId>, graph: &kastalia_registry::Graph, held_keys: Option<bool>, palette: &Palette,
+) -> Option<AnyElement> {
+    let servers: Vec<String> = graph
+        .remotes
+        .iter()
+        .filter(|remote| remote.is_server() && !remote.url.starts_with("iroh:"))
+        .map(|remote| remote.host().to_owned())
+        .collect();
+    if servers.is_empty() || held_keys == Some(false) {
+        return None;
+    }
+    let tip = format!("End-to-end encrypted. {} stores only data it cannot read.", servers.join(", "));
+    Some(
+        div()
+            .id(id.into())
+            .flex_none()
+            .child(crate::components::icon("lock", palette.muted, 13.))
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element(),
+    )
+}
+
 /* === Private Functions === */
 
 fn account_group(entity: &Entity<Outliner>, this: &Outliner, key: (String, String), title: String) -> SettingGroup {

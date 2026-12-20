@@ -146,6 +146,10 @@ impl Outliner {
                             div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(ui(15.)).child(self.graph_name.clone()),
                         ),
                     )
+                    .children(self.registry.get(&self.graph_name).and_then(|graph| {
+                        let held = self.workspace.store().graph_keys().is_ok_and(|keys| !keys.is_empty());
+                        crate::security::encryption_badge("graph-encrypted", graph, Some(held), &palette)
+                    }))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, palette.faint, 14.))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.graph_menu = !this.graph_menu;

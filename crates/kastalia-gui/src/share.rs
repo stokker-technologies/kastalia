@@ -296,9 +296,14 @@ impl Outliner {
 
     fn share_link_ready(&mut self, link: String, cx: &mut Context<Self>) {
         crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
+        let keyed = link.contains('#');
         self.share.last_link = Some(link);
         self.share.error = None;
-        self.inform("Share link copied.");
+        // A Link Carrying the Graph's Key Opens It for Whoever Holds It, So It Says So.
+        self.inform(match keyed {
+            true => "Share link copied. Anyone with it can read the graph, so send it privately.",
+            false => "Share link copied.",
+        });
     }
 
     /// Stops sharing the open graph with `account`.
@@ -325,7 +330,15 @@ impl Outliner {
                         None => Ok(()),
                     }
                 };
-                self.remote_call(address, call, move |this, (), _| this.share.people.retain(|person| person.account != gone), cx);
+                self.remote_call(
+                    address,
+                    call,
+                    move |this, (), _| {
+                        this.share.people.retain(|person| person.account != gone);
+                        this.inform("Removed. They keep what they already synced; new edits use a new key.");
+                    },
+                    cx,
+                );
             }
             Err(error) => self.share.error = Some(error),
         }
