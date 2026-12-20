@@ -17,7 +17,7 @@
 use kastalia_protocol::sync::v1 as pb;
 
 // Local Imports
-use kastalia_domain::{NodeId, Op};
+use kastalia_domain::NodeId;
 use kastalia_storage::{Envelope, Role, store::encode_op};
 
 /* === Public Functions === */
@@ -74,12 +74,4 @@ pub fn role_from_pb(role: i32) -> Option<Role> {
 /// The snapshot operations of a graph, encoded.
 pub fn snapshot_ops(graph: &kastalia_domain::Graph) -> Vec<kastalia_protocol::model::v1::Op> {
     kastalia_domain::snapshot(graph).iter().map(encode_op).collect()
-}
-
-/// The content hashes of the files an operation attaches.
-pub fn attached_hash(op: &kastalia_protocol::model::v1::Op) -> Option<String> {
-    match kastalia_storage::decode_op(op)? {
-        Op::File(file) => file.entry.map(|entry| entry.hash),
-        _ => None,
-    }
 }

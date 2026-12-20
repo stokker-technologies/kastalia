@@ -20,6 +20,7 @@
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
@@ -119,8 +120,22 @@ impl Outliner {
         let default = self.registry.is_default(&graph.name);
         let star = graph.name.clone();
         let (open, remove, disconnect, rename) = (graph.name.clone(), graph.name.clone(), graph.name.clone(), graph.name.clone());
-        let where_ = graph.remote().map_or_else(|| "Local only".to_owned(), describe_remote);
-        let disconnectable = graph.remote().is_some_and(|remote| remote.auth != Auth::Invite);
+        let where_ = if graph.remotes.is_empty() {
+            "Local only".to_owned()
+        } else {
+            graph
+                .remotes
+                .iter()
+                .map(|remote| {
+                    let mut description = describe_remote(remote);
+                    if current && let Some(state) = self.peers.describe(remote) {
+                        description.push_str(&format!(" / {state}"));
+                    }
+                    description
+                })
+                .collect::<Vec<_>>()
+                .join("  |  ")
+        };
         let star = div()
             .id(("graph-default", index))
             .cursor_pointer()
@@ -140,25 +155,38 @@ impl Outliner {
                 .into_any_element(),
         };
         let row = ListRow::new(row, graph.name.clone()).detail(format!("{where_} · {}", graph.path.display())).leading(star).trailing(open);
-        let row = match (disconnectable, graph.remote().is_none()) {
-            (true, _) => row.trailing(
-                Button::new(("graph-disconnect", index))
-                    .label("Disconnect")
-                    .small()
-                    .outline()
-                    .tooltip("Stop syncing, and keep this graph on this device")
-                    .on_click(cx.listener(move |this, _, window, cx| this.disconnect_remote(&disconnect, window, cx))),
-            ),
-            (false, true) => row.trailing(
-                Button::new(("graph-publish", index))
-                    .label("Publish")
-                    .small()
-                    .outline()
-                    .tooltip("Move this graph onto a server, and sync it from now on")
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_publish(&disconnect, window, cx))),
-            ),
-            (false, false) => row,
-        };
+        let mut row = row.trailing(
+            Button::new(SharedString::from(format!("publish-{}", graph.name)))
+                .label("Publish")
+                .small()
+                .outline()
+                .tooltip("Sync this graph with another server")
+                .on_click(cx.listener(move |this, _, window, cx| this.open_publish(&disconnect, window, cx))),
+        );
+        let choices: Vec<_> = graph.remotes.iter().filter(|r| r.auth != Auth::Invite).cloned().collect();
+        if !choices.is_empty() {
+            let name = graph.name.clone();
+            let outliner = cx.entity().downgrade();
+            let button = Button::new(SharedString::from(format!("disconnect-{name}")))
+                .label("Disconnect")
+                .small()
+                .outline()
+                .tooltip("Stop syncing with one server and keep this graph on this device");
+            row = if let [remote] = choices.as_slice() {
+                let remote = remote.clone();
+                row.trailing(button.on_click(cx.listener(move |this, _, window, cx| this.disconnect_remote(&name, &remote, window, cx))))
+            } else {
+                row.trailing(button.dropdown_caret(true).dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    choices.iter().fold(menu, |menu, remote| {
+                        let (outliner, name, remote) = (outliner.clone(), name.clone(), remote.clone());
+                        let title = format!("{} ({})", remote.host(), remote.who());
+                        menu.item(PopupMenuItem::new(title).on_click(move |_, window, cx| {
+                            outliner.update(cx, |this, cx| this.disconnect_remote(&name, &remote, window, cx)).ok();
+                        }))
+                    })
+                }))
+            };
+        }
         let row = row.trailing(
             Button::new(("graph-rename", index))
                 .label("Rename")
@@ -226,7 +254,7 @@ impl Outliner {
         let outliner = cx.entity().downgrade();
         let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
         let (old, body_name) = (graph.name.clone(), graph.name.clone());
-        let synced = graph.remote().map(|remote| remote.host().to_owned());
+        let synced = (!graph.remotes.is_empty()).then(|| graph.remotes.iter().map(Remote::host).collect::<Vec<_>>().join(", "));
         crate::dialog::Form::new("Rename Graph", move |window, cx| {
             run.update(cx, |this, cx| {
                 let to = this.add_name.read(cx).value().trim().to_owned();
@@ -354,12 +382,9 @@ impl Outliner {
     pub(crate) fn confirm_remove(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.delete_confirm.update(cx, |input, cx| input.set_value("", window, cx));
         self.removal = Removal::default();
-        let server = self
-            .registry
-            .get(name)
-            .and_then(|graph| graph.remote())
-            .filter(|remote| remote.is_server())
-            .map(|remote| remote.host().to_owned());
+        let servers =
+            self.registry.get(name).into_iter().flat_map(|g| &g.remotes).filter(|r| r.is_server()).map(Remote::host).collect::<Vec<_>>();
+        let server = (!servers.is_empty()).then(|| servers.join(", "));
         let synced = server.is_some();
         let outliner = cx.entity().downgrade();
         let (body, confirm, run) = (outliner.clone(), outliner.clone(), outliner);
@@ -407,6 +432,7 @@ impl Outliner {
     /// permanent one. `server` names the server a synced graph lives on.
     fn render_remove(&self, name: &str, server: Option<&str>, outliner: WeakEntity<Self>, _: &App) -> AnyElement {
         let palette = self.palette;
+        let multiple = self.registry.get(name).is_some_and(|g| g.remotes.len() > 1);
         let removal = self.removal;
         let (keep, destroy) = Removal::labels(server.is_some());
         let (keep_text, destroy_text) = match server {
@@ -443,7 +469,7 @@ impl Outliner {
                 RadioGroup::vertical("removal")
                     .selected_index(Some(removal as usize))
                     .child(option("removal-keep", keep, keep_text))
-                    .child(option("removal-destroy", destroy, destroy_text))
+                    .when(!multiple, |group| group.child(option("removal-destroy", destroy, destroy_text)))
                     .on_click(move |index, window, cx| {
                         let removal = if *index == Removal::Destroy as usize { Removal::Destroy } else { Removal::Keep };
                         choose

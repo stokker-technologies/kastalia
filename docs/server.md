@@ -39,9 +39,25 @@ Sign-in through an OIDC provider and pushing accounts from another service come 
 
 ## Graphs
 
-Each graph has one owner account. The server keeps it at `graphs/<id>/graph.db` with its files
-beside it, sequences every push, and serves it only to the owner's devices; other accounts get
-`permission denied`. Sharing a server graph with other accounts comes in a later phase.
+Each graph has one owner account on this server and lives at `graphs/<id>/graph.db` with its
+files beside it. Owners and editors can push. Viewers receive changes without uploading.
+The server numbers each accepted operation once and checks that referenced files are present.
+
+In Graphs, Publish adds the same graph to another server, including its history and files.
+While the graph is open this device relays changes between its linked servers. Signing in
+alone does not link graphs. Disconnect stops one link and keeps the local copy.
+
+The sync service returns the authenticated account and hosting database's device ID in
+`kastalia-account` and `kastalia-generation` response metadata on Hello. The replica checks
+them before using its cursor. If the database identity changes or the receipt log
+moves backwards on the same graph and account, the replica clears that link's
+receipts and refusals, reads from zero and offers any missing originals. Other
+links keep their progress. Conflicting operation identities still stop the affected
+link. Peer and agent names are display labels only.
+
+A healthy stream checks the role and receipt head every 30 seconds. Due work retries
+locally every five seconds. File transfers run separately from log traffic. Each blob
+request gets 30 seconds plus one second per 64 KiB, bounded by the message limit.
 
 Deleting a graph moves its folder to `deleted/`, from where an operator can still recover it.
 

@@ -247,8 +247,8 @@ block (`https://…`) are links that open in the browser.
 Import a Logseq DB graph from File > Import > Logseq DB Graph, and a Logseq file graph, an Obsidian
 vault or any folder of Markdown notes from File > Import > Markdown Folder. File > Export writes pages
 as PDF or Markdown, and Graph as Markdown writes the whole graph as a folder Logseq and Obsidian open. File > New Graph, Open Graph and Manage Graphs
-add, open and forget graphs; a graph can carry a sync remote, whose password or token is kept in
-the system keychain.
+add, open and forget graphs. Use Publish in Graphs to link a graph to another server.
+Each account's token stays in the system keychain.
 
 Click the arrow beside a bullet to collapse or expand its children, and click a link to
 open its page; `Shift`-click opens it in the right sidebar. Type a title in the sidebar

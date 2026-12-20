@@ -162,9 +162,20 @@ impl Workspace {
     /// Opens the graph database at `path` with attached files in `blobs` and edits attributed to
     /// `principal`.
     pub fn open_with_as(path: impl AsRef<Path>, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_inner(path.as_ref(), blobs, principal, None)
+    }
+
+    /// Match the graph's registered accounts before any automatic namespace edit.
+    pub fn open_registered(path: &Path, links: &[(&str, &str)]) -> Result<Self> {
+        Self::open_inner(path, Box::new(Folder::open(files_folder(path))?), LOCAL, Some(links))
+    }
+
+    fn open_inner(path: &Path, blobs: Box<dyn BlobStore>, principal: &str, links: Option<&[(&str, &str)]>) -> Result<Self> {
         let lock = lock(path)?;
-        let (store, index) = Store::open_indexed(path)?;
+        let (mut store, index) = Store::open_indexed(path)?;
+        if let Some(links) = links {
+            store.reconcile_links(links)?;
+        }
         let mut workspace = Self::with(store, index, blobs, principal)?;
         workspace.path = Some(path.to_owned());
         workspace._lock = Some(lock);
@@ -204,7 +215,7 @@ impl Workspace {
             path: None,
             _lock: None,
         };
-        workspace.apply_remote(&[])?;
+        workspace.apply_remote(None, &[])?;
         Ok(workspace)
     }
 
@@ -400,13 +411,13 @@ impl Workspace {
     }
 
     /// A pull or a push, including duplicate receipts and any deferred operations now due.
-    pub fn apply_remote(&mut self, envelopes: &[Envelope]) -> Result<Applied> {
-        self.apply_remote_at(envelopes, now())
+    pub fn apply_remote(&mut self, link: Option<i64>, envelopes: &[Envelope]) -> Result<Applied> {
+        self.apply_remote_at(link, envelopes, now())
     }
 
-    pub fn apply_remote_at(&mut self, envelopes: &[Envelope], wall_ms: i64) -> Result<Applied> {
+    pub fn apply_remote_at(&mut self, link: Option<i64>, envelopes: &[Envelope], wall_ms: i64) -> Result<Applied> {
         self.save_pending()?;
-        let batch = self.store.prepare_remote(envelopes, wall_ms)?;
+        let batch = self.store.prepare_remote(link, envelopes, wall_ms)?;
         let winners: std::collections::BTreeSet<_> = batch.delta.fields.values().flatten().collect();
         let applied = batch.delta.accepted.iter().filter(|v| winners.contains(v)).count();
         let result = Applied {
@@ -443,9 +454,9 @@ impl Workspace {
     /// Records the sequence numbers the host gave this replica's pushed operations, as
     /// `(device, counter, seq)`. Unlike [`Workspace::apply_remote`] it leaves the cursor, because
     /// operations sequenced before them may not have been pulled yet.
-    pub fn acknowledge(&mut self, acks: &[(NodeId, i64, i64)]) -> Result<()> {
+    pub fn acknowledge(&mut self, link: i64, acks: &[(NodeId, i64, i64)]) -> Result<()> {
         self.save_pending()?;
-        Ok(self.store.acknowledge(acks)?)
+        Ok(self.store.acknowledge(link, acks)?)
     }
 
     /// Makes this graph's own log the sequencer for its peers; see [`Store::start_hosting`].
@@ -595,8 +606,7 @@ impl Workspace {
     /// many pages it changed, as one edit of the [`UPKEEP`] principal, so no undo takes it back; a
     /// replica of a shared graph changes nothing, as its server does it for everyone.
     pub fn arrange_namespaces(&mut self) -> Result<usize> {
-        // A Replica Leaves This to the Server, Whose Graph It Mirrors (Its Address Is `remote_server`).
-        if self.store.sync_value("remote_server")?.is_some() {
+        if self.store.has_links()? {
             return Ok(0);
         }
         let graph_id = self.store.graph_id();
@@ -762,13 +772,13 @@ impl Workspace {
         self.apply(DetachFile { node, file })
     }
 
-    /// Moves the blobs no file or `blob:` reference in block text names, live or on a deleted node, to
+    /// Moves blobs absent from the graph, hidden nodes and retained operations to
     /// the store's trash, and returns how many went. Blobs named again are brought back from the trash,
     /// and blobs that have waited there for [`BLOB_TRASH_KEPT`] are deleted for good. Only names this
     /// build can read count, so the trash is what keeps a newer build's files safe from an older one.
     /// Call it only when no undo history could bring a detached file back, such as on opening.
     pub fn collect_blobs(&self) -> Result<usize> {
-        let referenced: std::collections::HashSet<String> = self.read(|graph| {
+        let mut referenced: std::collections::HashSet<String> = self.read(|graph| {
             graph
                 .nodes
                 .values()
@@ -780,6 +790,8 @@ impl Workspace {
                 .collect()
         });
         let held: std::collections::HashSet<String> = self.blobs.list()?.into_iter().collect();
+        // Include bytes in the trash of an earlier version before purging it.
+        referenced.extend(self.store.historical_blobs()?);
         // A Blob Moved to the Trash That Something Names Again, Such as an Older Build's Graph, Comes Back.
         for hash in referenced.difference(&held) {
             if kastalia_blobs::check(hash).is_ok() {

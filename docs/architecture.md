@@ -362,7 +362,7 @@ The app can host a graph for invited peers without a server
 ([docs/embedded-engine.md](embedded-engine.md)). `kastalia-storage` numbers host receipts
 in `host_receipts`; `kastalia-runtime`'s `Workspace::apply_remote` applies
 remote operations outside personal undo using versions and structural replay; `kastalia-transport` carries `kastalia.sync.v1` gRPC over iroh; `kastalia-engine::sync`
-holds the host service, invites and the replica loop. In the app, the network runs on its own
+holds the host service and runs an independent replica loop for each linked server account. In the app, the network runs on its own
 Tokio runtime and every graph change arrives as a job on the window's thread, so the edit path is
 unchanged.
 
@@ -461,7 +461,7 @@ order and report skipped files. The extension determines the type, so Ogg and M4
 audio and MP4 as video. `/timestamp` writes `#time()` with the caret inside the parentheses.
 
 Graphs are registered in `graphs.toml` in the config directory, in `kastalia-registry`: each has a
-name, its database path and an optional remote of URL, account and password or token, and one graph
+name, its database path and a list of server accounts in `[[graph.remote]]`. One graph
 is the default opened on start. Each graph is a folder of its own: `graph.db` with its journal
 files, `files` for attachments, and its migration backups. New graphs go in the Graph Library
 (`<data>/graphs` unless Settings names another folder). At start, before any graph opens, a loose

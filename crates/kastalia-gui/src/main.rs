@@ -121,8 +121,7 @@ use kastalia_runtime::Workspace;
 
 /* === Private Functions === */
 
-/// Frees the space of files deleted in an earlier session: with no undo history yet, nothing can
-/// bring their blobs back.
+/// Collect bytes no graph row or retained operation references.
 fn collect(workspace: &Workspace) {
     match workspace.collect_blobs() {
         Ok(0) => {}
@@ -140,11 +139,18 @@ fn arrange(workspace: &mut Workspace) {
     }
 }
 
-pub(crate) fn open(path: PathBuf) -> Result<Workspace, Error> {
+pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>) -> Result<Workspace, Error> {
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
-    let mut workspace = Workspace::open(&path).map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    let mut workspace = match remotes {
+        None => Workspace::open(&path),
+        Some(remotes) => {
+            let links = remotes.iter().filter(|r| r.is_server()).map(|r| (r.url.as_str(), r.account.as_str())).collect::<Vec<_>>();
+            Workspace::open_registered(&path, &links)
+        }
+    }
+    .map_err(|source| Error::Workspace { path: path.clone(), source })?;
     collect(&workspace);
     arrange(&mut workspace);
     tracing::info!(path = %path.display(), "opened graph");
@@ -161,7 +167,7 @@ fn import_outline(target: Option<PathBuf>, source: Option<PathBuf>) -> ExitCode 
         eprintln!("usage: kastalia {IMPORT_FLAG} <graph.db> <outline folder>");
         return ExitCode::FAILURE;
     };
-    let result = open(target).map_err(|error| error.to_string()).and_then(|mut workspace| {
+    let result = open(target, None).map_err(|error| error.to_string()).and_then(|mut workspace| {
         let report = kastalia_import::import_outline(&mut workspace, &source).map_err(|error| error.to_string())?;
         workspace.close().map_err(|error| error.to_string())?;
         Ok(report)
@@ -199,8 +205,8 @@ fn main() -> ExitCode {
     if updates::install_pending() {
         return ExitCode::SUCCESS;
     }
-    let (path, graph_name) = database();
-    let workspace = match open(path) {
+    let (path, graph_name, remotes) = database();
+    let workspace = match open(path, remotes.as_deref()) {
         Ok(workspace) => workspace,
         Err(error) => {
             tracing::error!(%error, "cannot open the graph");
@@ -273,11 +279,11 @@ fn logging() {
 
 /// The graph to open and its name: the first argument or `KASTALIA_DB`, opened without registering
 /// it, else the registered graph last opened, the first registered one, or a new one.
-fn database() -> (PathBuf, String) {
+fn database() -> (PathBuf, String, Option<Vec<kastalia_registry::Remote>>) {
     if let Some(path) = std::env::args_os().nth(1).or_else(|| std::env::var_os("KASTALIA_DB")) {
         let path = PathBuf::from(path);
         let name = kastalia_registry::name_for(&path);
-        return (path, name);
+        return (path, name, None);
     }
     let config = settings::config_dir();
     let data = settings::data_dir();
@@ -292,18 +298,18 @@ fn database() -> (PathBuf, String) {
         .or_else(|| last.as_deref().and_then(|name| registry.get(name)).cloned())
         .or_else(|| registry.graphs.first().cloned());
     if let Some(graph) = chosen {
-        return (graph.path, graph.name);
+        return (graph.path, graph.name, Some(graph.remotes));
     }
     match registry.create_in("default", &library) {
         Ok(graph) => {
             let graph = graph.clone();
             registry.default = Some(graph.name.clone());
             let _ = registry::save(&registry, &config);
-            (graph.path, graph.name)
+            (graph.path, graph.name, Some(graph.remotes))
         }
         Err(error) => {
             tracing::warn!(%error, "cannot register a first graph");
-            (settings::data_dir().join("graph.db"), "graph".to_owned())
+            (settings::data_dir().join("graph.db"), "graph".to_owned(), None)
         }
     }
 }

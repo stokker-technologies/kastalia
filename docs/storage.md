@@ -181,9 +181,16 @@ extension. Blobs are written to a temporary file and renamed into place, so a bl
 and they are never changed. A reader can verify a blob by hashing it.
 
 Blobs are never deleted when a file is detached or its attach is undone, because a redo or an
-undelete needs them again. When a graph opens, before any undo history exists, the app deletes
-the blobs no live row references, including rows on deleted nodes; a detached file's tombstone row
-stays. A store that cannot list its blobs, such as a bucket, collects nothing yet. Builds with the `s3` feature of `kastalia-blobs` can keep blobs in
+undelete needs them again. A detached file's original put can still travel to a new server.
+It retains the bytes indefinitely on local-only graphs and on linked graphs, even after
+every server has acknowledged the put and detach. Inline drawing references also retain
+their bytes.
+
+On opening a graph, the app moves blobs absent from live and hidden nodes, retained
+originals and deferred operations to the trash. A later collection restores referenced
+blobs before purging anything that has spent at least 30 days in the trash. A store that
+cannot list its blobs, such as a bucket, collects nothing yet. Builds with the `s3` feature
+of `kastalia-blobs` can keep blobs in
 an S3-compatible bucket under `<prefix>/<first two hash characters>/<hash>`, with a local cache
 laid out like the folder.
 
@@ -239,10 +246,19 @@ under the old parent or a `text` with the old content.
 
 Schema 7 keeps the original operation identities and local sequence numbers. After the
 pre-upgrade backup, migration replays originals and supplies missing baseline fields and
-explicit visibility changes. Each migration generates a fresh device id for its repairs,
-including any private snapshot repairs. Copies retain existing operations unchanged and
-never use the repair id to issue new ones. Joined copies recover originals from receipt zero.
+explicit visibility changes. A missing birth uses the old row's creation time. Other
+unlogged fields use its update time. Negative or future dates fall back to the Unix
+epoch for creation and to the creation time for updates. Only repairs that must
+supersede a recorded operation can use a fresh clock. Each migration uses private
+device ids for repairs, including snapshot repairs. Copies retain existing operations
+unchanged and never use the repair ids to issue new ones. Joined copies recover
+originals from receipt zero.
 New replicas pull pages of originals from the start.
+
+Upgrading a graph to schema 7 is one way. Opening it in a build with schema 7 writes the
+pre-upgrade backup and then migrates it, and older builds refuse the upgraded file. When a
+graph syncs with a server, sync every device first, then upgrade the app and the server
+together. Delete Everywhere is hidden for a graph that syncs with more than one server.
 
 To follow a graph live, remember the last `seq` you processed and poll
 `SELECT seq, node, op, payload FROM changes WHERE seq > ? ORDER BY seq`. Rows with the same `(device, batch)`
@@ -259,9 +275,12 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
 - `sync_state.role` records hosting. `host_receipts` numbers accepted originals once per
   host. These numbers order downloads only.
 - `sync_links` holds server, account, graph, generation, role, host name, status, contiguous
-  cursor and any legacy snapshot cut. The engine currently uses link 1. `sync_acks` maps
+  cursor and any legacy snapshot cut. Each server account has its own row. `sync_acks` maps
   original ids to that link's receipts. A push acknowledgement alone leaves the cursor
-  unchanged. `sync_refusals` can park an operation per link.
+  unchanged. `sync_refusals` can park an operation per link. Each log reader tracks
+  the still-pending ranges of local sequence numbers and the last position scanned.
+  A reset increments `sync_state.outbox/<link>` in the same transaction as clearing
+  receipts so readers discard stale ranges, even when the generation stays the same.
 - `deferred` holds future envelopes outside the accepted log until their physical clock
   is within five minutes. A pull can advance once these bytes and its receipt are durable.
   A hosting graph assigns no receipt until admission.
@@ -460,7 +479,9 @@ released revision of `Edit` is kept as a `Superseded` shape registered with
 
 ## Sync Readiness
 
-The engine currently follows one host using the [merge rules](sync.md#field-versions).
+Each linked server has its own receipt order. The engine relays originals between links using
+the [merge rules](sync.md#field-versions). Disconnecting marks a link inactive and preserves
+its progress for the same server account. A different account starts with an empty cursor.
 
 - **Device ID in the graph file.** `claim_device` changes `meta.device_id` when it detects a
   different file identity. This does not authenticate the writer.

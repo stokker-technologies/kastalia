@@ -165,7 +165,17 @@ impl Outliner {
                     .on_click(cx.listener(|this, _, window, cx| this.history(false, window, cx))),
             )
             .when_some(self.sharing_line(), |bar, line| {
-                bar.child(div().px_2().text_size(ui(12.)).text_color(palette.muted).flex_shrink_0().child(line))
+                bar.child(
+                    div()
+                        .id("sync-status")
+                        .px_2()
+                        .text_size(ui(12.))
+                        .text_color(palette.muted)
+                        .max_w(px(360.))
+                        .truncate()
+                        .child(line.clone())
+                        .tooltip(move |window, cx| Tooltip::new(line.clone()).build(window, cx)),
+                )
             })
             .when_some(self.update_badge(), |bar, badge| {
                 bar.child(

@@ -84,7 +84,7 @@ pub struct Context<'a> {
 
     /// Operations that came from another replica, logged with their own ids and clocks in place of
     /// `ops`, including operations that lose their register.
-    pub remote: Option<&'a [Envelope]>,
+    pub remote: Option<(Option<i64>, &'a [Envelope])>,
 
     /// Seed an entire graph when the caller supplies no original operations.
     pub whole: bool,
@@ -179,7 +179,7 @@ impl Store {
         let hosting = connection
             .query_row("SELECT value FROM sync_state WHERE key = 'role'", [], |row| row.get::<_, String>(0))
             .is_ok_and(|role| role == "host");
-        let head = if hosting { crate::sync::host_head(&connection)? } else { crate::sync::link_head(&connection)? };
+        let head = if hosting { crate::sync::host_head(&connection)? } else { 0 };
         let graph = read_graph(&connection)?;
         let clock = kastalia_domain::merge::Hlc::from_packed(hlc)?;
         let restore = || crate::ledger::restore(&connection, clock, now());
@@ -209,7 +209,7 @@ impl Store {
             outcome,
             stamps: HashMap::new(),
         };
-        store.stamps = store.read_stamps()?;
+        store.stamps = read_stamps(&store.connection)?;
         Ok((store, index))
     }
 
@@ -229,7 +229,7 @@ impl Store {
     /// connection writes. Returns the graph as now stored.
     pub fn reload(&mut self) -> Result<&Graph> {
         self.graph = self.read()?;
-        self.stamps = self.read_stamps()?;
+        self.stamps = read_stamps(&self.connection)?;
         Ok(&self.graph)
     }
 
@@ -283,8 +283,8 @@ impl Store {
     /// every node the change created, changed, deleted or undeleted, so an edit costs what it
     /// touched rather than the whole graph. Returns how many nodes it wrote.
     pub fn sync_nodes(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>, context: Context<'_>) -> Result<usize> {
-        let mut batch = if let Some(remote) = context.remote {
-            self.prepare_remote(remote, now())?
+        let mut batch = if let Some((link, remote)) = context.remote {
+            self.prepare_remote(link, remote, now())?
         } else if context.ops.is_empty() && context.whole {
             let ops = crate::migration::missing(&self.merge, graph);
             self.prepare_local(Context { ops: &ops, ..context }, now())?
@@ -313,7 +313,7 @@ impl Store {
         let mut statement = self.connection.prepare(
             "SELECT seq,at,c.device,c.counter,hlc,actor,cause,edit,batch,payload,
             CASE WHEN ?3 THEN (SELECT server_seq FROM host_receipts h WHERE h.device=c.device AND h.counter=c.counter)
-            ELSE (SELECT server_seq FROM sync_acks a WHERE a.link=1 AND a.device=c.device AND a.counter=c.counter) END
+            END
             FROM changes c WHERE seq>?1 ORDER BY seq LIMIT ?2",
         )?;
         let mut rows = statement.query(params![seq, i64::try_from(limit).unwrap_or(i64::MAX), self.hosting])?;
@@ -339,21 +339,6 @@ impl Store {
 
     fn read(&self) -> Result<Graph> {
         read_graph(&self.connection)
-    }
-
-    /// Every live node's creation and change times, pages rolled up over their blocks.
-    fn read_stamps(&self) -> Result<HashMap<NodeId, Stamp>> {
-        let mut stamps = HashMap::new();
-        let mut statement = self.connection.prepare("SELECT id, created_at, updated_at FROM nodes")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let stamp = Stamp {
-                created_at: row.get(1)?,
-                updated_at: row.get(2)?,
-            };
-            stamps.insert(parse_id(&row.get::<_, String>(0)?)?, stamp);
-        }
-        Ok(stamps)
     }
 
     /// The node ids of live blocks referencing `title`, read from the stored reference index.
@@ -475,6 +460,21 @@ pub fn encode_op(op: &Op) -> proto::Op {
 }
 
 /* === Private Functions === */
+
+/// Every node's creation and change times, pages rolled up over their blocks.
+pub(crate) fn read_stamps(connection: &Connection) -> Result<HashMap<NodeId, Stamp>> {
+    let mut stamps = HashMap::new();
+    let mut statement = connection.prepare("SELECT id, created_at, updated_at FROM nodes")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let stamp = Stamp {
+            created_at: row.get(1)?,
+            updated_at: row.get(2)?,
+        };
+        stamps.insert(parse_id(&row.get::<_, String>(0)?)?, stamp);
+    }
+    Ok(stamps)
+}
 
 pub(crate) fn read_graph(connection: &Connection) -> Result<Graph> {
     let mut graph = Graph::default();

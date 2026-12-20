@@ -92,10 +92,7 @@ pub struct Graph {
     pub name: String,
     pub path: PathBuf,
 
-    /// The servers this graph syncs with, as `[[graph.remote]]` tables. A graph syncs with one
-    /// server for now, since one server orders its changes; the list leaves room for more, such
-    /// as read-only mirrors, without changing the file. An older single `[graph.remote]` table
-    /// still reads.
+    /// One entry per server account. Older single tables still read.
     #[serde(default, rename = "remote", deserialize_with = "one_or_many", skip_serializing_if = "Vec::is_empty")]
     pub remotes: Vec<Remote>,
 }
@@ -338,7 +335,21 @@ impl Registry {
         Ok(&self.graphs[index])
     }
 
-    /// Sets or clears the server a graph syncs with.
+    /// Publish to one account without replacing any other destination.
+    pub fn add_remote(&mut self, name: &str, remote: Remote) -> Result<()> {
+        let graph = self.get_mut(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?;
+        graph.remotes.retain(|r| r.url != remote.url || r.account != remote.account);
+        graph.remotes.push(remote);
+        Ok(())
+    }
+
+    pub fn remove_remote(&mut self, name: &str, url: &str, account: &str) -> Result<()> {
+        let graph = self.get_mut(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?;
+        graph.remotes.retain(|r| r.url != url || r.account != account);
+        Ok(())
+    }
+
+    /// Replaces the entire list, for a newly joined graph.
     pub fn set_remote(&mut self, name: &str, remote: Option<Remote>) -> Result<()> {
         self.get_mut(name).ok_or_else(|| Error::UnknownGraph(name.to_owned()))?.remotes = remote.into_iter().collect();
         Ok(())
@@ -385,14 +396,9 @@ impl Registry {
     /// The registered graph that is the server graph `graph`, named `name` there. Graphs joined
     /// before ids were kept are matched by name.
     pub fn synced(&self, url: &str, account: &str, graph: &str, name: &str) -> Option<&Graph> {
-        let remotes = || {
-            self.graphs.iter().filter(move |known| {
-                known.remote().is_some_and(|remote| remote.auth == Auth::Token && remote.url == url && remote.account == account)
-            })
-        };
-        remotes()
-            .find(|known| known.remote().is_some_and(|remote| remote.graph == graph))
-            .or_else(|| remotes().find(|known| known.remote().is_some_and(|remote| remote.graph.is_empty()) && known.name == name))
+        let matches =
+            |known: &&Graph, id: &str| known.remotes.iter().any(|r| r.is_server() && r.url == url && r.account == account && r.graph == id);
+        self.graphs.iter().find(|g| matches(g, graph)).or_else(|| self.graphs.iter().find(|g| g.name == name && matches(g, "")))
     }
 
     /// `name`, or `name 2`, `name 3` and so on when it is taken.
@@ -407,9 +413,12 @@ impl Registry {
 }
 
 impl Graph {
-    /// The server this graph syncs with, if any.
+    /// The sole remote for actions which require a single destination.
     pub fn remote(&self) -> Option<&Remote> {
-        self.remotes.first()
+        match self.remotes.as_slice() {
+            [remote] => Some(remote),
+            _ => None,
+        }
     }
 }
 
