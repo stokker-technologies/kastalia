@@ -16,7 +16,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use kastalia_engine::sync::sealed::{open_sign_in, seal_for_sign_in, sign_in_request};
-use kastalia_engine::sync::{Identity, ServerAddress, join_server};
+use kastalia_engine::sync::{Identity, ServerAddress, join_server_with_keys};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
 use kastalia_registry::{Auth, Remote, Saved, Server};
 use kastalia_transport::web::{TUNNEL, Transport, server_transport};
@@ -76,6 +76,9 @@ pub(crate) struct ServerForm {
     /// Server graphs waiting to be copied here, at most `JOINS` at a time: an account can hold
     /// hundreds.
     queued: VecDeque<(ServerSession, pb::Graph)>,
+
+    /// Graph keys share links carried, by graph id, until the graph is copied here.
+    link_keys: BTreeMap<String, Vec<kastalia_crypto::GraphKey>>,
 }
 
 /// A signed-in device on a server.
@@ -106,6 +109,7 @@ impl ServerForm {
             waiting: 0,
             joining: BTreeSet::new(),
             queued: VecDeque::new(),
+            link_keys: BTreeMap::new(),
         }
     }
 }
@@ -202,15 +206,15 @@ impl Outliner {
     /// This device's keys for `account` on `url`, when it has made them.
     pub(crate) fn stored_identity(&self, url: &str, account: &str) -> Option<Arc<Identity>> {
         let stored = self.secrets.get(&identity_key(url, account))?;
-        let bytes: Option<Vec<u8>> =
-            (0..stored.len()).step_by(2).map(|at| stored.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
-        Identity::from_bytes(&bytes?).ok().map(Arc::new)
+        Identity::from_bytes(&unhex(&stored)?).ok().map(Arc::new)
     }
 
     /// Keeps `identity` as this device's keys for `account` on `url`.
     pub(crate) fn store_identity(&self, url: &str, account: &str, identity: &Identity) -> Result<(), String> {
-        let hex: String = identity.to_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
-        self.secrets.set(&identity_key(url, account), &hex).map(drop).map_err(|error| format!("Cannot keep the encryption key: {error}"))
+        self.secrets
+            .set(&identity_key(url, account), &hex(&identity.to_bytes()))
+            .map(drop)
+            .map_err(|error| format!("Cannot keep the encryption key: {error}"))
     }
 
     /// Makes `url` and `account` the server Add Graph lists, and lists its graphs.
@@ -384,9 +388,9 @@ impl Outliner {
     /// in to that server already redeems a share code into its own account.
     pub(crate) fn server_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (typed_url, typed_code) = (self.server.url.read(cx).value().to_string(), self.server.code.read(cx).value().to_string());
-        let (url, code) = match parse_share_link(&typed_url).or_else(|| parse_share_link(&typed_code)) {
-            Some((url, code)) => (url, code),
-            None => (normalize_url(&typed_url), typed_code.trim().to_owned()),
+        let (url, code, secret) = match parse_share_link(&typed_url).or_else(|| parse_share_link(&typed_code)) {
+            Some(link) => (link.url, link.code, link.secret),
+            None => (normalize_url(&typed_url), typed_code.trim().to_owned(), None),
         };
         if url.is_empty() || code.is_empty() {
             return self.server_fail("Enter the server's address and a code.".into(), cx);
@@ -404,7 +408,17 @@ impl Outliner {
                 _ => BTreeSet::new(),
             };
             let request = pb::RedeemCodeRequest { code, device_name, name };
-            let session = match client.redeem_code(request).await.map_err(status)?.into_inner().signed_in {
+            let redeemed = client.redeem_code(request).await.map_err(status)?.into_inner();
+            // The Keys the Link Carries Open Under the Secret After `#`, Which the Server Never Saw.
+            let link_keys = match (&secret, kastalia_domain::NodeId::parse(&redeemed.graph)) {
+                (Some(secret), Some(graph)) if !redeemed.sealed_keys.is_empty() => {
+                    let keys = kastalia_engine::sync::sealed::open_link_keys(secret, graph, &redeemed.sealed_keys)
+                        .map_err(|_| "The link's encryption key does not match; ask for a new link.".to_owned())?;
+                    Some((redeemed.graph.clone(), keys))
+                }
+                _ => None,
+            };
+            let session = match redeemed.signed_in {
                 Some(signed_in) => session(url, info.name, signed_in)?,
                 // Signed In Already: the Code Joined This Account.
                 None => {
@@ -425,14 +439,15 @@ impl Outliner {
                 }
                 false => Vec::new(),
             };
-            Ok((session, shared))
+            Ok((session, shared, link_keys))
         };
         let waiting = self.server.waiting;
-        self.server_call(false, signing_in, window, cx, move |this, (session, shared), window, cx| {
+        self.server_call(false, signing_in, window, cx, move |this, (session, shared, link_keys), window, cx| {
             // Signed Out or Started Another Sign-In Meanwhile.
             if this.server.waiting != waiting {
                 return;
             }
+            this.server.link_keys.extend(link_keys);
             this.server.code.update(cx, |input, cx| input.set_value("", window, cx));
             this.server_signed_in(session.clone(), window, cx);
             let mut shared = shared.into_iter();
@@ -699,8 +714,10 @@ impl Outliner {
             token: session.token.clone(),
         };
         let identity = self.identity_for(&session.url, &session.account).ok();
+        let keys = self.server.link_keys.remove(&id).unwrap_or_default();
         // The Join's Own Failure Comes Back as a Value, So the Graph Leaves `joining` Either Way.
-        let joining = async move { Ok(join_server(&server, graph, &folder, identity).await.map_err(|error| error.to_string())) };
+        let joining =
+            async move { Ok(join_server_with_keys(&server, graph, &folder, identity, keys).await.map_err(|error| error.to_string())) };
         let finish =
             move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
                 this.server.joining.remove(&id);
@@ -974,17 +991,48 @@ pub(crate) fn normalize_url(typed: &str) -> String {
     format!("{}://{typed}", if local { "http" } else { "https" })
 }
 
-/// A link that shares a graph: its code and the server that has it, as
-/// `kastalia://connect/<code>/<server address>`.
-pub(crate) fn share_link(url: &str, code: &str) -> String {
-    format!("{SHARE_LINK}{code}/{url}")
+/// What a share link carries.
+#[derive(Debug)]
+pub(crate) struct ShareLink {
+    pub(crate) url: String,
+    pub(crate) code: String,
+
+    /// The secret the graph's keys are sealed under, after `#`; never sent to the server.
+    pub(crate) secret: Option<kastalia_crypto::Key>,
 }
 
-/// The server address and code a share link carries.
-pub(crate) fn parse_share_link(text: &str) -> Option<(String, String)> {
-    let (code, url) = text.trim().strip_prefix(SHARE_LINK)?.split_once('/')?;
+/// A link that shares a graph: its code and the server that has it, as
+/// `kastalia://connect/<code>/<server address>`, then `#<secret>` when it carries the graph's
+/// encryption keys.
+pub(crate) fn share_link(url: &str, code: &str, secret: Option<&kastalia_crypto::Key>) -> String {
+    match secret {
+        Some(secret) => format!("{SHARE_LINK}{code}/{url}#{}", hex(secret.as_bytes())),
+        None => format!("{SHARE_LINK}{code}/{url}"),
+    }
+}
+
+/// What a share link carries, when `text` is one.
+pub(crate) fn parse_share_link(text: &str) -> Option<ShareLink> {
+    let (code, rest) = text.trim().strip_prefix(SHARE_LINK)?.split_once('/')?;
+    let (url, secret) = match rest.rsplit_once('#') {
+        Some((url, secret)) => (url, Some(unhex(secret).and_then(|bytes| kastalia_crypto::Key::from_slice(&bytes).ok())?)),
+        None => (rest, None),
+    };
     let url = normalize_url(url);
-    (!code.trim().is_empty() && !url.is_empty()).then(|| (url, code.trim().to_owned()))
+    (!code.trim().is_empty() && !url.is_empty()).then(|| ShareLink {
+        url,
+        code: code.trim().to_owned(),
+        secret,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    text.len().is_multiple_of(2).then_some(())?;
+    (0..text.len()).step_by(2).map(|at| text.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect()
 }
 
 /* === Private Functions === */
@@ -1139,10 +1187,16 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn share_links_carry_a_code_and_any_kind_of_address() {
+        let secret = kastalia_crypto::Key::random().unwrap();
         for url in ["https://notes.example.com", "iroh:abc?relay=https://relay.example&addr=10.0.0.2:5000"] {
-            assert_eq!(parse_share_link(&share_link(url, "ABCDE-FGHJK-LMNPQ")), Some((url.to_owned(), "ABCDE-FGHJK-LMNPQ".to_owned())));
+            let link = parse_share_link(&share_link(url, "ABCDE-FGHJK-LMNPQ", None)).unwrap();
+            assert_eq!((link.url.as_str(), link.code.as_str(), link.secret.is_none()), (url, "ABCDE-FGHJK-LMNPQ", true));
+            let link = parse_share_link(&share_link(url, "ABCDE-FGHJK-LMNPQ", Some(&secret))).unwrap();
+            assert_eq!(link.url, url, "the secret is not part of the address");
+            assert_eq!(link.secret.unwrap().as_bytes(), secret.as_bytes());
         }
-        assert_eq!(parse_share_link("https://notes.example.com"), None);
+        assert!(parse_share_link("https://notes.example.com").is_none());
+        assert!(parse_share_link("kastalia://connect/ABCDE/https://notes.example.com#zz").is_none(), "a damaged secret");
         assert_eq!(normalize_url("iroh:abc"), "iroh:abc");
     }
 

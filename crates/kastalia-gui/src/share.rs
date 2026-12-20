@@ -203,20 +203,31 @@ impl Outliner {
                     return cx.notify();
                 };
                 let minted = embedded(&self.data_dir, &self.library()).and_then(|embedded| {
-                    embedded.server.share_code(&owner, &graph, role, uses, Some(days)).map_err(|error| error.to_string())
+                    embedded.server.share_code(&owner, &graph, role, uses, Some(days), None).map_err(|error| error.to_string())
                 });
                 match minted {
-                    Ok((code, _)) => self.share_link_ready(share_link(&url, &code), cx),
+                    Ok((code, _)) => self.share_link_ready(share_link(&url, &code, None), cx),
                     Err(error) => self.share.error = Some(error),
                 }
             }
             Ok(Some(Target::Remote { url, token, graph, .. })) => {
                 let server = url.clone();
+                // The Link Carries the Graph's Keys, So Whoever Opens It Reads the Graph Without
+                // Waiting for a Member to Come Online.
+                let (secret, sealed_keys) = match self.link_keys() {
+                    Ok(Some((secret, sealed))) => (Some(secret), sealed),
+                    Ok(None) => (None, Vec::new()),
+                    Err(error) => {
+                        self.share.error = Some(error);
+                        return cx.notify();
+                    }
+                };
                 let request = pb::CreateShareCodeRequest {
                     graph,
                     role: role.as_str().to_owned(),
                     uses: uses.unwrap_or(0),
                     days,
+                    sealed_keys,
                 };
                 let call = move |mut client: Client| async move {
                     let created = client.create_share_code(request).await.map_err(status)?.into_inner();
@@ -225,7 +236,7 @@ impl Outliner {
                 self.remote_call(
                     (url, token),
                     call,
-                    move |this, code: String, cx| this.share_link_ready(share_link(&server, &code), cx),
+                    move |this, code: String, cx| this.share_link_ready(share_link(&server, &code, secret.as_ref()), cx),
                     cx,
                 );
             }
@@ -270,6 +281,17 @@ impl Outliner {
             .ok();
         })
         .detach();
+    }
+
+    /// The open graph's keys sealed for a share link, with the secret the link carries; `None` for
+    /// a graph that holds no keys.
+    fn link_keys(&self) -> Result<Option<(kastalia_crypto::Key, Vec<u8>)>, String> {
+        let store = self.workspace.store();
+        let keys = kastalia_engine::sync::sealed::keys_from_store(store.graph_keys().map_err(|error| error.to_string())?);
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        kastalia_engine::sync::sealed::link_keys(store.graph_id(), &keys).map(Some).map_err(|error| error.to_string())
     }
 
     fn share_link_ready(&mut self, link: String, cx: &mut Context<Self>) {

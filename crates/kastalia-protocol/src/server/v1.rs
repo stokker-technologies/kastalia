@@ -41,6 +41,12 @@ pub struct RedeemCodeResponse {
     /// The new device and its token.
     #[prost(message, optional, tag = "1")]
     pub signed_in: ::core::option::Option<SignedIn>,
+    /// For a share code: the graph it joined.
+    #[prost(string, tag = "2")]
+    pub graph: ::prost::alloc::string::String,
+    /// For a share code: the graph keys its link carries, sealed under the link's secret.
+    #[prost(bytes = "vec", tag = "3")]
+    pub sealed_keys: ::prost::alloc::vec::Vec<u8>,
 }
 /// Starts a sign-in approved elsewhere.
 #[allow(clippy::all)]
@@ -263,6 +269,10 @@ pub struct CreateShareCodeRequest {
     /// Days until it expires; 0 for the server's default of 7.
     #[prost(uint32, tag = "4")]
     pub days: u32,
+    /// The graph's keys, sealed under a secret only the share link carries; the server keeps them
+    /// with the code and hands them to whoever redeems it. At most 16 KiB.
+    #[prost(bytes = "vec", tag = "5")]
+    pub sealed_keys: ::prost::alloc::vec::Vec<u8>,
 }
 /// The new share code.
 #[allow(clippy::all)]

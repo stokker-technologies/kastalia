@@ -346,8 +346,10 @@ its peers sync without sealing.
   or the 256-bit secret of a Recovery Kit.
 - **Graph key.** Random, numbered by epoch, sealed to each member account. The first epoch is
   random below 2^31, so copies of one graph started on servers that never met get keys a
-  bridging device holds side by side; it seals with the highest. Removing a member or revoking a
-  device moves the graph to a new epoch for future writes. Prior access cannot be taken back.
+  bridging device holds side by side; it seals with the highest. Removing a member moves the
+  graph to a new epoch for future writes: the removing device picks one above every epoch held,
+  plus a random step, and seals it only to the members who remain. Running replicas check for new
+  keys on every check tick and switch to the newest. Prior access cannot be taken back.
 - **Envelopes.** [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
   with random nonces, a subkey per kind (operations, snapshots, presence, metadata), and graph,
   id, device, clock, kind and epoch bound as associated data. The device signs the clear header
@@ -357,8 +359,11 @@ its peers sync without sealing.
   deduplicates there and leaks nothing across graphs. A server stores it under a locator, a keyed
   hash of the plaintext hash under the graph key, which members compute and servers cannot link to
   the file; file operations carry the plaintext hash inside their sealed payload.
-- **Invites.** The share link carries a secret in its URL fragment that unwraps the graph key,
-  so the server never sees it. Key distribution stays separate from link credentials.
+- **Invites.** A share link, `kastalia://connect/<code>/<server>#<secret>`, carries a random
+  secret after `#` that the app never sends. The graph's keys at the time are sealed under it and
+  kept with the code; redeeming the code returns them, so a joiner opens the graph without a
+  member online. A viewer seals those keys to its own account so its other devices open the graph
+  too; only editors seal keys to others. Keys added later reach the joiner from any editor.
 
 Servers still see graph ids and names, members and roles, sizes, counts and timing, presence
 (which node a member is on) and the account names they sign in. Server-side search, agents and
@@ -441,8 +446,9 @@ The first three phases ship together in the next release. Each lands as its own 
    server trusts the authenticated uploader, which is fine while every link belongs to one
    person.
 5. **Encrypted relay.** Servers keep only sealed, signed operations and files; devices register
-   account keys, enroll device keys and share graph keys (see End-to-End Encryption). Members,
-   invites with the key in the link, rotation and recovery follow.
+   account keys, enroll device keys and share graph keys (see End-to-End Encryption), rotate
+   keys on member removal and carry keys in share links. Recovery and the onboarding screens
+   follow.
 6. **Later.** Named versions on version manifests, receipt-chain audit, Loro text with a seed
    transition.
 

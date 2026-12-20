@@ -38,6 +38,7 @@ driver = ["gpui-kit/driver"]
 # Local
 kastalia-diagram = { workspace = true }
 kastalia-ink = { workspace = true }
+kastalia-crypto = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-protocol = { workspace = true }
 kastalia-engine = { workspace = true }

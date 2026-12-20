@@ -229,13 +229,21 @@ impl Status {
 /// `folder` (as `graph.db` and `files`) from the server's log. The folder must not hold a graph.
 /// `identity` is required when the server relays sealed operations.
 pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path, identity: Option<Arc<Identity>>) -> Result<Joined> {
+    join_server_with_keys(server, graph, folder, identity, Vec::new()).await
+}
+
+/// Joins like [`join_server`], also holding `keys`, such as those a share link carries, so the
+/// graph opens without waiting for a member to come online and share them.
+pub async fn join_server_with_keys(
+    server: &ServerAddress, graph: NodeId, folder: &Path, identity: Option<Arc<Identity>>, keys: Vec<kastalia_crypto::GraphKey>,
+) -> Result<Joined> {
     let database = folder.join(DATABASE);
     if database.exists() {
         return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
     }
     let mut client = server_client(server)?;
     let state = hello(&mut client, server, graph).await?;
-    let sealer = sealer_for(server, identity.as_deref(), &state, Vec::new(), None).await?;
+    let sealer = sealer_for(server, identity.as_deref(), &state, keys, None).await?;
     let link = build(&mut client, server.clone(), &database, state.clone(), identity, sealer).await?;
     Ok(Joined {
         link,
@@ -535,6 +543,9 @@ async fn sealer_for(
     }
     if state.role.can_edit() {
         sealed::share_keys(server, state.graph, &keys).await?;
+    } else if !held.is_empty() {
+        // Keys From a Share Link Reach This Account's Other Devices, Even When It Only Views.
+        sealed::keep_keys(server, &state.account, identity, state.graph, &held).await?;
     }
     Ok(Some(Arc::new(Sealer::new(state.graph, keys, &identity.device)?)))
 }

@@ -31,6 +31,7 @@ pub mod envelope;
 pub mod error;
 pub mod key;
 pub mod seal;
+pub mod share;
 pub mod sign;
 pub mod unlock;
 

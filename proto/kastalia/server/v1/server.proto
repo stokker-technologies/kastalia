@@ -113,6 +113,10 @@ message RedeemCodeRequest {
 message RedeemCodeResponse {
   // The new device and its token.
   SignedIn signed_in = 1;
+  // For a share code: the graph it joined.
+  string graph = 2;
+  // For a share code: the graph keys its link carries, sealed under the link's secret.
+  bytes sealed_keys = 3;
 }
 
 // Starts a sign-in approved elsewhere.
@@ -275,6 +279,9 @@ message CreateShareCodeRequest {
   uint32 uses = 3;
   // Days until it expires; 0 for the server's default of 7.
   uint32 days = 4;
+  // The graph's keys, sealed under a secret only the share link carries; the server keeps them
+  // with the code and hands them to whoever redeems it. At most 16 KiB.
+  bytes sealed_keys = 5;
 }
 
 // The new share code.

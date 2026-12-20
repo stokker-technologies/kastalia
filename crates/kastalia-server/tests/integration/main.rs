@@ -531,6 +531,7 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
         role: role.to_owned(),
         uses,
         days: 0,
+        sealed_keys: Vec::new(),
     };
     let code = client.create_share_code(share("editor", 1)).await.unwrap().into_inner().code.unwrap();
     let request = pb::RedeemCodeRequest {
@@ -700,7 +701,7 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     let page = on(&host, |graph| graph.create_page("Plans", &["from the host".into()]).unwrap()).await;
     let owner = server.local_owner("Dana").unwrap();
     let shared = server.share_graph(&owner, id, "Notes", &database, host.clone()).unwrap();
-    let (code, _) = server.share_code(&owner.id, &id.to_string(), Role::Editor, Some(1), None).unwrap();
+    let (code, _) = server.share_code(&owner.id, &id.to_string(), Role::Editor, Some(1), None, None).unwrap();
 
     // Through the Tunnel, the Code Signs Ana In, and She Follows and Edits the Graph.
     let tunnel = Peer::bind(SecretKey::generate(), &Options::local()).await.unwrap();
