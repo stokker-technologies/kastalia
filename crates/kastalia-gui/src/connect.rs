@@ -191,17 +191,20 @@ impl Outliner {
     /// The account and device keys this device holds for `account` on `url`, made on first use and
     /// kept in the keychain. A device approved elsewhere holds the key it was handed.
     pub(crate) fn identity_for(&self, url: &str, account: &str) -> Result<Arc<Identity>, String> {
-        let key = identity_key(url, account);
-        if let Some(stored) = self.secrets.get(&key) {
-            let bytes: Option<Vec<u8>> =
-                (0..stored.len()).step_by(2).map(|at| stored.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
-            if let Some(identity) = bytes.and_then(|bytes| Identity::from_bytes(&bytes).ok()) {
-                return Ok(Arc::new(identity));
-            }
+        if let Some(identity) = self.stored_identity(url, account) {
+            return Ok(identity);
         }
         let identity = Identity::generate().map_err(|error| error.to_string())?;
         self.store_identity(url, account, &identity)?;
         Ok(Arc::new(identity))
+    }
+
+    /// This device's keys for `account` on `url`, when it has made them.
+    pub(crate) fn stored_identity(&self, url: &str, account: &str) -> Option<Arc<Identity>> {
+        let stored = self.secrets.get(&identity_key(url, account))?;
+        let bytes: Option<Vec<u8>> =
+            (0..stored.len()).step_by(2).map(|at| stored.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
+        Identity::from_bytes(&bytes?).ok().map(Arc::new)
     }
 
     /// Keeps `identity` as this device's keys for `account` on `url`.
@@ -1036,6 +1039,41 @@ pub(crate) async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> 
 }
 
 /// Every signed-in device of the account, following the server's pages.
+/// The graphs on the server, among those this account is on, that `account` holds keys for.
+pub(crate) async fn graphs_with(client: &mut AccountServiceClient<Transport>, account: &str) -> Result<Vec<String>, String> {
+    let mut with = Vec::new();
+    for graph in all_graphs(client).await? {
+        let members = client.get_member_keys(pb::GetMemberKeysRequest { graph: graph.id.clone() }).await;
+        // A graph whose members this account may not list is one it cannot move to a new key either.
+        let Ok(members) = members else { continue };
+        if members.into_inner().members.iter().any(|member| member.account == account) {
+            with.push(graph.id);
+        }
+    }
+    Ok(with)
+}
+
+/// Moves each of `graphs` to a new key after someone left them, so what is written next stays
+/// closed to them. Graphs this device holds no key for are skipped: it never shared them.
+pub(crate) async fn rotate_keys(url: &str, token: &str, identity: &Identity, graphs: &[String]) -> Result<(), String> {
+    let server = ServerAddress {
+        url: url.to_owned(),
+        token: token.to_owned(),
+    };
+    let mut failed = Vec::new();
+    for graph in graphs {
+        let Some(id) = kastalia_domain::NodeId::parse(graph) else { continue };
+        match kastalia_engine::sync::sealed::rotate(&server, identity, id).await {
+            Ok(_) | Err(kastalia_engine::Error::Denied(_)) => {}
+            Err(error) => failed.push(error.to_string()),
+        }
+    }
+    match failed.first() {
+        None => Ok(()),
+        Some(error) => Err(format!("Removed, but {} graph(s) could not move to a new key: {error}", failed.len())),
+    }
+}
+
 pub(crate) async fn all_devices(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Device>, String> {
     let (mut devices, mut page_token) = (Vec::new(), String::new());
     loop {

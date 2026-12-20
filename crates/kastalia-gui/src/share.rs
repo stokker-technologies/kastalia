@@ -79,8 +79,8 @@ enum Target {
     /// This PC's own server, in process; the graph is shared from here.
     Local { owner: String, graph: String },
 
-    /// A server the graph lives on, reached with this device's token.
-    Remote { url: String, token: String, graph: String },
+    /// A server the graph lives on, reached with this device's token as `account`.
+    Remote { url: String, token: String, account: String, graph: String },
 }
 
 /* === Implementations === */
@@ -128,6 +128,7 @@ impl Outliner {
             return Ok(Some(Target::Remote {
                 url,
                 token,
+                account: remote.account.clone(),
                 graph: self.workspace.store().graph_id().to_string(),
             }));
         }
@@ -163,7 +164,7 @@ impl Outliner {
                     Err(error) => self.share.error = Some(error),
                 }
             }
-            Ok(Some(Target::Remote { url, token, graph })) => {
+            Ok(Some(Target::Remote { url, token, graph, .. })) => {
                 let call = move |mut client: Client| async move {
                     let listed = client.list_members(pb::ListMembersRequest { graph }).await.map_err(status)?.into_inner();
                     Ok(listed.members)
@@ -209,7 +210,7 @@ impl Outliner {
                     Err(error) => self.share.error = Some(error),
                 }
             }
-            Ok(Some(Target::Remote { url, token, graph })) => {
+            Ok(Some(Target::Remote { url, token, graph, .. })) => {
                 let server = url.clone();
                 let request = pb::CreateShareCodeRequest {
                     graph,
@@ -290,13 +291,19 @@ impl Outliner {
                     Err(error) => self.share.error = Some(error),
                 }
             }
-            Ok(Some(Target::Remote { url, token, graph })) => {
+            Ok(Some(Target::Remote { url, token, account: me, graph })) => {
                 let gone = account.clone();
+                let identity = self.stored_identity(&url, &me);
+                let address = (url.clone(), token.clone());
                 let call = move |mut client: Client| async move {
-                    client.remove_member(pb::RemoveMemberRequest { graph, account }).await.map_err(status)?;
-                    Ok(())
+                    client.remove_member(pb::RemoveMemberRequest { graph: graph.clone(), account }).await.map_err(status)?;
+                    // What is written from now on is sealed with a key the person who left never gets.
+                    match identity {
+                        Some(identity) => crate::connect::rotate_keys(&url, &token, &identity, &[graph]).await,
+                        None => Ok(()),
+                    }
                 };
-                self.remote_call((url, token), call, move |this, (), _| this.share.people.retain(|person| person.account != gone), cx);
+                self.remote_call(address, call, move |this, (), _| this.share.people.retain(|person| person.account != gone), cx);
             }
             Err(error) => self.share.error = Some(error),
         }

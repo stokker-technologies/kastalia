@@ -325,6 +325,25 @@ pub async fn share_keys(server: &ServerAddress, graph: NodeId, keys: &[GraphKey]
     Ok(())
 }
 
+/// Moves `graph` on `server` to a new key, for future writes only: after a member's removal, so
+/// what they lose access to stays closed to them. The new epoch is above every epoch held, plus a
+/// random step so two devices rotating at once do not pick the same one. Seals the new key to the
+/// members who remain; their devices pick it up on their next check. Needs the account to hold the
+/// graph's keys and to be allowed to edit.
+pub async fn rotate(server: &ServerAddress, identity: &Identity, graph: NodeId) -> Result<GraphKey> {
+    let keys = fetch_keys(server, identity, graph, Vec::new()).await?;
+    let newest = keys.last().ok_or_else(|| Error::Denied("This account holds no key for the graph.".into()))?;
+    let random = Key::random().map_err(crypto)?;
+    let step = 1 + u32::from(u16::from_be_bytes([random.as_bytes()[0], random.as_bytes()[1]]) & 0x3ff);
+    let next = GraphKey {
+        epoch: newest.epoch.checked_add(step).ok_or_else(|| Error::Sync("the graph has run out of key epochs".into()))?,
+        key: Key::random().map_err(crypto)?,
+    };
+    // Only the new key goes out: members who remain already hold the old ones.
+    share_keys(server, graph, std::slice::from_ref(&next)).await?;
+    Ok(next)
+}
+
 /// A graph's first key. Its epoch is random, below 2^31 so rotations count up from it: copies
 /// of one graph started apart, on servers that never met, then get keys a device that bridges them
 /// can hold side by side.
