@@ -217,7 +217,7 @@ pub struct Outliner {
     /// The page whose title is being edited, and its field.
     pub(crate) renaming: Option<NodeId>,
     pub(crate) title_input: Entity<InputState>,
-    pub(crate) new_property: Entity<InputState>,
+    pub(crate) page_form: crate::page_settings::PageForm,
     pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
     // The in-window menu bar; macOS shows the menus in the system bar instead.
@@ -396,11 +396,11 @@ impl Outliner {
             Some(dir) => (crate::registry::load(dir), Box::new(Keychain::default())),
             None => (Registry::default(), Box::new(Session::default())),
         };
-        let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property as key: value, or tags: a, b"));
+        let page_form = crate::page_settings::PageForm::new(window, cx);
         let page_list = crate::page_list::PageList::new(window, cx);
         let task_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
             cx.subscribe_in(&code, window, Self::on_code),
             cx.subscribe_in(&query_code, window, Self::on_code),
@@ -411,7 +411,6 @@ impl Outliner {
             cx.subscribe_in(&palette_state.input, window, Self::on_palette),
             cx.subscribe_in(&find.replacement, window, Self::on_replacement),
             cx.subscribe_in(&title_input, window, Self::on_title_input),
-            cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&task_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
@@ -424,6 +423,7 @@ impl Outliner {
                 }
             }),
         ];
+        subscriptions.extend(page_form.fields().map(|field| cx.subscribe_in(&field, window, Self::on_page_field)));
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
         let is_reader = reader.is_some();
         let settings = reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml")))).unwrap_or_default();
@@ -513,7 +513,7 @@ impl Outliner {
             marked_calls: RefCell::default(),
             renaming: None,
             title_input,
-            new_property,
+            page_form,
             page_list,
             task_filter,
             focus,
@@ -881,48 +881,6 @@ impl Outliner {
             }
             _ => {}
         }
-    }
-
-    fn on_new_property(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let InputEvent::PressEnter { .. } = event else { return };
-        let Some(page) = self.shown_page().filter(|_| matches!(self.route, Route::Page(_))) else { return };
-        let text = self.new_property.read(cx).value().to_string();
-        let Some((key, value)) = text.split_once(':') else {
-            self.status = Some("Write a property as key: value".into());
-            cx.notify();
-            return;
-        };
-        let (key, value) = (key.trim().to_lowercase(), value.trim().to_owned());
-        if key.is_empty() {
-            return;
-        }
-        // Tags and the Description Are the Page's Metadata: Tags Add to the Page's Own, Split by Commas.
-        let result = match key.as_str() {
-            metadata::TAGS | "tag" => {
-                let mut tags = self.workspace.read(|graph| graph.node(page).map(metadata::tags).unwrap_or_default());
-                tags.extend(value.split(',').map(|tag| tag.trim().to_owned()).filter(|tag| !tag.is_empty()));
-                match self.workspace.read(|graph| metadata::set_tags(graph, page, &tags)) {
-                    Some(edit) => Some(self.workspace.apply(edit)),
-                    None => Some(Ok(())),
-                }
-            }
-            metadata::DESCRIPTION => Some(self.workspace.apply(metadata::set_description(page, &value))),
-            _ => None,
-        };
-        if let Some(result) = result {
-            if self.report(result).is_some() {
-                self.new_property.update(cx, |input, cx| input.set_value("", window, cx));
-            }
-            cx.notify();
-            return;
-        }
-        let kind = infer_kind(&value);
-        let value = (!value.is_empty()).then_some(Property { kind, value });
-        let result = self.workspace.apply(SetProperty { node: page, key, value });
-        if self.report(result).is_some() {
-            self.new_property.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-        cx.notify();
     }
 
     fn on_indent(&mut self, _: &IndentBlock, window: &mut Window, cx: &mut Context<Self>) {
@@ -2115,6 +2073,9 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::restructure::TurnIntoPage, window, cx| this.turn_current_into_page(window, cx)))
             .on_action(cx.listener(|this, _: &crate::document::ToggleDocumentLayout, _, cx| this.toggle_current_document(cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::page_settings::OpenPageSettings, window, cx| this.open_current_page_settings(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
@@ -2189,20 +2150,6 @@ fn report_response(render: Duration, elapsed: Duration) {
         tracing::warn!(ms, render_ms, "slow response to input");
     } else {
         tracing::debug!(ms, render_ms, "response to input");
-    }
-}
-
-/// The property kind a typed value reads as.
-fn infer_kind(value: &str) -> PropertyKind {
-    let bytes = value.as_bytes();
-    if matches!(value, "true" | "false") {
-        PropertyKind::Checkbox
-    } else if value.parse::<f64>().is_ok() {
-        PropertyKind::Number
-    } else if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
-        PropertyKind::Date
-    } else {
-        PropertyKind::Text
     }
 }
 
@@ -4229,6 +4176,63 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::app::UndoEdit), cx));
         outliner.read_with(cx, |this, _| assert!(!this.is_document(page), "one undo brings the outline back"));
+    }
+
+    #[gpui_kit::test]
+    fn page_settings_edit_the_page_and_its_attributes(cx: &mut TestAppContext) {
+        use gpui_kit::component::input::InputEvent;
+        use kastalia_domain::graph::PropertyKind;
+        let (window, outliner) = open(cx);
+        let page = outliner.update(cx, |this, _| this.workspace.page("Acme").unwrap());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::page_settings::OpenPageSettings), cx));
+        act(window, cx, |window, cx| assert!(window.has_active_dialog(cx), "View > Page Settings opens the dialog"));
+        let typed = |field: &str, text: &str, window: &mut Window, cx: &mut App| {
+            outliner.update(cx, |this, cx| {
+                let input = match field {
+                    "description" => this.page_form.description.clone(),
+                    "tags" => this.page_form.tags.clone(),
+                    "aliases" => this.page_form.aliases.clone(),
+                    "key" => this.page_form.new_key.clone(),
+                    _ => this.page_form.new_value.clone(),
+                };
+                input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+                this.on_page_field(&input, &InputEvent::PressEnter { secondary: false, shift: false }, window, cx);
+            });
+        };
+        act(window, cx, |window, cx| {
+            typed("description", "A client", window, cx);
+            typed("tags", "client, #active", window, cx);
+            typed("aliases", "ACME Corp", window, cx);
+        });
+        outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| {
+                let node = graph.node(page).unwrap();
+                assert_eq!(node.properties[kastalia_domain::metadata::DESCRIPTION].value, "A client");
+                assert_eq!(kastalia_domain::metadata::tags(node), ["active", "client"], "tags list in order");
+                assert_eq!(graph.find_alias("acme corp"), Some(page));
+            })
+        });
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, _| this.page_form.new_kind = PropertyKind::Number);
+            typed("key", "Budget", window, cx);
+            typed("value", "lots", window, cx);
+        });
+        outliner.read_with(cx, |this, _| {
+            assert!(this.page_form.error.is_some(), "a number attribute refuses words");
+            assert!(this.workspace.read(|graph| !graph.node(page).unwrap().properties.contains_key("budget")));
+        });
+        act(window, cx, |window, cx| typed("value", "1200", window, cx));
+        outliner.read_with(cx, |this, _| {
+            let budget = this.workspace.read(|graph| graph.node(page).unwrap().properties["budget"].clone());
+            assert_eq!((budget.kind, budget.value.as_str()), (PropertyKind::Number, "1200"), "names are lowercased");
+            assert!(this.page_form.error.is_none());
+        });
+        act(window, cx, |window, cx| window.close_dialog(cx));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::app::UndoEdit), cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.read(|graph| !graph.node(page).unwrap().properties.contains_key("budget")), "Undo takes it back");
+        });
     }
 
     #[gpui_kit::test]

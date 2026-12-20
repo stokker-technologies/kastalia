@@ -288,7 +288,9 @@ impl Outliner {
         column()
             .pt_10()
             .child(heading("Properties", &format!("{} keys", keys.len())))
-            .when(keys.is_empty(), |page| page.child(empty("Add a property under a page title, written as key: value.", &palette)))
+            .when(keys.is_empty(), |page| {
+                page.child(empty("Add an attribute to a page in its Page Settings, from the cog beside its title.", &palette))
+            })
             .children(keys.into_iter().map(|(name, uses)| {
                 v_stack()
                     .pb_5()

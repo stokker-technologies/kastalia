@@ -404,7 +404,7 @@ impl Outliner {
         self.export.busy = true;
         self.export.error = None;
         cx.notify();
-        let template = self.export_template_path();
+        let template = self.export_template_path(ids.first().copied());
         let drawing =
             cx.background_spawn(async move { (draw_diagrams(&service, &sources, &theme), check_snippets(&typst, snippet_sources)) });
         cx.spawn_in(window, async move |this, cx| {
@@ -462,16 +462,33 @@ impl Outliner {
         }
     }
 
-    /// Where the template chosen in Settings is, or `None` for the built-in one. The template is
-    /// read from disk at each export, so edits apply at once.
-    fn export_template_path(&self) -> Result<Option<PathBuf>, String> {
-        let Some(name) = &self.settings.export_template else { return Ok(None) };
+    /// Where the template for exporting `page` is: the page's own choice in Page Settings, else the
+    /// one chosen in Settings, or `None` for the built-in one. The template is read from disk at
+    /// each export, so edits apply at once.
+    fn export_template_path(&self, page: Option<NodeId>) -> Result<Option<PathBuf>, String> {
+        let own = page.and_then(|page| self.page_export_template(page));
+        let name = match own.as_deref() {
+            Some(kastalia_domain::layout::BUILT_IN_TEMPLATE) => return Ok(None),
+            Some(name) => name,
+            None => match &self.settings.export_template {
+                Some(name) => name.as_str(),
+                None => return Ok(None),
+            },
+        };
         let found =
             self.templates_dir().and_then(|dir| kastalia_export::template::discover(&dir).into_iter().find(|(found, _)| found == name));
         let Some((_, path)) = found else {
             return Err(format!("the export template {name} is no longer in the templates folder; choose another in Settings"));
         };
         Ok(Some(path))
+    }
+
+    /// The export template `page` chose for itself, if any.
+    pub(crate) fn page_export_template(&self, page: NodeId) -> Option<String> {
+        self.workspace.read(|graph| {
+            let property = graph.node(page)?.properties.get(kastalia_domain::layout::EXPORT_TEMPLATE)?;
+            Some(property.value.trim().to_owned()).filter(|name| !name.is_empty())
+        })
     }
 
     /// Where export templates live: the config directory's `templates` folder.

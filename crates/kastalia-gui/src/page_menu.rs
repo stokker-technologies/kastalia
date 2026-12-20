@@ -101,6 +101,7 @@ impl Outliner {
             let markdown = outliner.clone();
             let merge = outliner.clone();
             let layout = outliner.clone();
+            let settings = outliner.clone();
             let document = outliner.upgrade().is_some_and(|entity| entity.read(cx).is_document(page));
             let journal = outliner
                 .upgrade()
@@ -127,6 +128,11 @@ impl Outliner {
             }))
             .item(PopupMenuItem::new("Document Layout").checked(document).on_click(move |_, _, cx| {
                 layout.update(cx, |this, cx| this.toggle_document(page, cx)).ok();
+            }))
+            .item(PopupMenuItem::new("Page Settings…").on_click(move |_, window, cx| {
+                settings
+                    .update(cx, |this, cx| this.open_page_settings(page, crate::page_settings::Section::General, None, window, cx))
+                    .ok();
             }))
             .separator()
             .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {
