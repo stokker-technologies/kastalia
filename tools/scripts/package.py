@@ -12,8 +12,8 @@
 Windows gets an NSIS setup and an MSI, macOS a DMG (universal by default), Linux a deb, an rpm
 and an AppImage; every platform also gets a portable archive. All of them carry the license,
 the notice, the font licenses and the generated third-party notices, the theme pack from
-assets/theme as theme/ and the What's New pages from assets/whats-new as whats-new/ beside the
-app. Outputs land in
+assets/theme as theme/, and the built-in pages from assets/welcome and assets/whats-new as welcome/
+and whats-new/ beside the app. Outputs land in
 target/package as <name>-<version>-<os>-<arch>.<ext>.
 """
 
@@ -56,6 +56,8 @@ NOTICES = PACKAGE / "notices"
 THEME = Path("assets/theme")
 # The What's New pages the app shows after an update, installed beside the app as `whats-new/`.
 WHATS_NEW = Path("assets/whats-new")
+# The Welcome to Kastalia tour, installed beside the app as `welcome/`.
+WELCOME = Path("assets/welcome")
 WORK = PACKAGE / "work"
 UNIVERSAL = "universal-apple-darwin"
 MAC_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
@@ -246,7 +248,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
                 archive.write(release / f"{name}.exe", f"{stem}/{name}.exe")
             for path in sorted(NOTICES.iterdir()):
                 archive.write(path, f"{stem}/notices/{path.name}")
-            for folder, name in [(THEME, "theme"), (WHATS_NEW, "whats-new")]:
+            for folder, name in [(THEME, "theme"), (WELCOME, "welcome"), (WHATS_NEW, "whats-new")]:
                 for path in sorted(folder.rglob("*")):
                     if path.is_file():
                         archive.write(path, f"{stem}/{name}/{path.relative_to(folder).as_posix()}")
@@ -258,6 +260,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
         else:
             archive.add(release / binary, f"{stem}/{binary}")
             archive.add(THEME, f"{stem}/theme")
+            archive.add(WELCOME, f"{stem}/welcome")
             archive.add(WHATS_NEW, f"{stem}/whats-new")
         # The App Bundle Carries the Tools and the Theme Pack Too; the Archive Also Puts Them at the Top for the PATH.
         for name in tools():

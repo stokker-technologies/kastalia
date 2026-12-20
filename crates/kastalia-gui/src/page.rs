@@ -86,6 +86,12 @@ impl Outliner {
             Route::Tasks => self.render_tasks(cx).into_any_element(),
             Route::Graph => self.render_graph(cx).into_any_element(),
             Route::Graphs => self.render_graphs(cx).into_any_element(),
+            Route::Builtin(_) => div().into_any_element(),
+        };
+        // A Built-In Page Is an Outliner of Its Own, Which Scrolls Its Page Itself.
+        let reader = match self.route {
+            Route::Builtin(page) => self.builtin_reader(page).cloned(),
+            _ => None,
         };
         v_stack()
             .flex_1()
@@ -93,7 +99,10 @@ impl Outliner {
             .h_full()
             .child(self.render_toolbar(cx))
             .children(self.render_find(cx))
-            .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body))
+            .map(|main| match reader {
+                Some(reader) => main.child(div().flex_1().min_h_0().child(reader)),
+                None => main.child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body)),
+            })
             .children(self.compact_player(cx))
             .when_some(
                 self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false))),
@@ -136,6 +145,7 @@ impl Outliner {
             Route::Tasks => vec![(None, "Tasks".to_owned())],
             Route::Graph => vec![(None, "Graph View".to_owned())],
             Route::Graphs => vec![(None, "Graphs".to_owned())],
+            Route::Builtin(page) => vec![(None, page.title().to_owned())],
         };
         h_stack()
             .h(px(40.))
@@ -328,7 +338,8 @@ impl Outliner {
             .child(div().h_px().bg(palette.rule).mb_3())
             .child(self.render_outline(page, cx))
             .child(self.render_child_pages(page, cx))
-            .child(self.render_references(page, cx))
+            // A Built-In Page Is in No Graph, So Nothing Can Reference It.
+            .when(!self.reader, |view| view.child(self.render_references(page, cx)))
     }
 
     /// The pages above a namespaced page, outermost first, each a link, as `Projects / Acme`.
