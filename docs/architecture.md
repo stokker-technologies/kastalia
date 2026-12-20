@@ -22,12 +22,24 @@ Kastalia is twenty-four crates with dependencies pointing down the list, plus th
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-transport` | Peer transport for graph sync over iroh |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
-| `kastalia-plugins` | Desktop plugin manifest parsing and validation, including requested permissions and contributions ([plugins](plugins.md)) |
+| `kastalia-plugins` | Plugin manifests and, with the optional `runtime` feature, local packages, device grants and Harmos guests ([plugins](plugins.md)) |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
 | `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: the `kastalia-mcp` binary (stdio or streamable HTTP) and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
 | `kastalia-update-helper` | The separate executable that applies an update |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
+
+## Desktop plugins
+
+The default build parses manifests. Enabling `kastalia-plugins/runtime` brings in
+Harmos guest hosting and Wasmtime. The GUI does not enable this feature yet.
+Each open graph has a dedicated executor and a registry under the app data
+directory partitioned by both local graph registration and graph id. Each enabled
+package has its own minimal Harmos application because every guest publishes the
+same command operation. Its entry manager uses a private in-memory catalog and a
+local directory per snapshot. Kastalia restores the approved bytes and enablement
+on reopen. The workspace, graph database and undo stacks are independent of this
+lifecycle. Future graph writes must go through engine jobs and workspace edits.
 
 ## Audio
 

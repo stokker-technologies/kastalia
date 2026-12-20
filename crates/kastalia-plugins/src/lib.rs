@@ -7,9 +7,22 @@
  * ***
  */
 
-//! Parsing and validation of plugin.toml. No installation or execution.
+//! Plugin manifests and the optional desktop guest runtime.
 
 /* === Modules === */
+
+#[cfg(feature = "runtime")]
+mod grants;
+#[cfg(feature = "runtime")]
+mod host;
+#[cfg(feature = "runtime")]
+mod operations;
+#[cfg(feature = "runtime")]
+mod package;
+#[cfg(feature = "runtime")]
+pub mod runtime;
+#[cfg(all(test, feature = "runtime"))]
+mod runtime_tests;
 
 /* === Re-Exports === */
 
@@ -50,7 +63,8 @@ pub const ANKI_ACTIONS: &[&str] = &[
 
 /* === Structs === */
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub id: String,
@@ -65,7 +79,8 @@ pub struct Manifest {
     pub contributes: Contributions,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct Permissions {
     pub graph: Option<GraphAccess>,
@@ -75,7 +90,8 @@ pub struct Permissions {
     pub network: Vec<Network>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Network {
     pub scheme: Scheme,
@@ -89,14 +105,16 @@ pub struct Network {
     pub json: Option<JsonAllowlist>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct JsonAllowlist {
     pub field: String,
     pub values: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct Contributions {
     pub commands: Vec<Command>,
@@ -104,7 +122,8 @@ pub struct Contributions {
     pub settings: Option<Settings>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Command {
     pub id: String,
@@ -113,20 +132,23 @@ pub struct Command {
     pub surfaces: Vec<Surface>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Badge {
     pub id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub schema: u32,
     pub fields: Vec<Setting>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
     pub id: String,
@@ -146,39 +168,45 @@ pub enum Error {
     Invalid(&'static str),
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum GraphAccess {
     Read,
     Write,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Attachments {
     Read,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Properties {
     Own,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Scheme {
     Http,
     Https,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Method {
     Post,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Surface {
     Slash,
@@ -186,7 +214,8 @@ pub enum Surface {
     Page,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Text,
@@ -194,7 +223,8 @@ pub enum Kind {
     Integer,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "runtime", derive(serde::Serialize))]
 #[serde(untagged)]
 pub enum Value {
     Text(String),
