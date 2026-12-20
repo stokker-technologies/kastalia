@@ -374,6 +374,10 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
         async move { done }
     })
     .await;
+    let stats = replica.stats().borrow().clone();
+    assert!(stats.sent > 0, "the upload counts as sent: {stats:?}");
+    assert_eq!(stats.received, 0, "this device's own operations are not counted as received");
+    assert!(stats.synced_at.is_some() && stats.connected_at.is_some() && stats.connections == 1, "{stats:?}");
 
     // Another Device Joins It From the Server and Sees What Was Written Offline.
     let phone = tempfile::tempdir().unwrap();

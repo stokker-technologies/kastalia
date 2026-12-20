@@ -915,7 +915,7 @@ fn invite_entry(now: u64, id: String, graph_name: String, role: Role, uses: Opti
 }
 
 /// A role as people read it.
-fn role_name(role: Role) -> &'static str {
+pub(crate) fn role_name(role: Role) -> &'static str {
     match role {
         Role::Owner => "Owner",
         Role::Editor => "Editor",

@@ -17,7 +17,7 @@
 
 // Standard Library Imports
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // Third Party Imports
 use gpui_kit::{Context, Task, Window};
@@ -30,6 +30,7 @@ use kastalia_transport::{Options, Peer, Serving, load_key};
 // Local Imports
 use crate::app::Outliner;
 use crate::service::{embedded, runtime};
+use crate::sync_status::{self, Section, SyncReport};
 
 /* === Constants === */
 
@@ -146,6 +147,15 @@ impl Outliner {
         if links.is_empty() {
             return;
         }
+        // Redraw now and then, so "Synced 2 minutes ago" keeps up while nothing else changes.
+        self.peers.tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(sync_status::REFRESH).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
         let host = self.pump_sync_jobs(window, cx);
         let addresses: Vec<_> =
             remotes.iter().map(|r| crate::connect::server_token(self, r).map(|(url, token)| ServerAddress { url, token })).collect();
@@ -278,12 +288,20 @@ impl Outliner {
         };
         let mut status = replica.status();
         let mut presence = replica.presence();
+        let mut stats = replica.stats();
         following.status = status.borrow().clone();
         following.replica = Some(replica);
         self.peers.tasks.push(cx.spawn(async move |this, cx| {
             while status.changed().await.is_ok() {
                 let now = status.borrow_and_update().clone();
                 if this.update(cx, |this, cx| this.on_status(link, now, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+        self.peers.tasks.push(cx.spawn(async move |this, cx| {
+            while stats.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
             }
@@ -361,27 +379,38 @@ impl Outliner {
         format!("{}'s PC", self.display_name())
     }
 
-    /// One line on the sharing state of the open graph, for the top bar.
-    pub(crate) fn sharing_line(&self) -> Option<String> {
+    /// The sharing state of the open graph for the top bar: one line, and per server link how long
+    /// ago it last synced and what it exchanged, for the tooltip.
+    pub(crate) fn sync_report(&self) -> Option<SyncReport> {
         if self.peers.hosting.is_some() {
             let others = self.peers.here.iter().filter(|presence| presence.online).count();
-            return Some(match others {
+            let line = match others {
                 0 => "Shared From This PC".into(),
                 1 => "Shared · 1 Other Here".into(),
                 others => format!("Shared · {others} Others Here"),
-            });
+            };
+            return Some(SyncReport { line, sections: Vec::new() });
         }
-        match self.peers.links.as_slice() {
-            [] => None,
-            [link] => Some(link.status.describe()),
-            links => Some(
-                links
-                    .iter()
-                    .map(|link| format!("{} ({}): {}", link.remote.host(), link.remote.who(), link.status.describe()))
-                    .collect::<Vec<_>>()
-                    .join(" / "),
-            ),
-        }
+        let now = SystemTime::now();
+        let links: Vec<_> = self
+            .peers
+            .links
+            .iter()
+            .map(|link| {
+                let stats = link.replica.as_ref().map(|replica| replica.stats().borrow().clone()).unwrap_or_default();
+                let line = sync_status::line(&link.status, &stats, now);
+                let title = format!("{} ({})", link.remote.host(), link.remote.who());
+                let section = sync_status::section(Some(title.clone()), &link.status, &stats, link.role, now);
+                (title, line, section)
+            })
+            .collect();
+        let line = match links.as_slice() {
+            [] => return None,
+            [(_, line, _)] => line.clone(),
+            links => links.iter().map(|(title, line, _)| format!("{title}: {line}")).collect::<Vec<_>>().join(" / "),
+        };
+        let sections: Vec<Section> = links.into_iter().map(|(_, _, section)| section).collect();
+        Some(SyncReport { line, sections })
     }
 }
 
