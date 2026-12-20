@@ -499,6 +499,8 @@ impl RenderOnce for HoverTools {
                 .border_color(palette.rule)
                 .opacity(0.)
                 .group_hover("hover-tools", |tools| tools.opacity(1.))
+                // A Press on a Tool Stays There, So the Content Below Does Not Also Take It and Open for Editing.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(self.tools),
         )
     }

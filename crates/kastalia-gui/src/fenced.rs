@@ -12,6 +12,11 @@
 // in the monospace font. Both carry a hover Copy button (the diagram as an image, code as text) and
 // a right-click menu. While a D2 block is edited, its diagram follows the text below the editor a
 // moment after typing pauses.
+//
+// A diagram's Expand button shows it over the whole window in full screen, on the same board as a
+// drawing's whiteboard: the pointer pans it, the wheel pans and zooms it with the secondary key, Fit
+// shows all of it and Escape closes it. Zoomed in, it is drawn again from its SVG at the zoom, so it
+// stays sharp.
 
 /* === Modules === */
 
@@ -20,6 +25,9 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 // Third Party Imports
@@ -29,9 +37,10 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner, key};
+use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, v_stack};
-use crate::diagram::State;
+use crate::diagram::{Shown, State};
 use crate::theme::{MONO, line_px, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
@@ -48,11 +57,32 @@ const PREVIEW_DELAY: Duration = Duration::from_millis(250);
 /// How much larger a copied diagram is than on screen, so it stays sharp where it is pasted.
 const COPY_SCALE: f32 = 2.;
 
+/// The longest side, in pixels, a diagram in full screen is drawn at when zoomed in.
+const SHARP_SIDE: f32 = 4096.;
+
 /* === Macros === */
 
 /* === Type Aliases === */
 
 /* === Structs === */
+
+/// A diagram shown over the whole window: its block, the source it showed last, and the view.
+pub struct DiagramBoard {
+    pub block: NodeId,
+    source: String,
+    pub view: Rc<Cell<View>>,
+    sharp: Rc<RefCell<Sharp>>,
+}
+
+/// The diagram in full screen drawn again for the zoom, so it stays sharp.
+#[derive(Default)]
+struct Sharp {
+    /// The image and the SVG and pixels per logical pixel it was drawn from.
+    image: Option<(Arc<RenderImage>, Arc<str>, f32)>,
+
+    /// The pixels per logical pixel of the drawing in progress.
+    wanted: f32,
+}
 
 /* === Enums === */
 
@@ -68,6 +98,14 @@ pub enum Fenced {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl DiagramBoard {
+    /// The pixels per logical pixel of the sharper image, once one is drawn.
+    #[cfg(test)]
+    pub fn sharp_scale(&self) -> Option<f32> {
+        self.sharp.borrow().image.as_ref().map(|(_, _, scale)| *scale)
+    }
+}
 
 impl Fenced {
     /// How `content` is drawn when it is a fenced raw block.
@@ -175,7 +213,7 @@ impl Outliner {
             // The Error Card Under the Block Says What Failed and How to Fix It.
             State::Failed(_) => code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(),
         };
-        let (copied, menu_source, outliner) = (source.clone(), source.clone(), cx.entity().downgrade());
+        let (copied, expanded, menu_source, outliner) = (source.clone(), source.clone(), source.clone(), cx.entity().downgrade());
         let content = div()
             .id(("diagram", key(id)))
             .w_full()
@@ -190,9 +228,13 @@ impl Outliner {
                 }),
             )
             .context_menu(move |popup, _, _| {
-                let (image, text, delete) = (outliner.clone(), outliner.clone(), outliner.clone());
-                let (image_source, text_source) = (menu_source.clone(), menu_source.clone());
+                let (expand, image, text, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+                let (expand_source, image_source, text_source) = (menu_source.clone(), menu_source.clone(), menu_source.clone());
                 popup
+                    .item(PopupMenuItem::new("Expand").on_click(move |_, window, cx| {
+                        expand.update(cx, |this, cx| this.expand_diagram(id, expand_source.clone(), window, cx)).ok();
+                    }))
+                    .separator()
                     .item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
                         image.update(cx, |this, cx| this.copy_diagram(&image_source, cx)).ok();
                     }))
@@ -209,7 +251,124 @@ impl Outliner {
                 cx.stop_propagation();
                 this.copy_diagram(&copied, cx);
             })))
+            .tool(ToolButton::new("expand", "maximize-2").on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.expand_diagram(id, expanded.clone(), window, cx);
+            })))
             .into_any_element()
+    }
+
+    /// Shows the diagram of `block`, drawn from `source`, over the whole window in full screen.
+    pub(crate) fn expand_diagram(&mut self, block: NodeId, source: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_text(window, cx);
+        self.stop_editing();
+        self.close_diagram(cx);
+        self.diagram_board = Some(DiagramBoard {
+            block,
+            source,
+            view: Rc::new(Cell::new(View::new())),
+            sharp: Rc::default(),
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the diagram shown over the whole window; false when none is.
+    pub(crate) fn close_diagram(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(board) = self.diagram_board.take() else { return false };
+        if let Some((image, _, _)) = board.sharp.borrow_mut().image.take() {
+            self.diagrams.retire_image(image);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Zooms the diagram in full screen by `factor` around its middle, or fits it with `None`.
+    pub(crate) fn zoom_diagram(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
+        let Some(board) = &self.diagram_board else { return };
+        let Some(shown) = self.diagrams.ready(&self.board_source(board)) else { return };
+        let mut view = board.view.get();
+        view.step(factor, (0., 0., shown.width, shown.height));
+        board.view.set(view);
+        cx.notify();
+    }
+
+    /// The source of the diagram in full screen: its block's text now, so undo and sync show
+    /// through, or the last one when the block is gone or no longer a diagram.
+    fn board_source(&self, board: &DiagramBoard) -> String {
+        self.workspace
+            .read(|graph| {
+                let node = graph.node(board.block)?;
+                fence(&node.content).filter(|fence| fence.language == D2).map(|fence| fence.body.to_owned())
+            })
+            .unwrap_or_else(|| board.source.clone())
+    }
+
+    /// Draws the diagram in full screen again at `scale` pixels per logical pixel, off the UI thread.
+    fn sharpen_diagram(&mut self, scale: f32, cx: &mut Context<Self>) {
+        let Some(board) = &self.diagram_board else { return };
+        let Some(shown) = self.diagrams.ready(&self.board_source(board)) else { return };
+        board.sharp.borrow_mut().wanted = scale;
+        let (sharp, svg) = (board.sharp.clone(), shown.svg);
+        let drawing = cx.background_spawn({
+            let svg = svg.clone();
+            async move { kastalia_diagram::rasterize(&svg, scale).ok().and_then(crate::diagram::image) }
+        });
+        cx.spawn(async move |this, cx| {
+            let image = drawing.await;
+            this.update(cx, |this, cx| {
+                let Some(image) = image else { return };
+                let open = this.diagram_board.as_ref().is_some_and(|board| Rc::ptr_eq(&board.sharp, &sharp));
+                // An Answer for a Closed Board or an Older Zoom Is Let Go.
+                if !open || sharp.borrow().wanted != scale {
+                    return this.diagrams.retire_image(image);
+                }
+                if let Some((old, _, _)) = sharp.borrow_mut().image.replace((image, svg, scale)) {
+                    this.diagrams.retire_image(old);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The diagram shown over the whole window, when one is: the canvas toolbar's copy, edit and
+    /// view tools over a board that pans and zooms.
+    pub(crate) fn render_diagram_board(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let board = self.diagram_board.as_ref()?;
+        let palette = self.palette;
+        let source = self.board_source(board);
+        let note = |text: SharedString| div().absolute().inset_0().flex().items_center().justify_center().text_size(ui(13.)).child(text);
+        let surface = div().id("diagram-board-surface").relative().flex_1().overflow_hidden();
+        let surface = match self.diagrams.state(&source, cx) {
+            State::Ready(shown) => surface.child(paint_diagram(
+                shown,
+                board.view.clone(),
+                board.sharp.clone(),
+                self.diagrams.scale(),
+                palette,
+                cx.entity().downgrade(),
+            )),
+            State::Pending => surface.child(note("Drawing the diagram…".into()).text_color(palette.faint)),
+            State::Failed(message) => surface.child(note(message.into()).text_color(palette.danger)),
+        };
+        let block = board.block;
+        let (image_source, text_source) = (source.clone(), source);
+        let toolbar = board::toolbar(palette)
+            .child(ToolButton::new("copy-image", "copy").on_click(cx.listener(move |this, _, _, cx| this.copy_diagram(&image_source, cx))))
+            .child(ToolButton::new("copy-source", "file-code").on_click(cx.listener(move |this, _, _, cx| {
+                this.copy_text(text_source.clone(), "diagram source", cx);
+            })))
+            .child(ToolButton::new("edit-source", "square-pen").on_click(cx.listener(move |this, _, window, cx| {
+                this.close_diagram(cx);
+                this.edit(block, Caret::End, window, cx);
+            })))
+            .child(board::separator(palette))
+            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_diagram, |this, cx| {
+                this.close_diagram(cx);
+            }));
+        Some(board::overlay("diagram-board", palette, toolbar, surface))
     }
 
     fn render_preview(&self, source: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -308,6 +467,86 @@ fn code_box(body: String, language: String, styles: crate::syntax::Styles, cx: &
         )
 }
 
+/// Paints the diagram `shown` on a board's dot grid at `view`, with the sharper image drawn for the
+/// zoom when there is one, and asks for a sharper one when the zoom outgrows it. The left or middle
+/// button pans, the wheel pans, and zooms with the secondary key.
+fn paint_diagram(
+    shown: Shown, view: Rc<Cell<View>>, sharp: Rc<RefCell<Sharp>>, window_scale: f32, palette: crate::theme::Palette,
+    outliner: WeakEntity<Outliner>,
+) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let mut shown_view = view.get();
+            let board_size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+            if shown_view.follow(board_size, (0., 0., shown.width, shown.height)) {
+                // The Toolbar Shows the Zoom the Fit Chose.
+                let outliner = outliner.clone();
+                cx.defer(move |cx| {
+                    outliner.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+            view.set(shown_view);
+            let (offset, zoom) = (shown_view.offset, shown_view.zoom);
+            let origin = bounds.origin;
+            // The Sharper Image Counts Only While It Was Drawn From This Diagram.
+            let (image, have) = match &sharp.borrow().image {
+                Some((image, svg, scale)) if Arc::ptr_eq(svg, &shown.svg) => (image.clone(), *scale),
+                _ => (shown.image.clone(), window_scale),
+            };
+            let want = sharp_scale(zoom, window_scale, (shown.width, shown.height));
+            if want > have * 1.01 && sharp.borrow().wanted != want {
+                sharp.borrow_mut().wanted = want;
+                let outliner = outliner.clone();
+                cx.defer(move |cx| {
+                    outliner.update(cx, |this, cx| this.sharpen_diagram(want, cx)).ok();
+                });
+            }
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                board::paint_grid(window, bounds, offset, zoom, palette.rule);
+                let corner = point(origin.x + px(offset.0), origin.y + px(offset.1));
+                let rect = Bounds::new(corner, size(px(shown.width * zoom), px(shown.height * zoom)));
+                window.paint_image(bounds, rect, Corners::default(), image, 0, false).ok();
+            });
+            let panning = view.get().pan.is_some();
+            window.set_cursor_style(if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }, &hitbox);
+            let (press_view, pressed) = (view.clone(), hitbox.clone());
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && pressed.is_hovered(window)
+                    && matches!(event.button, MouseButton::Left | MouseButton::Middle)
+                {
+                    cx.stop_propagation();
+                    board::start_pan(&press_view, event.position);
+                    window.refresh();
+                }
+            });
+            let drag_view = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble {
+                    board::follow_pan(&drag_view, event.position, window);
+                }
+            });
+            let release_view = view.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                if phase == DispatchPhase::Bubble && board::end_pan(&release_view) {
+                    window.refresh();
+                }
+            });
+            board::on_scroll(window, hitbox, view.clone(), origin, outliner.clone());
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The pixels per logical pixel a diagram of `size` is drawn at for `zoom`: the window's scale at
+/// the next power of two at or above the zoom, no more than `SHARP_SIDE` on its longest side.
+fn sharp_scale(zoom: f32, window_scale: f32, size: (f32, f32)) -> f32 {
+    let step = zoom.max(1.).log2().ceil().exp2();
+    (window_scale * step).min(SHARP_SIDE / size.0.max(size.1).max(1.))
+}
+
 /// A quiet box standing in for a diagram that is not drawn yet.
 fn placeholder(text: &'static str, cx: &App) -> impl IntoElement {
     let palette = crate::theme::Palette::get(cx);
@@ -337,5 +576,14 @@ mod tests {
         assert!(matches!(Fenced::of("```rust\nfn main() {}\n```"), Some(Fenced::Code { language, .. }) if language == "rust"));
         assert!(matches!(Fenced::of("```drawing\nsize 720 240\n```"), Some(Fenced::Drawing(body)) if body == "size 720 240"));
         assert!(Fenced::of("plain text").is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn diagrams_in_full_screen_sharpen_in_steps_up_to_a_limit() {
+        assert_eq!(sharp_scale(0.5, 2., (800., 400.)), 2., "zoomed out, the cached image will do");
+        assert_eq!(sharp_scale(1., 2., (800., 400.)), 2.);
+        assert_eq!(sharp_scale(1.3, 2., (800., 400.)), 4.);
+        assert_eq!(sharp_scale(3., 2., (800., 400.)), 5.12, "the longest side stays within SHARP_SIDE");
+        assert_eq!(sharp_scale(8., 1., (200., 100.)), 8.);
     }
 }
