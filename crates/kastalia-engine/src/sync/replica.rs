@@ -16,7 +16,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,18 +31,20 @@ use tokio_stream::StreamExt as _;
 // Local Imports
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
-use crate::sync::convert::{attached_hash, envelope_from_pb, envelope_to_pb, role_from_pb};
+use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_from_pb};
 use crate::sync::service::{Presence, presence_from_pb};
 use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::NodeId;
 use kastalia_runtime::{Workspace, files_folder};
-use kastalia_storage::{Envelope, Log};
+use kastalia_storage::{Envelope, Log, sync::blob_hashes};
 
 /* === Constants === */
 
 /// The most operations one push carries.
 const BATCH: usize = 500;
+const RETRY: Duration = Duration::from_secs(5);
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most attached files fetched from the host at once.
 const FETCHES: usize = 4;
@@ -53,13 +55,6 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// The database file in a joined graph's folder.
 const DATABASE: &str = "graph.db";
 
-/// The sync state keys that record a replica's server: its name and the role it granted.
-pub const HOST_NAME_KEY: &str = "remote_host_name";
-pub const ROLE_KEY: &str = "remote_role";
-
-/// The sync state key that records the URL of the server a replica follows.
-pub const SERVER_KEY: &str = "remote_server";
-
 /* === Type Aliases === */
 
 type Client = SyncServiceClient<Transport>;
@@ -69,8 +64,13 @@ type Client = SyncServiceClient<Transport>;
 /// What a joined graph needs to follow its host.
 #[derive(Clone, Debug)]
 pub struct ReplicaOptions {
+    /// Override the thirty-second healthy-stream check (e.g. for loopback tests).
+    pub check_interval: Option<Duration>,
     pub graph: NodeId,
     pub server: ServerAddress,
+    pub link: i64,
+    /// Other authorized sources for missing attachments.
+    pub sources: Vec<ServerAddress>,
 
     /// The replica's database, whose log is watched for local edits.
     pub database: PathBuf,
@@ -79,6 +79,7 @@ pub struct ReplicaOptions {
 /// The outcome of [`join_server`].
 #[derive(Clone, Debug)]
 pub struct Joined {
+    pub link: i64,
     pub graph: NodeId,
     pub graph_name: String,
     pub host_name: String,
@@ -110,7 +111,8 @@ pub enum Status {
     Online {
         host_name: String,
         role: Role,
-        unsent: bool,
+        pending: i64,
+        refusal: Option<String>,
     },
 
     /// The host cannot be reached; edits wait in the outbox. Retries on its own.
@@ -119,7 +121,8 @@ pub enum Status {
         reason: String,
     },
 
-    /// The host refused this device, such as after its invite was revoked. Does not retry.
+    SignIn,
+    /// The host refused access. Retry in case membership changes.
     Refused {
         reason: String,
     },
@@ -160,15 +163,17 @@ impl Drop for Replica {
 }
 
 impl Status {
-    /// A short line for the window, such as "Waiting for Dana's PC".
+    /// A short line for the current account.
     pub fn describe(&self) -> String {
         match self {
             Self::Connecting => "Connecting".into(),
-            Self::Online { unsent: true, .. } => "Syncing".into(),
-            Self::Online { .. } => "Synced".into(),
-            Self::Waiting { host_name, .. } if !host_name.is_empty() => format!("Waiting for {host_name}"),
-            Self::Waiting { .. } => "Waiting for the host".into(),
-            Self::Refused { .. } => "No longer shared with you".into(),
+            Self::Online { refusal: Some(reason), pending: 0, .. } => reason.clone(),
+            Self::Online { refusal: Some(reason), pending, .. } => format!("{pending} pending. Refused: {reason}"),
+            Self::Online { pending: 0, .. } => "Synced".into(),
+            Self::Online { pending, .. } => format!("{pending} pending"),
+            Self::Waiting { .. } => "Offline".into(),
+            Self::SignIn => "Sign in again".into(),
+            Self::Refused { reason } => format!("Refused: {reason}"),
         }
     }
 }
@@ -183,37 +188,86 @@ pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path) -
         return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
     }
     let mut client = server_client(server)?;
-    let hello = client.hello(pb::HelloRequest { graph: graph.to_string() }).await.map_err(status)?.into_inner();
-    let role = role_from_pb(hello.role).ok_or_else(|| Error::Sync("the server granted no role".into()))?;
-    let values = vec![(SERVER_KEY, server.url.clone()), (HOST_NAME_KEY, hello.host_name.clone()), (ROLE_KEY, role.as_str().to_owned())];
-    build(&mut client, graph, &database, values).await?;
+    let state = hello(&mut client, server, graph).await?;
+    let link = build(&mut client, server.clone(), &database, state.clone()).await?;
     Ok(Joined {
+        link,
         graph,
-        graph_name: hello.graph_name,
-        host_name: hello.host_name,
-        role,
+        graph_name: state.graph_name,
+        host_name: state.host_name,
+        role: state.role,
         database,
     })
 }
 
-/// Whether a local graph can be published to a server: it has never synced with one, nor been
-/// shared from this PC, so every change it holds is still unsent and uploads as it is. Returns
-/// the graph's id, which the server adopts.
+/// Published replicas retain all originals and can follow additional servers.
 pub fn publishable(store: &kastalia_storage::Store) -> Result<NodeId> {
-    if store.is_hosting() || server_url(store).is_some() || store.cursor()? > 0 {
-        return Err(Error::Invalid("this graph has synced before, so it cannot be published as it is; publish a new graph instead".into()));
+    if store.is_hosting() {
+        return Err(Error::Invalid("stop sharing from this PC before publishing".into()));
     }
     Ok(store.graph_id())
 }
 
-/// The sync state that makes a published graph follow `server`, which now hosts `graph` under the
-/// same id: the server's url and name and the role it grants. Written to the graph's store, it
-/// makes the graph a replica whose unsent changes upload on its first connection.
-pub async fn follow_state(server: &ServerAddress, graph: NodeId) -> Result<Vec<(&'static str, String)>> {
-    let mut client = server_client(server)?;
-    let hello = client.hello(pb::HelloRequest { graph: graph.to_string() }).await.map_err(hello_status)?.into_inner();
-    let role = role_from_pb(hello.role).ok_or_else(|| Error::Sync("the server granted no role".into()))?;
-    Ok(vec![(SERVER_KEY, server.url.clone()), (HOST_NAME_KEY, hello.host_name), (ROLE_KEY, role.as_str().to_owned())])
+/// The authenticated account and receipt log returned by the host.
+#[derive(Clone)]
+pub struct FollowState {
+    server: String,
+    pub account: String,
+    graph: NodeId,
+    generation: String,
+    head: i64,
+    graph_name: String,
+    host_name: String,
+    pub role: Role,
+}
+
+impl FollowState {
+    fn connect(&self, store: &mut kastalia_storage::Store, link: i64) -> Result<bool> {
+        if self.graph != store.graph_id() || !store.matches_link(link, &self.server, &self.account)? {
+            return Err(Error::Denied("The server, account or graph does not match this link.".into()));
+        }
+        Ok(store.connected(link, &self.generation, self.head, self.role.as_str(), &self.host_name)?)
+    }
+
+    pub fn install(&self, store: &mut kastalia_storage::Store) -> Result<i64> {
+        if self.graph != store.graph_id() {
+            return Err(Error::Invalid("the graph id changed".into()));
+        }
+        let link = store.add_link(&self.server, &self.account)?;
+        self.connect(store, link)?;
+        Ok(link)
+    }
+}
+
+pub async fn follow_state(server: &ServerAddress, graph: NodeId) -> Result<FollowState> {
+    hello(&mut server_client(server)?, server, graph).await
+}
+
+async fn hello(client: &mut Client, server: &ServerAddress, graph: NodeId) -> Result<FollowState> {
+    let response = timed(client.hello(pb::HelloRequest { graph: graph.to_string() })).await.map_err(hello_status)?;
+    let header = |key: &'static str| {
+        response
+            .metadata()
+            .get(key)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Denied("Upgrade the server to sync this graph.".into()))
+    };
+    let account = header("kastalia-account")?;
+    let generation = header("kastalia-generation")?;
+    let hello = response.into_inner();
+    let role = role_from_pb(hello.role).ok_or_else(|| Error::Denied("The server granted no role.".into()))?;
+    Ok(FollowState {
+        server: server.url.clone(),
+        account,
+        graph,
+        generation,
+        head: hello.head,
+        graph_name: hello.graph_name,
+        host_name: hello.host_name,
+        role,
+    })
 }
 
 /// Reads whether the closed graph at `database` can be published; see [`publishable`].
@@ -221,56 +275,55 @@ pub fn publishable_at(database: &Path) -> Result<NodeId> {
     publishable(&kastalia_storage::Store::open_read_only(database)?)
 }
 
-/// Writes the sync state `values` into the closed graph at `database`.
-pub fn set_follow_state(database: &Path, values: &[(&'static str, String)]) -> Result<()> {
+/// Add a destination while the graph is closed.
+pub fn set_follow_state(database: &Path, state: &FollowState) -> Result<i64> {
     let mut workspace = Workspace::open(database)?;
-    let store = workspace.store_mut();
-    for (key, value) in values {
-        store.set_sync_value(key, value)?;
-    }
+    let link = state.install(workspace.store_mut())?;
     workspace.close()?;
-    Ok(())
-}
-
-/// The URL of the server a replica follows, from its sync state; `None` for a graph that follows
-/// none.
-pub fn server_url(store: &kastalia_storage::Store) -> Option<String> {
-    store.sync_value(SERVER_KEY).ok().flatten().filter(|url| !url.is_empty())
+    Ok(link)
 }
 
 /* === Private Functions === */
 
 /// Writes a new replica of `graph` at `database` from the host's log and the files it
 /// references, with the sync state `values` that say whom it follows.
-async fn build(client: &mut Client, graph: NodeId, database: &Path, values: Vec<(&'static str, String)>) -> Result<()> {
+async fn build(client: &mut Client, server: ServerAddress, database: &Path, values: FollowState) -> Result<i64> {
     // Keep the workspace and its executor on a blocking thread, including failed joins.
     let target = database.to_path_buf();
     let mut client = client.clone();
     let handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || -> Result<()> {
+    tokio::task::spawn_blocking(move || -> Result<i64> {
+        let graph = values.graph;
         let id = graph.to_string();
         std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
         let files = Folder::open(files_folder(&target))?;
         let mut workspace = Workspace::open(&target)?;
         workspace.store_mut().adopt_graph_id(graph)?;
-        for (key, value) in &values {
-            workspace.store_mut().set_sync_value(key, value)?;
-        }
+        let link = values.install(workspace.store_mut())?;
+        let options = ReplicaOptions {
+            check_interval: None,
+            graph,
+            link,
+            server,
+            database: target,
+            sources: Vec::new(),
+        };
         let mut after = 0;
         loop {
             let page = handle
-                .block_on(client.pull(pb::PullRequest {
+                .block_on(timed(client.pull(pb::PullRequest {
                     graph: id.clone(),
                     after,
                     limit: BATCH as u32,
-                }))
+                })))
                 .map_err(status)?
                 .into_inner();
+            // Page past a missing attachment without crossing its durable cursor
+            // gap. Subscribe retries it and can still deliver all later operations.
             let envelopes = sequenced(page.ops)?;
-            let hashes = envelopes.iter().filter_map(|e| attached_hash(&e.op)).collect();
-            handle.block_on(fetch_blobs(&client, &id, &files, hashes))?;
-            workspace.apply_remote(&envelopes)?;
-            let cursor = workspace.store().cursor()?;
+            let cursor = envelopes.last().and_then(|e| e.server_seq).unwrap_or(after);
+            let (ready, _) = handle.block_on(available(&options, &files, envelopes))?;
+            workspace.apply_remote(Some(link), &ready)?;
             if cursor >= page.head {
                 break;
             }
@@ -280,7 +333,7 @@ async fn build(client: &mut Client, graph: NodeId, database: &Path, values: Vec<
             after = cursor;
         }
         workspace.close()?;
-        Ok(())
+        Ok(link)
     })
     .await
     .map_err(|e| Error::Sync(e.to_string()))?
@@ -295,11 +348,16 @@ fn sized(client: Client) -> Client {
     client.max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE)
 }
 
-/// A failed call to the host. Only a refusal of this device ends sync for good: everything else,
-/// a file the host lacks included, is retried.
+/// A stalled call ends this session only. Its saved receipts survive reconnect.
+async fn timed<T>(call: impl std::future::Future<Output = std::result::Result<T, tonic::Status>>) -> std::result::Result<T, tonic::Status> {
+    tokio::time::timeout(CALL_TIMEOUT, call).await.map_err(|_| tonic::Status::deadline_exceeded("The server took too long to respond."))?
+}
+
+/// Authentication and permission failures need different guidance in the app.
 fn status(status: tonic::Status) -> Error {
     match status.code() {
-        tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => Error::Denied(status.message().to_owned()),
+        tonic::Code::Unauthenticated => Error::SignIn,
+        tonic::Code::PermissionDenied => Error::Denied(status.message().to_owned()),
         _ => Error::Sync(status.message().to_owned()),
     }
 }
@@ -312,32 +370,34 @@ fn hello_status(status: tonic::Status) -> Error {
     }
 }
 
-/// Fetches the attached files in `hashes` that `files` lacks, [`FETCHES`] at a time, checking each
-/// against its hash.
-async fn fetch_blobs(client: &Client, graph: &str, files: &Folder, hashes: BTreeSet<String>) -> Result<()> {
+/// Fetch at most FETCHES hashes at a time. Missing bytes leave a gap only
+/// for the operations which reference them, including during a first join.
+async fn available(options: &ReplicaOptions, files: &Folder, mut page: Vec<Envelope>) -> Result<(Vec<Envelope>, Option<String>)> {
+    let hashes: BTreeMap<_, _> = page.iter().flat_map(attachments).collect();
+    if hashes.is_empty() {
+        return Ok((page, None));
+    }
     let mut fetching = tokio::task::JoinSet::new();
-    for hash in hashes {
-        if files.has(&hash)? {
-            continue;
-        }
-        if fetching.len() >= FETCHES
-            && let Some(done) = fetching.join_next().await
-        {
-            done.map_err(|error| Error::Sync(error.to_string()))??;
-        }
-        let (mut client, graph, files) = (client.clone(), graph.to_owned(), files.clone());
-        fetching.spawn(async move {
-            let data = client.get_blob(pb::GetBlobRequest { graph, hash: hash.clone() }).await.map_err(status)?.into_inner().data;
-            match files.put(&data)? == hash {
-                true => Ok(()),
-                false => Err(Error::Sync(format!("the host sent other bytes for file {hash}"))),
+    let mut missing = BTreeSet::new();
+    let mut hashes = hashes.into_iter();
+    loop {
+        while fetching.len() < FETCHES {
+            let Some((hash, size)) = hashes.next() else { break };
+            if files.has(&hash)? {
+                continue;
             }
-        });
+            let (options, files) = (options.clone(), files.clone());
+            fetching.spawn(async move { recover(&options, &files, &hash, size).await.err().map(|_| hash) });
+        }
+        let Some(result) = fetching.join_next().await else { break };
+        if let Some(hash) = result.map_err(|e| Error::Sync(e.to_string()))? {
+            missing.insert(hash);
+        }
     }
-    while let Some(done) = fetching.join_next().await {
-        done.map_err(|error| Error::Sync(error.to_string()))??;
+    if !missing.is_empty() {
+        page.retain(|e| !blob_hashes(&e.op).iter().any(|h| missing.contains(h)));
     }
-    Ok(())
+    Ok((page, missing.first().map(|hash| format!("Missing file {hash}"))))
 }
 
 /// The operations of a page of the host's sequenced log. A malformed one, or one without its
@@ -368,21 +428,21 @@ async fn follow(
     let mut backoff = Duration::from_millis(500);
     let mut host_name = host_name;
     loop {
-        status.send_replace(Status::Connecting);
+        let started = tokio::time::Instant::now();
         let outcome = session(&host, &options, &mut host_name, &status, &presence, &mut places).await;
-        match outcome {
-            Err(Error::Denied(reason)) => {
-                status.send_replace(Status::Refused { reason });
-                return;
-            }
-            Err(error) => {
-                tracing::debug!(%error, "sync session ended");
-                status.send_replace(Status::Waiting {
-                    host_name: host_name.clone(),
-                    reason: error.to_string(),
-                });
-            }
+        let state = match outcome {
+            Err(Error::SignIn) => Status::SignIn,
+            Err(Error::Denied(reason)) => Status::Refused { reason },
+            Err(Error::Storage(error @ kastalia_storage::Error::Conflict(..))) => Status::Refused { reason: error.to_string() },
+            Err(error) => Status::Waiting {
+                host_name: host_name.clone(),
+                reason: error.to_string(),
+            },
             Ok(()) => return,
+        };
+        status.send_replace(state);
+        if started.elapsed() > MAX_BACKOFF {
+            backoff = Duration::from_millis(500);
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -397,41 +457,96 @@ async fn session(
 ) -> Result<()> {
     let graph = options.graph.to_string();
     let mut client = server_client(&options.server)?;
-    let hello = client.hello(pb::HelloRequest { graph: graph.clone() }).await.map_err(hello_status)?.into_inner();
-    let role = role_from_pb(hello.role).unwrap_or(Role::Viewer);
-    hello.host_name.clone_into(host_name);
+    let link = options.link;
+    let state = hello(&mut client, &options.server, options.graph).await?;
+    let role = state.role;
+    let initial_head = state.head;
+    state.host_name.clone_into(host_name);
+    let cursor = run(host, move |graph| {
+        let workspace = graph.workspace_mut()?;
+        workspace.save_pending()?;
+        let store = workspace.store_mut();
+        state.connect(store, link)?;
+        Ok(store.cursor(link)?)
+    })
+    .await?;
     let files = Folder::open(files_folder(&options.database))?;
-    let log = Log::open(&options.database)?;
-    // Local Edits Wake the Replica Through the Host's Change Signal, Which Also Sees Commits From the App's Own Connection.
+    let mut log = Log::open(&options.database)?;
     host.follow(&options.database)?;
     let mut changes = host.subscribe();
-
-    // Push What Waited Offline First, So the Stream Brings It Back Acknowledged.
-    push(&mut client, host, &graph, &files, role).await?;
-    let cursor = run(host, |graph| Ok(graph.workspace_mut()?.store().cursor()?)).await?;
     let mut stream =
-        client.subscribe(pb::SubscribeRequest { graph: graph.clone(), after: cursor }).await.map_err(status_error)?.into_inner();
-    let unsent = log.has_unsent()?;
-    status.send_replace(Status::Online {
-        host_name: host_name.clone(),
-        role,
-        unsent,
-    });
-    let mut retry = tokio::time::interval(Duration::from_secs(10));
+        timed(client.subscribe(pb::SubscribeRequest { graph: graph.clone(), after: cursor })).await.map_err(self::status)?.into_inner();
+    let mut retry = tokio::time::interval(RETRY);
+    retry.tick().await;
+    let mut check = tokio::time::interval(options.check_interval.filter(|period| !period.is_zero()).unwrap_or(Duration::from_secs(30)));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    check.tick().await;
+    let mut transfers = Transfers::default();
+    let mut received = cursor;
+    let mut send = true;
     loop {
+        // Read through the advertised log before offering our originals. A slow
+        // file can leave a cursor gap without delaying later edits in either direction.
+        if received >= initial_head {
+            let mut pending = if role.can_edit() { log.pending(link)? } else { 0 };
+            if send && pending > 0 {
+                report(status, host_name, role, pending, log.refusal(link)?);
+                push(&mut client, host, options, &files, &mut log, &mut transfers).await?;
+                pending = log.pending(link)?;
+            }
+            let refusal = if role.can_edit() { log.refusal(link)? } else { None };
+            report(status, host_name, role, pending, transfers.errors.values().next().cloned().or(refusal));
+        }
+        send = false;
         tokio::select! {
+            result = transfers.tasks.join_next(), if !transfers.tasks.is_empty() => {
+                let (job, result) = result.unwrap().map_err(|e| Error::Sync(e.to_string()))?;
+                transfers.active.remove(&job);
+                send = true;
+                match result {
+                    Err(Error::SignIn) => return Err(Error::SignIn),
+                    Err(e) => { transfers.errors.insert(job, e.to_string()); }
+                    Ok(()) => if let Transfer::Upload(hash) = job {
+                        transfers.uploaded.insert(hash);
+                    }
+                }
+                transfers.receive(host, options, &files, vec![]).await?;
+            }
             _ = retry.tick() => {
-                run(host, |graph| Ok(graph.workspace_mut()?.apply_remote(&[])?)).await?;
-                if log.has_unsent()? { push(&mut client, host, &graph, &files, role).await?; }
+                run(host, move |graph| {
+                    graph.workspace_mut()?.apply_remote(Some(link), &[])?;
+                    Ok(())
+                }).await?;
+                transfers.errors.clear();
+                transfers.receive(host, options, &files, vec![]).await?;
+                send = true;
+            }
+            _ = check.tick() => {
+                let fresh = hello(&mut client, &options.server, options.graph).await?;
+                let head = fresh.head;
+                fresh.host_name.clone_into(host_name);
+                let after = run(host, move |graph| {
+                    let workspace = graph.workspace_mut()?;
+                    workspace.save_pending()?;
+                    let store = workspace.store_mut();
+                    if fresh.connect(store, link)? || fresh.role != role || head < initial_head {
+                        return Err(Error::Sync("The server log or role changed. Reconnecting.".into()));
+                    }
+                    Ok(store.cursor(link)?)
+                }).await?;
+                if after < head {
+                    let request = pb::PullRequest { graph: graph.clone(), after, limit: BATCH as u32 };
+                    let page = timed(client.pull(request)).await.map_err(self::status)?.into_inner();
+                    received = received.max(transfers.receive(host, options, &files, page.ops).await?);
+                    send = true;
+                }
             }
             event = stream.next() => {
                 let Some(event) = event else { return Err(Error::Sync("the host ended the stream".into())) };
-                match event.map_err(status_error)?.event {
-                    Some(pb::subscribe_response::Event::Operations(operations)) => {
-                        let envelopes = sequenced(operations.ops)?;
-                        let hashes: BTreeSet<String> = envelopes.iter().filter_map(|envelope| attached_hash(&envelope.op)).collect();
-                        fetch_blobs(&client, &graph, &files, hashes).await?;
-                        run(host, move |graph| Ok(graph.workspace_mut()?.apply_remote(&envelopes)?)).await?;
+                match event.map_err(self::status)?.event {
+                    Some(pb::subscribe_response::Event::Operations(page)) => {
+                        received = received.max(transfers.receive(host, options, &files, page.ops).await?);
+                        send = true;
                     }
                     Some(pb::subscribe_response::Event::Presence(event)) => {
                         let _ = presence.send(presence_from_pb(event));
@@ -446,68 +561,283 @@ async fn session(
                 let (page, block) = *places.borrow_and_update();
                 let request = pb::PresentRequest {
                     graph: graph.clone(),
-                    page: page.map(|page| page.to_string()).unwrap_or_default(),
-                    block: block.map(|block| block.to_string()).unwrap_or_default(),
+                    page: page.map(|id| id.to_string()).unwrap_or_default(),
+                    block: block.map(|id| id.to_string()).unwrap_or_default(),
                 };
-                client.present(request).await.map_err(status_error)?;
+                timed(client.present(request)).await.map_err(self::status)?;
             }
             changed = changes.changed() => {
                 if changed.is_err() {
                     return Ok(());
                 }
-                changes.mark_unchanged();
-                if log.has_unsent()? {
-                    status.send_replace(Status::Online { host_name: host_name.clone(), role, unsent: true });
-                    push(&mut client, host, &graph, &files, role).await?;
-                } else if matches!(&*status.borrow(), Status::Online { unsent: true, .. }) {
-                    status.send_replace(Status::Online { host_name: host_name.clone(), role, unsent: false });
-                }
+                send = true;
             }
         }
     }
 }
 
-/// Sends the outbox in batches, uploading the files it attaches first, and records the host's
-/// sequence numbers. A viewer has nothing to send.
-async fn push(client: &mut Client, host: &Host, graph: &str, files: &Folder, role: Role) -> Result<()> {
-    if !role.can_edit() {
-        return Ok(());
-    }
-    let mut after = 0;
-    loop {
-        let (unsent, last) = run(host, move |graph| Ok(graph.workspace_mut()?.store().unsent_after(after, BATCH)?)).await?;
-        after = last;
-        if unsent.is_empty() {
-            return Ok(());
-        }
-        // An Operation Never Goes Out Without Its File: a File That Cannot Be Read Here Holds the Outbox.
-        for hash in unsent.iter().filter_map(|envelope| attached_hash(&envelope.op)).collect::<BTreeSet<_>>() {
-            let data = files.get(&hash)?;
-            client.put_blob(pb::PutBlobRequest { graph: graph.to_owned(), data }).await.map_err(status_error)?;
-        }
-        let request = pb::PushRequest {
-            graph: graph.to_owned(),
-            ops: unsent.iter().map(envelope_to_pb).collect(),
+fn report(status: &watch::Sender<Status>, name: &str, role: Role, pending: i64, refusal: Option<String>) {
+    status.send_if_modified(|old| {
+        let next = Status::Online {
+            host_name: name.into(),
+            role,
+            pending,
+            refusal,
         };
-        let acks = client.push(request).await.map_err(status_error)?.into_inner().acks;
-        let sent = unsent.len();
-        // A future operation stays pending. Store the other receipts before retrying.
-        let acks: Vec<(NodeId, i64, i64)> = acks
-            .into_iter()
-            .filter(|ack| ack.seq > 0)
-            .filter_map(|ack| Some((NodeId::parse(&ack.device)?, ack.counter, ack.seq)))
-            .collect();
-        if !acks.is_empty() {
-            run(host, move |graph| Ok(graph.workspace_mut()?.acknowledge(&acks)?)).await?;
+        if *old == next {
+            return false;
         }
-        if sent < BATCH {
-            return Ok(());
+        *old = next;
+        true
+    });
+}
+
+/// Race authorized sources so an unreachable server cannot hold up another source.
+async fn recover(options: &ReplicaOptions, files: &Folder, hash: &str, size: u64) -> Result<Vec<u8>> {
+    let mut requests = tokio::task::JoinSet::new();
+    for server in std::iter::once(&options.server).chain(&options.sources) {
+        let Ok(mut client) = server_client(server) else { continue };
+        let request = pb::GetBlobRequest {
+            graph: options.graph.to_string(),
+            hash: hash.to_owned(),
+        };
+        requests.spawn(async move { client.get_blob(request).await.map(|response| response.into_inner().data) });
+    }
+    let found = tokio::time::timeout(transfer_time(size), async {
+        while let Some(result) = requests.join_next().await {
+            if let Ok(Ok(data)) = result
+                && kastalia_blobs::hash(&data) == hash
+            {
+                return Some(data);
+            }
         }
+        None
+    })
+    .await;
+    let Ok(Some(data)) = found else { return Err(Error::Sync(format!("Missing file {hash}"))) };
+    files.put(&data)?;
+    Ok(data)
+}
+
+/// Allow 64 KiB/s in addition to setup time. Inline drawings carry no size.
+fn transfer_time(size: u64) -> Duration {
+    CALL_TIMEOUT + Duration::from_secs(size.min(MAX_MESSAGE as u64).div_ceil(64 * 1024))
+}
+
+fn attachments(e: &Envelope) -> impl Iterator<Item = (String, u64)> {
+    let size = match &e.op.op {
+        Some(kastalia_protocol::model::v1::op::Op::File(put)) => put.file.as_ref().map_or(0, |f| f.size),
+        _ => MAX_MESSAGE as u64,
+    };
+    blob_hashes(&e.op).into_iter().map(move |hash| (hash, size))
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Transfer {
+    Upload(String),
+    Download(String),
+}
+
+/// Session-owned workers are cancelled with the stream. SQLite retains the
+/// unacknowledged originals and the cursor before any missing downloads.
+#[derive(Default)]
+struct Transfers {
+    tasks: tokio::task::JoinSet<(Transfer, Result<()>)>,
+    active: BTreeSet<Transfer>,
+    uploaded: BTreeSet<String>,
+    errors: BTreeMap<Transfer, String>,
+    waiting: BTreeMap<i64, Envelope>,
+}
+
+impl Transfers {
+    fn start(&mut self, options: &ReplicaOptions, files: &Folder, job: Transfer, size: u64) {
+        if self.tasks.len() >= FETCHES || self.errors.contains_key(&job) || !self.active.insert(job.clone()) {
+            return;
+        }
+        let (options, files) = (options.clone(), files.clone());
+        self.tasks.spawn(async move {
+            let result = match &job {
+                Transfer::Upload(hash) => upload(&options, &files, hash, size).await,
+                Transfer::Download(hash) => recover(&options, &files, hash, size).await.map(drop),
+            };
+            (job, result)
+        });
+    }
+
+    async fn receive(&mut self, host: &Host, options: &ReplicaOptions, files: &Folder, ops: Vec<pb::Envelope>) -> Result<i64> {
+        let mut last = 0;
+        for e in sequenced(ops)? {
+            let seq = e.server_seq.expect("sequenced operation");
+            last = last.max(seq);
+            if let Some(old) = self.waiting.get(&seq)
+                && (old.device != e.device || old.counter != e.counter || old.hlc != e.hlc || old.op != e.op)
+            {
+                return Err(Error::Denied("Conflicting operations for the same receipt.".into()));
+            }
+            self.waiting.insert(seq, e);
+        }
+        let mut ready = Vec::new();
+        for (seq, e) in std::mem::take(&mut self.waiting) {
+            let mut missing = false;
+            for (hash, size) in attachments(&e) {
+                if !files.has(&hash)? {
+                    missing = true;
+                    self.start(options, files, Transfer::Download(hash), size);
+                }
+            }
+            if missing {
+                self.waiting.insert(seq, e);
+            } else {
+                ready.push(e);
+            }
+        }
+        if !ready.is_empty() {
+            let link = options.link;
+            run(host, move |graph| Ok(graph.workspace_mut()?.apply_remote(Some(link), &ready)?)).await?;
+        }
+        Ok(last)
     }
 }
 
-fn status_error(status: tonic::Status) -> Error {
-    self::status(status)
+async fn upload(options: &ReplicaOptions, files: &Folder, hash: &str, size: u64) -> Result<()> {
+    let mut client = server_client(&options.server)?;
+    let graph = options.graph.to_string();
+    // GetBlob doubles as an existence check on the current protocol.
+    let timeout = |_| Error::Sync(format!("Timed out transferring file {hash}"));
+    match tokio::time::timeout(
+        transfer_time(size),
+        client.get_blob(pb::GetBlobRequest {
+            graph: graph.clone(),
+            hash: hash.to_owned(),
+        }),
+    )
+    .await
+    .map_err(timeout)?
+    {
+        Ok(bytes) if kastalia_blobs::hash(&bytes.get_ref().data) == hash => return Ok(()),
+        Err(e) if e.code() != tonic::Code::NotFound => return Err(status(e)),
+        _ => {}
+    }
+    let data = match files.get(hash) {
+        Ok(data) => data,
+        Err(_) => recover(options, files, hash, size).await?,
+    };
+    let stored = tokio::time::timeout(transfer_time(data.len() as u64), client.put_blob(pb::PutBlobRequest { graph, data }))
+        .await
+        .map_err(timeout)?
+        .map_err(status)?
+        .into_inner();
+    if stored.hash != hash {
+        return Err(Error::Sync(format!("The server did not store file {hash}")));
+    }
+    Ok(())
+}
+
+/// Advance by local sequence even when the server accepts only part of a page.
+/// All outbox scans use the WAL reader, outside the graph owner's edit queue.
+async fn push(
+    client: &mut Client, host: &Host, options: &ReplicaOptions, files: &Folder, log: &mut Log, transfers: &mut Transfers,
+) -> Result<()> {
+    let link = options.link;
+    let mut after = 0;
+    loop {
+        let (page, last) = log.unsent_after(link, after, BATCH)?;
+        if page.is_empty() {
+            return Ok(());
+        }
+        after = last;
+        let mut ready = Vec::new();
+        let mut refused = Vec::new();
+        for e in &page {
+            let mut waiting = false;
+            for (hash, size) in attachments(e) {
+                if !transfers.uploaded.contains(&hash) {
+                    waiting = true;
+                    let job = Transfer::Upload(hash);
+                    if let Some(error) = transfers.errors.get(&job) {
+                        refused.push((e.device, e.counter, error.clone()));
+                        break;
+                    }
+                    transfers.start(options, files, job, size);
+                }
+            }
+            if !waiting {
+                ready.push(e);
+            }
+        }
+        let mut batches = vec![ready.as_slice()];
+        let mut acks = Vec::new();
+        while let Some(batch) = batches.pop() {
+            if batch.is_empty() {
+                continue;
+            }
+            let request = pb::PushRequest {
+                graph: options.graph.to_string(),
+                ops: batch.iter().map(|e| envelope_to_pb(e)).collect(),
+            };
+            let response = match timed(client.push(request)).await {
+                Ok(response) => response.into_inner(),
+                Err(error)
+                    if matches!(
+                        error.code(),
+                        tonic::Code::InvalidArgument
+                            | tonic::Code::FailedPrecondition
+                            | tonic::Code::PermissionDenied
+                            | tonic::Code::OutOfRange
+                    ) =>
+                {
+                    // Recheck a revoked or downgraded account once before
+                    // isolating per-operation refusals in a partly valid page.
+                    if error.code() == tonic::Code::PermissionDenied && batch.len() == ready.len() {
+                        let fresh = hello(client, &options.server, options.graph).await?;
+                        if !fresh.role.can_edit() {
+                            return Err(status(error));
+                        }
+                    }
+                    if batch.len() > 1 {
+                        let (left, right) = batch.split_at(batch.len() / 2);
+                        batches.extend([right, left]);
+                    } else {
+                        if error.code() == tonic::Code::FailedPrecondition {
+                            for hash in blob_hashes(&batch[0].op) {
+                                transfers.uploaded.remove(&hash);
+                            }
+                        }
+                        refused.push((batch[0].device, batch[0].counter, error.message().to_owned()));
+                    }
+                    continue;
+                }
+                Err(error) => return Err(status(error)),
+            };
+            let mut waiting: BTreeSet<_> = batch.iter().map(|e| (e.device, e.counter)).collect();
+            for ack in response.acks {
+                if let Some(device) = NodeId::parse(&ack.device)
+                    && ack.seq > 0
+                    && waiting.remove(&(device, ack.counter))
+                {
+                    acks.push((device, ack.counter, ack.seq));
+                }
+            }
+            for (device, counter) in waiting {
+                refused.push((device, counter, "The server deferred this operation. Check the device clock.".into()));
+            }
+        }
+        if acks.is_empty() && refused.is_empty() {
+            continue;
+        }
+        run(host, move |graph| {
+            let workspace = graph.workspace_mut()?;
+            workspace.acknowledge(link, &acks)?;
+            if !refused.is_empty() {
+                workspace.store_mut().park(link, &refused, kastalia_storage::store::now().saturating_add(RETRY.as_millis() as i64))?;
+            }
+            Ok(())
+        })
+        .await?;
+        if page.len() < BATCH {
+            return Ok(());
+        }
+    }
 }
 
 /* === Tests === */
@@ -532,10 +862,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_refusal_ends_sync_for_good() {
+    fn file_deadlines_allow_slow_transfers_but_are_bounded() {
+        assert_eq!(transfer_time(0), CALL_TIMEOUT);
+        assert_eq!(transfer_time(64 * 1024 + 1), CALL_TIMEOUT + Duration::from_secs(2));
+        assert_eq!(transfer_time(256 * 1024 * 1024), CALL_TIMEOUT + Duration::from_secs(4096));
+        assert_eq!(transfer_time(u64::MAX), transfer_time(MAX_MESSAGE as u64));
+    }
+
+    #[test]
+    fn authentication_and_refusal() {
         let denied = |error: Error| matches!(error, Error::Denied(_));
         assert!(denied(status(tonic::Status::permission_denied("revoked"))));
-        assert!(denied(status(tonic::Status::unauthenticated("signed out"))));
+        assert!(matches!(status(tonic::Status::unauthenticated("signed out")), Error::SignIn));
         assert!(!denied(status(tonic::Status::not_found("no such file"))), "a missing file is retried");
         assert!(!denied(status(tonic::Status::unavailable("restarting"))));
         assert!(denied(hello_status(tonic::Status::not_found("no such graph"))));

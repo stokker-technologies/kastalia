@@ -46,6 +46,7 @@ pub const LINK_DAYS: u32 = 7;
 
 /// The Share dialog's own fields, kept by the outliner between frames.
 pub struct ShareForm {
+    selected: Option<(String, String)>,
     /// The next link: its role, how many days it lasts, and whether one person can use it.
     pub role: Role,
     pub days: u32,
@@ -87,6 +88,7 @@ enum Target {
 impl Default for ShareForm {
     fn default() -> Self {
         Self {
+            selected: None,
             role: Role::Editor,
             days: LINK_DAYS,
             single_use: true,
@@ -111,12 +113,23 @@ impl Outliner {
         });
     }
 
+    fn share_remote(&self) -> Option<kastalia_registry::Remote> {
+        let graph = self.registry.get(&self.graph_name)?;
+        let chosen =
+            self.share.selected.as_ref().and_then(|(url, account)| graph.remotes.iter().find(|r| &r.url == url && &r.account == account));
+        chosen.or_else(|| graph.remotes.iter().find(|r| r.is_server())).or_else(|| graph.remote()).cloned()
+    }
+
     /// The server that shares the open graph, if any does.
     fn share_target(&self) -> Result<Option<Target>, String> {
-        let remote = self.registry.get(&self.graph_name).and_then(|graph| graph.remote().cloned());
+        let remote = self.share_remote();
         if let Some(remote) = remote.filter(|remote| remote.auth == Auth::Token) {
-            let (url, token) = crate::connect::server_token(self).ok_or("Sign in to this graph's server again first.")?;
-            return Ok(Some(Target::Remote { url, token, graph: remote.graph }));
+            let (url, token) = crate::connect::server_token(self, &remote).ok_or("Sign in to this graph's server again first.")?;
+            return Ok(Some(Target::Remote {
+                url,
+                token,
+                graph: self.workspace.store().graph_id().to_string(),
+            }));
         }
         if self.peers.hosting.is_none() {
             return Ok(None);
@@ -292,7 +305,7 @@ impl Outliner {
 
     fn render_share(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
-        let remote = self.registry.get(&self.graph_name).and_then(|graph| graph.remote().cloned());
+        let remote = self.share_remote();
         if remote.as_ref().is_some_and(|remote| remote.auth == Auth::Invite) {
             return div()
                 .text_size(ui(14.))
@@ -331,6 +344,26 @@ impl Outliner {
             .gap_2()
             .text_size(ui(14.))
             .child(div().text_size(ui(13.)).text_color(palette.muted).child(caption))
+            .when_some(self.registry.get(&self.graph_name).filter(|g| g.remotes.len() > 1), |body, graph| {
+                body.children(graph.remotes.iter().filter(|r| r.is_server()).map(|r| {
+                    let key = (r.url.clone(), r.account.clone());
+                    let state = self.peers.describe(r).unwrap_or_default();
+                    Button::new(SharedString::from(format!("share-{}", r.secret_key(&graph.name))))
+                        .label(format!("{} ({})  {state}", r.host(), r.who()))
+                        .small()
+                        .outline()
+                        .selected(remote.as_ref() == Some(r))
+                        .disabled(share.busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.share = ShareForm {
+                                selected: Some(key.clone()),
+                                ..ShareForm::default()
+                            };
+                            this.load_people(cx);
+                            cx.notify();
+                        }))
+                }))
+            })
             // People
             .child(div().pt_1().child(label("People", &palette)))
             .child(person_row(&format!("{} (You)", self.display_name()), Role::Owner, false, &palette))

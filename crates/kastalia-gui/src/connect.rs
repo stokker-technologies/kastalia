@@ -514,6 +514,16 @@ impl Outliner {
             tracing::warn!(%error, "cannot keep a server account's token");
         }
         self.registry.sign_in(server);
+        for graph in &self.registry.graphs {
+            for remote in &graph.remotes {
+                if remote.url == session.url && remote.account == session.account && remote.is_server() {
+                    let _ = self.secrets.set(&remote.secret_key(&graph.name), &session.token);
+                }
+            }
+        }
+        if has_server_remote(self) {
+            self.connect_peers(window, cx);
+        }
         self.save_registry();
         self.server.session = Some(session.clone());
         self.server.shown = None;
@@ -699,15 +709,15 @@ impl Outliner {
     /// Removes a server graph from this device only: stops syncing it here and moves its local
     /// copy to the trash. The server keeps it, and Add Graph > From Server can bring it back.
     pub(crate) fn leave_server_graph(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(remote) = self.registry.get(name).and_then(|graph| graph.remote().cloned()) else { return };
+        let Some(graph) = self.registry.get(name).cloned() else { return };
         if name.eq_ignore_ascii_case(&self.graph_name) {
             self.status = Some("Open another graph before removing this one.".into());
             return cx.notify();
         }
-        if !remote.graph.is_empty() {
+        for remote in graph.remotes.iter().filter(|r| r.is_server() && !r.graph.is_empty()) {
             self.registry.set_stopped(&remote.url, &remote.account, &remote.graph, true);
         }
-        self.delete_graph(name, format!("Removed {name} from this device; it stays on {}.", remote.host()), cx);
+        self.delete_graph(name, format!("Removed {name} from this device. Server copies stay available."), cx);
     }
 
     /// Deletes a server graph on the server, for every device, and then its copy here.
@@ -868,13 +878,18 @@ impl Outliner {
 
 /// Whether the open graph still has a server remote, which Disconnect in the Graphs view removes.
 pub(crate) fn has_server_remote(this: &Outliner) -> bool {
-    this.registry.get(&this.graph_name).and_then(|graph| graph.remote()).is_some_and(|remote| remote.auth == Auth::Token)
+    this.registry.get(&this.graph_name).is_some_and(|graph| graph.remotes.iter().any(Remote::is_server))
 }
 
 /// The device token for the open graph's server, from the keychain.
-pub(crate) fn server_token(this: &Outliner) -> Option<(String, String)> {
+pub(crate) fn server_token(this: &Outliner, remote: &Remote) -> Option<(String, String)> {
     let graph = this.registry.get(&this.graph_name)?;
-    let remote = graph.remote().filter(|remote| remote.auth == Auth::Token)?;
+    if !remote.is_server() {
+        return None;
+    }
+    if let Some(session) = this.account_session(&remote.url, &remote.account) {
+        return Some((session.url, session.token));
+    }
     Some((remote.url.clone(), this.secrets.get(&remote.secret_key(&graph.name))?))
 }
 

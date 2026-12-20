@@ -11,7 +11,7 @@
 //! server shares: it sequences the operations of the devices that follow them in the graphs' own
 //! logs and streams the log back, admitting callers through a [`Gate`]. A [`Replica`] keeps a
 //! joined graph in step with its server: it pushes the outbox, applies what the server sequences and
-//! fetches attached files. [`join_server`] builds a replica from the server's snapshot.
+//! fetches attached files. [`join_server`] builds a replica from pages of the server's original operations.
 //!
 //! Every graph change still runs on the graph's owner, through a [`crate::Host`] job queue, so a
 //! remote operation is an ordinary transaction of the workspace and the edit path gains nothing.
@@ -26,7 +26,9 @@ pub mod service;
 
 pub use kastalia_storage::Role;
 pub use kastalia_transport::web::ServerAddress;
-pub use replica::{Joined, Replica, ReplicaOptions, Status, follow_state, join_server, publishable, publishable_at, set_follow_state};
+pub use replica::{
+    FollowState, Joined, Replica, ReplicaOptions, Status, follow_state, join_server, publishable, publishable_at, set_follow_state,
+};
 pub use service::{Caller, Gate, HostService, Hosted, Presence};
 
 /* === Constants === */

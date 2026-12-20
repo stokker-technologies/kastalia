@@ -690,10 +690,14 @@ impl Outliner {
     }
 
     /// Stops syncing a graph with its server: forgets the remote and its sign-in, and keeps the
-    /// graph's local copy, which becomes a local graph. Its server copy stays on the server.
-    pub(crate) fn disconnect_remote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// local copy and any other links. Its server copy stays on the server.
+    pub(crate) fn disconnect_remote(
+        &mut self, name: &str, remote: &kastalia_registry::Remote, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
-        let Some(remote) = graph.remote().cloned() else { return };
+        if !graph.remotes.contains(remote) {
+            return;
+        }
         // A Server Graph Disconnected Here Is Stopped, So the Account's Sync Does Not Copy It Again.
         if remote.is_server() && !remote.graph.is_empty() {
             self.registry.set_stopped(&remote.url, &remote.account, &remote.graph, true);
@@ -701,7 +705,7 @@ impl Outliner {
         if let Err(error) = self.secrets.delete(&remote.secret_key(&graph.name)) {
             tracing::warn!(%error, "cannot delete a disconnected graph's secret");
         }
-        if let Err(error) = self.registry.set_remote(&graph.name, None) {
+        if let Err(error) = self.registry.remove_remote(&graph.name, &remote.url, &remote.account) {
             self.status = Some(error.to_string().into());
             return cx.notify();
         }
@@ -1608,7 +1612,7 @@ impl Outliner {
             self.navigate(Route::Journals, window, cx);
             return;
         }
-        let mut workspace = match crate::open(path) {
+        let mut workspace = match crate::open(path, Some(&graph.remotes)) {
             Ok(workspace) => workspace,
             Err(error) => {
                 self.status = Some(error.to_string().into());
@@ -2101,15 +2105,30 @@ mod tests {
             ..Remote::default()
         };
         outliner.update(cx, |this, _| {
-            this.registry.set_remote("Work", Some(remote.clone())).unwrap();
+            let other = Remote {
+                url: "https://second.example".into(),
+                ..remote.clone()
+            };
+            this.registry.add_remote("Work", other.clone()).unwrap();
+            this.registry.add_remote("Work", remote.clone()).unwrap();
+            this.secrets.set(&other.secret_key("Work"), "other").unwrap();
             this.secrets.set(&remote.secret_key("Work"), "kst_secret").unwrap();
             assert!(!format!("{:?}", this.registry).contains("kst_secret"), "the secret stays out of the list");
             assert!(crate::connect::has_server_remote(this));
         });
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.disconnect_remote("Work", window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.disconnect_remote("Work", &remote, window, cx)));
+        let other = outliner.read_with(cx, |this, _| {
+            let other = this.registry.get("Work").unwrap().remote().unwrap().clone();
+            assert_eq!(other.url, "https://second.example");
+            assert_eq!(this.secrets.get(&other.secret_key("Work")).as_deref(), Some("other"));
+            assert_eq!(this.secrets.get(&remote.secret_key("Work")), None);
+            assert!(crate::connect::has_server_remote(this));
+            other
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.disconnect_remote("Work", &other, window, cx)));
         outliner.update(cx, |this, cx| {
             assert_eq!(this.registry.get("Work").unwrap().remote(), None, "disconnecting forgets the remote");
-            assert_eq!(this.secrets.get(&remote.secret_key("Work")), None, "and its sign-in");
+            assert_eq!(this.secrets.get(&other.secret_key("Work")), None, "and its sign-in");
             assert!(!crate::connect::has_server_remote(this), "so the graph stays local");
             this.forget_graph("Work", cx);
             assert!(this.registry.get("Work").is_some(), "the open graph cannot be removed");

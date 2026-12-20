@@ -28,6 +28,8 @@ use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, follow_state,
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_server::{Config, Server};
 
+mod relay;
+
 /* === Structs === */
 
 struct Running {
@@ -63,12 +65,15 @@ async fn start(data: &Path) -> (Running, String) {
 
 /// Starts a server as `kastalia-server serve` does; returns its setup code while it has no operator.
 async fn start_with(config: Config) -> (Running, Option<String>) {
+    listen(config, TcpListener::bind("127.0.0.1:0").await.unwrap()).await
+}
+
+async fn listen(config: Config, listener: TcpListener) -> (Running, Option<String>) {
     let server = tokio::task::spawn_blocking(move || Server::open(config)).await.unwrap().unwrap();
     let code = server.setup_code().unwrap();
     if code.is_none() {
         server.offer_recovery().unwrap();
     }
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(async move {
@@ -134,7 +139,18 @@ async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: R
     assert_eq!(joined.role, role);
     let path = folder.to_owned();
     let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
-    let replica = Replica::start(host.clone(), ReplicaOptions { graph, server, database: joined.database }, &joined.host_name);
+    let replica = Replica::start(
+        host.clone(),
+        ReplicaOptions {
+            check_interval: Some(Duration::from_secs(1)),
+            graph,
+            server,
+            database: joined.database,
+            link: joined.link,
+            sources: vec![],
+        },
+        &joined.host_name,
+    );
     let status = replica.status();
     eventually("the replica to come online", || {
         let online = matches!(*status.borrow(), Status::Online { .. });
@@ -298,15 +314,18 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
     };
     let values = follow_state(&server, id).await.unwrap();
     let target = database.clone();
-    tokio::task::spawn_blocking(move || set_follow_state(&target, &values)).await.unwrap().unwrap();
-    assert!(publishable_at(&database).is_err(), "a published graph cannot be published again");
+    let link = tokio::task::spawn_blocking(move || set_follow_state(&target, &values)).await.unwrap().unwrap();
+    assert_eq!(publishable_at(&database).unwrap(), id, "another server adopts the same id");
 
     let path = database.clone();
     let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
     let replica = Replica::start(
         host.clone(),
         ReplicaOptions {
+            check_interval: Some(Duration::from_secs(1)),
             graph: id,
+            link,
+            sources: vec![],
             server: server.clone(),
             database: database.clone(),
         },
@@ -314,7 +333,7 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
     );
     let status = replica.status();
     eventually("the published graph to upload", || {
-        let done = matches!(*status.borrow(), Status::Online { unsent: false, .. });
+        let done = matches!(*status.borrow(), Status::Online { pending: 0, .. });
         async move { done }
     })
     .await;

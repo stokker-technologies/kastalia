@@ -38,17 +38,15 @@ impl Outliner {
     /// Asks which server to publish the local graph `name` to.
     pub(crate) fn open_publish(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
-        if let Some(remote) = graph.remote() {
-            self.inform(format!("{} already syncs with {}.", graph.name, remote.host()));
-            return cx.notify();
-        }
         if let Err(error) = self.publishable(&graph.name, &graph.path) {
             self.status = Some(format!("Cannot publish {}: {error}.", graph.name).into());
             return cx.notify();
         }
-        let chosen = self.server.publish_to.clone().filter(|(url, account)| self.registry.server(url, account).is_some());
-        self.server.publish_to =
-            chosen.or_else(|| self.registry.servers.first().map(|server| (server.url.clone(), server.account.clone())));
+        let available = |url: &str, account: &str| !graph.remotes.iter().any(|r| r.url == url && r.account == account);
+        let chosen =
+            self.server.publish_to.clone().filter(|(url, account)| available(url, account) && self.registry.server(url, account).is_some());
+        self.server.publish_to = chosen
+            .or_else(|| self.registry.servers.iter().find(|s| available(&s.url, &s.account)).map(|s| (s.url.clone(), s.account.clone())));
         self.server.error = None;
         self.server.busy = false;
         let outliner = cx.entity().downgrade();
@@ -94,7 +92,7 @@ impl Outliner {
             .gap_3()
             .text_size(ui(14.))
             .child(div().child(format!(
-                "{name} moves onto the server and keeps its name, pages, history and attached files. This device keeps working on it offline and syncs it from now on."
+                "{name} will sync with this server, including its history and attached files. Changes also go to any other servers linked to this graph."
             )))
             .child(h_stack().gap_2().child(div().flex_1().child(label("Server", &palette))).child(picker))
             .when_some(self.server.error.clone(), |body, error| body.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
@@ -112,6 +110,10 @@ impl Outliner {
     fn publish_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
         let Some((url, account)) = self.server.publish_to.clone() else { return };
+        if graph.remotes.iter().any(|r| r.url == url && r.account == account) {
+            self.server.error = Some("This graph already syncs with that account.".into());
+            return cx.notify();
+        }
         let Some(session) = self.account_session(&url, &account) else {
             self.server.error = Some("This device lost its sign-in to this server; add the server again.".into());
             return cx.notify();
@@ -130,13 +132,20 @@ impl Outliner {
             let mut client = accounts(&url, &token)?;
             let request = pb::CreateGraphRequest { name: server_name, id: id.to_string() };
             match client.create_graph(request).await {
-                Ok(_) => {}
+                Ok(response) => {
+                    if response.into_inner().graph.is_none_or(|graph| graph.id != id.to_string()) {
+                        return Err("The server returned a different graph ID.".into());
+                    }
+                }
                 // An Earlier Attempt Created It Already; Following It Below Shows Whether It Is Ours.
                 Err(refused) if refused.code() == tonic::Code::AlreadyExists => {}
                 Err(refused) => return Err(status(refused)),
             }
             let server = ServerAddress { url, token };
             let values = follow_state(&server, id).await.map_err(|error| error.to_string())?;
+            if values.account != account || values.role != kastalia_engine::sync::Role::Owner {
+                return Err("Sign in as the owner of this graph on the destination server.".into());
+            }
             if let Some(database) = closed {
                 let written = values.clone();
                 tokio::task::spawn_blocking(move || set_follow_state(&database, &written))
@@ -151,7 +160,7 @@ impl Outliner {
             let open = name.eq_ignore_ascii_case(&this.graph_name);
             if open {
                 let store = this.workspace.store_mut();
-                if let Err(error) = values.iter().try_for_each(|(key, value)| store.set_sync_value(key, value)) {
+                if let Err(error) = values.install(store) {
                     this.server.error = Some(format!("Cannot publish {name}: {error}"));
                     return cx.notify();
                 }
@@ -163,10 +172,11 @@ impl Outliner {
                 name: session.name.clone(),
                 graph: id.to_string(),
             };
-            if let Err(error) = this.registry.set_remote(&name, Some(remote.clone())) {
+            if let Err(error) = this.registry.add_remote(&name, remote.clone()) {
                 this.server.error = Some(error.to_string());
                 return cx.notify();
             }
+            this.registry.set_stopped(&remote.url, &remote.account, &remote.graph, false);
             let saved = this.secrets.set(&remote.secret_key(&name), &session.token);
             this.save_registry();
             if open {

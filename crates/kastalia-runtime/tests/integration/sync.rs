@@ -48,26 +48,26 @@ impl Sequence {
 
 /// Sends a replica's outbox to the host, as Push does: the host applies and sequences it.
 fn push(replica: &mut Workspace, host: &mut Workspace) {
-    let unsent = replica.store().unsent(10_000).unwrap();
+    let unsent = replica.store().unsent(1, 10_000).unwrap();
     if unsent.is_empty() {
         return;
     }
-    host.apply_remote(&unsent).unwrap();
+    host.apply_remote(None, &unsent).unwrap();
     let acks: Vec<(NodeId, i64, i64)> = unsent
         .into_iter()
         .filter_map(|envelope| {
-            let seq = host.store().sequence_of(envelope.device, envelope.counter).unwrap()?;
+            let seq = host.store().sequence_of(None, envelope.device, envelope.counter).unwrap()?;
             Some((envelope.device, envelope.counter, seq))
         })
         .collect();
-    replica.acknowledge(&acks).unwrap();
+    replica.acknowledge(1, &acks).unwrap();
 }
 
 /// Brings a replica up to the host's log, as Pull does.
 fn pull(replica: &mut Workspace, host: &Workspace) {
-    let after = replica.store().cursor().unwrap();
-    let ops = host.store().sequenced_after(after, 10_000).unwrap();
-    replica.apply_remote(&ops).unwrap();
+    let after = replica.store().cursor(1).unwrap();
+    let ops = host.store().sequenced_after(None, after, 10_000).unwrap();
+    replica.apply_remote(Some(1), &ops).unwrap();
 }
 
 /// Starts a replica from the host's original operations, as joining does.
@@ -225,7 +225,7 @@ fn independent_migrations_of_the_same_legacy_redo_converge() {
     host.start_hosting().unwrap();
     push(&mut client, &mut host);
     pull(&mut client, &host);
-    assert!(client.store().unsent(1).unwrap().is_empty());
+    assert!(client.store().unsent(1, 1).unwrap().is_empty());
     let expected = shape(&host);
     assert!(expected.node(NodeId::parse(&block).unwrap()).is_some());
     let ledger = host.store().merge().ledger().clone();
@@ -269,7 +269,7 @@ fn independent_receipts_converge_after_partition_and_restart() {
         }
         let initial = originals(&replicas[0]);
         for workspace in &mut replicas[1..] {
-            workspace.apply_remote(&initial).unwrap();
+            workspace.apply_remote(Some(1), &initial).unwrap();
         }
         // Servers 3 and 4 each have a private client. One or two clients carry originals both ways.
         let mut routes = vec![(0, 3), (1, 4), (2, 3), (2, 4)];
@@ -287,7 +287,7 @@ fn independent_receipts_converge_after_partition_and_restart() {
             if let Some(first) = queue.first().cloned() {
                 queue.push(first);
             }
-            replicas[to].apply_remote(&queue).unwrap();
+            replicas[to].apply_remote(Some(1), &queue).unwrap();
             if step == 13 {
                 replicas.remove(to).close().unwrap();
                 replicas.insert(to, Workspace::open(path(to)).unwrap());
@@ -296,9 +296,9 @@ fn independent_receipts_converge_after_partition_and_restart() {
         for _ in 0..5 {
             for &(a, b) in &routes {
                 let upload = originals(&replicas[a]);
-                replicas[b].apply_remote(&upload).unwrap();
+                replicas[b].apply_remote(Some(1), &upload).unwrap();
                 let download = originals(&replicas[b]);
-                replicas[a].apply_remote(&download).unwrap();
+                replicas[a].apply_remote(Some(1), &download).unwrap();
             }
         }
         let count = replicas[0].store().last_change().unwrap();
@@ -325,28 +325,28 @@ fn future_receipts_survive_restart_and_do_not_hold_up_the_batch() {
     let block = host.read(|graph| graph.nodes[&page].children[0]);
     host.apply(EditBlock { block, content: "later".into() }).unwrap();
     host.start_hosting().unwrap();
-    let mut rows = host.store().sequenced_after(0, 10).unwrap();
+    let mut rows = host.store().sequenced_after(None, 0, 10).unwrap();
     let now = kastalia_storage::store::now();
     let future = now + FUTURE_ALLOWANCE_MS + 600_000;
     rows[2].hlc = Hlc::pack(future, 0).unwrap().packed();
     let mut replica = Workspace::open(&path).unwrap();
-    replica.apply_remote_at(&rows[1..], now).unwrap();
-    assert_eq!(replica.store().cursor().unwrap(), 0);
-    replica.apply_remote_at(&rows, now).unwrap();
-    assert_eq!(replica.store().cursor().unwrap(), 3);
+    replica.apply_remote_at(Some(1), &rows[1..], now).unwrap();
+    assert_eq!(replica.store().cursor(1).unwrap(), 0);
+    replica.apply_remote_at(Some(1), &rows, now).unwrap();
+    assert_eq!(replica.store().cursor(1).unwrap(), 3);
     assert_eq!(replica.store().last_change().unwrap(), 2);
-    assert!(replica.store().unsent(100).unwrap().is_empty());
+    assert!(replica.store().unsent(1, 100).unwrap().is_empty());
     assert_eq!(shape(&replica).nodes[&block].content, "");
     replica.close().unwrap();
     let mut replica = Workspace::open(&path).unwrap();
-    replica.apply_remote_at(&[], future - FUTURE_ALLOWANCE_MS).unwrap();
+    replica.apply_remote_at(Some(1), &[], future - FUTURE_ALLOWANCE_MS).unwrap();
     assert_eq!(shape(&replica).nodes[&block].content, "later");
-    assert!(replica.store().unsent(100).unwrap().is_empty());
+    assert!(replica.store().unsent(1, 100).unwrap().is_empty());
     replica.close().unwrap();
     let mut replica = Workspace::open(&path).unwrap();
     assert!(replica.store().clock_problem().is_some());
     replica.apply(EditBlock { block, content: "after rollback".into() }).unwrap();
-    assert!(replica.store().unsent(1).unwrap()[0].hlc > rows[2].hlc);
+    assert!(replica.store().unsent(1, 1).unwrap()[0].hlc > rows[2].hlc);
     compare(&replica, 0);
 }
 
@@ -356,7 +356,7 @@ fn redo_creation_undeletes_and_preserves_hidden_writes() {
     let page = workspace.page("Redo").unwrap();
     let block = shape(&workspace).nodes[&page].children[0];
     let mut peer = Workspace::open_in_memory().unwrap();
-    peer.apply_remote(&originals(&workspace)).unwrap();
+    peer.apply_remote(Some(1), &originals(&workspace)).unwrap();
     workspace.undo().unwrap();
     peer.apply(EditBlock { block, content: "while hidden".into() }).unwrap();
     let child = NodeId::generate();
@@ -367,7 +367,7 @@ fn redo_creation_undeletes_and_preserves_hidden_writes() {
         content: "child".into(),
     })
     .unwrap();
-    workspace.apply_remote(&originals(&peer)).unwrap();
+    workspace.apply_remote(Some(1), &originals(&peer)).unwrap();
     assert!(shape(&workspace).tombstones.contains_key(&child));
     assert_eq!(workspace.deleted_items()[&child], block);
     let before = workspace.store().last_change().unwrap();
@@ -403,7 +403,7 @@ fn a_joined_replica_starts_from_originals_and_follows_edits() {
     host.start_hosting().unwrap();
     let mut replica = join(&host);
     assert_eq!(shape(&replica), shape(&host));
-    assert!(replica.store().unsent(10).unwrap().is_empty());
+    assert!(replica.store().unsent(1, 10).unwrap().is_empty());
 
     host.apply(EditBlock { block, content: "from the host".into() }).unwrap();
     pull(&mut replica, &host);
@@ -417,7 +417,7 @@ fn a_joined_replica_starts_from_originals_and_follows_edits() {
         .unwrap();
     push(&mut replica, &mut host);
     assert_eq!(host.read(|graph| graph.node(block).unwrap().content.clone()), "from the replica");
-    assert!(replica.store().unsent(10).unwrap().is_empty());
+    assert!(replica.store().unsent(1, 10).unwrap().is_empty());
     pull(&mut replica, &host);
     assert_eq!(shape(&replica), shape(&host));
 
@@ -442,7 +442,7 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
     let mut replica = join_into(&host, Workspace::open(&path).unwrap());
-    let cursor = replica.store().cursor().unwrap();
+    let cursor = replica.store().cursor(1).unwrap();
 
     // The Disk Refuses the Host's Next Operation, as When It Is Full.
     let disk = rusqlite::Connection::open(&path).unwrap();
@@ -452,15 +452,15 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
     ))
     .unwrap();
     host.apply(EditBlock { block, content: "from the host".into() }).unwrap();
-    let batch = host.store().sequenced_after(cursor, 10_000).unwrap();
-    assert!(replica.apply_remote(&batch).is_err());
-    assert_eq!(replica.store().cursor().unwrap(), cursor, "the cursor stays before the batch it could not store");
+    let batch = host.store().sequenced_after(None, cursor, 10_000).unwrap();
+    assert!(replica.apply_remote(Some(1), &batch).is_err());
+    assert_eq!(replica.store().cursor(1).unwrap(), cursor, "the cursor stays before the batch it could not store");
 
     // The Same Batch Comes Again Once the Disk Has Room, and Is Logged as the Host's, Not as This Device's.
     disk.execute_batch("DROP TRIGGER full").unwrap();
     pull(&mut replica, &host);
     assert_eq!(shape(&replica), shape(&host));
-    assert!(replica.store().unsent(10).unwrap().is_empty(), "nothing of the host's is pushed back as this device's");
+    assert!(replica.store().unsent(1, 10).unwrap().is_empty(), "nothing of the host's is pushed back as this device's");
     assert!(replica.store().contains(host.store().device_id(), batch[0].counter).unwrap());
 
     // Lost Before It Was Stored, the Batch Is Still Recoverable After a Restart.
@@ -473,15 +473,15 @@ fn a_batch_that_fails_to_store_is_pulled_again() {
         content: "after the restart".into(),
     })
     .unwrap();
-    let cursor = replica.store().cursor().unwrap();
-    assert!(replica.apply_remote(&host.store().sequenced_after(cursor, 10_000).unwrap()).is_err());
+    let cursor = replica.store().cursor(1).unwrap();
+    assert!(replica.apply_remote(Some(1), &host.store().sequenced_after(None, cursor, 10_000).unwrap()).is_err());
     replica.close().unwrap();
     disk.execute_batch("DROP TRIGGER full").unwrap();
     let mut replica = Workspace::open(&path).unwrap();
-    assert_eq!(replica.store().cursor().unwrap(), cursor);
+    assert_eq!(replica.store().cursor(1).unwrap(), cursor);
     pull(&mut replica, &host);
     assert_eq!(shape(&replica), shape(&host));
-    assert!(replica.store().unsent(10).unwrap().is_empty());
+    assert!(replica.store().unsent(1, 10).unwrap().is_empty());
     replica.close().unwrap();
 }
 
@@ -511,7 +511,7 @@ fn an_outbox_made_under_an_earlier_device_id_is_still_acknowledged() {
     assert_ne!(replica.store().device_id(), before);
     push(&mut replica, &mut host);
     pull(&mut replica, &host);
-    assert!(replica.store().unsent(10).unwrap().is_empty(), "the edit made before the new id is acknowledged");
+    assert!(replica.store().unsent(1, 10).unwrap().is_empty(), "the edit made before the new id is acknowledged");
     assert_eq!(shape(&replica), shape(&host));
     replica.close().unwrap();
 }
@@ -648,7 +648,7 @@ fn late_birth_exposes_the_newest_masked_text_after_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("late.db");
     let mut writer = Workspace::open(&path).unwrap();
-    writer.apply_remote(&ops).unwrap();
+    writer.apply_remote(Some(1), &ops).unwrap();
     assert_eq!(shape(&writer).nodes[&block].content, "");
     writer.close().unwrap();
 
@@ -656,12 +656,12 @@ fn late_birth_exposes_the_newest_masked_text_after_reopen() {
     let mut early = ops[1].clone();
     early.device = NodeId::generate();
     early.hlc = Hlc::pack(2, 0).unwrap().packed();
-    writer.apply_remote(&[early]).unwrap();
+    writer.apply_remote(Some(1), &[early]).unwrap();
     assert_eq!(shape(&writer).nodes[&block].content, "newer");
-    writer.apply_remote(&ops).unwrap();
+    writer.apply_remote(Some(1), &ops).unwrap();
     let mut conflict = ops[2].clone();
     conflict.op = ops[3].op.clone();
-    assert!(writer.apply_remote(&[conflict]).is_err());
+    assert!(writer.apply_remote(Some(1), &[conflict]).is_err());
     compare(&writer, 5);
     writer.close().unwrap();
     compare(&Workspace::open(path).unwrap(), 5);
@@ -686,17 +686,17 @@ fn late_move_after_reopen_uses_the_warm_suffix() {
         parent: page,
         order: "W".into(),
     }));
-    workspace.apply_remote(std::slice::from_ref(&envelope)).unwrap();
+    workspace.apply_remote(Some(1), std::slice::from_ref(&envelope)).unwrap();
     workspace.close().unwrap();
     let mut workspace = Workspace::open(&path).unwrap();
     assert_eq!(workspace.store().merge().window_len(Tree::Outline), 2);
     envelope.counter = 2;
     envelope.hlc = Hlc::pack(now, 1).unwrap().packed();
-    let batch = workspace.store_mut().prepare_remote(std::slice::from_ref(&envelope), now).unwrap();
+    let batch = workspace.store_mut().prepare_remote(Some(1), std::slice::from_ref(&envelope), now).unwrap();
     assert!(!batch.delta.replay[&Tree::Outline].rebuilt);
     assert_eq!(batch.delta.replay[&Tree::Outline].visited, 2);
     workspace.store_mut().reload_merge().unwrap();
-    workspace.apply_remote(&[envelope]).unwrap();
+    workspace.apply_remote(Some(1), &[envelope]).unwrap();
     compare(&workspace, 1);
 }
 
@@ -710,12 +710,12 @@ fn host_does_not_ack_a_future_push_before_admission() {
     ops[0].hlc = Hlc::pack(now + 400_000, 0).unwrap().packed();
     let mut host = Workspace::open_in_memory().unwrap();
     host.start_hosting().unwrap();
-    host.apply_remote_at(&ops, now).unwrap();
+    host.apply_remote_at(None, &ops, now).unwrap();
     assert_eq!(host.store().head(), 1);
-    assert_eq!(host.store().sequence_of(ops[0].device, ops[0].counter).unwrap(), None);
-    host.apply_remote_at(&[], now + 100_000).unwrap();
+    assert_eq!(host.store().sequence_of(None, ops[0].device, ops[0].counter).unwrap(), None);
+    host.apply_remote_at(None, &[], now + 100_000).unwrap();
     assert_eq!(host.store().head(), 2);
-    host.apply_remote_at(&ops, now + 100_000).unwrap();
+    host.apply_remote_at(None, &ops, now + 100_000).unwrap();
     assert_eq!(host.store().head(), 2);
     compare(&host, 2);
 }
@@ -735,7 +735,7 @@ fn file_blocks_survive_redo_reverse_delivery_and_reopen() {
     assert_eq!(shape(&writer), expected);
     let mut reader = Workspace::open_in_memory().unwrap();
     for e in originals(&writer).into_iter().rev() {
-        reader.apply_remote(&[e]).unwrap();
+        reader.apply_remote(Some(1), &[e]).unwrap();
     }
     assert_eq!(shape(&reader), expected);
     compare(&reader, 3);
@@ -753,13 +753,41 @@ fn undo_updates_an_owned_field_hidden_by_a_peer() {
     let block = shape(&writer).nodes[&page].children[0];
     writer.apply(EditBlock { block, content: "local".into() }).unwrap();
     let mut peer = Workspace::open_in_memory().unwrap();
-    peer.apply_remote(&originals(&writer)).unwrap();
+    peer.apply_remote(Some(1), &originals(&writer)).unwrap();
     peer.apply(DeleteBlock { block }).unwrap();
-    writer.apply_remote(&originals(&peer)).unwrap();
+    writer.apply_remote(Some(1), &originals(&peer)).unwrap();
     assert!(writer.undo().unwrap());
     assert!(writer.conflicts().is_empty());
     assert!(shape(&writer).tombstones[&block].content.is_empty());
     assert!(writer.redo().unwrap());
     assert_eq!(shape(&writer).tombstones[&block].content, "local");
     compare(&writer, 4);
+}
+
+#[test]
+fn independent_link_receipts() {
+    let mut host = Workspace::open_in_memory().unwrap();
+    host.page("A").unwrap();
+    host.start_hosting().unwrap();
+    let mut ops = host.store().sequenced_after(None, 0, 10).unwrap();
+    let mut bridge = Workspace::open_in_memory().unwrap();
+    let a = bridge.store_mut().add_link("first", "a").unwrap();
+    let b = bridge.store_mut().add_link("second", "b").unwrap();
+    bridge.apply_remote(Some(a), &ops).unwrap();
+    assert!(bridge.store().unsent(a, 10).unwrap().is_empty());
+    assert_eq!(bridge.store().unsent(b, 10).unwrap().len(), 2);
+    let first = &ops[0];
+    bridge.store_mut().park(b, &[(first.device, first.counter, "denied".into())], i64::MAX).unwrap();
+    assert_eq!(bridge.store().unsent(b, 10).unwrap()[0].counter, ops[1].counter);
+    bridge.acknowledge(b, &[(ops[1].device, ops[1].counter, 1)]).unwrap();
+    assert_eq!(bridge.store().cursor(b).unwrap(), 0);
+    ops[0].server_seq = Some(2);
+    ops[0].actor = "peer:Another name".into();
+    bridge.apply_remote(Some(b), &ops[..1]).unwrap();
+    assert_eq!(bridge.store().cursor(b).unwrap(), 2);
+    assert_eq!(bridge.store().cursor(a).unwrap(), 2);
+    assert_eq!(bridge.store().last_change().unwrap(), 2);
+    assert_eq!(bridge.store().sequence_of(Some(a), ops[0].device, ops[0].counter).unwrap(), Some(1));
+    assert_eq!(bridge.store().sequence_of(Some(b), ops[0].device, ops[0].counter).unwrap(), Some(2));
+    assert_eq!(bridge.store().merge().ledger(), host.store().merge().ledger());
 }

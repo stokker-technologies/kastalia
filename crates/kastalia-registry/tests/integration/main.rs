@@ -158,6 +158,20 @@ fn server_graphs_are_matched_by_id_and_can_be_stopped_per_device() {
     assert_eq!(registry.synced("https://s", "a", "g1", "old").map(|graph| graph.name.as_str()), Some("old"), "older joins match by name");
     assert!(registry.synced("https://other", "a", "g2", "new").is_none());
 
+    let other = Remote {
+        url: "https://other".into(),
+        ..remote("g2")
+    };
+    registry.add_remote("new", other.clone()).unwrap();
+    for _ in 0..2 {
+        registry.get_mut("new").unwrap().remotes.reverse();
+        assert!(registry.synced("https://s", "a", "g2", "new").is_some());
+        assert!(registry.synced("https://other", "a", "g2", "new").is_some());
+        assert!(registry.synced("https://other", "a", "g1", "new").is_none());
+    }
+    registry.remove_remote("new", "https://s", "a").unwrap();
+    assert_eq!(registry.get("new").unwrap().remotes, [other]);
+
     registry.set_stopped("https://s", "a", "g2", true);
     registry.set_stopped("https://s", "a", "g2", true);
     registry.sign_in(Server {

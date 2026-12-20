@@ -138,7 +138,7 @@ fn a_replica_leaves_arranging_namespaces_to_its_server() {
             block,
         })
         .unwrap();
-    workspace.store_mut().set_sync_value("remote_server", "https://notes.example").unwrap();
+    workspace.store_mut().add_link("https://notes.example", "me").unwrap();
     assert_eq!(workspace.arrange_namespaces().unwrap(), 0, "the server files them for everyone");
 }
 
@@ -211,4 +211,17 @@ fn opening_a_graph_from_before_page_names_gives_its_pages_their_names() {
     });
     assert!(!workspace.reversals().unwrap().undoable, "no undo takes the upgrade back");
     workspace.close().unwrap();
+}
+
+#[test]
+fn registered_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.db");
+    let mut ws = kastalia_runtime::Workspace::open_registered(&path, &[("a", "user"), ("b", "other")]).unwrap();
+    let links = ws.store_mut().reconcile_links(&[("b", "other")]).unwrap();
+    assert!(links[0] > 1);
+    assert!(ws.store().has_links().unwrap());
+    ws.close().unwrap();
+    let ws = kastalia_runtime::Workspace::open_registered(&path, &[]).unwrap();
+    assert!(!ws.store().has_links().unwrap());
 }

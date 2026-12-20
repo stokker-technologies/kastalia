@@ -175,9 +175,11 @@ pub(crate) fn save(tx: &Transaction<'_>, delta: &Delta) -> Result<()> {
         return Ok(());
     }
     let mut write =
-        tx.prepare("INSERT OR REPLACE INTO movements(tree,hlc,device,counter,node,parent,order_key) VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+        tx.prepare("INSERT OR REPLACE INTO movements(tree,hlc,device,counter,node,parent,order_key,applied,old_hlc,old_device,old_counter) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?;
     for ((tree, v), movement) in &delta.history {
         if let Some(m) = movement {
+            let inverse = delta.inverses.get(&(*tree, *v));
+            let old = inverse.copied().flatten().flatten();
             write.execute(params![
                 *tree as i64,
                 v.hlc.packed(),
@@ -185,7 +187,11 @@ pub(crate) fn save(tx: &Transaction<'_>, delta: &Delta) -> Result<()> {
                 v.counter,
                 m.node.to_string(),
                 m.parent.map(|id| id.to_string()),
-                m.order
+                m.order,
+                inverse.is_some_and(Option::is_some),
+                old.map(|v| v.hlc.packed()),
+                old.map(|v| v.device.to_string()),
+                old.map(|v| v.counter)
             ])?;
         } else {
             tx.execute(
@@ -194,11 +200,16 @@ pub(crate) fn save(tx: &Transaction<'_>, delta: &Delta) -> Result<()> {
             )?;
         }
     }
+    // Only pre-existing moves replayed after a late insertion need a second write.
+    let mut updates = delta.inverses.iter().filter(|(k, _)| !delta.history.contains_key(k)).peekable();
+    if updates.peek().is_none() {
+        return Ok(());
+    }
     let mut save = tx.prepare(
         "UPDATE movements SET applied=?5,old_hlc=?6,old_device=?7,old_counter=?8
         WHERE tree=?1 AND hlc=?2 AND device=?3 AND counter=?4",
     )?;
-    for (&(tree, v), &inverse) in &delta.inverses {
+    for (&(tree, v), &inverse) in updates {
         let old = inverse.flatten();
         save.execute(params![
             tree as i64,
