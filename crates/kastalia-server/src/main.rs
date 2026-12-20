@@ -17,7 +17,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 // Local Imports
-use kastalia_server::{Config, Server};
+use kastalia_crypto::backup::BackupSecret;
+use kastalia_server::{Config, Server, backup};
 use kastalia_storage::control::{CodeKind, Control};
 
 /* === Constants === */
@@ -27,18 +28,34 @@ const USAGE: &str = "usage: kastalia-server [serve]
        kastalia-server pair <account id>
        kastalia-server accounts
        kastalia-server health
+       kastalia-server backup-key
+       kastalia-server backup
+       kastalia-server backups
+       kastalia-server restore [<archive>]
 
 serve     Runs the server (the default).
 invite    Prints a one-time code that creates an account; works for 7 days.
 pair      Prints a one-time code that signs a device in to an account; works for 10 minutes.
 accounts  Lists the accounts.
 health    Exits 0 when the server on KASTALIA_ADDRESS answers its health check.
+backup-key  Prints a new backup secret and its public recipient. Keep the secret offline.
+backup    Takes a backup now.
+backups   Lists the backups in the target, newest first.
+restore   Restores the newest backup (or the one named) into an empty data folder; needs
+          KASTALIA_BACKUP_SECRET.
 
 Settings come from the environment: KASTALIA_DATA (default ./data), KASTALIA_ADDRESS (default
 0.0.0.0:$PORT or 0.0.0.0:8080), KASTALIA_SERVER_NAME, KASTALIA_OWNER_CODE (a one-time code of
 your own that creates the owner, or signs back in as the owner and signs out their other devices)
 and KASTALIA_ADMINS (account ids that operate the server, separated by commas). config.toml in the
-data folder holds the same settings as address, server_name, owner_code and admins.";
+data folder holds the same settings as address, server_name, owner_code and admins.
+
+Backups turn on with KASTALIA_BACKUP_RECIPIENTS (kastalia-backup-public- keys, separated by
+commas). KASTALIA_BACKUP_TARGET is a folder or s3://bucket/prefix (default $KASTALIA_DATA/backups;
+S3 credentials, region and endpoint come from the AWS_* variables), KASTALIA_BACKUP_INTERVAL
+(default 24h) and KASTALIA_BACKUP_KEEP daily,weekly,monthly (default 7,4,12). config.toml takes
+them in a [backup] table as target, interval, keep and recipients. With KASTALIA_BACKUP_SECRET set
+and no server in the data folder, serve restores the newest backup first.";
 
 /* === Private Functions === */
 
@@ -79,6 +96,25 @@ fn run(arguments: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("health") => health(&config),
+        Some("backup-key") => {
+            let secret = BackupSecret::generate().map_err(|error| error.to_string())?;
+            println!("Secret (keep offline; restores need it):\n{}\n", secret.encode());
+            println!("Recipient (set as KASTALIA_BACKUP_RECIPIENTS):\n{}", secret.recipient().encode());
+            Ok(())
+        }
+        Some("backup") => {
+            let settings = backup_settings(&config)?;
+            let report = backup::run(settings, &config.data, &config.library).map_err(|error| error.to_string())?;
+            println!("{} ({} graphs, {} new files)", report.archive, report.graphs, report.blobs_uploaded);
+            Ok(())
+        }
+        Some("backups") => {
+            for archive in backup::list(&backup_settings(&config)?.target).map_err(|error| error.to_string())? {
+                println!("{}", archive.name);
+            }
+            Ok(())
+        }
+        Some("restore") => restore(&config, arguments.get(1).map(String::as_str)).map(drop),
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
             Ok(())
@@ -88,6 +124,10 @@ fn run(arguments: &[String]) -> Result<(), String> {
 }
 
 fn serve(config: Config) -> Result<(), String> {
+    if std::env::var_os("KASTALIA_BACKUP_SECRET").is_some() && !config.data.join("control.db").exists() && config.backup.is_some() {
+        let archive = restore(&config, None)?;
+        tracing::info!(archive = %archive, "restored the newest backup into an empty data folder");
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| error.to_string())?;
     runtime.block_on(async move {
         let server = tokio::task::spawn_blocking(move || Server::open(config))
@@ -103,6 +143,10 @@ fn serve(config: Config) -> Result<(), String> {
             }
         } else if server.offer_recovery().map_err(|error| error.to_string())? {
             tracing::warn!("the configured owner code signs in as the owner, once, and signs out their other devices");
+        }
+        server.start_backups().map_err(|error| error.to_string())?;
+        if server.config().backup.is_none() {
+            tracing::warn!("backups are off; set KASTALIA_BACKUP_RECIPIENTS to turn them on");
         }
         server.serve(shutdown()).await.map_err(|error| error.to_string())
     })
@@ -129,6 +173,20 @@ async fn shutdown() {
         () = terminate => {}
     }
     tracing::info!("shutting down");
+}
+
+fn backup_settings(config: &Config) -> Result<&backup::Settings, String> {
+    config.backup.as_ref().ok_or_else(|| "backups are off; set KASTALIA_BACKUP_RECIPIENTS".to_owned())
+}
+
+/// Restores into the configured data folder with the secret in `KASTALIA_BACKUP_SECRET`.
+fn restore(config: &Config, archive: Option<&str>) -> Result<String, String> {
+    let text = std::env::var("KASTALIA_BACKUP_SECRET").map_err(|_| "restoring needs KASTALIA_BACKUP_SECRET".to_owned())?;
+    let secret = BackupSecret::decode(&text).map_err(|error| error.to_string())?;
+    let settings = backup_settings(config)?;
+    let restored = backup::restore(&settings.target, &secret, archive, &config.data, &config.library).map_err(|error| error.to_string())?;
+    println!("restored {}", restored.name);
+    Ok(restored.name)
 }
 
 fn control(config: &Config) -> Result<Control, String> {

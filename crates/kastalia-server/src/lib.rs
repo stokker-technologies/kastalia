@@ -19,6 +19,7 @@
 
 mod accounts;
 mod agents;
+pub mod backup;
 pub mod config;
 mod graphs;
 mod http;
