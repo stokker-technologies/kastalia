@@ -55,6 +55,7 @@ mod math;
 #[cfg_attr(not(feature = "media"), path = "media_disabled.rs")]
 mod media;
 mod menu;
+mod outline_options;
 mod pack;
 mod page;
 mod page_list;

@@ -325,6 +325,7 @@ impl Outliner {
         let mut this = Self::construct(workspace, graph_name, config_dir, None, window, cx);
         let first_launch = !this.settings.welcomed;
         this.adopt_all_tags();
+        this.prune_journals();
         this.welcome_once(cx);
         this.whats_new_once(first_launch, window, cx);
         this.serve(window, cx);
@@ -1513,6 +1514,7 @@ impl Outliner {
             }
             if self.route != route {
                 self.unlinked_open = false;
+                self.collapse_on_open(page);
             }
             // A Page Something Tags, Such as One Made by Following a Tag, Is a Tag.
             if let Some(title) = title.filter(|title| !self.workspace.index().tagged(title).is_empty()) {
@@ -1710,6 +1712,7 @@ impl Outliner {
         self.derived = Derived::default();
         self.stop_editing();
         self.adopt_all_tags();
+        self.prune_journals();
         // Pages of the Previous Graph Mean Nothing Here.
         self.back.clear();
         self.forward.clear();
@@ -2883,6 +2886,47 @@ pub(crate) mod tests {
             this.workspace.apply(kastalia_domain::DeleteBlock { block }).unwrap();
             this.purge_unused(cx);
             assert!(!this.workspace.blobs().has(&hash).unwrap(), "Delete All Permanently frees the bytes");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn empty_past_journals_go_and_pages_open_folded_when_asked(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (empty, written, notes, first) = outliner.update(cx, |this, _| {
+            let today = kastalia_runtime::journal::today();
+            let empty = this.workspace.journal(today - time::Duration::days(5)).unwrap();
+            let written = this.workspace.journal(today - time::Duration::days(6)).unwrap();
+            let block = this.workspace.read(|graph| graph.node(written).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block, content: "went sailing".into() }).unwrap();
+            let notes = this.workspace.page("Notes").unwrap();
+            let first = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            let child = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(first, 0, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block: child,
+                    parent: first,
+                    order,
+                    content: "nested".into(),
+                })
+                .unwrap();
+            (empty, written, notes, first)
+        });
+        outliner.update(cx, |this, _| {
+            this.settings.editor.prune_journals = true;
+            this.prune_journals();
+            assert!(this.workspace.read(|graph| graph.node(empty).is_none()), "an empty past day goes");
+            assert!(this.workspace.read(|graph| graph.node(written).is_some()), "a day with writing stays");
+            assert!(this.workspace.read(|graph| {
+                graph
+                    .node(this.workspace.index().find_page(&kastalia_runtime::journal::title(kastalia_runtime::journal::today())).unwrap())
+                    .is_some()
+            }));
+        });
+        outliner.update(cx, |this, cx| this.set_collapse_by_default(true, cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(notes, window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.read(|graph| graph.node(first).unwrap().collapsed), "opening the page folds its blocks");
         });
     }
 
