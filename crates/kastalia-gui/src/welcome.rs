@@ -62,6 +62,10 @@ impl Outliner {
 
     /// Help > Welcome to Kastalia: opens the tour.
     pub(crate) fn show_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The Tour Never Changes While the App Runs, So Its Page Is Built Once.
+        if self.builtin_reader(Builtin::Welcome).is_some() {
+            return self.navigate(crate::app::Route::Builtin(Builtin::Welcome), window, cx);
+        }
         match Builtin::Welcome.locate().map(|folder| read(&folder)) {
             Some(Ok(outline)) => self.open_builtin(Builtin::Welcome, &outline, window, cx),
             Some(Err(error)) => {

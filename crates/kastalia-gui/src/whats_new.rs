@@ -307,5 +307,9 @@ mod tests {
         outliner.read_with(cx, |this, _| assert_eq!(this.route, start, "Back returns to the view before What's New"));
         crate::app::tests::act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.go_forward(window, cx)));
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Builtin(Builtin::WhatsNew), "Forward shows the notes again"));
+        // Opening Again Builds Afresh While the Page Shown Before Still Holds Its Graph Open.
+        crate::app::tests::act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Journals, window, cx)));
+        crate::app::tests::act(window, cx, |window, cx| window.dispatch_action(Box::new(ShowWhatsNew), cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Builtin(Builtin::WhatsNew), "What's New opens again"));
     }
 }
