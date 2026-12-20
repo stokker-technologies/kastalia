@@ -163,6 +163,7 @@ fn predicate(context: &str) -> Result<Option<Rc<KeyBindingContextPredicate>>, St
         "Find" => crate::find::FIND_INPUT,
         "Palette" => crate::palette::PALETTE_INPUT,
         "Selection" => crate::selection::SELECTING,
+        "VimNormal" => crate::vim::VIM_NORMAL_PREDICATE,
         "Title" => crate::rename::TITLE_INPUT,
         other => other,
     };
@@ -205,7 +206,7 @@ mod tests {
                 enabled
             );
             assert_eq!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"), enabled);
-            let menus = crate::menu::Menus::standard(&Default::default(), Default::default());
+            let menus = crate::menu::Menus::standard(&Default::default(), Default::default(), false);
             assert_eq!(menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"), enabled);
         });
     }

@@ -417,7 +417,9 @@ unchanged.
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | All pages, tags, properties and the graph view |
-| `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker and the Tasks view |
+| `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker, the Tasks view and Edit Statuses |
+| `document` | Document Layout for long-form pages (View menu, page menu, palette) |
+| `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |

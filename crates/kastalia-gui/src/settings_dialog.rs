@@ -430,7 +430,15 @@ fn editor(entity: &Entity<Outliner>) -> SettingPage {
         reader(entity, false, |this, _| !this.settings.editor.prune_journals),
         writer(entity, |this, _, cx| this.set_prune_journals(true, cx)),
     );
+    let vim = Row::new(
+        "Vim Mode",
+        switch(entity, "vim-mode", |this| this.settings.editor.vim, |this, cx| this.set_vim(!this.settings.editor.vim, cx)),
+    )
+    .description("Escape leaves a block for Normal mode, where j and k move between blocks and i, o, dd, yy and p act on them.")
+    .keywords(["vim", "keyboard", "modal", "normal", "insert"])
+    .resets(reader(entity, false, |this, _| this.settings.editor.vim), writer(entity, |this, _, cx| this.set_vim(false, cx)));
     page("Editor")
+        .group(SettingGroup::new().title("Keyboard").item(vim.item()))
         .group(SettingGroup::new().title("Outline").item(collapsed.item()).item(prune.item()))
         .group(SettingGroup::new().title("Tasks").item(reminders.item()).item(remind_at.item()))
 }

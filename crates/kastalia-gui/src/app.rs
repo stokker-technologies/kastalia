@@ -593,7 +593,7 @@ impl Outliner {
         if self.reader {
             return;
         }
-        Menus::standard(&self.settings.theme, self.settings.panel).install(cx);
+        Menus::standard(&self.settings.theme, self.settings.panel, self.settings.editor.vim).install(cx);
         if cfg!(target_os = "macos") {
             return;
         }
@@ -1974,6 +1974,7 @@ impl Render for Outliner {
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
+        let root = self.vim_actions(root, cx);
         #[cfg(feature = "media")]
         let root = root.on_action(cx.listener(Self::on_insert_timestamp));
         root.relative()
@@ -1989,7 +1990,12 @@ impl Render for Outliner {
                 this.pressed = Some(Instant::now());
                 this.note_activity();
             }))
-            .key_context(if self.selection.is_some() { concat!("Outliner", " ", "selecting") } else { OUTLINER })
+            .key_context(match (self.selection.is_some(), self.vim_normal()) {
+                (false, false) => OUTLINER,
+                (true, false) => concat!("Outliner", " ", "selecting"),
+                (false, true) => concat!("Outliner", " ", "vim_normal"),
+                (true, true) => concat!("Outliner", " ", "selecting", " ", "vim_normal"),
+            })
             .on_key_down(cx.listener(Self::sketch_key))
             .on_action(cx.listener(Self::on_indent))
             .on_action(cx.listener(Self::on_outdent))
@@ -2114,6 +2120,7 @@ impl Render for Outliner {
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
             .children(self.render_link_preview(cx))
+            .children(self.render_vim_badge())
             .into_any_element()
     }
 }
@@ -4038,6 +4045,61 @@ pub(crate) mod tests {
         // The Tasks View Lists It
         act(window, cx, |window, cx| window.press("alt-6", cx));
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tasks));
+    }
+
+    #[gpui_kit::test]
+    fn vim_mode_moves_between_blocks_and_edits_them_from_normal_mode(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (today, first) = outliner.update(cx, |this, cx| {
+            this.set_vim(true, cx);
+            let today = this.workspace.today().unwrap();
+            (today, this.workspace.read(|graph| graph.node(today).unwrap().children[0]))
+        });
+        let content = |cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| {
+                this.workspace.read(|graph| {
+                    graph.node(today).unwrap().children.iter().map(|id| graph.node(*id).unwrap().content.clone()).collect::<Vec<_>>()
+                })
+            })
+        };
+        let selected = |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.selection.map(|selection| selection.head));
+
+        // j Selects the First Block; i Edits It, and Letters Typed There Are Text
+        act(window, cx, |window, cx| window.press("j", cx));
+        assert_eq!(selected(cx), Some(first));
+        act(window, cx, |window, cx| window.press("i", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.editing, Some(first), "insert mode"));
+        act(window, cx, |window, cx| window.input("jk", cx));
+        // Escape Returns to Normal Mode With the Block Selected; o Opens a Block Below
+        act(window, cx, |window, cx| window.press("escape", cx));
+        assert_eq!(selected(cx), Some(first));
+        act(window, cx, |window, cx| window.press("o", cx));
+        act(window, cx, |window, cx| window.input("second", cx));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        assert_eq!(content(cx), ["jk", "second"]);
+
+        // k Moves Up, dd Deletes, u Undoes, G Jumps to the Last Block
+        act(window, cx, |window, cx| window.press("k", cx));
+        assert_eq!(selected(cx), Some(first));
+        act(window, cx, |window, cx| {
+            window.press("d", cx);
+            window.press("d", cx);
+        });
+        assert_eq!(content(cx), ["second"]);
+        act(window, cx, |window, cx| window.press("u", cx));
+        assert_eq!(content(cx), ["jk", "second"]);
+        act(window, cx, |window, cx| window.press("shift-g", cx));
+        let last = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(today).unwrap().children[1]));
+        assert_eq!(selected(cx), Some(last));
+
+        // The Menu and Settings Turn It Off; Then j Does Nothing
+        let menus = crate::menu::Menus::standard(&Default::default(), Default::default(), true);
+        assert!(menus.commands().iter().any(|(name, _, _)| name == "Vim Mode"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::vim::ToggleVimMode), cx));
+        outliner.read_with(cx, |this, _| assert!(!this.settings.editor.vim));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, cx| window.press("j", cx));
+        assert_eq!(selected(cx), None, "without Vim mode, j is no command");
     }
 
     #[gpui_kit::test]

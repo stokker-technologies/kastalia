@@ -92,6 +92,7 @@ mod theme;
 mod unused;
 mod updates;
 mod views;
+mod vim;
 mod welcome;
 mod whats_new;
 mod zoom;
