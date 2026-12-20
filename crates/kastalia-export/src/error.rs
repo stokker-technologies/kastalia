@@ -33,8 +33,11 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /* === Enums === */
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("PDF worker: {0}")]
+    Worker(String),
+
     #[error("the page no longer exists")]
     NoPage,
 

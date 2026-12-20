@@ -7,7 +7,7 @@
  * ***
  */
 
-// The application menu bar: File, Edit, View, Go and Help, open to additions.
+// The application menu bar: File, Edit, View, Go, Graph and Help, open to additions.
 
 /* === Modules === */
 
@@ -93,7 +93,7 @@ pub struct Menus(Vec<Menu>);
 /* === Implementations === */
 
 impl Menus {
-    /// File, Edit, View, Go and Help, with `theme`, the right sidebar's `panel` and Vim mode checked under View.
+    /// File, Edit, View, Go, Graph and Help, with `theme`, the right sidebar's `panel` and Vim mode checked under View.
     pub fn standard(theme: &Choice, panel: Panel, vim: bool) -> Self {
         let named = |name: &str| matches!(theme, Choice::Named(current) if current == name);
         let file = Menu::new("File").items([
@@ -188,6 +188,10 @@ impl Menus {
                 MenuItem::action("Properties", GoProperties),
                 MenuItem::action("Tasks", GoTasks),
                 MenuItem::action("Graph View", GoGraph),
+            ]),
+            Menu::new("Graph").items([
+                MenuItem::action("Open Typst Folder", crate::typst_folder::OpenTypstFolder),
+                MenuItem::action("Open My Typst Folder", crate::typst_folder::OpenUserTypstFolder),
             ]),
             Menu::new("Help").items([
                 MenuItem::action("Command Palette…", crate::palette::OpenCommandPalette),
@@ -292,7 +296,7 @@ mod tests {
     #[test]
     fn additions_join_their_menu_or_go_before_help() {
         let menus = Menus::standard(&Choice::System, Panel::Pages, false).add("Go", [MenuItem::separator()]).add("Plugins", []);
-        let expected = ["File", "Edit", "View", "Go", "Plugins", "Help"];
+        let expected = ["File", "Edit", "View", "Go", "Graph", "Plugins", "Help"];
         assert_eq!(menus.names().iter().rev().take(expected.len()).rev().collect::<Vec<_>>(), expected);
     }
 }

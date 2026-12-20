@@ -1,5 +1,5 @@
-// An example Kastalia PDF export template. Copy this file to a name ending in `.typ`, such as
-// `Report.typ`, in this folder, then choose it in Settings > PDF Export.
+// An example Kastalia PDF export template. Save a copy as `template.typ` in a Typst folder: the
+// graph's, from Graph > Open Typst Folder, or your own for every graph, from Open My Typst Folder.
 //
 // Kastalia imports its built-in helpers first and this file after them, so any name defined here
 // wins. `template` styles the whole page; the others are optional and fall back to the built-in ones:

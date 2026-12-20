@@ -99,8 +99,12 @@ pub struct Node {
 }
 
 /// The whole knowledge graph, as the edit history sees it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, Serialize)]
 pub struct Graph {
+    /// Derived from the store's graph id. This is projection context, outside the node data.
+    #[serde(skip)]
+    pub project: Option<NodeId>,
+
     /// Live nodes; every query reads only these.
     pub nodes: BTreeMap<NodeId, Node>,
 
@@ -137,6 +141,16 @@ pub enum PropertyKind {
 /* === Implementations === */
 
 impl NodeId {
+    /// The stable owner of the graph's Typst project files.
+    pub fn project(graph: Self) -> Self {
+        Self::derive(graph, "typst")
+    }
+
+    /// Initial title for clients that display the carrier.
+    pub fn project_title(graph: Self) -> String {
+        format!("kastalia:typst:{graph}")
+    }
+
     /// A new UUIDv7 identifier from the current time and fresh randomness.
     pub fn generate() -> Self {
         Self(uuid::Uuid::now_v7().as_u128())
@@ -255,7 +269,40 @@ impl Node {
     }
 }
 
+impl PartialEq for Graph {
+    fn eq(&self, other: &Self) -> bool {
+        self.nodes == other.nodes && self.tombstones == other.tombstones
+    }
+}
+
 impl Graph {
+    /// The reserved carrier and any live or deleted outline descendants left by older clients.
+    pub fn is_project(&self, id: NodeId) -> bool {
+        let Some(owner) = self.project else { return false };
+        if id == owner {
+            return true;
+        }
+        if !self.nodes.contains_key(&owner) && !self.tombstones.contains_key(&owner) {
+            return false;
+        }
+        let mut current = id;
+        for _ in 0..self.nodes.len() + self.tombstones.len() {
+            let Some(parent) = self.nodes.get(&current).or_else(|| self.tombstones.get(&current)).and_then(|node| node.parent) else {
+                return false;
+            };
+            if parent == owner {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    /// Live outline nodes visible to readers, including unindexed scans.
+    pub(crate) fn visible_nodes(&self) -> impl Iterator<Item = (&NodeId, &Node)> {
+        self.nodes.iter().filter(|(id, _)| !self.is_project(**id))
+    }
+
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
     }
@@ -327,8 +374,12 @@ impl Graph {
 
     /// Every page, journals newest first, then named pages by title.
     pub fn pages(&self) -> Vec<NodeId> {
-        let mut pages: Vec<(NodeId, Option<u32>)> =
-            self.nodes.iter().filter(|(_, node)| node.kind == Kind::Page).map(|(id, node)| (*id, node.journal)).collect();
+        let mut pages: Vec<(NodeId, Option<u32>)> = self
+            .nodes
+            .iter()
+            .filter(|(id, node)| node.kind == Kind::Page && !self.is_project(**id))
+            .map(|(id, node)| (*id, node.journal))
+            .collect();
         pages.sort_by_cached_key(|(id, journal)| (std::cmp::Reverse(*journal), normalize(&self.page_title(*id)), *id));
         pages.into_iter().map(|(id, _)| id).collect()
     }
@@ -408,7 +459,7 @@ impl Graph {
     }
 
     fn ref_text_within(&self, id: NodeId, depth: usize) -> Option<String> {
-        let node = self.nodes.get(&id).filter(|node| node.kind == Kind::Block)?;
+        let node = self.nodes.get(&id).filter(|node| node.kind == Kind::Block && !self.is_project(id))?;
         let mut out = String::new();
         for inline in crate::markup::parse(&node.content) {
             match inline.kind {
@@ -423,17 +474,21 @@ impl Graph {
 
     /// The titles of the pages a node's text references.
     pub fn outgoing(&self, id: NodeId) -> Vec<String> {
-        self.nodes.get(&id).map(|node| references(&node.content).into_iter().map(|reference| reference.title).collect()).unwrap_or_default()
+        self.nodes
+            .get(&id)
+            .filter(|_| !self.is_project(id))
+            .map(|node| references(&node.content).into_iter().map(|reference| reference.title).collect())
+            .unwrap_or_default()
     }
 
     /// Blocks on other pages that reference `page`, grouped by their page in page order.
     pub fn backlinks(&self, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
-        if self.nodes.get(&page).is_none_or(|node| node.kind != Kind::Page) {
+        if self.is_project(page) || self.nodes.get(&page).is_none_or(|node| node.kind != Kind::Page) {
             return Vec::new();
         }
         let key = normalize(&self.page_title(page));
         let mut grouped: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        for (id, node) in &self.nodes {
+        for (id, node) in self.visible_nodes() {
             if node.kind != Kind::Block || !references(&node.content).iter().any(|reference| normalize(&reference.title) == key) {
                 continue;
             }
@@ -455,7 +510,7 @@ impl Graph {
 impl Graph {
     /// Blocks on other pages that mention `page`'s title as plain words without referencing it.
     pub fn unlinked(&self, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
-        if self.nodes.get(&page).is_none_or(|node| node.kind != Kind::Page) {
+        if self.is_project(page) || self.nodes.get(&page).is_none_or(|node| node.kind != Kind::Page) {
             return Vec::new();
         }
         let key = normalize(&self.page_title(page));
@@ -463,7 +518,7 @@ impl Graph {
             return Vec::new();
         }
         let mut grouped: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        for (id, node) in &self.nodes {
+        for (id, node) in self.visible_nodes() {
             if node.kind != Kind::Block || references(&node.content).iter().any(|reference| normalize(&reference.title) == key) {
                 continue;
             }
@@ -484,7 +539,7 @@ impl Graph {
     /// nodes carry it, by normalized name.
     pub fn tags(&self) -> Vec<(String, usize)> {
         let mut counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
-        for node in self.nodes.values() {
+        for (_, node) in self.visible_nodes() {
             for tag in crate::metadata::tags(node) {
                 counts.entry(crate::metadata::tag_key(&tag)).or_insert_with(|| (tag, 0)).1 += 1;
             }
@@ -518,7 +573,7 @@ impl Graph {
     /// Links between pages: each page paired with every page its blocks reference, existing or not.
     pub fn page_links(&self) -> Vec<(NodeId, String)> {
         let mut out = Vec::new();
-        for (id, node) in &self.nodes {
+        for (id, node) in self.visible_nodes() {
             if node.kind != Kind::Block {
                 continue;
             }

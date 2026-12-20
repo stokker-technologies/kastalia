@@ -1,6 +1,5 @@
-// Kastalia's built-in export template, served at /kastalia.typ. Every export imports it first, then
-// the chosen template, whose names win: a template may define `template` alone, or also replace the
-// colours and helpers below. See docs/pdf-templates.md.
+// Kastalia's built-in helpers and default PDF template, served at /kastalia.typ in every worker.
+// PDF exports import this module first. See docs/pdf-templates.md.
 
 // The light theme's ink.
 #let ink = rgb("#161616")

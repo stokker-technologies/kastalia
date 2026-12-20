@@ -86,7 +86,9 @@ impl Graph {
     pub fn page_parent(&self, page: NodeId) -> Option<NodeId> {
         let property = self.nodes.get(&page)?.properties.get(PARENT)?;
         let parent = NodeId::parse(&property.value)?;
-        (parent != page && self.nodes.get(&parent).is_some_and(|node| node.kind == Kind::Page && node.journal.is_none())).then_some(parent)
+        (parent != page
+            && self.nodes.get(&parent).is_some_and(|node| node.kind == Kind::Page && !self.is_project(parent) && node.journal.is_none()))
+        .then_some(parent)
     }
 
     /// The pages above `page`, outermost first. A cycle, which concurrent moves on two devices can
@@ -111,7 +113,7 @@ impl Graph {
         let mut children: Vec<NodeId> = self
             .nodes
             .iter()
-            .filter(|(id, node)| node.kind == Kind::Page && self.page_parent(**id) == Some(page))
+            .filter(|(id, node)| !self.is_project(**id) && node.kind == Kind::Page && self.page_parent(**id) == Some(page))
             .map(|(id, _)| *id)
             .collect();
         self.sort_by_title(&mut children);
@@ -121,8 +123,12 @@ impl Graph {
     /// The named pages as a tree. A page caught in a cycle of parent links becomes a root when it
     /// has the lowest id of its cycle, so every page appears exactly once.
     pub fn hierarchy(&self) -> Hierarchy {
-        let pages: Vec<NodeId> =
-            self.nodes.iter().filter(|(_, node)| node.kind == Kind::Page && node.journal.is_none()).map(|(id, _)| *id).collect();
+        let pages: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|(id, node)| !self.is_project(**id) && node.kind == Kind::Page && node.journal.is_none())
+            .map(|(id, _)| *id)
+            .collect();
         let mut hierarchy = Hierarchy::default();
         for page in &pages {
             match self.page_parent(*page) {
@@ -172,7 +178,7 @@ impl Graph {
         let name = parts(title).and_then(|parts| parts.last().map(|last| normalize(last))).unwrap_or_else(|| key.clone());
         self.nodes
             .iter()
-            .filter(|(_, node)| node.kind == Kind::Page)
+            .filter(|(id, node)| !self.is_project(**id) && node.kind == Kind::Page)
             .filter(|(_, node)| {
                 let own = normalize(&node.name);
                 own == name || own == key
@@ -187,7 +193,11 @@ impl Graph {
     pub fn name_taken(&self, parent: Option<NodeId>, name: &str, except: &[NodeId]) -> bool {
         let key = normalize(name);
         self.nodes.iter().any(|(id, node)| {
-            node.kind == Kind::Page && !except.contains(id) && self.page_parent(*id) == parent && normalize(&node.name) == key
+            node.kind == Kind::Page
+                && !self.is_project(*id)
+                && !except.contains(id)
+                && self.page_parent(*id) == parent
+                && normalize(&node.name) == key
         })
     }
 
@@ -223,6 +233,7 @@ impl Graph {
         let mut children: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
         for (id, node) in &self.nodes {
             if node.kind == Kind::Page
+                && !self.is_project(*id)
                 && let Some(parent) = self.page_parent(*id)
             {
                 children.entry(parent).or_default().push(*id);
@@ -272,7 +283,11 @@ pub(crate) fn check_names(
     let touched = |id: &NodeId| created.iter().any(|(page, _)| page == id) || names.contains_key(id) || parents.contains_key(id);
     let parent_after = |id: NodeId| parents.get(&id).copied().unwrap_or_else(|| graph.page_parent(id));
     let mut seen: HashMap<(Option<NodeId>, String), NodeId> = HashMap::new();
-    let live = graph.nodes.iter().filter(|(_, node)| node.kind == Kind::Page).map(|(id, node)| (*id, node.name.as_str()));
+    let live = graph
+        .nodes
+        .iter()
+        .filter(|(id, node)| !graph.is_project(**id) && node.kind == Kind::Page)
+        .map(|(id, node)| (*id, node.name.as_str()));
     for (id, name) in live.chain(created.iter().copied()) {
         let name = names.get(&id).map_or(name, String::as_str);
         if let Some(other) = seen.insert((parent_after(id), normalize(name)), id)

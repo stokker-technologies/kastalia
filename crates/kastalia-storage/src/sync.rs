@@ -203,6 +203,19 @@ impl Store {
         Ok(())
     }
 
+    /// Local graphs are writable. Replicas need an active link with a confirmed editing role.
+    pub fn can_edit_project(&self) -> Result<bool> {
+        let mut roles = self.connection.prepare("SELECT role FROM sync_links WHERE server<>'' AND status<>'disconnected'")?;
+        let mut found = false;
+        for role in roles.query_map([], |row| row.get::<_, String>(0))? {
+            found = true;
+            if crate::Role::parse(&role?).is_some_and(crate::Role::can_edit) {
+                return Ok(true);
+            }
+        }
+        Ok(!found)
+    }
+
     pub fn has_links(&self) -> Result<bool> {
         Ok(self
             .connection
@@ -248,6 +261,7 @@ impl Store {
             tx.execute("DELETE FROM sync_acks WHERE link=?1", [link])?;
             tx.execute("DELETE FROM sync_refusals WHERE link=?1", [link])?;
             tx.execute("UPDATE sync_links SET cursor=0 WHERE link=?1", [link])?;
+            tx.execute("DELETE FROM sync_state WHERE key='blob_wait/'||?1", [link])?;
             // Invalidate live WAL readers even when the head rolled back under the same generation.
             tx.execute(
                 "INSERT INTO sync_state VALUES('outbox/'||?1,'1')
@@ -262,6 +276,50 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(reset)
+    }
+
+    /// Keep a receipt watermark even when the last operation of a pull was withheld.
+    pub fn wait_for_blobs(&mut self, link: i64, through: i64) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO sync_state(key,value) VALUES('blob_wait/'||?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=?2 WHERE CAST(value AS INTEGER)<?2",
+            params![link, through],
+        )?;
+        Ok(())
+    }
+
+    pub fn awaiting_blobs(&self) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_links l JOIN sync_state s ON s.key='blob_wait/'||l.link
+             WHERE l.status<>'disconnected' AND l.cursor<CAST(s.value AS INTEGER))",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn local_counter(&self) -> i64 {
+        self.counter
+    }
+
+    /// Follow the winning file's observed predecessors. An old or unknown predecessor
+    /// cannot prove that a local publication was incorporated.
+    pub fn observed_file(&self, file: FileId, local: i64) -> Result<bool> {
+        let Some(v) = self.merge.ledger().get(&kastalia_domain::merge::Field::File(file)) else { return Ok(false) };
+        let (mut device, mut counter) = (v.device, v.counter);
+        let mut query = self.connection.prepare("SELECT edit FROM changes WHERE device=?1 AND counter=?2")?;
+        // Bound work on an untrusted log, including cycles in supplied edit names.
+        for _ in 0..128 {
+            if device == self.device && counter == local {
+                return Ok(true);
+            }
+            let Some(edit) = query.query_row(params![device.to_string(), counter], |row| row.get::<_, String>(0)).optional()? else {
+                break;
+            };
+            let Some((id, n)) = edit.strip_prefix("typst/").and_then(|s| s.split_once('/')) else { break };
+            let (Some(id), Ok(n)) = (NodeId::parse(id), n.parse()) else { break };
+            (device, counter) = (id, n);
+        }
+        Ok(false)
     }
 
     pub fn cursor(&self, link: i64) -> Result<i64> {

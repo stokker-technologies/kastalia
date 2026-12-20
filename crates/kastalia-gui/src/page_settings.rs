@@ -742,8 +742,8 @@ fn export_page(entity: &Entity<Outliner>) -> SettingPage {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
             let this = entity.read(cx);
             let own = this.page_form.page.and_then(|page| this.page_export_template(page));
-            let app = format!("App Setting ({})", this.settings.export_template.as_deref().unwrap_or("Built-In"));
-            let mut names = this.export_templates();
+            let app = "Default (template.typ)".to_owned();
+            let mut names = kastalia_export::template::names(&this.typst.project);
             if let Some(missing) = own.clone().filter(|name| name != BUILT_IN_TEMPLATE && !names.contains(name)) {
                 names.push(missing);
             }
@@ -761,7 +761,7 @@ fn export_page(entity: &Entity<Outliner>) -> SettingPage {
                 .collect();
             dropdown("page-export-template", choices).into_any_element()
         })
-        .description("The Typst template this page is exported with. Templates are added in Settings > PDF Export.")
+        .description("The Typst template this page is exported with. Add more in the templates folder of Graph > Open Typst Folder.")
         .keywords(["pdf", "typst"])
     };
     let export = {

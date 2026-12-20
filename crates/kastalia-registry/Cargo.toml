@@ -26,6 +26,8 @@ publish.workspace = true
 
 [dependencies]
 # Local
+kastalia-typst = { workspace = true }
+kastalia-runtime = { workspace = true }
 
 # Git
 

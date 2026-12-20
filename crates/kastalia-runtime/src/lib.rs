@@ -14,6 +14,7 @@
 pub mod application;
 pub mod error;
 pub mod journal;
+pub mod project;
 pub mod workspace;
 
 /* === Re-Exports === */

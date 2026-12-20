@@ -96,6 +96,7 @@ mod tasks;
 mod templates;
 mod text;
 mod theme;
+mod typst_folder;
 mod unused;
 mod updates;
 mod views;
@@ -217,6 +218,9 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_math::snippet::WORKER_FLAG) {
         return kastalia_math::snippet::serve();
     }
+    if let Some(code) = kastalia_export::worker::dispatch() {
+        return code;
+    }
     if std::env::args_os().nth(1).is_some_and(|argument| argument == IMPORT_FLAG) {
         let mut arguments = std::env::args_os().skip(2).map(PathBuf::from);
         return import_outline(arguments.next(), arguments.next());
@@ -332,7 +336,13 @@ fn database() -> (PathBuf, String, Option<Vec<kastalia_registry::Remote>>) {
     if let Some(graph) = chosen {
         return (graph.path, graph.name, Some(graph.remotes));
     }
-    match registry.create_in("default", &library) {
+    // A Lost Registry Leaves the Graph in Its Folder, Where It Is Taken Up Again.
+    let existing = library.join("default").join("graph.db");
+    let first = match existing.is_file() {
+        true => registry.add("default", &existing),
+        false => registry.free_name_in("default", &library).and_then(|name| registry.create_in(&name, &library)),
+    };
+    match first {
         Ok(graph) => {
             let graph = graph.clone();
             registry.default = Some(graph.name.clone());

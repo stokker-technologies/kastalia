@@ -113,7 +113,15 @@ impl Store {
                 at,
                 actor: context.actor.into(),
                 cause: context.cause.as_str().into(),
-                edit: context.edit.into(),
+                // A clock orders concurrent writes but cannot tell which version the author saw.
+                edit: match op {
+                    Op::File(set) if context.edit == "typst" && set.node == NodeId::project(self.graph_id) => self
+                        .merge
+                        .ledger()
+                        .get(&kastalia_domain::merge::Field::File(set.file))
+                        .map_or_else(|| "typst".into(), |v| format!("typst/{}/{}", v.device, v.counter)),
+                    _ => context.edit.into(),
+                },
                 batch: self.counter + 1,
                 op: encode_op(op),
                 server_seq: None,

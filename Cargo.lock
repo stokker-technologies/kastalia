@@ -6292,10 +6292,15 @@ dependencies = [
 name = "kastalia-export"
 version = "0.1.8"
 dependencies = [
+ "bincode",
  "criterion",
  "kastalia-blobs",
  "kastalia-domain",
  "kastalia-ink",
+ "kastalia-math",
+ "kastalia-typst",
+ "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "time",
  "typst",
@@ -6323,6 +6328,7 @@ dependencies = [
  "kastalia-runtime",
  "kastalia-server",
  "kastalia-transport",
+ "kastalia-typst",
  "kastalia-update",
  "notify-rust",
  "regex",
@@ -6373,9 +6379,12 @@ dependencies = [
 name = "kastalia-math"
 version = "0.1.8"
 dependencies = [
+ "bincode",
  "criterion",
+ "kastalia-typst",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "typst",
  "typst-layout",
@@ -6443,6 +6452,8 @@ dependencies = [
 name = "kastalia-registry"
 version = "0.1.8"
 dependencies = [
+ "kastalia-runtime",
+ "kastalia-typst",
  "keyring",
  "serde",
  "tempfile",
@@ -6462,12 +6473,15 @@ dependencies = [
  "kastalia-blobs",
  "kastalia-domain",
  "kastalia-storage",
+ "kastalia-typst",
  "notify 8.2.2",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "trash",
 ]
 
 [[package]]
@@ -6540,6 +6554,17 @@ dependencies = [
  "tonic-web",
  "tower",
  "tracing",
+]
+
+[[package]]
+name = "kastalia-typst"
+version = "0.1.8"
+dependencies = [
+ "notify 8.2.2",
+ "serde",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

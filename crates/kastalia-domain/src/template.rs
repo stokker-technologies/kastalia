@@ -75,8 +75,7 @@ impl Graph {
     /// Every live template, by name and then by id.
     pub fn templates(&self) -> Vec<Template> {
         let mut found: Vec<Template> = self
-            .nodes
-            .iter()
+            .visible_nodes()
             .filter_map(|(id, node)| {
                 let name = template_name(node)?;
                 Some(Template {
@@ -148,6 +147,9 @@ pub fn expand(text: &str, variables: &Variables) -> String {
 pub fn instantiate(
     graph: &Graph, template: NodeId, target: NodeId, text: &str, variables: &Variables, mut allocate: impl FnMut() -> NodeId,
 ) -> Result<PasteBlocks, Error> {
+    if graph.is_project(template) {
+        return Err(Error::Project);
+    }
     let source = graph.require(template)?;
     let name = template_name(source).unwrap_or_default().to_owned();
     let target_node = graph.require_block(target)?;
@@ -441,5 +443,14 @@ mod tests {
         commit(&mut graph, crate::edits::DeleteBlock { block: NodeId(20) });
         commit(&mut graph, crate::edits::DeleteBlock { block: NodeId(21) });
         assert_eq!(instantiate(&graph, NodeId(10), NodeId(3), "", &variables(), ids()), Err(Error::EmptyTemplate("Empty".into())));
+    }
+
+    #[test]
+    fn carrier_templates_are_never_offered_or_copied() {
+        let mut graph = graph();
+        graph.project = Some(NodeId(1));
+        assert!(graph.templates().is_empty());
+        assert!(graph.find_template("Meeting").is_none());
+        assert!(instantiate(&graph, NodeId(2), NodeId(20), "", &variables(), ids()).is_err());
     }
 }

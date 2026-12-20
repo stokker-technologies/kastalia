@@ -8,8 +8,8 @@
  */
 
 // Exports a page to PDF or PDF/A-2b through Typst. The page is written as a Typst document (see
-// `document`), compiled in a world that holds only that document, the built-in helpers, the chosen
-// template (see `template`), the bundled fonts and the page's attached images, and written out by
+// `document`), compiled by a worker with the built-in helpers, the supplied project,
+// the bundled fonts and the page's attached images, and written out by
 // `typst-pdf`. Nothing is read from the system or the network, so an export looks the same on every
 // platform and works offline.
 //
@@ -22,6 +22,7 @@ pub mod document;
 pub mod error;
 pub mod markdown;
 pub mod template;
+pub mod worker;
 
 /* === Re-Exports === */
 
@@ -37,6 +38,7 @@ use std::collections::HashMap;
 // Third Party Imports
 use kastalia_blobs::BlobStore;
 use kastalia_domain::{Graph, NodeId};
+use kastalia_typst::{HELPERS, HELPERS_PATH};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration, Smart};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
@@ -61,9 +63,6 @@ const FONTS: [&[u8]; 5] = [
     include_bytes!("../../../assets/fonts/newcm-math.otf"),
 ];
 
-/// The built-in helpers and default page style every export imports before its template.
-const HELPERS: &str = include_str!("kastalia.typ");
-
 /// The document of a figure: one page the size of the picture, with no margin.
 const FIGURE: &str = "#set page(width: auto, height: auto, margin: 0pt)\n#image(\"/figure.svg\")\n";
 
@@ -77,26 +76,28 @@ const ATTEMPTS: usize = 8;
 
 /* === Structs === */
 
-/// The fonts and standard library every export compiles with. Build one and keep it: loading the
-/// fonts is the slow part.
-pub struct Exporter {
+/// Starts the application as a PDF worker for each export.
+#[derive(Default)]
+pub struct Exporter;
+
+struct Compiler {
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
 }
 
-/// The world one export compiles in: its document and its images, nothing else.
+/// The virtual world for one PDF.
 struct Sheet<'a> {
-    exporter: &'a Exporter,
+    exporter: &'a Compiler,
     source: Source,
     assets: &'a Assets,
 }
 
 /// What a PDF is made from, taken from the graph and its files: the document and its images.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Prepared {
     document: Document,
-    images: Vec<(String, Bytes)>,
+    images: Vec<(String, Vec<u8>)>,
 }
 
 /// What an export reads besides its document: the helpers' and template's sources, the images and
@@ -111,7 +112,7 @@ struct Assets {
 /* === Enums === */
 
 /// The kind of PDF to write.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Standard {
     /// A plain PDF.
     #[default]
@@ -127,6 +128,29 @@ pub enum Standard {
 
 impl Exporter {
     pub fn new() -> Self {
+        Self
+    }
+
+    /// Use the page's export-template value, or None for the project's default.
+    pub fn export_project(
+        &self, prepared: &Prepared, project: &kastalia_typst::Project, choice: Option<&str>, standard: Standard,
+    ) -> Result<Vec<u8>> {
+        worker::export(prepared, project.files(), template::resolve(project, choice)?, standard)
+    }
+
+    /// Compatibility for callers migrating the old template setting.
+    pub fn export(&self, prepared: &Prepared, template: &Template, standard: Standard) -> Result<Vec<u8>> {
+        worker::export(prepared, &template.files, template.files.contains_key(template::ENTRY).then_some(template::ENTRY), standard)
+    }
+
+    /// A standalone figure goes through the same worker.
+    pub fn figure(&self, svg: &str, standard: Standard) -> Result<Vec<u8>> {
+        worker::figure(svg, standard)
+    }
+}
+
+impl Compiler {
+    pub fn new() -> Self {
         let fonts: Vec<Font> = FONTS.iter().flat_map(|data| Font::iter(Bytes::new(*data))).collect();
         Self {
             library: LazyHash::new(Library::builder().build()),
@@ -137,10 +161,10 @@ impl Exporter {
 
     /// The PDF of `prepared` in `template`. Fonts in the template (`.ttf`, `.otf`, `.ttc`) join the
     /// bundled ones for this export. Needs no graph, so it runs off the thread that holds one.
-    pub fn export(&self, prepared: &Prepared, template: &Template, standard: Standard) -> Result<Vec<u8>> {
+    pub fn export(&self, prepared: &Prepared, template: &Template, entry: Option<&str>, standard: Standard) -> Result<Vec<u8>> {
         let mut assets = Assets::new(template)?;
         for (hash, bytes) in &prepared.images {
-            assets.files.insert(image_id(hash), bytes.clone());
+            assets.files.insert(image_id(hash), Bytes::new(bytes.clone()));
         }
         let added: Vec<Font> = template
             .files
@@ -152,17 +176,17 @@ impl Exporter {
             let fonts: Vec<Font> = self.fonts.iter().cloned().chain(added).collect();
             assets.fonts = Some((LazyHash::new(FontBook::from_fonts(&fonts)), fonts));
         }
-        self.pdf(&prepared.document, &assets, standard)
+        let mut document = prepared.document.clone();
+        document.import_project(&template.files, entry);
+        self.pdf(&document, &assets, standard)
     }
 
     /// A PDF of one page holding `svg` at its own size and nothing else, for saving one diagram or
     /// drawing. Text in `svg` must already be outlines: the page brings no fonts for it.
     pub fn figure(&self, svg: &str, standard: Standard) -> Result<Vec<u8>> {
         let figure = path_id("/figure.svg");
-        let assets = Assets {
-            files: HashMap::from([(figure, Bytes::new(svg.as_bytes().to_vec()))]),
-            ..Assets::default()
-        };
+        let mut assets = Assets::new(&Template::default())?;
+        assets.files.insert(figure, Bytes::new(svg.as_bytes().to_vec()));
         let sheet = Sheet {
             exporter: self,
             source: Source::new(main_id(), FIGURE.to_owned()),
@@ -206,12 +230,6 @@ impl Exporter {
     }
 }
 
-impl Default for Exporter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Prepared {
     /// The Typst document of `pages`, each with its depth in the exported tree, in the order given
     /// (see [`document::write_pages`]), with its attached images read from `blobs` and its D2
@@ -231,7 +249,7 @@ impl Prepared {
 
     /// Reads the document's attached images from `blobs`.
     pub fn read_images(mut self, blobs: &dyn BlobStore) -> Self {
-        self.images = self.document.images.iter().filter_map(|hash| Some((hash.clone(), Bytes::new(blobs.get(hash).ok()?)))).collect();
+        self.images = self.document.images.iter().filter_map(|hash| Some((hash.clone(), blobs.get(hash).ok()?))).collect();
         self
     }
 }
@@ -239,20 +257,18 @@ impl Prepared {
 impl Assets {
     /// The helpers and `template`'s files, served where the document imports them.
     fn new(template: &Template) -> Result<Self> {
-        let helpers = path_id("/kastalia.typ");
-        let entry = path_id(&format!("/template/{}", template::ENTRY));
+        let helpers = path_id(HELPERS_PATH);
         let mut assets = Self {
-            sources: HashMap::from([(helpers, Source::new(helpers, HELPERS.to_owned())), (entry, Source::new(entry, String::new()))]),
+            sources: HashMap::from([(helpers, Source::new(helpers, HELPERS.to_owned()))]),
+            files: HashMap::from([(helpers, Bytes::new(HELPERS.as_bytes()))]),
             ..Self::default()
         };
         for (path, bytes) in &template.files {
             let Some(id) = template_id(path) else { continue };
-            if path.ends_with(".typ") {
-                let text = String::from_utf8(bytes.clone()).map_err(|_| Error::Template(format!("{path} is not UTF-8 text")))?;
-                assets.sources.insert(id, Source::new(id, text));
-            } else {
-                assets.files.insert(id, Bytes::new(bytes.clone()));
+            if id == helpers || id == main_id() {
+                continue;
             }
+            assets.files.insert(id, Bytes::new(bytes.clone()));
         }
         Ok(assets)
     }
@@ -297,7 +313,12 @@ impl World for Sheet<'_> {
         if id == self.source.id() {
             return Ok(self.source.clone());
         }
-        self.assets.sources.get(&id).cloned().ok_or(FileError::NotFound(id.vpath().get_without_slash().into()))
+        if let Some(source) = self.assets.sources.get(&id) {
+            return Ok(source.clone());
+        }
+        let bytes = self.file(id)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
+        Ok(Source::new(id, text.to_owned()))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
@@ -318,12 +339,12 @@ impl World for Sheet<'_> {
 /* === Private Functions === */
 
 fn main_id() -> FileId {
-    path_id("/main.typ")
+    path_id("/.kastalia-main.typ")
 }
 
 /// The id a template file is served under, or `None` for a path Typst cannot hold.
 fn template_id(path: &str) -> Option<FileId> {
-    let path = VirtualPath::new(format!("/template/{path}")).ok()?;
+    let path = VirtualPath::new(format!("/{path}")).ok()?;
     Some(RootedPath::new(VirtualRoot::Project, path).intern())
 }
 
@@ -365,6 +386,44 @@ mod tests {
     use super::*;
     use kastalia_blobs::Memory;
     use kastalia_domain::{File, Node, Property, PropertyKind};
+
+    #[test]
+    fn modules_are_decoded_only_when_requested() {
+        let mut template = Template::default();
+        template.files.insert("unused.typ".into(), vec![255]);
+        template.files.insert("module.TYP".into(), b"#let value = 42".to_vec());
+        let assets = Assets::new(&template).unwrap();
+        let compiler = Compiler::new();
+        let sheet = Sheet {
+            exporter: &compiler,
+            source: Source::new(main_id(), String::new()),
+            assets: &assets,
+        };
+        assert_eq!(sheet.source(path_id("/module.TYP")).unwrap().text(), "#let value = 42");
+        assert!(matches!(sheet.source(path_id("/unused.typ")), Err(FileError::InvalidUtf8)));
+    }
+
+    #[test]
+    fn template_cannot_replace_the_built_in_helpers() {
+        let mut template = Template::default();
+        template.files.insert("kastalia.typ".into(), b"#panic()".to_vec());
+        let assets = Assets::new(&template).unwrap();
+        let id = path_id("/kastalia.typ");
+        assert_eq!(assets.sources[&id].text(), HELPERS);
+        assert_eq!(assets.files[&id].as_slice(), HELPERS.as_bytes());
+    }
+
+    #[test]
+    fn carrier_is_never_an_export_page() {
+        let mut graph = Graph::default();
+        let scope = NodeId::generate();
+        let id = NodeId::project(scope);
+        graph.project = Some(id);
+        graph.nodes.insert(id, Node::page(NodeId::project_title(scope), None));
+        assert!(document::write(&graph, id).is_none());
+        assert!(matches!(markdown::page(&graph, id, "carrier"), Err(Error::NoPage)));
+        assert!(markdown::folder(&graph, &[id]).unwrap().files.is_empty());
+    }
 
     /// The PDF of `page` alone.
     fn export_page(
@@ -472,7 +531,7 @@ mod tests {
         let files = HashMap::from([(image_id(&png), Bytes::new(PNG.to_vec()))]);
         let mut assets = Assets::new(&Template::default()).unwrap();
         assets.files.extend(files);
-        let pdf = Exporter::new().pdf(&document, &assets, Standard::Pdf).unwrap();
+        let pdf = Compiler::new().pdf(&document, &assets, Standard::Pdf).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         let svg_then_picture = |source: &str| source.find("format: \"svg\"").unwrap() < source.find("/files/").unwrap();
         assert!(!svg_then_picture(&document.source), "an old drawing keeps its picture under the strokes");
@@ -687,7 +746,7 @@ mod tests {
         let template = Template::from_source("#let template(title: none, properties: (), body) = body\n#let broken = (\n");
         let error = export_page(&graph, page, &blobs, Standard::Pdf, &template, &Diagrams::new()).unwrap_err();
         let Error::Typst(message) = error else { panic!("{error}") };
-        assert!(message.contains("template/template.typ:"), "{message}");
+        assert!(message.contains("template.typ:"), "{message}");
     }
 
     #[::core::prelude::v1::test]

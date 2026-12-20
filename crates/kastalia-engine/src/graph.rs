@@ -399,7 +399,7 @@ impl<'w> Graph<'w> {
     /// A page's or block's direct children.
     pub fn children(&self, parent: NodeId) -> Result<Vec<BlockInfo>> {
         self.view(|graph| {
-            let node = graph.node(parent).ok_or(Error::Missing { kind: "node", id: parent })?;
+            let node = graph.node(parent).filter(|_| !graph.is_project(parent)).ok_or(Error::Missing { kind: "node", id: parent })?;
             Ok(node.children.iter().filter_map(|child| model::block_info(graph, *child)).collect())
         })
     }
@@ -498,7 +498,9 @@ impl<'w> Graph<'w> {
 
     /// Changes logged after sequence number `after`, oldest first. Pass 0 for the whole log.
     pub fn changes_since(&self, after: i64) -> Result<Vec<Change>> {
-        Ok(self.store().changes_since(after)?.into_iter().map(change).collect())
+        let changes = self.store().changes_since(after)?;
+        Ok(self
+            .view(|graph| changes.into_iter().map(change).filter(|change| !change.node.is_some_and(|id| graph.is_project(id))).collect()))
     }
 
     // --- Editing ---
@@ -566,7 +568,10 @@ impl<'w> Graph<'w> {
     /// the top-level blocks.
     pub fn append_outline(&mut self, page: NodeId, blocks: &[Outline]) -> Result<Vec<NodeId>> {
         let last = self.view(|graph| {
-            let node = graph.node(page).filter(|node| node.kind == Kind::Page).ok_or(Error::Missing { kind: "page", id: page })?;
+            let node = graph
+                .node(page)
+                .filter(|node| node.kind == Kind::Page && !graph.is_project(page))
+                .ok_or(Error::Missing { kind: "page", id: page })?;
             Ok::<_, Error>(node.children.last().and_then(|child| graph.node(*child)).map(|child| child.order.clone()))
         })?;
         let mut imported = Vec::new();
@@ -785,8 +790,10 @@ impl<'w> Graph<'w> {
     }
 
     fn file(&self, node: NodeId, id: FileId) -> Result<File> {
-        self.view(|graph| graph.node(node).and_then(|node| model::files(node).into_iter().find(|file| file.id == id)))
-            .ok_or(Error::Missing { kind: "node", id: node })
+        self.view(|graph| {
+            graph.node(node).filter(|_| !graph.is_project(node)).and_then(|node| model::files(node).into_iter().find(|file| file.id == id))
+        })
+        .ok_or(Error::Missing { kind: "node", id: node })
     }
 }
 
@@ -831,7 +838,7 @@ fn database(path: &Path, create: bool) -> Result<PathBuf> {
 }
 
 fn page_info(graph: &View<'_>, id: NodeId) -> Option<PageInfo> {
-    graph.node(id).filter(|node| node.kind == Kind::Page).map(|node| model::page_info(graph, id, node))
+    graph.node(id).filter(|node| node.kind == Kind::Page && !graph.is_project(id)).map(|node| model::page_info(graph, id, node))
 }
 
 fn group(graph: &View<'_>, groups: Vec<(NodeId, Vec<NodeId>)>) -> Vec<Backlinks> {
@@ -847,7 +854,7 @@ fn group(graph: &View<'_>, groups: Vec<(NodeId, Vec<NodeId>)>) -> Vec<Backlinks>
 
 /// The order key that puts a block at `position` under `parent`, counting siblings without `moving`.
 fn order_for(graph: &Model, parent: NodeId, position: Position, moving: Option<NodeId>) -> Result<String> {
-    let node = graph.node(parent).ok_or(Error::Missing { kind: "node", id: parent })?;
+    let node = graph.node(parent).filter(|_| !graph.is_project(parent)).ok_or(Error::Missing { kind: "node", id: parent })?;
     let siblings: Vec<NodeId> = node.children.iter().copied().filter(|child| Some(*child) != moving).collect();
     let find = |sibling: NodeId| {
         siblings.iter().position(|child| *child == sibling).ok_or_else(|| Error::Invalid(format!("{sibling} is not a child of {parent}")))
@@ -935,3 +942,31 @@ fn change(record: ChangeRecord) -> Change {
 }
 
 /* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_is_absent_from_sdk_listings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        let root = tmp.path().join("typst");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("lib.typ"), "hello").unwrap();
+        workspace.sync_project(&tmp.path().join("user"), false).unwrap();
+        let mut graph = Graph::borrowed(&mut workspace, "test");
+        let carrier = NodeId::project(graph.id());
+        assert!(graph.set_property(carrier, "private", "hidden").is_err());
+        assert!(graph.attach(carrier, "new.typ", b"hidden").is_err());
+        assert!(graph.detach(carrier, kastalia_runtime::project::file_id(carrier, "lib.typ")).is_err());
+        assert!(graph.pages().is_empty());
+        assert!(graph.page_by_id(carrier).is_none());
+        assert!(graph.page(&NodeId::project_title(graph.id())).is_none());
+        assert!(graph.children(carrier).is_err());
+        assert!(graph.tree(carrier).is_err());
+        assert!(graph.search("typst", 10).is_empty());
+        assert!(graph.query_pages(&Query::default()).is_empty());
+        assert!(graph.changes_since(0).unwrap().is_empty());
+    }
+}

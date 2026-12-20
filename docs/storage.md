@@ -292,6 +292,36 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
   is within five minutes. A pull can advance once these bytes and its receipt are durable.
   A hosting graph assigns no receipt until admission.
 
+## Typst Projects
+
+The [project](typst.md) lives in `typst/` beside `graph.db`, or `notes.typst/` beside
+`notes.db`. The registry includes it and the adjacent `graph.typst-state` or `notes.typst-state`
+in graph moves and trash. Other extensions keep the complete database name, for example
+`notes.sqlite.typst-project/` and `notes.sqlite.typst-project-state`. The JSON state records
+the carrier and device ids, the common SHA-256 hashes, pending restores and local publication
+counters by path. After the first successful file sync a private `.kastalia-owner` names the carrier.
+When the database, state and marker agree and the project is disjoint from the personal folder,
+deletion takes only files matching their last synced hashes, along with the marker and state.
+It removes project directories only when empty. Attachments and backups shared with another
+registered graph stay on disk. Beside `graph.db`, deletion takes `files/` and `backups/` only
+in a dedicated graph folder. If the folder also contains unrelated items, the registry leaves
+those two directories in place and reports them. A loose `notes.db` still uses the specific
+`notes.files/` and `notes.backups/` directories.
+
+The marker and temporary holding directories stay out of the overlay and sync.
+Reconciliation refuses state belonging to another graph. This file stays outside
+the synced tree. SQLite snapshots include the committed
+rows. Local backups of the editable folder and blob store require separate copies. Server
+backup archives include uploaded blobs alongside the relay database.
+
+The carrier is an ordinary non-journal page with UUIDv5 derived from the graph id and
+`typst`. The store supplies the reserved id to the domain graph. `Graph::is_project` recognizes
+that id and its outline descendants even if an older client renames or deletes the page.
+Ordinary edits cannot target them. Reconciliation restores a deleted carrier, and incoming
+sync operations still apply. Omit this subtree from user-facing listings. Each project file is attached
+directly to it. The file id is UUIDv5 of the carrier id and the exact slash-separated relative
+path, which also goes in `files.name`. See [sync](sync.md#typst-projects) for reconciliation.
+
 ## Page Namespaces
 
 A named page can sit under another named page. The link is the child's `parent` page property, a
@@ -400,7 +430,7 @@ These calls are drawn as styled text, with their content read as markup again:
 A colour is a Typst named colour (`red`, `blue`, `eastern`…), `rgb("#rrggbb")` with optional alpha,
 `rgb("#rgb")` or `rgb(r, g, b)`. Any other call, or one of these with other arguments, is typeset by
 Typst and shown inline like a formula, with its source while the block is edited. It runs in a
-worker process with no files, no packages, no network and no clock, which is stopped after 3
+worker process with only the [project](typst.md) files and no packages, network or clock, which is stopped after 3
 seconds or once it holds 512 MB; a call that fails shows its source underlined, with Typst's message
 on hover. PDF export runs only calls that typeset in that sandbox and prints the rest as source.
 

@@ -66,10 +66,7 @@ pub fn rename(graph: &Graph, page: NodeId, title: &str) -> Result<RenamePage, Er
     }
 
     let mut blocks = Vec::new();
-    let mut ids: Vec<&NodeId> = graph.nodes.keys().collect();
-    ids.sort();
-    for id in ids {
-        let node = &graph.nodes[id];
+    for (id, node) in graph.visible_nodes() {
         if node.kind != Kind::Block {
             continue;
         }
@@ -79,10 +76,7 @@ pub fn rename(graph: &Graph, page: NodeId, title: &str) -> Result<RenamePage, Er
     }
 
     let mut values = Vec::new();
-    let mut ids: Vec<&NodeId> = graph.nodes.keys().collect();
-    ids.sort();
-    for id in ids {
-        let node = &graph.nodes[id];
+    for (id, node) in graph.visible_nodes() {
         for (member, property) in property_tags(node) {
             let Some(new) = renamed.get(member) else { continue };
             let key = tag_key(new);

@@ -14,9 +14,8 @@
 // `Snippets` hands each to a worker, the app's own executable started with `WORKER_FLAG`, which
 // answers with an image or with Typst's message, and is stopped if it runs past `TIME_LIMIT`. The
 // worker arms [`Limited`], the app's global allocator, so an allocation past `MEMORY_LIMIT` fails
-// and ends it. Its world has no files, no packages and no clock, so a snippet cannot read the
-// disk, reach the network or import anything. Answers are kept in memory, keyed by the source,
-// size, scale and ink, so a snippet is typeset once per session.
+// and ends it. Its world can read only the built-in helpers and supplied project, with no packages or clock.
+// The cache key includes the project fingerprint, source, size, scale and ink.
 
 /* === Modules === */
 
@@ -35,14 +34,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // Third Party Imports
+use kastalia_typst::{HELPERS, HELPERS_PATH, Project};
 use serde::{Deserialize, Serialize};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
 use typst::layout::Point;
-use typst::syntax::{FileId, Source};
+use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
-use typst::{Library, LibraryExt, World};
+use typst::{Library, LibraryExt, World, WorldExt};
 use typst_layout::PagedDocument;
 use typst_render::RenderOptions;
 
@@ -96,6 +96,13 @@ pub struct Request {
     pub ink: [u8; 4],
 }
 
+/// A borrowed project snapshot. Only a cache miss serializes its files.
+#[derive(Clone, Copy)]
+pub struct Job<'a> {
+    request: &'a Request,
+    project: Option<&'a Project>,
+}
+
 /// A typeset snippet: its size in logical pixels and its pixels, straight RGBA, in device pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snippet {
@@ -123,15 +130,16 @@ pub struct Limited;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
+    project: Option<[u8; 32]>,
     source: String,
     size: u32,
     scale: u32,
     ink: [u8; 4],
 }
 
-/// The worker's answer, before the pixels.
+/// The header for a snippet reply. Only this reply kind carries RGBA pixels.
 #[derive(Debug, Serialize, Deserialize)]
-enum Header {
+enum SnippetHeader {
     Snippet { width: f32, height: f32, baseline: f32, pixel_width: u32, pixel_height: u32 },
     Invalid(String),
 }
@@ -143,9 +151,10 @@ struct Fonts {
     fonts: Vec<Font>,
 }
 
-/// The one-file world a snippet compiles in.
+/// The virtual world a snippet compiles in.
 struct Sheet<'a> {
     fonts: &'a Fonts,
+    project: Option<&'a Project>,
     source: Source,
 }
 
@@ -227,6 +236,19 @@ unsafe impl GlobalAlloc for Limited {
     }
 }
 
+impl Request {
+    /// Typesets with the given overlay. The job borrows it for cheap frame-by-frame lookups.
+    pub fn with_project<'a>(&'a self, project: &'a Project) -> Job<'a> {
+        Job { request: self, project: Some(project) }
+    }
+}
+
+impl<'a> From<&'a Request> for Job<'a> {
+    fn from(request: &'a Request) -> Self {
+        Self { request, project: None }
+    }
+}
+
 impl Snippets {
     /// Starts workers as `program` followed by `WORKER_FLAG`.
     pub fn new(program: impl Into<PathBuf>) -> Self {
@@ -239,13 +261,14 @@ impl Snippets {
     }
 
     /// The answer for `request` if one is kept, without asking a worker.
-    pub fn cached(&self, request: &Request) -> Option<Arc<Result<Snippet>>> {
-        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&Key::of(request)).cloned()
+    pub fn cached<'a>(&self, request: impl Into<Job<'a>>) -> Option<Arc<Result<Snippet>>> {
+        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&Key::of(request.into())).cloned()
     }
 
     /// The snippet for `request`, from memory or a worker. Blocks while a worker typesets, so call
     /// it off the UI thread.
-    pub fn get(&self, request: &Request) -> Arc<Result<Snippet>> {
+    pub fn get<'a>(&self, request: impl Into<Job<'a>>) -> Arc<Result<Snippet>> {
+        let request = request.into();
         if let Some(answer) = self.cached(request) {
             return answer;
         }
@@ -258,45 +281,28 @@ impl Snippets {
         answer
     }
 
-    fn ask(&self, request: &Request) -> Result<Snippet> {
-        let failed = |error: std::io::Error| Error::Worker(error.to_string());
-        let (program, args) = self.worker.split_first().ok_or_else(|| Error::Worker("no worker program".into()))?;
-        let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        hide_window(&mut command);
-        let mut child = command.spawn().map_err(failed)?;
-        let input = serde_json::to_vec(request).map_err(|error| Error::Worker(error.to_string()))?;
-        let mut stdin = child.stdin.take().ok_or_else(|| Error::Worker("no worker input".into()))?;
-        let mut stdout = child.stdout.take().ok_or_else(|| Error::Worker("no worker output".into()))?;
-        let writer = std::thread::spawn(move || stdin.write_all(&input));
-        let reader = std::thread::spawn(move || {
-            let mut output = Vec::new();
-            stdout.read_to_end(&mut output).map(|_| output)
-        });
-        let deadline = Instant::now() + TIME_LIMIT;
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(failed)? {
-                break status;
-            }
-            if Instant::now() > deadline {
-                child.kill().ok();
-                child.wait().ok();
-                return Err(Error::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(2));
+    fn ask(&self, job: Job<'_>) -> Result<Snippet> {
+        // Preserve the JSON Protocol for Standalone Snippets.
+        let input = if let Some(project) = job.project {
+            let mut input = vec![0];
+            bincode::serialize_into(&mut input, &(job.request, project)).map_err(|e| Error::Worker(e.to_string()))?;
+            input
+        } else {
+            serde_json::to_vec(job.request).map_err(|e| Error::Worker(e.to_string()))?
         };
-        writer.join().ok();
-        let output = reader.join().map_err(|_| Error::Worker("worker output thread".into()))?.map_err(failed)?;
-        if !status.success() {
-            return Err(Error::Stopped);
-        }
-        read_answer(&output)
+        let output = run_worker(&self.worker, input, TIME_LIMIT)?;
+        let output = output.as_slice();
+        #[cfg(test)]
+        let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default();
+        read_snippet(output)
     }
 }
 
 impl Key {
-    fn of(request: &Request) -> Self {
+    fn of(job: Job<'_>) -> Self {
+        let request = job.request;
         Self {
+            project: job.project.map(Project::fingerprint),
             source: request.source.clone(),
             size: request.size.to_bits(),
             scale: request.scale.to_bits(),
@@ -333,11 +339,20 @@ impl World for Sheet<'_> {
         if id == self.source.id() {
             return Ok(self.source.clone());
         }
-        Err(FileError::AccessDenied)
+        let bytes = self.file(id)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
+        Ok(Source::new(id, text.to_owned()))
     }
 
-    fn file(&self, _id: FileId) -> FileResult<Bytes> {
-        Err(FileError::AccessDenied)
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if id.root() != &VirtualRoot::Project {
+            return Err(FileError::AccessDenied);
+        }
+        let path = id.vpath().get_without_slash();
+        if path == HELPERS_PATH {
+            return Ok(Bytes::new(HELPERS.as_bytes()));
+        }
+        self.project.and_then(|p| p.files().get(path)).map(|data| Bytes::new(data.clone())).ok_or(FileError::AccessDenied)
     }
 
     fn font(&self, index: usize) -> Option<Font> {
@@ -351,6 +366,44 @@ impl World for Sheet<'_> {
 
 /* === Public Functions === */
 
+/// Runs a Typst worker with bounded wall time. PDF export shares this pipe and termination path.
+pub fn run_worker(worker: &[PathBuf], input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
+    let failed = |error: std::io::Error| Error::Worker(error.to_string());
+    let (program, args) = worker.split_first().ok_or_else(|| Error::Worker("no worker program".into()))?;
+    let mut command = Command::new(program);
+    if args.first().is_some_and(|arg| arg.as_os_str() == "--exact") {
+        command.env("KASTALIA_TYPST_CHILD", "1");
+    }
+    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    hide_window(&mut command);
+    let mut child = command.spawn().map_err(failed)?;
+    let mut stdin = child.stdin.take().ok_or_else(|| Error::Worker("no worker input".into()))?;
+    let mut stdout = child.stdout.take().ok_or_else(|| Error::Worker("no worker output".into()))?;
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).map(|_| output)
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(Error::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    writer.join().ok();
+    let output = reader.join().map_err(|_| Error::Worker("worker output thread".into()))?.map_err(failed)?;
+    if !status.success() {
+        return Err(Error::Stopped);
+    }
+    Ok(output)
+}
+
 /// Runs the worker: arms the memory limit, reads one request from standard input and answers on
 /// standard output. Call it from `main` when the arguments hold `WORKER_FLAG`, before anything else.
 pub fn serve() -> std::process::ExitCode {
@@ -359,8 +412,7 @@ pub fn serve() -> std::process::ExitCode {
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return std::process::ExitCode::FAILURE;
     }
-    let Ok(request) = serde_json::from_slice::<Request>(&input) else { return std::process::ExitCode::FAILURE };
-    let answer = write_answer(&typeset(&request));
+    let Some(answer) = answer(input) else { return std::process::ExitCode::FAILURE };
     let mut stdout = std::io::stdout().lock();
     match stdout.write_all(&answer).and_then(|_| stdout.flush()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -368,20 +420,68 @@ pub fn serve() -> std::process::ExitCode {
     }
 }
 
+/* === Private Functions === */
+
+/// Dispatch the request before choosing the reply format.
+fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
+    let (request, project) = match input.strip_prefix(&[0]) {
+        Some(binary) => bincode::deserialize::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
+        None => serde_json::from_slice::<Request>(&input).ok().map(|request| (request, None)),
+    }?;
+    drop(input);
+    Some(write_snippet(&typeset(Job {
+        request: &request,
+        project: project.as_ref(),
+    })))
+}
+
 /// Typesets `request` in this process. Snippets may run Typst code, so only the worker calls this;
 /// the app goes through `Snippets`.
-pub fn typeset(request: &Request) -> Result<Snippet> {
+fn typeset<'a>(job: impl Into<Job<'a>>) -> Result<Snippet> {
+    let Job { request, project } = job.into();
     if request.source.trim().is_empty() {
         return Err(Error::Empty);
     }
     static FONTS: OnceLock<Fonts> = OnceLock::new();
-    let sheet = Sheet {
-        fonts: FONTS.get_or_init(Fonts::new),
-        source: Source::detached(document(request)),
+    let mut extended;
+    let fonts = if let Some(project) = project {
+        extended = Fonts::new();
+        for (path, data) in project.files() {
+            if path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")) {
+                extended.fonts.extend(Font::iter(Bytes::new(data.clone())));
+            }
+        }
+        extended.book = LazyHash::new(FontBook::from_fonts(&extended.fonts));
+        &extended
+    } else {
+        FONTS.get_or_init(Fonts::new)
     };
-    let document: PagedDocument = typst::compile(&sheet)
-        .output
-        .map_err(|errors| Error::Typst(errors.iter().map(|error| error.message.to_string()).collect::<Vec<_>>().join("; ")))?;
+    let imports = project.map(Project::imports).unwrap_or_default();
+    let text = format!("{imports}{}", document(request));
+    let source = if project.is_some() {
+        let path = VirtualPath::new("/.kastalia-main.typ").expect("fixed virtual path");
+        Source::new(RootedPath::new(VirtualRoot::Project, path).intern(), text)
+    } else {
+        Source::detached(text)
+    };
+    let sheet = Sheet { fonts, project, source };
+    let document: PagedDocument = typst::compile(&sheet).output.map_err(|errors| {
+        Error::Typst(
+            errors
+                .iter()
+                .map(|error| {
+                    if let Some(id) = error.span.id().filter(|&id| id != sheet.main()) {
+                        let line =
+                            sheet.range(error.span).and_then(|range| sheet.source(id).ok()?.lines().byte_to_line(range.start)).unwrap_or(0);
+                        format!("{}:{}: {}", id.vpath().get_without_slash(), line + 1, error.message)
+                    } else {
+                        error.message.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    })?;
     let page = document.pages().first().ok_or(Error::Empty)?;
     let size = page.frame.size();
     let (width, height) = (size.x.to_pt() as f32, size.y.to_pt() as f32);
@@ -413,8 +513,6 @@ pub fn typeset(request: &Request) -> Result<Snippet> {
     })
 }
 
-/* === Private Functions === */
-
 /// The Typst document for one snippet: a page that fits it, with no margin or fill, its text in
 /// the app's font, size and ink, so it sits in a line of block text.
 fn document(request: &Request) -> String {
@@ -431,10 +529,24 @@ fn document(request: &Request) -> String {
     )
 }
 
-fn write_answer(answer: &Result<Snippet>) -> Vec<u8> {
+/// Each reply kind defines its own JSON header and may append a binary payload.
+fn write_frame(header: &impl Serialize, payload: &[u8]) -> Vec<u8> {
+    let mut out = serde_json::to_vec(header).unwrap_or_default();
+    out.push(b'\n');
+    out.extend_from_slice(payload);
+    out
+}
+
+fn read_frame<'a, H: Deserialize<'a>>(output: &'a [u8]) -> Result<(H, &'a [u8])> {
+    let newline = output.iter().position(|&byte| byte == b'\n').ok_or(Error::Stopped)?;
+    let header = serde_json::from_slice(&output[..newline]).map_err(|_| Error::Stopped)?;
+    Ok((header, &output[newline + 1..]))
+}
+
+fn write_snippet(answer: &Result<Snippet>) -> Vec<u8> {
     let (header, pixels) = match answer {
         Ok(snippet) => (
-            Header::Snippet {
+            SnippetHeader::Snippet {
                 width: snippet.width,
                 height: snippet.height,
                 baseline: snippet.baseline,
@@ -443,28 +555,23 @@ fn write_answer(answer: &Result<Snippet>) -> Vec<u8> {
             },
             snippet.rgba.as_slice(),
         ),
-        Err(error) => (Header::Invalid(error.to_string()), &[][..]),
+        Err(error) => (SnippetHeader::Invalid(error.to_string()), &[][..]),
     };
-    let mut out = serde_json::to_vec(&header).unwrap_or_default();
-    out.push(b'\n');
-    out.extend_from_slice(pixels);
-    out
+    write_frame(&header, pixels)
 }
 
-fn read_answer(output: &[u8]) -> Result<Snippet> {
-    let newline = output.iter().position(|&byte| byte == b'\n').ok_or(Error::Stopped)?;
-    let header: Header = serde_json::from_slice(&output[..newline]).map_err(|_| Error::Stopped)?;
-    let pixels = &output[newline + 1..];
+fn read_snippet(output: &[u8]) -> Result<Snippet> {
+    let (header, pixels) = read_frame(output)?;
     match header {
-        Header::Invalid(message) => Err(Error::Typst(message)),
-        Header::Snippet {
+        SnippetHeader::Invalid(message) => Err(Error::Typst(message)),
+        SnippetHeader::Snippet {
             width,
             height,
             baseline,
             pixel_width,
             pixel_height,
         } => {
-            if pixels.len() != pixel_width as usize * pixel_height as usize * 4 {
+            if (pixel_width as usize).checked_mul(pixel_height as usize).and_then(|count| count.checked_mul(4)) != Some(pixels.len()) {
                 return Err(Error::Stopped);
             }
             Ok(Snippet {
@@ -495,6 +602,73 @@ fn hide_window(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child() {
+        if std::env::var_os("KASTALIA_TYPST_CHILD").is_some() {
+            std::io::stdout().write_all(&[0]).unwrap();
+            std::process::exit(if serve() == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+        }
+    }
+
+    fn worker() -> Snippets {
+        Snippets::with_worker(vec![
+            std::env::current_exe().unwrap(),
+            "--exact".into(),
+            "snippet::tests::child".into(),
+            "--nocapture".into(),
+        ])
+    }
+
+    #[test]
+    fn helpers_are_available_with_and_without_a_project() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("kastalia.typ"), "#panic()").unwrap();
+        std::fs::write(root.join("anki.typ"), "#import \"/kastalia.typ\": *\n#let card(body) = reference(body)").unwrap();
+        let project = Project::load(&root.join("user"), root).unwrap();
+        assert_eq!(project.skipped, ["kastalia.typ"]);
+        let block = request("#import \"anki.typ\": card\n#card[Notes]");
+        let card = service.get(block.with_project(&project));
+        let direct = service.get(&request("#import \"/kastalia.typ\": *\n#reference[Notes]"));
+        assert_eq!(card.as_ref().as_ref().unwrap(), direct.as_ref().as_ref().unwrap());
+    }
+
+    #[test]
+    fn project_worker() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let graph = tmp.path().join("graph");
+        std::fs::create_dir_all(user.join("data")).unwrap();
+        std::fs::create_dir(&graph).unwrap();
+        std::fs::write(user.join("data/value.txt"), "OK").unwrap();
+        std::fs::write(
+            user.join("lib.typ"),
+            r#"#let one() = read("data/value.txt")
+#let two() = [old]"#,
+        )
+        .unwrap();
+        let lib = graph.join("lib.typ");
+        std::fs::write(&lib, r#"#let two() = read("/data/value.txt")"#).unwrap();
+        let load = || Project::load(&user, &graph).unwrap();
+        let project = load();
+        let block = request("#one() #two()");
+        let result = service.get(block.with_project(&project));
+        let snippet = result.as_ref().as_ref().unwrap();
+        assert!(snippet == &typeset(&request("OK OK")).unwrap());
+        assert!(service.cached(&block).is_none());
+        std::fs::write(&lib, "\n#let two() = missing()").unwrap();
+        let broken = load();
+        assert!(service.cached(block.with_project(&broken)).is_none());
+        let error = service.get(block.with_project(&broken)).as_ref().as_ref().unwrap_err().to_string();
+        assert!(error.contains("lib.typ:2"), "{error}");
+        std::fs::write(&lib, "#let x = { let i = 0; while i >= 0 { i += 1 } }").unwrap();
+        let result = service.get(block.with_project(&load()));
+        assert!(matches!(result.as_ref(), Err(Error::Timeout | Error::Stopped | Error::Typst(_))));
+        assert!(service.get(&request("still here")).is_ok());
+    }
 
     fn request(source: &str) -> Request {
         Request {
@@ -527,9 +701,18 @@ mod tests {
     #[::core::prelude::v1::test]
     fn answers_survive_the_trip_from_the_worker() {
         let snippet = typeset(&request("#underline[x]")).unwrap();
-        assert_eq!(read_answer(&write_answer(&Ok(snippet.clone()))), Ok(snippet));
-        assert_eq!(read_answer(&write_answer(&Err(Error::Typst("bad".into())))), Err(Error::Typst("bad".into())));
-        assert_eq!(read_answer(b"garbage"), Err(Error::Stopped));
+        assert_eq!(read_snippet(&write_snippet(&Ok(snippet.clone()))), Ok(snippet));
+        assert_eq!(read_snippet(&write_snippet(&Err(Error::Typst("bad".into())))), Err(Error::Typst("bad".into())));
+        assert_eq!(read_snippet(b"garbage"), Err(Error::Stopped));
+    }
+
+    #[test]
+    fn a_reply_can_carry_structured_data_without_pixels() {
+        let frame = write_frame(&["one", "two\nlines"], &[]);
+        let (items, payload) = read_frame::<Vec<String>>(&frame).unwrap();
+        assert_eq!(items, ["one", "two\nlines"]);
+        assert!(payload.is_empty());
+        assert_eq!(read_snippet(&frame), Err(Error::Stopped));
     }
 
     #[::core::prelude::v1::test]

@@ -1,43 +1,57 @@
 # PDF Export Templates
 
-File > Export > Page as PDF… (or Export as PDF… in a page's menu) writes a page, chosen in the Export PDF dialog, as a PDF or PDF/A-2b through Typst (`kastalia-export`). Blocks are
-a way of writing, not part of the text, so the export shows no bullets or guides: each block is a
-paragraph, and a child block is indented under its parent. How the page looks is set by a template,
-chosen in Settings > PDF Export. Settings stores the choice in `settings.toml` as `export_template`.
+## Choosing a Template
 
-## Where Templates Live
+In **Page Settings**, leave the PDF template at its default to use the graph's
+`template.typ`, then the user's `template.typ` if the graph has none. When both are absent,
+Kastalia uses the built-in layout. Choose **Built-In** to bypass both root templates for
+this page. The project libraries still load.
 
-Templates are in the `templates` folder next to `settings.toml` (`%APPDATA%\Kastalia\templates` on
-Windows, `$XDG_CONFIG_HOME/kastalia/templates` elsewhere). Settings > PDF Export > Open Templates
-Folder creates it with `example.typ.sample`, a commented starting point (the same file as
-[`templates/example.typ`](templates/example.typ)).
+To add a named choice, put a file or a folder in either [Typst project](typst.md).
 
-A template is either:
+| Project path | Page Settings name |
+| --- | --- |
+| `templates/Brief.typ` | Brief |
+| `templates/Letter/template.typ` | Letter |
 
-- **a single `.typ` file**, named after the template (`Report.typ` is "Report"), or
-- **a folder** holding `template.typ` as its entry, beside the files it reads: logos and other
-  images, imported `.typ` modules, and `.ttf`, `.otf` or `.ttc` fonts, which join the bundled ones
-  for that export.
+A graph definition wins over a user definition of the same name, even when one is a
+folder and the other is a single file. If both forms exist in one project, the folder
+wins. Names are case-sensitive and cannot start or end with whitespace. The value `built-in` is reserved. A missing choice
+stops export with an error naming the template. Choose another entry or restore the file.
 
-A single file covers most templates. The folder form exists because a Typst file cannot embed an
-image or a font, so a letterhead with a logo or a house font needs somewhere to keep them. This is
-the same split Typst itself makes between a lone `.typ` file and a package folder, without a package
-manifest: the folder's name is the template's name.
+Kastalia imports a named template at its project path. In `templates/Letter/template.typ`,
+`#import "colors.typ": *` loads `templates/Letter/colors.typ`, and `#image("logo.png")`
+loads the logo beside it. Absolute paths start at the project root. Each dependency follows
+the usual file overlay. See [the example](templates/example.typ).
 
-Templates are read again at every export, so an edit applies at the next one without restarting.
+## Migrating Older Templates
+
+Migration copies the old `templates/` directory beside `settings.toml` into the user's
+`typst/templates/`, keeping names used by existing pages. The old app selection also
+becomes the root `typst/template.typ`, with its supporting files alongside it. These
+are independent copies. Existing files keep their contents, and rerunning migration
+fills in missing files. The old folder stays intact. Migration reports templates with
+unsupported paths by name and continues with the others. A missing selection and failed
+copies are reported separately so migration can resume when the files become available.
 
 ## What a Template Defines
 
-Every export compiles a document that starts like this:
+For a project with both libraries and a root template, the default export starts like this.
 
 ```typst
 #import "/kastalia.typ": *            // the built-in helpers and default template
-#import "/template/template.typ": *   // the chosen template, whose names win
+#import "/.kastalia-user-lib.typ": *  // user definitions when both libraries exist
+#import "/lib.typ": *                 // effective library when present
+#import "/template.typ": *            // the chosen template, whose names win
 #set document(title: "Page Title")
 #show: template.with(title: "Page Title", properties: (("status", "draft"), ))
 ```
 
-and then holds the blocks. A template defines `template(title: none, properties: (), body)`, which
+A named choice replaces the last import with its own path, for example
+`#import "/templates/Letter/template.typ": *`. The built-in choice omits that import.
+The page blocks follow the show rule.
+
+A template defines `template(title: none, properties: (), body)`, which
 sets the page and text styles, typesets the title and the properties (an array of name and value
 string pairs) and returns `body`. It may also replace any of the built-in helpers by defining one of
 the same name:
@@ -55,8 +69,6 @@ Code blocks are `raw` elements with `block: true` and their fence's language, so
 them with `show raw.where(block: true)`. D2 diagrams arrive as vector images with their labels
 outlined, drawn in the light theme's colours; a diagram that does not draw is printed as its source.
 
-Block text reaches Typst only as string literals, so nothing a person typed can run as Typst code;
-templates are code the person installed themselves and run with the same sandbox as the page: no
-access to the system, the network or files outside the template.
-
-A template that fails to compile fails the export, and the error names the template file and line.
+The PDF worker receives the document, project files, attached images and bundled fonts.
+It cannot read other host files or access packages, the network or the clock through Typst.
+A timeout or worker failure stops the export. Compilation errors name the file and line.

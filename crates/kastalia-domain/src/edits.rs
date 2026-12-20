@@ -75,7 +75,11 @@ macro_rules! edits {
             fn check(&self, graph: &Graph) -> Result<(), Error> {
                 match self {
                     $(Self::$variant(value) => value.check(graph),)*
+                }?;
+                if graph.project.is_some() {
+                    graph.check_user_ops(&self.ops())?;
                 }
+                Ok(())
             }
 
             fn apply(&self, graph: &mut Graph) {
@@ -388,6 +392,8 @@ pub struct Patch {
 /// Atomically publish the affected slots of a resolved merge, including changes of visibility.
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Publish {
+    #[serde(skip)]
+    pub project: Option<NodeId>,
     pub nodes: Vec<Settled>,
 }
 
@@ -551,6 +557,24 @@ impl CatalogCodec for Edit {
 
     fn encode<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.serialize(serializer)
+    }
+}
+
+impl Graph {
+    /// Reject direct writes, moves into the carrier and attempts to create the reserved id.
+    pub fn check_user_ops(&self, ops: &[Op]) -> Result<(), Error> {
+        for op in ops {
+            let parent = match op {
+                Op::Create(create) => create.parent,
+                Op::Place(place) => Some(place.parent),
+                Op::Value(set) if set.key == crate::namespace::PARENT => set.value.as_ref().and_then(|p| NodeId::parse(&p.value)),
+                _ => None,
+            };
+            if self.is_project(op.node()) || parent.is_some_and(|id| self.is_project(id)) {
+                return Err(Error::Project);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1221,6 +1245,9 @@ impl Lower for Publish {
         Vec::new()
     }
     fn apply_to(&self, graph: &mut Graph) {
+        if let Some(project) = self.project {
+            graph.project = Some(project);
+        }
         publish(&self.nodes, graph);
     }
 }

@@ -39,12 +39,11 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
 
-/// The start of every document: the built-in helpers, then the chosen template's, which win, then
-/// the template applied to the page.
-const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n#import \"/template/template.typ\": *\n";
+/// Library and template imports follow the helpers when the PDF worker receives the project.
+const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n";
 
 /// Page properties that are app bookkeeping, not content, so exports leave them out.
-const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
+const HIDDEN: [&str; 3] = [FAVORITE, kastalia_domain::namespace::PARENT, kastalia_domain::layout::EXPORT_TEMPLATE];
 
 /// The language of fences that hold D2 diagrams.
 pub const DIAGRAM: &str = "d2";
@@ -64,7 +63,7 @@ pub type Snippets = HashSet<String>;
 /* === Structs === */
 
 /// A page written as Typst, with what the exporter needs to compile it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Document {
     pub source: String,
 
@@ -84,7 +83,7 @@ pub struct Diagram {
 }
 
 /// A span of the source that may not compile, and the plain text that replaces it if it does not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Fallback {
     pub range: Range<usize>,
     pub text: String,
@@ -97,6 +96,19 @@ pub struct Fallback {
 /* === Implementations === */
 
 impl Document {
+    /// Keep the entry at its project path so Typst resolves sibling imports there.
+    pub(crate) fn import_project(&mut self, files: &kastalia_typst::Files, entry: Option<&str>) {
+        let mut imports = kastalia_typst::imports(files);
+        if let Some(path) = entry {
+            let _ = writeln!(imports, "#import {}: *", string(&format!("/{path}")));
+        }
+        self.source.insert_str(PREAMBLE.len(), &imports);
+        for fallback in &mut self.fallbacks {
+            fallback.range.start += imports.len();
+            fallback.range.end += imports.len();
+        }
+    }
+
     /// The document with the fallbacks at `failed` (indices into `fallbacks`) swapped in.
     pub fn with_fallbacks(&self, failed: &[usize]) -> Self {
         let mut chosen: Vec<&Fallback> = failed.iter().filter_map(|&index| self.fallbacks.get(index)).collect();
@@ -149,7 +161,10 @@ pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Do
 /// each later one starts with the `section` helper, its title set by its depth, then its blocks.
 /// `None` when the graph has none of the pages. Typst code runs only in the `snippets` given.
 pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Option<Document> {
-    let pages: Vec<_> = pages.iter().filter_map(|&(page, depth)| Some((graph.node(page)?, depth, graph.display_title(page)))).collect();
+    let pages: Vec<_> = pages
+        .iter()
+        .filter_map(|&(page, depth)| Some((graph.node(page).filter(|_| !graph.is_project(page))?, depth, graph.display_title(page))))
+        .collect();
     let (first, _, first_title) = pages.first()?;
     let mut out = Document {
         source: PREAMBLE.to_owned(),
@@ -659,6 +674,19 @@ mod tests {
         assert!(source.contains("#reference(\"The decision\")"), "{source}");
         assert_eq!(source.matches("Its reason").count(), 2, "the embed writes the block's children too");
         assert!(!source.contains(&embed.to_string()));
+    }
+
+    #[test]
+    fn template_choice_is_not_a_printed_property() {
+        let mut node = kastalia_domain::Node::page("Draft", None);
+        node.properties.insert(
+            kastalia_domain::layout::EXPORT_TEMPLATE.into(),
+            kastalia_domain::Property {
+                kind: PropertyKind::Text,
+                value: "Letter".into(),
+            },
+        );
+        assert!(!properties(&node).contains("Letter"));
     }
 
     #[::core::prelude::v1::test]

@@ -329,12 +329,17 @@ impl Outliner {
     }
 
     fn on_status(&mut self, id: i64, status: Status, cx: &mut Context<Self>) {
+        let could_write = !self.read_only();
         if let Some(link) = self.peers.links.iter_mut().find(|l| l.id == id) {
             if let Status::Online { role, .. } = &status {
                 link.role = Some(*role);
             }
             link.status = status;
             cx.notify();
+        }
+        // Typst Files Saved While Only Reading Was Allowed Go Out Once Editing Is.
+        if !could_write && !self.read_only() {
+            self.typst_changed_outside(cx);
         }
     }
 

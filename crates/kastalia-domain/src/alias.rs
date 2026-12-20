@@ -67,7 +67,7 @@ impl Graph {
         }
         self.nodes
             .iter()
-            .filter(|(_, node)| node.kind == Kind::Page && node.properties.contains_key(ALIAS))
+            .filter(|(id, node)| node.kind == Kind::Page && !self.is_project(**id) && node.properties.contains_key(ALIAS))
             .find(|(_, node)| aliases(node).iter().any(|alias| normalize(alias) == key))
             .map(|(id, _)| *id)
     }

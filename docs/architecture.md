@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is twenty crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is twenty-one crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -10,6 +10,7 @@ Kastalia is twenty crates with dependencies pointing down the list, plus the cli
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `kastalia-media` | Local audio decoding, mixing, resampling and device output |
+| `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
@@ -270,6 +271,24 @@ the estimate. Two people drawing in the same block at once conflict like text ed
 merges strokes as a set. PDF export places each drawing as vector SVG. Reading a 200-stroke
 drawing takes about 0.9 ms, outlining it 0.13 ms and copying it at 2x about 47 ms (`ink` bench group).
 
+## Typst Projects
+
+`kastalia-typst` loads [two project folders](typst.md) into a bounded virtual filesystem.
+The UI keeps a snapshot and watches each directory. Save-by-rename events are coalesced
+before a callback asks the UI to reconcile and reload. `Workspace::prepare_project` captures
+the carrier and access state. Run the returned task on a background thread to scan the
+disjoint roots, reconcile the graph folder, transfer blob bytes and build the overlay.
+`Workspace::commit_project` checks the workspace, revision, access and disk stamps before
+committing. A stale result requests a fresh pass. Headless clients can use the synchronous
+`Workspace::sync_project` ([sync](sync.md#typst-projects)). The SHA-256 fingerprint covers
+the effective paths and bytes, including both libraries.
+
+The app calls `kastalia_export::worker::dispatch()` at startup before normal initialization.
+PDF and figure compilation runs in a separate `--render-pdf` process with a 30-second
+deadline and a 1536 MiB allocation limit. The parent prepares a document and passes its
+images and project bytes through pipes. The worker imports the built-in helpers, the
+libraries and finally the template. A missing template leaves the default in force.
+
 ## Math
 
 `kastalia-math` lays out each formula with Typst and rasterizes it to a coverage mask at the
@@ -277,10 +296,10 @@ window's scale. A space after the opening and before the closing `$` makes displ
 Typst, which the view centres on a line of its own. In the app's process formulas are math only:
 an unescaped `#` is refused there, so typesetting one always finishes. Formulas that use code and
 Typst function calls go to `kastalia_math::snippet` instead, which typesets them in a worker, the
-app's own executable started with `--render-typst`, in a world with no files, packages, network
+app's own executable started with `--render-typst`, in a world with only the supplied project files and no packages, network
 or clock. The worker is stopped after 3 seconds, and it arms the app's global allocator
 (`snippet::Limited`, which only reads one atomic per allocation until armed) so an allocation
-past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per source, size,
+past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per project fingerprint, source, size,
 scale and ink; the GUI's `snippet` module asks for missing ones off the UI thread. The
 `Formulas` cache keys on source, size and scale, and the GUI's `Math` keeps the tinted image per
 theme colour, so a frame that draws a block again only looks both up; a new window scale or the
@@ -295,20 +314,20 @@ properties, then each block as a paragraph, child blocks indented, with no bulle
 Roboto on A4 in the light theme's ink; see [PDF Export Templates](pdf-templates.md)). Block text goes in as
 Typst string literals inside `#` expressions, so nothing a person typed becomes Typst syntax;
 formulas go in as math and attached images as `image` calls, each with a fallback. Compiling runs
-in a world with only that document, the built-in helpers, the template's files, the bundled fonts (Roboto and its italic, Roboto Slab, Roboto
+in a world with only that document, the built-in helpers, the project overlay, the bundled fonts (Roboto and its italic, Roboto Slab, Roboto
 Mono, New Computer Modern Math) and the page's images from the blob store, so exports match on every
 platform and work offline. When a formula or image fails, its fallback, the source as raw text or
 an attachment line, is swapped in and the page compiled again. `typst-pdf` writes plain PDF or
 PDF/A-2b; veraPDF accepts the PDF/A output. Fenced code becomes Typst code blocks. D2 diagrams
 cannot be drawn inside the exporter (D2 may end the process), so the app draws a page's diagrams
 (`document::diagram_sources`) in the diagram workers, in the light theme with labels outlined by
-`kastalia_diagram::outlined`, and passes them to `Exporter::export_page`; a diagram that does not
+`kastalia_diagram::outlined`, and passes them to `Prepared::new`; a diagram that does not
 draw is printed as its source. A graph has no single document to print, so the app exports one page
 at a time: File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
 dialog. It lists the page tree (then the journals) with the open page and its branch ticked, and
 ticking a page ticks its branch; the ticked pages export as one PDF in tree order through
-`Exporter::export_pages`, each page after the first opening with the template's `section` helper.
-The dialog also picks the format and the template before asking where to save.
+`Exporter::export_project`, each page after the first opening with the template's `section` helper.
+The dialog picks the format. The project supplies the PDF template.
 
 ### Document Pages
 

@@ -454,7 +454,7 @@ pub(crate) fn block_tree(graph: &View<'_>, id: NodeId) -> Option<Block> {
 }
 
 pub(crate) fn block_info(graph: &View<'_>, id: NodeId) -> Option<BlockInfo> {
-    let node = graph.node(id).filter(|node| node.kind == kastalia_domain::Kind::Block)?;
+    let node = graph.node(id).filter(|node| node.kind == kastalia_domain::Kind::Block && !graph.is_project(id))?;
     let (parent, index) = graph.position(id)?;
     Some(BlockInfo {
         id,

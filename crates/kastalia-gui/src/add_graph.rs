@@ -221,6 +221,10 @@ impl Outliner {
                 let name = graph.name.clone();
                 self.finish_add(&name, window, cx);
             }
+            Err(kastalia_registry::Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => self.fail_add(
+                format!("There is already a folder named {name} there. Choose another name, or open the folder if it holds a graph."),
+                cx,
+            ),
             Err(error) => self.fail_add(error.to_string(), cx),
         }
     }

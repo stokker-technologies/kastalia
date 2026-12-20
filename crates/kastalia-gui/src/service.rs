@@ -152,6 +152,7 @@ impl Outliner {
             self.record_outside_changes(seen, cx);
         }
         self.after_outside_edit();
+        self.typst_changed_outside(cx);
         cx.notify();
     }
 

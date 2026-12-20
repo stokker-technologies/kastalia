@@ -119,7 +119,7 @@ impl Derived {
                         graph
                             .nodes
                             .iter()
-                            .filter(|(_, node)| tag::is_tag(node))
+                            .filter(|(id, node)| tag::is_tag(node) && !graph.is_project(**id))
                             .map(|(id, _)| graph.page_title(*id))
                             .filter(|title| !tags.iter().any(|(tag, _)| normalize(tag) == normalize(title)))
                             .collect()

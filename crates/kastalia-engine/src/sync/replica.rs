@@ -392,8 +392,14 @@ async fn build(
     tokio::task::spawn_blocking(move || -> Result<i64> {
         let graph = values.graph;
         let id = graph.to_string();
-        std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
-        let files = Folder::open(files_folder(&target))?;
+        let folder = target.parent().ok_or_else(|| Error::Invalid("missing replica folder".into()))?;
+        if let Some(parent) = folder.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::create_dir(folder)?;
+        let files = Folder::open(files_folder(&target)).inspect_err(|_| {
+            let _ = std::fs::remove_dir(folder);
+        })?;
         let mut workspace = Workspace::open(&target)?;
         workspace.store_mut().adopt_graph_id(graph)?;
         let link = values.install(workspace.store_mut())?;
@@ -428,6 +434,9 @@ async fn build(
             let envelopes = sequenced(options.sealer().as_deref(), page.ops)?;
             let cursor = envelopes.last().and_then(|e| e.server_seq).unwrap_or(after);
             let (ready, unavailable) = handle.block_on(available(&options, &files, envelopes))?;
+            if let Some(seq) = unavailable.iter().filter_map(|e| e.server_seq).max() {
+                workspace.store_mut().wait_for_blobs(link, seq)?;
+            }
             missing.extend(unavailable);
             workspace.apply_remote(Some(link), &ready)?;
             if cursor >= page.head {
@@ -871,7 +880,7 @@ async fn recover(options: &Link, files: &Folder, hash: &str, size: u64) -> Resul
                 },
                 _ => data,
             };
-            if kastalia_blobs::hash(&data) == hash {
+            if (size == u64::MAX || data.len() as u64 == size) && kastalia_blobs::hash(&data) == hash {
                 return Some(data);
             }
         }
@@ -891,7 +900,7 @@ fn transfer_time(size: u64) -> Duration {
 fn attachments(e: &Envelope) -> impl Iterator<Item = (String, u64)> {
     let size = match &e.op.op {
         Some(kastalia_protocol::model::v1::op::Op::File(put)) => put.file.as_ref().map_or(0, |f| f.size),
-        _ => MAX_MESSAGE as u64,
+        _ => u64::MAX,
     };
     blob_hashes(&e.op).into_iter().map(move |hash| (hash, size))
 }
@@ -981,12 +990,16 @@ impl Transfers {
                 ready.push(e);
             }
         }
-        if !ready.is_empty() || !unavailable.is_empty() {
+        let withheld = self.waiting.keys().copied().chain(unavailable.iter().filter_map(|e| e.server_seq)).max();
+        if !ready.is_empty() || !unavailable.is_empty() || withheld.is_some() {
             let theirs = ready.iter().chain(&unavailable).filter(|e| Some(e.device) != self.device).count();
             self.counts.received += theirs as u64;
             let link = options.link;
             let waiting = run(host, move |graph| {
                 let workspace = graph.workspace_mut()?;
+                if let Some(seq) = withheld {
+                    workspace.store_mut().wait_for_blobs(link, seq)?;
+                }
                 if !ready.is_empty() {
                     workspace.apply_remote(Some(link), &ready)?;
                 }
@@ -1010,7 +1023,7 @@ async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result
     let mut client = server_client(&options.server)?;
     let graph = options.graph.to_string();
     let timeout = |_| Error::Sync(format!("Timed out transferring file {hash}"));
-    let data = match files.get(hash) {
+    let data = match files.get_limited(hash, size) {
         Ok(data) => data,
         Err(_) => recover(options, files, hash, size).await?,
     };

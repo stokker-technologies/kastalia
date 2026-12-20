@@ -47,6 +47,9 @@ pub enum Error {
     #[error("blob {0} does not match its hash")]
     Corrupt(String),
 
+    #[error("blob exceeds the {0} byte limit")]
+    Limit(u64),
+
     #[error("remote blob store: {0}")]
     Remote(String),
 

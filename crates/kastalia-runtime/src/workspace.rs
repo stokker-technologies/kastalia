@@ -130,6 +130,7 @@ pub struct Workspace {
     blobs: Arc<dyn BlobStore>,
     index: Index,
 
+    pub(crate) project_backoff: Arc<std::sync::Mutex<crate::project::Backoff>>,
     revision: u64,
     pending: Option<Batch>,
     history: History,
@@ -226,6 +227,7 @@ impl Workspace {
             store,
             blobs: Arc::from(blobs),
             index,
+            project_backoff: Arc::default(),
             revision: 0,
             pending: None,
             history: History::default(),
@@ -284,10 +286,17 @@ impl Workspace {
     pub fn apply_as(&mut self, principal: &str, edit: impl Into<Edit>) -> Result<()> {
         self.save_pending()?;
         let edit = edit.into();
-        self.read(|graph| edit.check(graph))?;
+        let owner = NodeId::project(self.store.graph_id());
+        self.read(|graph| {
+            // A newly joined, empty workspace can adopt an id before the first pull.
+            if graph.project != Some(owner) {
+                return edit.check(&Graph { project: Some(owner), ..Graph::default() });
+            }
+            edit.check(graph)
+        })?;
         let ops = edit.ops();
         let inverse = self.local(principal, Cause::Edit, &snake(edit.name()), &ops, &BTreeMap::new())?;
-        if principal != SYNC && principal != UPKEEP {
+        if principal != SYNC && principal != UPKEEP && principal != crate::project::PRINCIPAL {
             let mut dropped = Vec::new();
             self.history.redo.retain(|step| {
                 if step.principal != principal {
@@ -331,6 +340,13 @@ impl Workspace {
         })
     }
 
+    /// Only the reconciler enters this path. A caller-supplied principal cannot grant access.
+    pub(crate) fn apply_project(&mut self, ops: &[Op]) -> Result<()> {
+        self.save_pending()?;
+        self.local(crate::project::PRINCIPAL, Cause::Edit, "typst", ops, &BTreeMap::new())?;
+        self.save_pending()
+    }
+
     fn local(&mut self, principal: &str, cause: Cause, edit: &str, ops: &[Op], restore: &BTreeMap<Field, Version>) -> Result<Compensation> {
         let mut inverse = Compensation {
             ops: self.read(|graph| invert(ops, graph)),
@@ -357,7 +373,8 @@ impl Workspace {
         }
         // An undo can still own a register after its node has been hidden by a peer.
         // Publish the resolved slot in that case so the write reaches the tombstone too.
-        let direct = batch.direct_patch();
+        let direct =
+            batch.direct_patch() && edit != "typst" && self.read(|graph| graph.project == Some(NodeId::project(self.store.graph_id())));
         let edit = direct.then(|| Edit::Patch(kastalia_domain::Patch { ops: ops.to_vec() }));
         self.publish(batch, edit)?;
         for (field, version) in versions {
@@ -408,6 +425,7 @@ impl Workspace {
             }
         }
         change.ops.retain(|op| !self.conflicts.contains(&Field::target(op)));
+        self.read(|graph| graph.check_user_ops(&change.ops))?;
         let next = if change.ops.is_empty() { None } else { Some(self.local(principal, cause, "", &change.ops, &change.previous)?) };
         let history = &mut self.history;
         let (from, to) = if undo { (&mut history.undo, &mut history.redo) } else { (&mut history.redo, &mut history.undo) };
@@ -426,7 +444,14 @@ impl Workspace {
 
     /// Deleted Items includes every hidden descendant, paired with its nearest deletion root.
     pub fn deleted_items(&self) -> BTreeMap<NodeId, NodeId> {
-        self.read(|graph| graph.tombstones.keys().filter_map(|&id| self.store.merge().location(id).1.map(|root| (id, root))).collect())
+        self.read(|graph| {
+            graph
+                .tombstones
+                .keys()
+                .filter(|id| !graph.is_project(**id))
+                .filter_map(|&id| self.store.merge().location(id).1.map(|root| (id, root)))
+                .collect()
+        })
     }
 
     /// A pull or a push, including duplicate receipts and any deferred operations now due.
@@ -461,7 +486,11 @@ impl Workspace {
 
     fn publish(&mut self, batch: Batch, direct: Option<Edit>) -> Result<()> {
         if !batch.ids.is_empty() {
-            let edit = direct.unwrap_or_else(|| Edit::Publish(self.store.merge().publish(&batch.ids)));
+            let edit = direct.unwrap_or_else(|| {
+                let mut publish = self.store.merge().publish(&batch.ids);
+                publish.project = Some(NodeId::project(self.store.graph_id()));
+                Edit::Publish(publish)
+            });
             // Attribution lives in the originals. An unscoped commit keeps Harmos from
             // retaining a second, unbounded personal undo list for these resolved edits.
             if let Err(error) = self.runtime.state.blocking_commit_owned(Response::new(edit)) {
@@ -978,7 +1007,9 @@ impl Workspace {
 
     /// The metadata of the live node `id`: identity, label, description, tags, attributes and times.
     pub fn metadata(&self, id: NodeId) -> Option<Metadata> {
-        self.read(|graph| graph.node(id).map(|node| self.index().metadata(graph, id, node, self.store.stamp(id))))
+        self.read(|graph| {
+            graph.node(id).filter(|_| !graph.is_project(id)).map(|node| self.index().metadata(graph, id, node, self.store.stamp(id)))
+        })
     }
 
     /// The live nodes `query` selects, in its order.
@@ -1098,8 +1129,12 @@ pub fn mime(name: &str) -> &'static str {
 /// page then takes the last part as its name and goes under the page the rest names.
 fn plan_names(graph: &Graph, graph_id: NodeId) -> ArrangePages {
     let mut arrange = ArrangePages::default();
-    let pages: Vec<NodeId> =
-        graph.nodes.iter().filter(|(_, node)| node.kind == Kind::Page && node.journal.is_none()).map(|(id, _)| *id).collect();
+    let pages: Vec<NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|(id, node)| !graph.is_project(**id) && node.kind == Kind::Page && node.journal.is_none())
+        .map(|(id, _)| *id)
+        .collect();
     if !pages.iter().any(|page| graph.node(*page).is_some_and(|node| namespace::parts(&node.name).is_some())) {
         return arrange;
     }

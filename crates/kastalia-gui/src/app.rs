@@ -255,6 +255,9 @@ pub struct Outliner {
     pub(crate) diagrams: Diagrams,
     /// Typst snippets typeset in sandboxed workers.
     pub(crate) snippets: crate::snippet::Snippets,
+
+    /// The Typst files blocks and exports are typeset with.
+    pub(crate) typst: crate::typst_folder::TypstFolder,
     pub(crate) preview: Option<String>,
     pub(crate) preview_task: Option<Task<()>>,
     pub(crate) last_preview: RefCell<Option<Shown>>,
@@ -348,6 +351,7 @@ impl Outliner {
         let first_launch = !this.settings.welcomed;
         this.adopt_all_tags();
         this.prune_journals();
+        this.follow_typst_folders(cx);
         this.welcome_once(window, cx);
         this.whats_new_once(first_launch, window, cx);
         this.serve(window, cx);
@@ -536,6 +540,7 @@ impl Outliner {
                 config_dir_cache.then(|| settings::cache_dir().join("diagrams")),
             ),
             snippets: crate::snippet::Snippets::new(std::env::current_exe().unwrap_or_default()),
+            typst: crate::typst_folder::TypstFolder::default(),
             preview: None,
             preview_task: None,
             last_preview: RefCell::default(),
@@ -699,13 +704,19 @@ impl Outliner {
 
     /// Moves all of a graph's data to the system's trash and then forgets the graph, saying `notice`.
     pub(crate) fn delete_graph(&mut self, name: &str, notice: String, cx: &mut Context<Self>) {
-        self.delete_graph_with(name, notice, Registry::trash, cx);
+        // The Person's Own Typst Folder Can Sit Beside a Graph and Must Outlive It.
+        let Some(user) = self.user_typst_folder() else {
+            self.status = Some("This window has no settings folder, so it cannot delete graphs.".into());
+            return cx.notify();
+        };
+        let registry = self.registry.clone();
+        self.delete_graph_with(name, notice, move |graph| registry.trash(graph, &user), cx);
     }
 
     /// Runs `trash` away from the main thread, for the reason [`Self::open_path`] gives. The graph
     /// stays listed until its data is gone, so one that cannot be deleted is not lost.
     fn delete_graph_with(
-        &mut self, name: &str, notice: String, trash: impl FnOnce(&Graph) -> kastalia_registry::Result<()> + Send + 'static,
+        &mut self, name: &str, notice: String, trash: impl FnOnce(&Graph) -> kastalia_registry::Result<Vec<PathBuf>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if name.eq_ignore_ascii_case(&self.graph_name) {
@@ -725,14 +736,23 @@ impl Outliner {
             let result = trashing.await;
             this.update(cx, |this, cx| {
                 this.deleting.retain(|deleting| *deleting != name);
-                match result.and_then(|()| this.registry.remove(&name)) {
-                    Ok(graph) => {
+                match result.and_then(|shared| Ok((this.registry.remove(&name)?, shared))) {
+                    Ok((graph, shared)) => {
                         for remote in &graph.remotes {
                             if let Err(error) = this.secrets.delete(&remote.secret_key(&graph.name)) {
                                 tracing::warn!(%error, "cannot delete a deleted graph's secret");
                             }
                         }
-                        this.inform(notice);
+                        this.inform(match shared.is_empty() {
+                            true => notice,
+                            false => {
+                                let kept: Vec<_> = shared.iter().map(|path| path.display().to_string()).collect();
+                                format!(
+                                    "{notice} These stay, because they may hold other things or another graph uses them: {}.",
+                                    kept.join(", ")
+                                )
+                            }
+                        });
                         this.save_registry();
                     }
                     Err(error) => this.status = Some(format!("Cannot delete {name}: {error}").into()),
@@ -1702,6 +1722,7 @@ impl Outliner {
         self.graph_name = name.to_owned();
         self.settings.graph = Some(name.to_owned());
         self.save_settings();
+        self.follow_typst_folders(cx);
         self.serve(window, cx);
         self.connect_peers(window, cx);
         self.right.clear();
@@ -2077,6 +2098,8 @@ impl Render for Outliner {
                 cx.listener(|this, _: &crate::page_settings::OpenPageSettings, window, cx| this.open_current_page_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::typst_folder::OpenTypstFolder, _, cx| this.open_typst_folder(cx)))
+            .on_action(cx.listener(|this, _: &crate::typst_folder::OpenUserTypstFolder, _, cx| this.open_user_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ExpandBlock, window, cx| this.fold_current(false, window, cx)))
@@ -2587,7 +2610,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("template", window, cx)));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 3, "searching for template shows PDF Export");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 3, "searching for template shows Typst");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("", window, cx)));
     }
@@ -3826,7 +3849,7 @@ pub(crate) mod tests {
         });
         // Export Acts on the Diagram in Full Screen and Writes It in Each Format
         let folder = tempfile::tempdir().unwrap();
-        for (format, extension) in [(crate::figure::FigureFormat::Svg, "svg"), (crate::figure::FigureFormat::Pdf, "pdf")] {
+        for (format, extension) in [(crate::figure::FigureFormat::Svg, "svg"), (crate::figure::FigureFormat::Png, "png")] {
             let path = folder.path().join(format!("diagram.{extension}"));
             act(window, cx, {
                 let (outliner, path) = (outliner.clone(), path.clone());
@@ -3834,7 +3857,7 @@ pub(crate) mod tests {
             });
             cx.run_until_parked();
             let bytes = std::fs::read(&path).unwrap();
-            assert!(bytes.starts_with(if extension == "svg" { b"<svg" } else { b"%PDF" }), "{extension}");
+            assert!(bytes.starts_with(if extension == "svg" { b"<svg" } else { b"\x89PNG" }), "{extension}");
         }
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| {
@@ -4004,7 +4027,7 @@ pub(crate) mod tests {
                     let trash = move |graph: &kastalia_registry::Graph| {
                         assert_eq!(graph.name, "Old");
                         seen.store(true, Ordering::SeqCst);
-                        if fails { Err(kastalia_registry::Error::Trash("busy".into())) } else { Ok(()) }
+                        if fails { Err(kastalia_registry::Error::Trash("busy".into())) } else { Ok(Vec::new()) }
                     };
                     this.delete_graph_with("old", "Gone.".into(), trash, cx);
                     assert!(!asked.load(Ordering::SeqCst), "the system is not called while the app is borrowed");

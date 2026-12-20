@@ -182,7 +182,7 @@ impl Merge {
                 Settled { id, slot }
             })
             .collect();
-        Publish { nodes }
+        Publish { nodes, project: None }
     }
 
     /// Materialization is optional. Merging and saving a batch only require the delta.
@@ -289,7 +289,7 @@ fn materialize(mut nodes: BTreeMap<NodeId, Node>, deleted: BTreeSet<NodeId>, mut
         }
     }
     Projection {
-        graph: Graph { nodes: live, tombstones },
+        graph: Graph { nodes: live, tombstones, project: None },
         waiting,
         deleted_with,
         stamps,
