@@ -133,6 +133,8 @@ impl Menus {
                 MenuItem::action("Undo", UndoEdit),
                 MenuItem::action("Redo", RedoEdit),
                 MenuItem::separator(),
+                MenuItem::action("Turn Block Into Page", crate::restructure::TurnIntoPage),
+                MenuItem::separator(),
                 MenuItem::action("Find…", Find),
                 MenuItem::action("Find and Replace…", FindAndReplace),
                 MenuItem::action("Find Next", FindNext),

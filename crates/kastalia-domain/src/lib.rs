@@ -27,6 +27,7 @@ pub mod order;
 pub mod outline;
 pub mod recording;
 pub mod rename;
+pub mod restructure;
 pub mod tag;
 pub mod task;
 pub mod template;
