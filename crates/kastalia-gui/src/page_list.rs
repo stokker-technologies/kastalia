@@ -34,8 +34,8 @@ use crate::derived::PageRow;
 use crate::page::column;
 use crate::theme::{MONO, Palette, ui};
 use crate::views::heading;
-use kastalia_domain::markup::normalize;
-use kastalia_domain::{Condition, Query, Sort};
+use kastalia_domain::Sort;
+use kastalia_domain::query::{self, Expr, Field, Source, Statement};
 
 /* === Constants === */
 
@@ -69,12 +69,14 @@ pub(crate) struct Order {
     pub descending: bool,
 }
 
-/// A filter line, read: tags, property conditions and words the title must contain.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A filter line, read as the query language's one-line form: `#tag`, `key: value`, `key:`,
+/// `rating >= 4`, title words and any clause, over pages only.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Filter {
-    pub tags: Vec<String>,
-    pub attributes: Vec<Condition>,
-    pub words: Vec<String>,
+    /// The query, or none for an empty line.
+    pub statement: Option<Statement>,
+    /// The first error in the line, to show under it.
+    pub problem: Option<String>,
 }
 
 /// Where a page sits in the namespace tree.
@@ -94,7 +96,7 @@ pub(crate) struct Branch {
 impl PageList {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
-            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter by #tag, key: value or title")),
+            filter: cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #tag, key: value, rating >= 4, title words")),
             order: Order::default(),
         }
     }
@@ -114,50 +116,37 @@ impl Order {
 }
 
 impl Filter {
-    /// Reads a filter line: parts split by commas, each `#tag`, `key: value`, `key:` (has the key) or
-    /// title words.
+    /// Reads a filter line; see [`query::filter`]. The query lists pages, journals included.
     pub fn parse(text: &str) -> Self {
-        let mut filter = Self::default();
-        for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
-            if let Some(tag) = part.strip_prefix('#') {
-                filter.tags.extend(tag.split_whitespace().map(|tag| tag.trim_start_matches('#').to_owned()));
-            } else if let Some((key, value)) = part.split_once(':') {
-                let (key, value) = (key.trim().to_lowercase(), value.trim());
-                if !key.is_empty() {
-                    filter.attributes.push(Condition {
-                        key,
-                        value: (!value.is_empty()).then(|| value.to_owned()),
-                    });
-                }
-            } else {
-                filter.words.extend(part.split_whitespace().map(normalize));
-            }
+        if text.trim().is_empty() {
+            return Self::default();
         }
-        filter
-    }
-
-    /// The domain query for the filter's tags and properties, in `order`.
-    pub fn query(&self, order: &Order) -> Query {
-        Query {
-            kind: Some(kastalia_domain::Kind::Page),
-            tags: self.tags.clone(),
-            attributes: self.attributes.clone(),
-            sort: order.sort.clone(),
-            descending: order.descending,
-            ..Query::default()
-        }
-    }
-
-    /// Whether a title holds every word.
-    pub fn matches(&self, title: &str) -> bool {
-        let title = normalize(title);
-        self.words.iter().all(|word| title.contains(word.as_str()))
+        let parsed = query::filter(text);
+        let mut statement = parsed.statement;
+        statement.from = Some(match statement.from.take() {
+            Some(from) => Expr::And(vec![Expr::Source(Source::Pages), from]),
+            None => Expr::Source(Source::Pages),
+        });
+        let problem = parsed.problems.into_iter().find(|problem| !problem.warning).map(|problem| match problem.hint {
+            Some(hint) => format!("{} {hint}", problem.message),
+            None => problem.message,
+        });
+        Self { statement: Some(statement), problem }
     }
 
     /// The property keys to show as columns, in filter order.
     pub fn columns(&self) -> Vec<String> {
         let mut seen = HashSet::new();
-        self.attributes.iter().filter(|condition| seen.insert(condition.key.clone())).map(|condition| condition.key.clone()).collect()
+        let Some(statement) = &self.statement else { return Vec::new() };
+        statement
+            .fields()
+            .into_iter()
+            .chain(statement.sort.iter().map(|key| key.field.clone()))
+            .filter_map(|field| match field.value {
+                Field::Property(key) => seen.insert(key.clone()).then_some(key),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -172,6 +161,9 @@ impl Outliner {
             .pt_10()
             .child(heading("All Pages", &caption))
             .child(div().pb_3().child(Input::new(&self.page_list.filter).small().cleanable(true).text_size(ui(13.))))
+            .when_some(filter.problem.clone(), |view, problem| {
+                view.child(div().pb_3().mt(px(-6.)).text_size(ui(12.)).text_color(self.palette.danger).child(problem))
+            })
             // Only the Rows on Screen Are Built: a Graph Can Hold Thousands of Pages.
             .child(
                 Table::new(
@@ -197,7 +189,7 @@ impl Outliner {
     /// namespace tree then the journals with no filter and no sort, else the filtered, sorted pages.
     pub(crate) fn page_rows(&self, cx: &App) -> (Filter, Vec<(usize, Option<Branch>)>) {
         let filter = Filter::parse(&self.page_list.filter.read(cx).value());
-        if filter != Filter::default() || self.page_list.order != Order::default() {
+        if filter.statement.is_some() || self.page_list.order != Order::default() {
             let listed = self.derived.listed(&self.workspace, &filter, &self.page_list.order);
             return (filter, listed.iter().map(|&position| (position, None)).collect());
         }
@@ -353,24 +345,15 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn filters_read_tags_properties_and_words() {
-        let filter = Filter::parse("#book #Later, Rating: 5, status:, dune  messiah");
-        assert_eq!(filter.tags, ["book", "Later"]);
-        assert_eq!(
-            filter.attributes,
-            [
-                Condition {
-                    key: "rating".into(),
-                    value: Some("5".into())
-                },
-                Condition { key: "status".into(), value: None }
-            ]
-        );
-        assert_eq!(filter.words, ["dune", "messiah"]);
-        assert!(filter.matches("Dune Messiah"));
-        assert!(!filter.matches("Dune"));
-        assert_eq!(filter.columns(), ["rating", "status"]);
+    fn filters_read_as_queries_over_pages() {
+        let filter = Filter::parse("#book #Later, Rating: 5, status:, dune  messiah sort year desc");
+        assert_eq!(filter.problem, None);
+        let statement = filter.statement.as_ref().unwrap();
+        assert_eq!(statement.from, Some(Expr::Source(Source::Pages)));
+        assert!(matches!(&statement.filter, Some(Expr::And(terms)) if terms.len() == 6));
+        assert_eq!(filter.columns(), ["rating", "status", "year"]);
         assert_eq!(Filter::parse("  "), Filter::default());
+        assert!(Filter::parse("rating >").problem.is_some());
     }
 
     #[::core::prelude::v1::test]

@@ -155,6 +155,12 @@ SCENES = (
         ("key escape", "key alt-1", "wait 500", "key secondary-,", "wait 800", "click label:Server"),
         ("key escape",),
     ),
+    # The query language's one-line form in All Pages and the Tasks view; last, as the lines stay filled.
+    Scene(
+        "pages-filter",
+        ("key escape", "key alt-2", "wait 500", "click 840 181", "type #book rating: sort rating desc", "wait 800"),
+    ),
+    Scene("tasks-filter", ("key escape", "key alt-6", "wait 500", "click 840 216", "type priority: high", "wait 800")),
 )
 
 # === Seeding === #

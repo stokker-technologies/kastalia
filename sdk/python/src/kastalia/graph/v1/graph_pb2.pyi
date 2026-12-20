@@ -103,6 +103,54 @@ class QueryPagesResponse(_message.Message):
     pages: _containers.RepeatedCompositeFieldContainer[PageInfo]
     def __init__(self, pages: _Optional[_Iterable[_Union[PageInfo, _Mapping]]] = ...) -> None: ...
 
+class RunQueryRequest(_message.Message):
+    __slots__ = ("text", "today", "limit")
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    TODAY_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    text: str
+    today: _property_pb2.Date
+    limit: int
+    def __init__(self, text: _Optional[str] = ..., today: _Optional[_Union[_property_pb2.Date, _Mapping]] = ..., limit: _Optional[int] = ...) -> None: ...
+
+class RunQueryResponse(_message.Message):
+    __slots__ = ("columns", "rows", "more")
+    COLUMNS_FIELD_NUMBER: _ClassVar[int]
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    MORE_FIELD_NUMBER: _ClassVar[int]
+    columns: _containers.RepeatedCompositeFieldContainer[QueryColumn]
+    rows: _containers.RepeatedCompositeFieldContainer[QueryRow]
+    more: bool
+    def __init__(self, columns: _Optional[_Iterable[_Union[QueryColumn, _Mapping]]] = ..., rows: _Optional[_Iterable[_Union[QueryRow, _Mapping]]] = ..., more: _Optional[bool] = ...) -> None: ...
+
+class QueryColumn(_message.Message):
+    __slots__ = ("field", "label")
+    FIELD_FIELD_NUMBER: _ClassVar[int]
+    LABEL_FIELD_NUMBER: _ClassVar[int]
+    field: str
+    label: str
+    def __init__(self, field: _Optional[str] = ..., label: _Optional[str] = ...) -> None: ...
+
+class QueryRow(_message.Message):
+    __slots__ = ("id", "kind", "page", "group", "cells")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    PAGE_FIELD_NUMBER: _ClassVar[int]
+    GROUP_FIELD_NUMBER: _ClassVar[int]
+    CELLS_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    kind: NodeKind
+    page: str
+    group: str
+    cells: _containers.RepeatedCompositeFieldContainer[QueryCell]
+    def __init__(self, id: _Optional[str] = ..., kind: _Optional[_Union[NodeKind, str]] = ..., page: _Optional[str] = ..., group: _Optional[str] = ..., cells: _Optional[_Iterable[_Union[QueryCell, _Mapping]]] = ...) -> None: ...
+
+class QueryCell(_message.Message):
+    __slots__ = ("text",)
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    text: str
+    def __init__(self, text: _Optional[str] = ...) -> None: ...
+
 class QueryBlocksRequest(_message.Message):
     __slots__ = ("query",)
     QUERY_FIELD_NUMBER: _ClassVar[int]

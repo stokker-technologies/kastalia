@@ -115,6 +115,8 @@ pub struct QueryScope {
     pub offset: i32,
     pub page: Option<NodeId>,
     pub block: Option<NodeId>,
+    /// The most rows to return when the query sets no lower limit.
+    pub rows: usize,
 }
 
 pub struct Workspace {
@@ -965,29 +967,7 @@ impl Workspace {
     /// `[[page]]` matches the page by its title or an alias, and links to any of its names. Results
     /// a query does not sort come grouped by page in outline order, as the pages show them.
     pub fn run_query(&self, statement: &query::Statement, scope: QueryScope) -> Result<QueryResults> {
-        self.read(|graph| {
-            let resolve = |title: &str| {
-                let page = graph.find_page(title)?;
-                let node = graph.node(page)?;
-                let mut names = vec![normalize(&graph.page_title(page)), normalize(title)];
-                names.extend(kastalia_domain::alias::aliases(node).iter().map(|alias| normalize(alias)));
-                names.sort();
-                names.dedup();
-                Some((page, names))
-            };
-            let scope = kastalia_storage::query::Scope {
-                context: scope.context,
-                offset: scope.offset,
-                page: scope.page,
-                block: scope.block,
-                resolve: Some(&resolve),
-            };
-            let mut results = self.store.query(statement, &scope)?;
-            if statement.sort.is_empty() {
-                outline_order(graph, &mut results.rows, statement.group.is_some());
-            }
-            Ok(results)
-        })
+        self.read(|graph| run_query(&self.store, graph, statement, scope))
     }
 
     /// Every property key a live node has, for checking and completing queries.
@@ -1011,11 +991,40 @@ impl QueryScope {
             offset,
             page: None,
             block: None,
+            rows: kastalia_storage::query::MAX_ROWS,
         }
     }
 }
 
 /* === Public Functions === */
+
+/// Runs a statement of the query language over `store`, with `graph` naming pages: `[[page]]`
+/// matches the page by its title or an alias, and links to any of its names. Results a query does
+/// not sort come grouped by page in outline order, as the pages show them.
+pub fn run_query(store: &Store, graph: &Graph, statement: &query::Statement, scope: QueryScope) -> Result<QueryResults> {
+    let resolve = |title: &str| {
+        let page = graph.find_page(title)?;
+        let node = graph.node(page)?;
+        let mut names = vec![normalize(&graph.page_title(page)), normalize(title)];
+        names.extend(kastalia_domain::alias::aliases(node).iter().map(|alias| normalize(alias)));
+        names.sort();
+        names.dedup();
+        Some((page, names))
+    };
+    let scope = kastalia_storage::query::Scope {
+        context: scope.context,
+        offset: scope.offset,
+        page: scope.page,
+        block: scope.block,
+        resolve: Some(&resolve),
+        rows: scope.rows,
+    };
+    let mut results = store.query(statement, &scope)?;
+    if statement.sort.is_empty() {
+        outline_order(graph, &mut results.rows, statement.group.is_some());
+    }
+    Ok(results)
+}
 
 /// Puts rows that share a page in the order the page shows them, keeping the pages, and any groups,
 /// in the order they came.

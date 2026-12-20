@@ -198,6 +198,18 @@ pub struct TagArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct QueryArgs {
+    /// The query, one clause per line: a view (`list`, `table title, status, deadline`, `tasks`), then
+    /// `from` (#tag, [[Page]], journals, pages, with and/or/not), `where` (=, !=, <, <=, >, >=,
+    /// `in (a, b)`, `contains("text")`, relative dates such as today+7d or this-week), `group by`,
+    /// `sort field desc` and `limit n`. Use a table to read values.
+    pub query: String,
+    /// At most this many rows when the query sets no lower limit; 200 when left out.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListTasksArgs {
     /// Only tasks with these statuses: `todo`, `doing`, `done`, `canceled`; open tasks (todo and doing)
     /// when left out, and every task when empty.
@@ -306,6 +318,31 @@ pub struct Tagged {
     pub pages: Vec<PageSummary>,
     /// Blocks tagged in their text or their own tags.
     pub blocks: Vec<BlockLine>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct QueryAnswer {
+    /// The table's column fields, in order; empty for list and tasks views.
+    pub columns: Vec<String>,
+    pub rows: Vec<QueryRowView>,
+    /// Whether more nodes matched than the limit let through.
+    pub more: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct QueryRowView {
+    /// The page's or block's id.
+    pub id: String,
+    /// `page` or `block`.
+    pub kind: String,
+    /// The id of the page the node is on.
+    pub page: String,
+    /// The group heading, when the query groups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Each column's value by field, left out when the node has none.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -555,6 +592,30 @@ impl GraphTools {
             pages: pages.into_iter().map(PageSummary::from).collect(),
             blocks: blocks.into_iter().map(BlockLine::from).collect(),
         }))
+    }
+
+    /// Runs a query in Kastalia's query language, the one query blocks hold, and returns the matching
+    /// pages and blocks with any table columns' values.
+    #[tool(annotations(read_only_hint = true))]
+    async fn query(&self, Parameters(args): Parameters<QueryArgs>) -> Answer<QueryAnswer> {
+        let found = self.client()?.query_with(&args.query, None, args.limit.unwrap_or(200).max(1)).await.map_err(fail)?;
+        let columns: Vec<String> = found.columns.iter().map(|column| column.field.clone()).collect();
+        let rows = found
+            .rows
+            .into_iter()
+            .map(|row| QueryRowView {
+                kind: match row.kind() {
+                    proto::NodeKind::Page => "page",
+                    _ => "block",
+                }
+                .to_owned(),
+                values: columns.iter().zip(row.cells).filter_map(|(field, cell)| Some((field.clone(), cell.text?))).collect(),
+                id: row.id,
+                page: row.page,
+                group: row.group,
+            })
+            .collect();
+        Ok(Json(QueryAnswer { columns, rows, more: found.more }))
     }
 
     /// Lists tasks (blocks with a status) in page order, with priority, dates and logged time.

@@ -218,6 +218,20 @@ impl Client {
         Ok(self.service.query_blocks(request).await?.into_inner().blocks)
     }
 
+    /// Runs a query in Kastalia's query language, as a query block holds it, such as
+    /// `"table title, status\nwhere status in (todo, doing)\nsort priority desc"`. Relative dates
+    /// count from the graph's local day; a query that does not read fails with each problem.
+    pub async fn query(&mut self, text: &str) -> Result<pb::RunQueryResponse> {
+        self.query_with(text, None, 0).await
+    }
+
+    /// Runs a query with relative dates counted from `today`, and at most `limit` rows when the query
+    /// sets no lower limit (0 = 1000).
+    pub async fn query_with(&mut self, text: &str, today: Option<Date>, limit: u32) -> Result<pb::RunQueryResponse> {
+        let request = pb::RunQueryRequest { text: text.to_owned(), today, limit };
+        Ok(self.service.run_query(request).await?.into_inner())
+    }
+
     /// A page with its whole outline.
     pub async fn tree(&mut self, page: &str) -> Result<pb::Page> {
         let response = self.service.get_tree(pb::GetTreeRequest { page: page.to_owned() }).await?.into_inner();

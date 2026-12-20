@@ -233,6 +233,19 @@ class Graph:
         )
         return list(self._call("QueryBlocks", pb.QueryBlocksRequest(query=query)).blocks)
 
+    def query(self, text: str, *, today: datetime.date | None = None, limit: int = 0) -> pb.RunQueryResponse:
+        """Runs a query in Kastalia's query language, as a query block holds it.
+
+        ``text`` is a view line (``list``, ``table title, status``, ``tasks``) then ``from``,
+        ``where``, ``group by``, ``sort`` and ``limit``. Relative dates such as ``today+7d`` count
+        from ``today``, the graph's local day when left out; ``limit`` caps a query that sets no
+        lower limit (0 = 1000). A query that does not read raises with each problem.
+        """
+        request = pb.RunQueryRequest(text=text, limit=limit)
+        if today is not None:
+            request.today.CopyFrom(_date(today))
+        return self._call("RunQuery", request)
+
     def tree(self, page: str) -> pb.Page:
         """A page with its whole outline."""
         return self._call("GetTree", pb.GetTreeRequest(page=page)).page

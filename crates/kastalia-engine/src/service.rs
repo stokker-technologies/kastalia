@@ -164,6 +164,22 @@ impl GraphService for GraphServer {
         .await
     }
 
+    async fn run_query(&self, request: Request<pb::RunQueryRequest>) -> CallResult<pb::RunQueryResponse> {
+        let (text, today, limit) = {
+            let request = request.get_ref();
+            (request.text.clone(), request.today, request.limit)
+        };
+        self.call(&request, move |graph| {
+            let today = today.as_ref().map(convert::date_from).transpose()?;
+            let rows = match limit {
+                0 => kastalia_storage::query::MAX_ROWS,
+                limit => limit as usize,
+            };
+            Ok(convert::query_results(&graph.run_query(&text, today, rows)?))
+        })
+        .await
+    }
+
     async fn query_blocks(&self, request: Request<pb::QueryBlocksRequest>) -> CallResult<pb::QueryBlocksResponse> {
         let query = convert::query(request.get_ref().query.as_ref());
         self.call(&request, move |graph| {

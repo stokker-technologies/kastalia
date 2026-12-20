@@ -29,8 +29,8 @@ use kastalia_domain::tag;
 
 use crate::page_list::{Filter, Order};
 use crate::views::GraphLayout;
-use kastalia_domain::{Graph, Hierarchy, NodeId, Property, PropertyKind, Sort, metadata};
-use kastalia_runtime::Workspace;
+use kastalia_domain::{Graph, Hierarchy, NodeId, Property, PropertyKind, Query, Sort, metadata};
+use kastalia_runtime::{QueryScope, Workspace};
 
 /* === Constants === */
 
@@ -206,18 +206,38 @@ impl Derived {
             {
                 return listed.clone();
             }
-            let queried = !filter.tags.is_empty() || !filter.attributes.is_empty();
-            let mut listed: Vec<usize> = if order.sort != Sort::Default {
-                workspace.query(&filter.query(order)).into_iter().filter_map(|id| positions.get(&id).copied()).collect()
-            } else if queried {
-                let mut selected: Vec<usize> =
-                    workspace.query(&filter.query(&Order::default())).into_iter().filter_map(|id| positions.get(&id).copied()).collect();
-                selected.sort_unstable();
-                selected
-            } else {
-                (0..rows.len()).collect()
+            // The Query Picks the Pages; a Clicked Column Orders Them, Else the Query's Sort, Else the List.
+            let selected: Option<Vec<usize>> = filter.statement.as_ref().map(|statement| {
+                let scope = QueryScope {
+                    rows: rows.len() + 1,
+                    ..QueryScope::now()
+                };
+                let found = workspace.run_query(statement, scope).map(|results| results.rows).unwrap_or_default();
+                found.iter().filter_map(|row| positions.get(&row.id).copied()).collect()
+            });
+            let sorted_by_query = filter.statement.as_ref().is_some_and(|statement| !statement.sort.is_empty());
+            let mut listed: Vec<usize> = match (selected, order.sort != Sort::Default) {
+                (selected, true) => {
+                    let ordered = workspace.query(&Query {
+                        kind: Some(kastalia_domain::Kind::Page),
+                        sort: order.sort.clone(),
+                        descending: order.descending,
+                        ..Query::default()
+                    });
+                    let keep: Option<std::collections::HashSet<usize>> = selected.map(|selected| selected.into_iter().collect());
+                    ordered
+                        .into_iter()
+                        .filter_map(|id| positions.get(&id).copied())
+                        .filter(|position| keep.as_ref().is_none_or(|keep| keep.contains(position)))
+                        .collect()
+                }
+                (Some(selected), false) if sorted_by_query => selected,
+                (Some(mut selected), false) => {
+                    selected.sort_unstable();
+                    selected
+                }
+                (None, false) => (0..rows.len()).collect(),
             };
-            listed.retain(|&position| filter.matches(&rows[position].title));
             if order.sort == Sort::Default && order.descending {
                 listed.reverse();
             }

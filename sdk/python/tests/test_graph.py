@@ -123,6 +123,12 @@ def test_metadata_queries(graph: kastalia.Graph) -> None:
     blocks = graph.query_blocks(tags=["epic"])
     assert len(blocks) == 1 and not blocks[0].metadata.HasField("label")
     assert [page.id for page in graph.tagged_pages("homer")] == [odyssey]
+    table = graph.query("table title, rating\nfrom #epic and pages\nsort rating desc")
+    assert [column.field for column in table.columns] == ["title", "rating"]
+    assert [row.id for row in table.rows] == [iliad, odyssey]
+    assert table.rows[0].cells[0].text == "Iliad"
+    with pytest.raises(kastalia.InvalidArgumentError):
+        graph.query("wher rating > 3")
 
 
 def test_edits_belong_to_their_principal(served: Path) -> None:

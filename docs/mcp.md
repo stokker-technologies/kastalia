@@ -127,6 +127,7 @@ in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot w
 | `list_tags` | read | Tags, from block text and page or block tags, with how many pages and blocks carry each |
 | `get_tagged` | read | Pages and blocks carrying a tag |
 | `list_tasks` | read | Tasks with status, priority, dates and logged time; open ones unless statuses are given |
+| `query` | read | Pages and blocks a query in Kastalia's query language selects (the one query blocks hold, see [queries](queries.md)), with a table's column values |
 | `create_page` | write | A page with a nested outline, as one undoable edit |
 | `append_blocks` | write | A nested outline at the end of a page, or of today's journal |
 | `insert_block` | write | One block under a parent at a position |

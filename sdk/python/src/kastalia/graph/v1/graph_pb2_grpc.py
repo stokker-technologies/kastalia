@@ -62,6 +62,11 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksResponse.FromString,
                 _registered_method=True)
+        self.RunQuery = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/RunQuery',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RunQueryRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RunQueryResponse.FromString,
+                _registered_method=True)
         self.GetTree = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/GetTree',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.GetTreeRequest.SerializeToString,
@@ -270,6 +275,13 @@ class GraphServiceServicer:
 
     def QueryBlocks(self, request, context):
         """Blocks that meet a query's tag, attribute and time conditions, in its order.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def RunQuery(self, request, context):
+        """Runs a query in Kastalia's query language, as a query block holds it.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -540,6 +552,11 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.QueryBlocks,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksResponse.SerializeToString,
+            ),
+            'RunQuery': grpc.unary_unary_rpc_method_handler(
+                    servicer.RunQuery,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RunQueryRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RunQueryResponse.SerializeToString,
             ),
             'GetTree': grpc.unary_unary_rpc_method_handler(
                     servicer.GetTree,
@@ -850,6 +867,33 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/QueryBlocks',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.QueryBlocksResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RunQuery(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/RunQuery',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.RunQueryRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.RunQueryResponse.FromString,
             options,
             channel_credentials,
             insecure,

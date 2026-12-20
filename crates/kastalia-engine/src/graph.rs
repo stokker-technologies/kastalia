@@ -37,7 +37,7 @@ use kastalia_domain::{
     SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, namespace, task};
-use kastalia_runtime::{Workspace, files_folder, journal};
+use kastalia_runtime::{QueryResults, QueryScope, Workspace, files_folder, journal};
 use kastalia_storage::{ChangeRecord, Store};
 
 /* === Constants === */
@@ -322,6 +322,41 @@ impl<'w> Graph<'w> {
         self.view(|graph| {
             graph.index.query(graph, &query, |id| graph.stamp(id)).into_iter().filter_map(|id| model::block_info(graph, id)).collect()
         })
+    }
+
+    /// Runs a query in Kastalia's query language, as a query block holds it, over the saved graph.
+    /// `today` anchors relative dates such as `today+7d`, the local day when left out; `rows` caps a
+    /// query that sets no lower limit. A query that does not read fails with each problem, its line
+    /// and column, and how to fix it.
+    pub fn run_query(&self, text: &str, today: Option<Date>, rows: usize) -> Result<QueryResults> {
+        let parsed = kastalia_domain::query::parse(text);
+        let errors: Vec<String> = parsed
+            .problems
+            .iter()
+            .filter(|problem| !problem.warning)
+            .map(|problem| {
+                let before = &text[..problem.span.start.min(text.len())];
+                let line = before.matches('\n').count() + 1;
+                let column = before.len() - before.rfind('\n').map_or(0, |at| at + 1) + 1;
+                match &problem.hint {
+                    Some(hint) => format!("{line}:{column}: {} {hint}", problem.message),
+                    None => format!("{line}:{column}: {}", problem.message),
+                }
+            })
+            .collect();
+        if !errors.is_empty() {
+            return Err(Error::Invalid(format!("the query does not read: {}", errors.join("; "))));
+        }
+        let mut scope = QueryScope { rows: rows.max(1), ..QueryScope::now() };
+        if let Some(today) = today {
+            let day = kastalia_domain::task::Day {
+                year: today.year(),
+                month: u32::from(u8::from(today.month())),
+                day: u32::from(today.day()),
+            };
+            scope.context = kastalia_domain::query::Context { today: day, ..scope.context };
+        }
+        self.view(|graph| Ok(kastalia_runtime::run_query(graph.store, graph.graph, &parsed.statement, scope)?))
     }
 
     /// The page with id `id`.
