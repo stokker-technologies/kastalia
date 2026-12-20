@@ -90,6 +90,85 @@ pub fn insert(graph: &Graph, parent: NodeId, files: Vec<File>) -> Result<InsertF
     Ok(InsertFiles { parent, blocks })
 }
 
+/// A file no live page uses any more: it sits on a deleted block or page, and nothing live names
+/// its blob. Its bytes stay until the graph is next opened past any undo, then wait 30 days in the
+/// blob trash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unused {
+    pub file: File,
+
+    /// The deleted node that holds the file.
+    pub node: NodeId,
+
+    /// The deleted block or page whose undelete brings the file back: the top of what was deleted.
+    pub restore: NodeId,
+
+    /// The title of the page it was on, live or deleted, when one is known.
+    pub page: Option<String>,
+}
+
+/// The unused files of `graph`, one per blob, largest first.
+pub fn unused(graph: &Graph) -> Vec<Unused> {
+    let live: std::collections::HashSet<&str> = graph
+        .nodes
+        .values()
+        .flat_map(|node| node.files.iter().map(|file| file.hash.as_str()).chain(markup::blob_refs(&node.content)))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<Unused> = Vec::new();
+    for (id, node) in &graph.tombstones {
+        for file in &node.files {
+            if live.contains(file.hash.as_str()) || !seen.insert(file.hash.clone()) {
+                continue;
+            }
+            let restore = deleted_root(graph, *id);
+            out.push(Unused {
+                file: file.clone(),
+                node: *id,
+                restore,
+                page: page_title(graph, *id),
+            });
+        }
+    }
+    out.sort_by(|left, right| right.file.size.cmp(&left.file.size).then_with(|| left.file.name.cmp(&right.file.name)));
+    out
+}
+
+/// The edit that brings unused file `entry` back: undeleting what was deleted with it.
+pub fn restore(entry: &Unused) -> crate::edits::Patch {
+    crate::edits::Patch {
+        ops: vec![crate::edits::Op::Undelete(crate::edits::UndeleteNode { node: entry.restore })],
+    }
+}
+
+/// The top of the deleted subtree holding tombstone `id`: the first node up whose parent is live.
+fn deleted_root(graph: &Graph, id: NodeId) -> NodeId {
+    let mut current = id;
+    while let Some(parent) = graph.tombstone(current).and_then(|node| node.parent) {
+        if graph.tombstone(parent).is_none() {
+            break;
+        }
+        current = parent;
+    }
+    current
+}
+
+/// The title of the page above node `id`, looking through live nodes and tombstones.
+fn page_title(graph: &Graph, id: NodeId) -> Option<String> {
+    let mut current = id;
+    for _ in 0..10_000 {
+        let node = graph.node(current).or_else(|| graph.tombstone(current))?;
+        if node.kind == crate::graph::Kind::Page {
+            return Some(match graph.node(current) {
+                Some(_) => graph.page_title(current),
+                None => node.name.clone(),
+            });
+        }
+        current = node.parent?;
+    }
+    None
+}
+
 /* === Tests === */
 
 #[cfg(test)]
@@ -108,5 +187,37 @@ mod tests {
         assert!(is_file_block("```file\nsource nothing\n```"));
         assert_eq!(source(&format!("```media\nsource blob:{HASH}\n```")), None);
         assert_eq!(source("plain text"), None);
+    }
+
+    #[test]
+    fn deleted_files_nothing_else_uses_are_unused_and_restorable() {
+        use crate::{DeleteBlock, Edit};
+        let mut graph = Graph::default();
+        graph.nodes.insert(NodeId(1), Node::page("Photos", None));
+        let file = |hash: char, size: u64| File {
+            id: crate::FileId(size as u128),
+            hash: hash.to_string().repeat(64),
+            name: format!("{hash}.png"),
+            mime: "image/png".into(),
+            size,
+        };
+        for (id, content, attached) in [(2, "holder", Some(file('a', 10))), (3, "kept", Some(file('b', 20))), (4, "names blob:", None)] {
+            let mut node = Node::block(NodeId(1), content);
+            node.order = order::between(None, None);
+            if let Some(attached) = attached {
+                node.files.push(attached);
+            }
+            graph.nodes.insert(NodeId(id), node);
+            graph.attach(NodeId(1), NodeId(id));
+        }
+        graph.nodes.get_mut(&NodeId(4)).unwrap().content = format!("names blob:{}", "b".repeat(64));
+        for block in [2, 3] {
+            Edit::from(DeleteBlock { block: NodeId(block) }).commit_to(&mut graph).unwrap();
+        }
+        let found = unused(&graph);
+        assert_eq!(found.len(), 1, "a blob live text still names is in use");
+        assert_eq!((found[0].file.name.as_str(), found[0].restore, found[0].page.as_deref()), ("a.png", NodeId(2), Some("Photos")));
+        Edit::from(restore(&found[0])).commit_to(&mut graph).unwrap();
+        assert!(graph.node(NodeId(2)).is_some() && unused(&graph).is_empty());
     }
 }

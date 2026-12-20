@@ -2060,6 +2060,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, _, cx| this.show_whats_new(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::restructure::TurnIntoPage, window, cx| this.turn_current_into_page(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ExpandBlock, window, cx| this.fold_current(false, window, cx)))
@@ -2853,6 +2854,35 @@ pub(crate) mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.workspace.index().find_page("Trip to Rome"), Some(notes), "the merged title is now an alias");
             assert!(this.workspace.read(|graph| graph.node(notes).unwrap().children.contains(&child)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn unused_files_list_deleted_files_restore_and_purge(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (block, hash) = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let blocks = this.workspace.add_files(notes, &[("scan.png".into(), b"not really a png".to_vec())]).unwrap();
+            let hash = this.workspace.read(|graph| graph.node(blocks[0]).unwrap().files[0].hash.clone());
+            this.workspace.apply(kastalia_domain::DeleteBlock { block: blocks[0] }).unwrap();
+            (blocks[0], hash)
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open_unused_files(window, cx)));
+        let entry = outliner.read_with(cx, |this, _| {
+            let unused = this.unused_files();
+            assert_eq!(unused.len(), 1);
+            assert_eq!((unused[0].file.name.as_str(), unused[0].page.as_deref()), ("scan.png", Some("Notes")));
+            unused[0].clone()
+        });
+        outliner.update(cx, |this, cx| this.restore_unused(&entry, cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.read(|graph| graph.node(block).is_some()), "Restore brings the block back");
+            assert!(this.unused_files().is_empty());
+        });
+        outliner.update(cx, |this, cx| {
+            this.workspace.apply(kastalia_domain::DeleteBlock { block }).unwrap();
+            this.purge_unused(cx);
+            assert!(!this.workspace.blobs().has(&hash).unwrap(), "Delete All Permanently frees the bytes");
         });
     }
 

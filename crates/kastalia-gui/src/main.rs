@@ -87,6 +87,7 @@ mod tasks;
 mod templates;
 mod text;
 mod theme;
+mod unused;
 mod updates;
 mod views;
 mod welcome;

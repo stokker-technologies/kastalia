@@ -191,6 +191,12 @@ at least 30 days there. Linking a graph before purge restores the bytes its hist
 even if they have spent more than 30 days in the trash. If the bytes are already gone,
 the original operation can still sync once a newer write supersedes its references.
 
+File > Unused Files… lists the files that only deleted blocks and pages hold, one per blob
+(`kastalia_domain::file_block::unused`), with their size and the page they were on. Restore
+undeletes the top of what was deleted, as one edit. Delete All Permanently
+(`Workspace::purge_unused`) removes their bytes and empties the trash at once; undoing the delete
+of a block that held one then brings it back with a missing file.
+
 A store that cannot list its blobs, such as a bucket, collects nothing yet. Builds with
 the `s3` feature of `kastalia-blobs` can keep blobs in an S3-compatible bucket under
 `<prefix>/<first two hash characters>/<hash>`, with a local cache laid out like the folder.

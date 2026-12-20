@@ -425,7 +425,7 @@ fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, 
 }
 
 /// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.
-fn size_text(size: u64) -> String {
+pub(crate) fn size_text(size: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if size < 1024 {
         return format!("{size} B");
