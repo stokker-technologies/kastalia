@@ -107,7 +107,10 @@ impl Outliner {
     pub(crate) fn open_builtin(&mut self, page: Builtin, outline: &Outline, window: &mut Window, cx: &mut Context<Self>) {
         // An Outliner Without a Config Directory, Such as a Test's, Leaves Nothing in the Cache.
         let cache = if self.config_dir.is_some() { crate::settings::cache_dir() } else { std::env::temp_dir().join("kastalia") };
-        let folder = cache.join(page.folder()).join(std::process::id().to_string());
+        // Each Opening Builds Its Own Folder: Windows Cannot Delete the One the Page Shown Before Still Holds Open.
+        static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let opening = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let folder = cache.join(page.folder()).join(format!("{}-{opening}", std::process::id()));
         let (workspace, node) = match build(&folder, page.title(), outline) {
             Ok(built) => built,
             Err(error) => {
@@ -189,12 +192,14 @@ fn candidates(bin: &Path, name: &str) -> Vec<PathBuf> {
 
 /// A fresh graph in `folder` with `outline`, and its page titled `title`.
 pub(crate) fn build(folder: &Path, title: &str, outline: &Outline) -> Result<(Workspace, kastalia_domain::NodeId), String> {
-    // The Folder Is This Process's Own; What an Earlier Run Left There Goes First, and Other Runs'
-    // Folders Once They Are a Day Old, Since No Window Has Them Open Any More.
+    // The Folder Is This Opening's Own. This Process's Earlier Openings Go When Nothing Holds Them
+    // Open Any More, and Other Runs' Folders Once They Are a Day Old.
+    let process = format!("{}-", std::process::id());
     if let Some(entries) = folder.parent().and_then(|parent| std::fs::read_dir(parent).ok()) {
         for entry in entries.flatten() {
             let stale = entry.metadata().and_then(|metadata| metadata.modified()).ok().and_then(|modified| modified.elapsed().ok());
-            if entry.path() != folder && stale.is_some_and(|age| age > std::time::Duration::from_secs(24 * 60 * 60)) {
+            let earlier = entry.file_name().to_string_lossy().starts_with(&process);
+            if entry.path() != folder && (earlier || stale.is_some_and(|age| age > std::time::Duration::from_secs(24 * 60 * 60))) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
