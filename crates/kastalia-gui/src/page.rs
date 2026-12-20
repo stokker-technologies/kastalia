@@ -544,9 +544,10 @@ impl Outliner {
             // A File Block's Own File Is Its Body; Any Other File Rows Show Under It.
             let own = kastalia_domain::file_block::source(&node.content);
             let files: Vec<File> = node.files.iter().filter(|file| Some(file.hash.as_str()) != own).cloned().collect();
-            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, graph.task(id), template, number, scale))
+            let document = graph.in_document(id);
+            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, graph.task(id), template, number, scale, document))
         });
-        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale)) = shown else {
+        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale, document)) = shown else {
             return div().into_any_element();
         };
         // While Edited, the Block Takes the Size of the Text Typed, So a New Heading Grows at Once.
@@ -650,6 +651,7 @@ impl Outliner {
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
+                    .document(document)
                     .number(number)
                     .line_scale(scale)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))

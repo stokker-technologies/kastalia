@@ -2063,6 +2063,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, _, cx| this.show_whats_new(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::restructure::TurnIntoPage, window, cx| this.turn_current_into_page(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::document::ToggleDocumentLayout, _, cx| this.toggle_current_document(cx)))
             .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
@@ -4037,6 +4038,23 @@ pub(crate) mod tests {
         // The Tasks View Lists It
         act(window, cx, |window, cx| window.press("alt-6", cx));
         outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Tasks));
+    }
+
+    #[gpui_kit::test]
+    fn a_page_switches_to_document_layout_and_back_in_one_undo(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let page = outliner.update(cx, |this, _| this.workspace.page("Essay").unwrap());
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::document::ToggleDocumentLayout), cx));
+        outliner.read_with(cx, |this, _| assert!(!this.is_document(page), "only an open page switches"));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::document::ToggleDocumentLayout), cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.is_document(page));
+            let first = this.workspace.read(|graph| graph.node(page).unwrap().children[0]);
+            assert!(this.workspace.read(|graph| graph.in_document(first)), "its blocks show as paragraphs");
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::app::UndoEdit), cx));
+        outliner.read_with(cx, |this, _| assert!(!this.is_document(page), "one undo brings the outline back"));
     }
 
     #[gpui_kit::test]

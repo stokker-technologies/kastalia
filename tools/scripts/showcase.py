@@ -100,6 +100,12 @@ class Scene:
     after: tuple[str, ...] = ()
 
 
+def version() -> str:
+    """The workspace version, which What's New counts as seen."""
+    match = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)
+    return match.group(1) if match else "0.0.0"
+
+
 def page(title: str) -> tuple[str, ...]:
     """Opens the page `title` through the page search."""
     return ("key escape", "key secondary-k", "wait 400", f"type {title}", "wait 600", "key enter", "wait 1000")
@@ -226,13 +232,13 @@ class Profile:
         return environment
 
     def settings(self, theme: str | None, agents: tuple[str, ...] = ()) -> None:
-        """Writes settings that skip the welcome guide and pick `theme`, or follow the system. The
+        """Writes settings that skip the welcome guide and What's New and pick `theme`, or follow the system. The
         right sidebar shows Agent Edits, and `agents` may edit the graph without asking."""
         self.folder.mkdir(parents=True, exist_ok=True)
         choice = f'{{ named = "{theme}" }}' if theme else '"system"'
         allowed = ", ".join(f'"{agent}"' for agent in agents)
         (self.folder / "settings.toml").write_text(
-            f'theme = {choice}\nwelcomed = true\npanel = "agent-edits"\n\n[agents]\n{GRAPH} = [{allowed}]\n\n'
+            f'theme = {choice}\nwelcomed = true\nwhats_new = "{version()}"\npanel = "agent-edits"\n\n[agents]\n{GRAPH} = [{allowed}]\n\n'
             "[updates]\nautomatic = false\n",
             encoding="utf-8",
         )

@@ -259,6 +259,7 @@ pub struct BlockRow {
     bullet: Option<Decorate>,
     number: Option<usize>,
     line_scale: f32,
+    document: bool,
 }
 
 /* === Enums === */
@@ -836,7 +837,16 @@ impl BlockRow {
             bullet: None,
             number: None,
             line_scale: 1.,
+            document: false,
         }
+    }
+
+    /// Lays the block out as a paragraph of a document page: no nesting guides, a bullet that shows
+    /// only on hover (still a drag handle and menu), and paragraph spacing. Numbers and a collapsed
+    /// block's bullet stay, since they carry meaning.
+    pub fn document(mut self, document: bool) -> Self {
+        self.document = document;
+        self
     }
 
     /// How much taller than a line of body text the block's first line is, such as a heading's, so
@@ -879,7 +889,8 @@ impl RenderOnce for BlockRow {
         let parent = self.has_children;
         let collapsed = parent && self.collapsed;
         let toggle = self.on_toggle;
-        let guides = indent_guides(self.depth, &palette);
+        let guides = if self.document { Vec::new() } else { indent_guides(self.depth, &palette) };
+        let hidden = self.spacer || (self.document && self.number.is_none() && !collapsed);
         let arrow =
             div().id("arrow").w(px(ARROW)).h(line_px(cx) * self.line_scale).flex().items_center().justify_center().flex_shrink_0().when(
                 parent,
@@ -902,7 +913,7 @@ impl RenderOnce for BlockRow {
                     .items_center()
                     .justify_center()
                     .when(collapsed, |halo| halo.bg(palette.plate))
-                    .when(self.spacer, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
+                    .when(hidden, |halo| halo.opacity(0.).group_hover("block", |style| style.opacity(1.)))
                     .when(self.number.is_none(), |halo| {
                         halo.child(div().size(px(6.)).rounded_full().bg(if collapsed { palette.ink } else { palette.faint }))
                     })
@@ -930,7 +941,9 @@ impl RenderOnce for BlockRow {
             .flex_row()
             .items_start()
             .pl(px(self.depth as f32 * INDENT))
-            .py(px(1.))
+            // A Paragraph's Text Lines Up With the Page Title; Its Arrow and Bullet Sit in the Margin.
+            .when(self.document, |row| row.ml(px(-(ARROW + BULLET))))
+            .py(px(if self.document { 4. } else { 1. }))
             .children(guides)
             .child(arrow)
             .child(bullet)

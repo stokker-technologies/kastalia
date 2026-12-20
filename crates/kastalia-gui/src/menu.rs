@@ -157,6 +157,7 @@ impl Menus {
                 MenuItem::action("Zoom Out of Block", ZoomOut),
                 MenuItem::action("Collapse All Blocks", CollapseAll),
                 MenuItem::action("Expand All Blocks", ExpandAll),
+                MenuItem::action("Document Layout", crate::document::ToggleDocumentLayout),
                 MenuItem::separator(),
                 MenuItem::action("Increase Text Size", IncreaseTextSize),
                 MenuItem::action("Decrease Text Size", DecreaseTextSize),

@@ -299,6 +299,16 @@ ticking a page ticks its branch; the ticked pages export as one PDF in tree orde
 `Exporter::export_pages`, each page after the first opening with the template's `section` helper.
 The dialog also picks the format and the template before asking where to save.
 
+### Document Pages
+
+A page with the property `layout: document` (`kastalia_domain::layout`) is for long-form writing:
+the app lays its blocks out as the PDF export prints them, as paragraphs with children indented,
+with no nesting guides and with bullets that show only on hover (still the drag handle and block
+menu; numbers and a collapsed block's bullet stay). Editing is unchanged, so Enter still starts the
+next paragraph. View > Document Layout, the page menu and the command palette switch it as one
+undoable edit, and Markdown export writes such a page as paragraphs separated by blank lines with
+the flag in its front matter, so it comes back as a document when imported.
+
 ## Edits and History
 
 The workspace checks each edit and lowers it to field operations. Storage reserves their

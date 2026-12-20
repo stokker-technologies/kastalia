@@ -46,7 +46,7 @@ impl Outliner {
         let result = self.workspace.block_to_page(block);
         if let Some(page) = self.report(result) {
             let title = self.workspace.read(|graph| graph.display_title(page));
-            self.status = Some(format!("Turned the block into {title}").into());
+            self.inform(format!("Turned the block into {title}"));
         }
         cx.notify();
     }

@@ -39,6 +39,7 @@ mod connect;
 mod derived;
 mod diagram;
 mod dialog;
+mod document;
 mod dragdrop;
 mod drawing;
 mod error;
