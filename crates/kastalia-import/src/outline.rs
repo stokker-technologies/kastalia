@@ -226,7 +226,7 @@ fn plan(graph: &Graph, graph_id: NodeId, origin: &str, page: &Page, sources: &Ha
     };
     let (target, create) = if graph.node(derived).is_some() {
         (derived, None)
-    } else if let Some(existing) = graph.find_page(&page.title) {
+    } else if let Some(existing) = graph.find_titled(&page.title) {
         (existing, None)
     } else if graph.tombstone(derived).is_some() {
         return (None, page.blocks.iter().map(count).sum());

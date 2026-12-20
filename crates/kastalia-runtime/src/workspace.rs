@@ -582,11 +582,11 @@ impl Workspace {
         let mut rename = self.read(|graph| kastalia_domain::rename::rename(graph, page, title))?;
         let title = namespace::canonical(title);
         // Checked Before Pages Are Created Above It, So a Refused Rename Leaves Nothing Behind.
-        if self.read(|graph| graph.find_page(&title)).is_some_and(|other| other != page) {
+        if self.read(|graph| graph.find_titled(&title)).is_some_and(|other| other != page) {
             return Err(Error::Refused(kastalia_domain::Error::TitleTaken(title)));
         }
         for above in namespace::ancestor_titles(&title) {
-            if let Some(parent) = self.read(|graph| graph.find_page(&above).filter(|above| graph.is_page_within(*above, page))) {
+            if let Some(parent) = self.read(|graph| graph.find_titled(&above).filter(|above| graph.is_page_within(*above, page))) {
                 return Err(Error::Refused(kastalia_domain::Error::PageCycle { page, parent }));
             }
         }
@@ -643,7 +643,7 @@ impl Workspace {
         let mut last = None;
         for count in 1..=parts.len() {
             let path = parts[..count].join(&namespace::SEPARATOR.to_string());
-            let page = match self.read(|graph| graph.find_page(&path)) {
+            let page = match self.read(|graph| graph.find_titled(&path)) {
                 Some(page) if self.read(|graph| graph.node(page).is_some_and(|node| node.journal.is_some())) && count < parts.len() => {
                     return Err(Error::Refused(kastalia_domain::Error::NotNamespaced(page)));
                 }

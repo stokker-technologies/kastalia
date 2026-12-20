@@ -121,6 +121,13 @@ title. Opening a slash title creates the missing pages above it in one `ArrangeP
 `Workspace::rename_page` renames and moves, and `Workspace::arrange_namespaces` gives the pages of
 older graphs and imports their own names ([storage](storage.md#page-namespaces)).
 
+A page answers to other names through its `alias` property, `alias: JS, ECMAScript`
+(`kastalia_domain::alias`). `Graph::find_page` and the index fall back to an alias when no page has
+the title, so a link, an embed, the search palette, `[[` completion and the graph view all reach the
+page, and its linked references and reference count include links written with an alias. A page's
+own title always wins over another page's alias. Markdown import reads Logseq's `alias::` and
+Obsidian's `aliases` into it.
+
 ## Metadata
 
 Pages and blocks describe themselves in the shape Harmos' `Metadata` and dokime use, so All Pages,

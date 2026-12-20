@@ -18,8 +18,8 @@
 //
 // A page is titled by its `title` property, else by its file name, where Logseq's `___` and `%2F`
 // stand for a namespace `/`. A file named as a day, `2026_12_18` or `2026-12-18`, is that journal
-// day. YAML front matter and leading `key:: value` lines are page properties; `tags` and `alias` come
-// over as tags and text. Images and files a block embeds, `![…](path)` or Obsidian's `![[name]]`, are
+// day. YAML front matter and leading `key:: value` lines are page properties; `tags` come
+// over as tags, and `alias` or `aliases` as the page's aliases. Images and files a block embeds, `![…](path)` or Obsidian's `![[name]]`, are
 // attached to the block when the file is in the folder.
 //
 // An outline folder is the same layout written in Kastalia's own markup, such as the showcase graph
@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 // Third Party Imports
+use kastalia_domain::alias::ALIAS;
 use kastalia_domain::edits::Entry;
 use kastalia_domain::metadata::{TAGS, tag_key};
 use kastalia_domain::outline::{self, TextBlock, kind_of};
@@ -298,6 +299,16 @@ fn entries(key: &str, value: &str) -> Vec<Entry> {
                 },
             })
             .collect();
+    }
+    // Logseq's `alias::` and Obsidian's `aliases` Are One Alias List.
+    if key == ALIAS || key == "aliases" {
+        return vec![Entry {
+            key: ALIAS.into(),
+            value: Property {
+                kind: PropertyKind::Text,
+                value: kastalia_domain::alias::parse(value).join(", "),
+            },
+        }];
     }
     vec![Entry {
         key,
@@ -661,7 +672,7 @@ mod tests {
         let page = &outline.pages[0];
         assert_eq!(page.title, "Trip");
         let keys: Vec<_> = page.properties.iter().map(|entry| entry.key.as_str()).collect();
-        assert_eq!(keys, ["tags/travel", "aliases"]);
+        assert_eq!(keys, ["tags/travel", "alias"]);
         let shape: Vec<(String, Vec<String>)> = page
             .blocks
             .iter()

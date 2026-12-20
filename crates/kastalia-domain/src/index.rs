@@ -69,6 +69,10 @@ pub struct Index {
     /// Each node's `tags` property, as normalized key and tag as written, and the nodes carrying each.
     owned: HashMap<NodeId, Vec<(String, String)>>,
     owners: HashMap<String, BTreeSet<NodeId>>,
+
+    /// Each page's normalized aliases, and the pages claiming each alias.
+    aliased: HashMap<NodeId, Vec<String>>,
+    aliases: HashMap<String, BTreeSet<NodeId>>,
 }
 
 /// One page or block that a search found.
@@ -105,8 +109,10 @@ impl Index {
             return Vec::new();
         }
         let mut pages: Vec<(u8, &str, NodeId)> =
-            self.keys.iter().filter_map(|(id, key)| title_rank(key, &query, &words).map(|rank| (rank, key.as_str(), *id))).collect();
+            self.names().filter_map(|(id, key)| title_rank(key, &query, &words).map(|rank| (rank, key, id))).collect();
         pages.sort_unstable();
+        let mut seen = BTreeSet::new();
+        pages.retain(|(_, _, id)| seen.insert(*id));
         let mut hits: Vec<Hit> = pages
             .into_iter()
             .take(limit)
@@ -173,16 +179,16 @@ impl Index {
         let query = normalize(prefix);
         let words: Vec<&str> = query.split_whitespace().collect();
         let mut found: Vec<(u8, usize, &str, NodeId)> = self
-            .keys
-            .iter()
-            .filter(|(id, key)| !key.is_empty() && graph.node(**id).is_some_and(|node| node.journal.is_none() || !query.is_empty()))
+            .names()
+            .filter(|(id, key)| !key.is_empty() && graph.node(*id).is_some_and(|node| node.journal.is_none() || !query.is_empty()))
             .filter_map(|(id, key)| {
                 let rank = if words.is_empty() { Some(1) } else { title_rank(key, &query, &words) };
-                rank.map(|rank| (rank, key.chars().count(), key.as_str(), *id))
+                rank.map(|rank| (rank, key.chars().count(), key, id))
             })
             .collect();
         found.sort_unstable();
-        found.into_iter().take(limit).map(|(_, _, _, id)| id).collect()
+        let mut seen = BTreeSet::new();
+        found.into_iter().filter(|(_, _, _, id)| seen.insert(*id)).take(limit).map(|(_, _, _, id)| id).collect()
     }
 
     /// Indexes every node of `graph`.
@@ -230,7 +236,15 @@ impl Index {
                 Kind::Page => {
                     let key = normalize(&graph.page_title(id));
                     self.pages.entry(key.clone()).or_default().insert(id);
-                    self.keys.insert(id, key);
+                    self.keys.insert(id, key.clone());
+                    let aliases: Vec<String> =
+                        crate::alias::aliases(node).iter().map(|alias| normalize(alias)).filter(|alias| *alias != key).collect();
+                    if !aliases.is_empty() {
+                        for alias in &aliases {
+                            self.aliases.entry(alias.clone()).or_default().insert(id);
+                        }
+                        self.aliased.insert(id, aliases);
+                    }
                     if let Some(parent) = node.properties.get(crate::namespace::PARENT).and_then(|value| NodeId::parse(&value.value)) {
                         self.parents.insert(id, parent);
                         self.children.entry(parent).or_default().insert(id);
@@ -266,6 +280,14 @@ impl Index {
     }
 
     fn forget(&mut self, id: NodeId) {
+        for alias in self.aliased.remove(&id).unwrap_or_default() {
+            if let Some(pages) = self.aliases.get_mut(&alias) {
+                pages.remove(&id);
+                if pages.is_empty() {
+                    self.aliases.remove(&alias);
+                }
+            }
+        }
         for (key, _) in self.owned.remove(&id).unwrap_or_default() {
             if let Some(nodes) = self.owners.get_mut(&key) {
                 nodes.remove(&id);
@@ -309,14 +331,46 @@ impl Index {
         }
     }
 
-    /// The page titled `title`, ignoring case and surrounding space.
+    /// The page titled `title`, ignoring case and surrounding space, or else the page listing it
+    /// as an alias.
     pub fn find_page(&self, title: &str) -> Option<NodeId> {
-        self.pages.get(&normalize(title))?.first().copied()
+        let key = normalize(title);
+        self.pages.get(&key).or_else(|| self.aliases.get(&key))?.first().copied()
     }
 
-    /// How many blocks reference `page`.
+    /// The aliases of `page`, normalized.
+    pub fn aliases_of(&self, page: NodeId) -> &[String] {
+        self.aliased.get(&page).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every name a page answers to, its title and then its aliases, normalized. An alias that is
+    /// another page's title belongs to that page, so it is left out.
+    fn names(&self) -> impl Iterator<Item = (NodeId, &str)> {
+        let titles = self.keys.iter().map(|(id, key)| (*id, key.as_str()));
+        let aliases = self
+            .aliased
+            .iter()
+            .flat_map(|(id, aliases)| aliases.iter().map(move |alias| (*id, alias.as_str())))
+            .filter(|(_, alias)| !self.pages.contains_key(*alias));
+        titles.chain(aliases)
+    }
+
+    /// The normalized names that link to `page`: its title, then its aliases that no other page has
+    /// as its title.
+    fn link_keys(&self, page: NodeId) -> Vec<&str> {
+        let mut keys: Vec<&str> = self.keys.get(&page).map(String::as_str).into_iter().collect();
+        keys.extend(self.aliases_of(page).iter().map(String::as_str).filter(|alias| !self.pages.contains_key(*alias)));
+        keys
+    }
+
+    /// The blocks referencing any name of `page`.
+    fn targeting(&self, page: NodeId) -> BTreeSet<NodeId> {
+        self.link_keys(page).into_iter().filter_map(|key| self.targets.get(key)).flatten().copied().collect()
+    }
+
+    /// How many blocks reference `page`, by its title or an alias.
     pub fn reference_count(&self, page: NodeId) -> usize {
-        self.keys.get(&page).and_then(|key| self.targets.get(key)).map_or(0, BTreeSet::len)
+        self.targeting(page).len()
     }
 
     /// How many blocks reference block `block` by its id, embeds included.
@@ -334,10 +388,15 @@ impl Index {
     /// Blocks on other pages that reference `page`, grouped by page in page order, each group in
     /// outline order.
     pub fn backlinks(&self, graph: &Graph, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
-        let Some(key) = self.keys.get(&page) else { return Vec::new() };
+        let keys = self.link_keys(page);
+        if keys.is_empty() {
+            return Vec::new();
+        }
         // A `#tag` Tags the Block; Only `[[Links]]` Are References. Tagged Blocks Are Listed Apart.
-        let blocks = self.targets.get(key).into_iter().flatten().copied().filter(|id| {
-            self.entries.get(id).is_some_and(|entry| entry.references.iter().any(|(k, _, kind)| k == key && *kind == ReferenceKind::Link))
+        let blocks = self.targeting(page).into_iter().filter(|id| {
+            self.entries
+                .get(id)
+                .is_some_and(|entry| entry.references.iter().any(|(k, _, kind)| keys.contains(&k.as_str()) && *kind == ReferenceKind::Link))
         });
         group(graph, page, blocks)
     }
@@ -357,12 +416,9 @@ impl Index {
     /// Blocks on other pages that mention `page`'s title as plain words without referencing it.
     pub fn unlinked(&self, graph: &Graph, page: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
         let Some(key) = self.keys.get(&page).filter(|key| !key.is_empty()) else { return Vec::new() };
-        let linked = self.targets.get(key);
-        let blocks = self
-            .entries
-            .iter()
-            .filter(|(id, entry)| linked.is_none_or(|linked| !linked.contains(id)) && crate::graph::mentions(&entry.plain, key))
-            .map(|(id, _)| *id);
+        let linked = self.targeting(page);
+        let blocks =
+            self.entries.iter().filter(|(id, entry)| !linked.contains(id) && crate::graph::mentions(&entry.plain, key)).map(|(id, _)| *id);
         group(graph, page, blocks)
     }
 
@@ -504,6 +560,41 @@ mod tests {
         index.update(&fixture.graph, [block]);
         assert_eq!(index.backlinks(&fixture.graph, fixture.popular), fixture.graph.backlinks(fixture.popular));
         assert_eq!(index.tags(), fixture.graph.tags());
+    }
+
+    #[test]
+    fn aliases_find_complete_and_collect_references() {
+        let mut fixture = fixture::generate(Shape::SMALL);
+        let mut index = Index::build(&fixture.graph);
+        let (page, other) = (fixture.pages[3], fixture.pages[4]);
+        let taken = fixture.graph.page_title(other);
+        Edit::from(crate::SetProperty {
+            node: page,
+            key: crate::alias::ALIAS.into(),
+            value: Some(crate::Property {
+                kind: crate::PropertyKind::Text,
+                value: format!("Zebra Nickname, {taken}"),
+            }),
+        })
+        .commit_to(&mut fixture.graph)
+        .unwrap();
+        index.update(&fixture.graph, [page]);
+        assert_eq!(index.find_page("zebra nickname"), Some(page));
+        assert_eq!(index.find_page(&taken), Some(other), "another page's title wins over an alias");
+        assert_eq!(index.complete(&fixture.graph, "zebra", 5), [page]);
+        assert_eq!(index.search(&fixture.graph, "zebra nick", 5)[0].node, page);
+
+        let block = fixture.graph.node(fixture.pages[9]).unwrap().children[0];
+        Edit::from(EditBlock {
+            block,
+            content: "about [[Zebra Nickname]]".into(),
+        })
+        .commit_to(&mut fixture.graph)
+        .unwrap();
+        index.update(&fixture.graph, [block]);
+        assert!(index.reference_count(page) >= 1);
+        assert!(index.backlinks(&fixture.graph, page).iter().any(|(_, blocks)| blocks.contains(&block)));
+        assert_eq!(fixture.graph.find_page("Zebra Nickname"), Some(page));
     }
 
     #[test]

@@ -88,11 +88,18 @@ impl GraphLayout {
     /// Lays out every page with a simple spring embedding: references pull, all pages repel.
     pub fn compute(graph: &Graph) -> Self {
         let pages = graph.pages();
-        let index: BTreeMap<String, usize> = pages
-            .iter()
-            .enumerate()
-            .filter_map(|(position, id)| graph.node(*id).map(|_| (normalize(&graph.page_title(*id)), position)))
-            .collect();
+        let mut index: BTreeMap<String, usize> = BTreeMap::new();
+        // Aliases Point at Their Page, So an Alias Never Draws a Circle of Its Own; Titles Win.
+        for (position, id) in pages.iter().enumerate() {
+            for alias in graph.node(*id).map(kastalia_domain::alias::aliases).unwrap_or_default() {
+                index.insert(normalize(&alias), position);
+            }
+        }
+        for (position, id) in pages.iter().enumerate() {
+            if graph.node(*id).is_some() {
+                index.insert(normalize(&graph.page_title(*id)), position);
+            }
+        }
         let positions_of: HashMap<NodeId, usize> = pages.iter().enumerate().map(|(position, id)| (*id, position)).collect();
         let mut edges: Vec<(usize, usize)> = graph
             .page_links()
