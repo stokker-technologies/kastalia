@@ -701,10 +701,26 @@ impl Outliner {
                 }))
             });
         HoverTools::new(("drawing-tools", key(id)), content)
-            .tool(ToolButton::new("copy", "copy").on_click(cx.listener(move |this, _, _, cx| {
+            .copy(
+                "Copy Image",
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.copy_drawing(&copied, cx);
+                }),
+            )
+            .expand(
+                "Expand",
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.start_sketch(id, window, cx);
+                    this.expand_sketch(cx);
+                }),
+            )
+            .export(self.figure_export_button(id, cx))
+            .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.copy_drawing(&copied, cx);
-            })))
+                this.edit(id, Caret::End, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -772,7 +788,9 @@ impl Outliner {
         let (brushes, colours): (Vec<_>, Vec<_>) = (brushes.collect(), colours.into_iter().collect());
         let separator = || board::separator(palette);
         let view = match on_board {
-            None => h_stack().child(ToolButton::new("expand", "maximize-2").on_click(cx.listener(|this, _, _, cx| this.expand_sketch(cx)))),
+            None => h_stack().child(
+                ToolButton::new("expand", "maximize-2").tooltip("Expand").on_click(cx.listener(|this, _, _, cx| this.expand_sketch(cx))),
+            ),
             Some(view) => board::view_tools(view.zoom, palette, cx, Self::zoom_board, |this, cx| {
                 this.stop_sketch(cx);
             }),
@@ -782,14 +800,24 @@ impl Outliner {
             .child(separator())
             .children(colours)
             .child(separator())
-            .child(ToolButton::new("image", "image-plus").on_click(cx.listener(|this, _, window, cx| this.insert_pictures(window, cx))))
+            .child(
+                ToolButton::new("image", "image-plus")
+                    .tooltip("Insert Image")
+                    .on_click(cx.listener(|this, _, window, cx| this.insert_pictures(window, cx))),
+            )
             .when(sketch.selected.is_some(), |toolbar| {
-                toolbar.child(ToolButton::new("delete-selected", "trash").on_click(cx.listener(|this, _, _, cx| {
-                    this.delete_selected(cx);
-                })))
+                toolbar.child(ToolButton::new("delete-selected", "trash").tooltip("Delete Selection").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.delete_selected(cx);
+                    },
+                )))
             })
             .child(self.figure_export_button(sketch.block, cx))
-            .child(ToolButton::new("undo", "undo-2").on_click(cx.listener(|this, _, window, cx| this.history(true, window, cx))))
+            .child(
+                ToolButton::new("undo", "undo-2")
+                    .tooltip("Undo")
+                    .on_click(cx.listener(|this, _, window, cx| this.history(true, window, cx))),
+            )
             .child(separator())
             .child(view)
             .child(separator())

@@ -192,11 +192,23 @@ pub fn view_tools(
 ) -> Div {
     h_stack()
         .gap_0p5()
-        .child(ToolButton::new("zoom-out", "zoom-out").on_click(cx.listener(move |this, _, _, cx| zoom_by(this, Some(1. / ZOOM_STEP), cx))))
+        .child(
+            ToolButton::new("zoom-out", "zoom-out")
+                .tooltip("Zoom Out")
+                .on_click(cx.listener(move |this, _, _, cx| zoom_by(this, Some(1. / ZOOM_STEP), cx))),
+        )
         .child(div().min_w(px(44.)).text_center().text_size(ui(12.)).text_color(palette.muted).child(format!("{:.0}%", zoom * 100.)))
-        .child(ToolButton::new("zoom-in", "zoom-in").on_click(cx.listener(move |this, _, _, cx| zoom_by(this, Some(ZOOM_STEP), cx))))
-        .child(ToolButton::new("fit", "scan").on_click(cx.listener(move |this, _, _, cx| zoom_by(this, None, cx))))
-        .child(ToolButton::new("shrink", "minimize-2").on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
+        .child(
+            ToolButton::new("zoom-in", "zoom-in")
+                .tooltip("Zoom In")
+                .on_click(cx.listener(move |this, _, _, cx| zoom_by(this, Some(ZOOM_STEP), cx))),
+        )
+        .child(ToolButton::new("fit", "scan").tooltip("Fit").on_click(cx.listener(move |this, _, _, cx| zoom_by(this, None, cx))))
+        .child(
+            ToolButton::new("shrink", "minimize-2")
+                .tooltip("Exit Full Screen")
+                .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+        )
 }
 
 /// The Done button that ends a toolbar.
