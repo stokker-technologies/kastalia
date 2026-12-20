@@ -170,7 +170,7 @@ impl Outliner {
         let block = self.editing;
         cx.defer_in(window, move |this, window, cx| {
             let inside = this.code.focus_handle(cx).is_focused(window) || this.code_language.focus_handle(cx).is_focused(window);
-            if inside || this.coding.is_none() || this.editing != block {
+            if inside || this.palette_state.open || this.coding.is_none() || this.editing != block {
                 return;
             }
             this.commit_text(window, cx);
@@ -187,7 +187,7 @@ impl Outliner {
     }
 
     /// Writes the code box's text into the block editor as the whole fence.
-    fn mirror_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn mirror_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(coding) = &self.coding else { return };
         let (body, cursor) = {
             let code = self.code.read(cx);

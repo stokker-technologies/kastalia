@@ -37,7 +37,7 @@ pub const RECENT: usize = 12;
 
 /* === Structs === */
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
     /// `system`, or the name of a theme to use regardless of the system appearance.
@@ -80,6 +80,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_template: Option<String>,
 
+    /// Player controls and local listening history.
+    #[serde(skip_serializing_if = "Playback::is_default")]
+    pub playback: Playback,
+
     /// How the app looks for new releases.
     #[serde(skip_serializing_if = "Updates::is_default")]
     pub updates: Updates,
@@ -87,6 +91,15 @@ pub struct Settings {
     /// Whether the welcome guide was offered, which happens once, on the first launch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub welcomed: bool,
+}
+
+/// The `[playback]` table.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Playback {
+    pub volume: f32,
+    pub speed: f32,
+    pub remember_positions: bool,
 }
 
 /// The `[updates]` table.
@@ -169,6 +182,9 @@ impl Settings {
             }
         }
         let mut settings: Self = parsed.and_then(Result::ok).unwrap_or_default();
+        let playback = &mut settings.playback;
+        playback.volume = if playback.volume.is_nan() { 1. } else { playback.volume.clamp(0., 1.) };
+        playback.speed = if playback.speed.is_nan() { 1. } else { playback.speed.clamp(0.5, 3.) };
         // The Built-In Themes Were Once Named Stokker Light and Stokker Dark.
         if let Choice::Named(name) = &mut settings.theme
             && let Some(plain) = name.strip_prefix("Stokker ").filter(|plain| matches!(*plain, "Light" | "Dark"))
@@ -181,10 +197,9 @@ impl Settings {
     /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
     /// disk mid-write leaves the previous settings whole.
     pub fn save(&self, path: &Path) {
-        let result = toml::to_string_pretty(self).map_err(|error| error.to_string()).and_then(|text| {
-            let temporary = path.with_extension("toml.tmp");
-            write_synced(&temporary, &text).and_then(|()| std::fs::rename(&temporary, path)).map_err(|error| error.to_string())
-        });
+        let result = toml::to_string_pretty(self)
+            .map_err(|error| error.to_string())
+            .and_then(|text| write_atomic(path, &text).map_err(|error| error.to_string()));
         if let Err(error) = result {
             tracing::warn!(%error, path = %path.display(), "cannot save settings");
         }
@@ -196,6 +211,22 @@ impl Settings {
         recent.retain(|existing| !existing.eq_ignore_ascii_case(title));
         recent.insert(0, title.to_owned());
         recent.truncate(RECENT);
+    }
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            volume: 1.,
+            speed: 1.,
+            remember_positions: true,
+        }
+    }
+}
+
+impl Playback {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -270,6 +301,13 @@ pub fn cache_dir() -> PathBuf {
         .join("kastalia")
 }
 
+/// Flush a sibling file before replacing the previous version.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    write_synced(&temporary, text)?;
+    std::fs::rename(temporary, path)
+}
+
 /* === Private Functions === */
 
 /// Writes `text` to `path` and flushes it to disk before returning, so a rename over the old file
@@ -286,6 +324,27 @@ fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn playback_is_optional_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.toml");
+        assert!(!toml::to_string(&Settings::default()).unwrap().contains("playback"));
+        std::fs::write(&path, "[playback]\nvolume = -0.1\nspeed = 8\nremember_positions = false").unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(
+            settings.playback,
+            Playback {
+                volume: 0.,
+                speed: 3.,
+                remember_positions: false
+            }
+        );
+        settings.save(&path);
+        assert_eq!(Settings::load(&path), settings);
+        std::fs::write(&path, "[playback]\nvolume = nan\nspeed = -1").unwrap();
+        assert_eq!(Settings::load(&path).playback, Playback { speed: 0.5, ..Playback::default() });
+    }
 
     #[::core::prelude::v1::test]
     fn settings_round_trip_and_recent_stays_bounded() {
@@ -314,7 +373,7 @@ mod tests {
         };
         settings.save(&path);
         assert_eq!(Settings::load(&path), settings);
-        assert!(!root.path().join("settings.toml.tmp").exists());
+        assert!(!path.with_extension(format!("{}.tmp", std::process::id())).exists());
 
         std::fs::write(&path, "theme = [unclosed").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());

@@ -100,7 +100,7 @@ impl Outliner {
                 let command = action.name().rsplit("::").next().unwrap_or_default().to_owned();
                 let keys = shortcuts
                     .iter()
-                    .find(|shortcut| shortcut.command == command && shortcut.context == "Global")
+                    .find(|shortcut| shortcut.command == command && (shortcut.context == "Global" || shortcut.context == "Editor"))
                     .map(|shortcut| crate::shortcuts::keys_label(&shortcut.keys, mac));
                 Command { title, path, action, keys }
             })
@@ -119,6 +119,9 @@ impl Outliner {
             return;
         }
         self.palette_state.open = false;
+        if self.editing.is_some() && self.commit_text(window, cx) {
+            self.stop_editing();
+        }
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -156,6 +159,15 @@ impl Outliner {
         let row = index.unwrap_or(self.palette_state.selected);
         let Some(command) = self.palette_state.rows.get(row).and_then(|at| self.palette_state.commands.get(*at)) else { return };
         let action = command.action.boxed_clone();
+        #[cfg(feature = "media")]
+        if action.partial_eq(&crate::media::InsertTimestamp) && self.editing.is_some() {
+            self.palette_state.open = false;
+            let focus = if self.coding.is_some() { self.code.focus_handle(cx) } else { self.editor.focus_handle(cx) };
+            window.focus(&focus, cx);
+            window.dispatch_action(action, cx);
+            cx.notify();
+            return;
+        }
         self.close_palette(window, cx);
         window.dispatch_action(action, cx);
     }

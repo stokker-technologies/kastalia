@@ -95,7 +95,12 @@ impl Outliner {
         let result = self.workspace.page(TITLE);
         let page = self.report(result)?;
         let first = self.workspace.read(|graph| graph.node(page)?.children.first().copied())?;
-        let blocks = outline::parse(GUIDE);
+        let mut blocks = outline::parse(GUIDE);
+        if cfg!(feature = "media")
+            && let Some(write) = blocks.iter_mut().find(|block| block.content == "Write")
+        {
+            write.children.extend(outline::parse("- Play an audio file and press Ctrl+Shift+T (Cmd+Shift+T on macOS) to insert its time. Click a timestamp to play from there."));
+        }
         let edit = self.workspace.read(|graph| outline::paste(graph, first, "", "", &blocks, NodeId::generate));
         let result = match edit {
             Ok(edit) => self.workspace.apply(edit),

@@ -117,6 +117,9 @@ pub enum Action {
     /// Opens the file picker to attach files to the block.
     Attach(FileKind),
 
+    /// Inserts the playback time or an empty call.
+    Timestamp,
+
     /// Writes an empty drawing and opens it for drawing.
     Drawing,
 
@@ -275,7 +278,7 @@ impl Default for Commands {
                 ),
                 command("audio", "Audio", Group::Insert, &["recording", "sound"], "Add a Recording", Action::Attach(FileKind::Audio)),
                 command("video", "Video", Group::Insert, &["movie", "film"], "Add a Video", Action::Attach(FileKind::Video)),
-                command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", wrap("#time(", ")")),
+                command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", Action::Timestamp),
                 command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
                 command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
                 command("raw", "Raw", Group::Format, &["inline code", "monospace", "verbatim"], "` … `", wrap("`", "`")),
@@ -389,6 +392,13 @@ impl Outliner {
         let end = slash.start + 1 + slash.query.len();
         let (text, caret) = match command.action {
             Action::Wrap { before, after } => (format!("{before}{after}"), before.len()),
+            Action::Timestamp => {
+                #[cfg(feature = "media")]
+                if self.insert_timestamp(slash.start..end, window, cx) {
+                    return true;
+                }
+                ("#time()".to_owned(), "#time(".len())
+            }
             Action::Journal(days) => {
                 let today = journal::today();
                 let date = match days {

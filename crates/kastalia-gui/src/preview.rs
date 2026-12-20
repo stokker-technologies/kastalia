@@ -114,20 +114,20 @@ impl Outliner {
     }
 
     /// The card of the link under the pointer, once it has rested there.
-    pub(crate) fn render_link_preview(&self) -> Option<impl IntoElement> {
+    pub(crate) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let preview = self.link_preview.as_ref().filter(|preview| preview.shown)?;
         let palette = self.palette;
         let page = self.workspace.index().find_page(&preview.title);
         let (title, blocks) = match page {
             Some(page) => self.workspace.read(|graph| {
                 let title = graph.node(page).map(|_| graph.display_title(page)).unwrap_or_else(|| preview.title.clone());
-                let blocks: Vec<(usize, text::Rendered)> = graph
+                let blocks: Vec<(NodeId, usize, text::Rendered)> = graph
                     .visible(page)
                     .into_iter()
-                    .filter_map(|(id, depth)| Some((depth, &graph.node(id)?.content)))
-                    .filter(|(_, content)| !content.trim().is_empty())
+                    .filter_map(|(id, depth)| Some((id, depth, &graph.node(id)?.content)))
+                    .filter(|(_, _, content)| !content.trim().is_empty())
                     .take(BLOCKS)
-                    .map(|(depth, content)| (depth, text::Rendered::new(content, &palette, &|target| graph.ref_text(target))))
+                    .map(|(id, depth, content)| (id, depth, text::Rendered::new(content, &palette, &|target| graph.ref_text(target))))
                     .collect();
                 (title, blocks)
             }),
@@ -159,14 +159,14 @@ impl Outliner {
                                 .child(icon("file-text", palette.muted, 14.))
                                 .child(div().font_family(SLAB).text_size(ui(16.)).font_weight(FontWeight::SEMIBOLD).child(title)),
                         )
-                        .children(blocks.into_iter().map(|(depth, content)| {
+                        .children(blocks.into_iter().map(|(id, depth, content)| {
                             h_stack()
                                 .items_start()
                                 .gap_1p5()
                                 .pl(px(depth as f32 * 14.))
                                 .text_size(ui(13.))
                                 .child(div().mt(px(7.)).size(px(4.)).flex_none().rounded_full().bg(palette.faint))
-                                .child(div().flex_1().min_w_0().child(text::element(&content)))
+                                .child(div().flex_1().min_w_0().child(self.render_run(id, content, true, cx)))
                         }))
                         .children(empty.then(|| div().text_size(ui(13.)).text_color(palette.faint).child(note))),
                 ),

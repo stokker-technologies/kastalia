@@ -74,9 +74,15 @@ impl Global for Shortcuts {}
 /// layers `user.toml` over it. Problems are kept in the [`Problems`] global.
 pub fn bind(folder: Option<&Path>, cx: &mut App) {
     let mut problems = Vec::new();
-    let mut table: Table = toml::from_str(DEFAULT).expect("the shipped keybindings parse");
+    #[cfg(feature = "media")]
+    let defaults = DEFAULT;
+    #[cfg(not(feature = "media"))]
+    let defaults = DEFAULT.lines().filter(|line| !line.contains("InsertTimestamp")).collect::<Vec<_>>().join("\n") + "\n";
+    #[cfg(not(feature = "media"))]
+    let defaults = defaults.as_str();
+    let mut table: Table = toml::from_str(defaults).expect("the shipped keybindings parse");
     if let Some(folder) = folder {
-        if let Err(error) = write_files(folder) {
+        if let Err(error) = write_files(folder, defaults) {
             problems.push(format!("Cannot write the keybindings folder: {error}"));
         }
         match std::fs::read_to_string(folder.join("user.toml")).map(|text| toml::from_str::<Table>(&text)) {
@@ -106,6 +112,12 @@ pub fn bind(folder: Option<&Path>, cx: &mut App) {
             };
             match KeyBinding::load(keystrokes, action, predicate.clone(), false, None, cx) {
                 Ok(binding) => {
+                    #[cfg(feature = "media")]
+                    if context == "Editor" && command == "InsertTimestamp" {
+                        let code = Some(Rc::new(KeyBindingContextPredicate::parse("CodeBlock > Input").unwrap()));
+                        bindings
+                            .push(KeyBinding::load(keystrokes, Box::new(crate::media::InsertTimestamp), code, false, None, cx).unwrap());
+                    }
                     bindings.push(binding);
                     shown.push(Shortcut {
                         context: context.clone(),
@@ -159,11 +171,11 @@ fn predicate(context: &str) -> Result<Option<Rc<KeyBindingContextPredicate>>, St
         .map_err(|_| format!("Unknown keybinding context {context:?}"))
 }
 
-fn write_files(folder: &Path) -> std::io::Result<()> {
+fn write_files(folder: &Path, defaults: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let default = folder.join("default.toml");
-    if std::fs::read_to_string(&default).ok().as_deref() != Some(DEFAULT) {
-        std::fs::write(default, DEFAULT)?;
+    if std::fs::read_to_string(&default).ok().as_deref() != Some(defaults) {
+        std::fs::write(default, defaults)?;
     }
     let user = folder.join("user.toml");
     if !user.exists() {
@@ -177,6 +189,26 @@ fn write_files(folder: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn timestamp_command_follows_the_media_feature(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            bind(Some(dir.path()), cx);
+            let enabled = cfg!(feature = "media");
+            assert_eq!(cx.build_action("kastalia::InsertTimestamp", None).is_ok(), enabled);
+            assert_eq!(
+                cx.global::<Shortcuts>()
+                    .0
+                    .iter()
+                    .any(|s| s.command == "InsertTimestamp" && s.context == "Editor" && s.keys == "secondary-shift-t"),
+                enabled
+            );
+            assert_eq!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"), enabled);
+            let menus = crate::menu::Menus::standard(&Default::default(), Default::default());
+            assert_eq!(menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"), enabled);
+        });
+    }
 
     #[::core::prelude::v1::test]
     fn user_bindings_replace_and_remove_defaults() {

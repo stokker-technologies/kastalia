@@ -370,6 +370,11 @@ impl Outliner {
         });
         // Diagrams Are Cached on Disk Only When Settings Are, So Tests Leave No Files Behind.
         let config_dir_cache = config_dir.is_some();
+        #[cfg(feature = "media")]
+        let media =
+            cx.new(|cx| crate::media::MediaPlayer::new(settings.playback, config_dir_cache.then(|| data_dir.join("positions.json")), cx));
+        #[cfg(not(feature = "media"))]
+        let media = cx.new(|_| crate::media::MediaPlayer::default());
         let mut this = Self {
             workspace,
             graph_name,
@@ -449,7 +454,7 @@ impl Outliner {
             preview_task: None,
             last_preview: RefCell::default(),
             attachments: crate::files::Attachments::default(),
-            media: cx.new(|_| crate::media::MediaPlayer::default()),
+            media,
             slash: None,
             slash_dismissed: None,
             completion: None,
@@ -777,7 +782,7 @@ impl Outliner {
             }
             // Focus Moving Into the Code Box Keeps the Block Edited.
             // A Failed Commit Keeps the Edit Open, So the Typed Text Is Not Lost.
-            InputEvent::Blur if self.coding.is_none() => {
+            InputEvent::Blur if self.coding.is_none() && !self.palette_state.open => {
                 if self.commit_text(window, cx) {
                     self.stop_editing();
                 }
@@ -1900,6 +1905,8 @@ impl Render for Outliner {
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
+        #[cfg(feature = "media")]
+        let root = root.on_action(cx.listener(Self::on_insert_timestamp));
         root.relative()
             .flex()
             .flex_col()
@@ -2016,7 +2023,7 @@ impl Render for Outliner {
             .children(self.render_whiteboard(cx))
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
-            .children(self.render_link_preview())
+            .children(self.render_link_preview(cx))
     }
 }
 
@@ -2085,7 +2092,7 @@ pub(crate) mod tests {
     }
 
     /// A keystroke with the platform's command modifier: Cmd on macOS, Ctrl elsewhere.
-    fn secondary(key: &str) -> String {
+    pub(crate) fn secondary(key: &str) -> String {
         format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
     }
 
@@ -2832,7 +2839,7 @@ pub(crate) mod tests {
         cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         outliner.read_with(cx, |this, _| assert!(this.link_preview.as_ref().unwrap().shown));
-        outliner.read_with(cx, |this, _| assert!(this.render_link_preview().is_some(), "the card is drawn"));
+        outliner.update(cx, |this, cx| assert!(this.render_link_preview(cx).is_some(), "the card is drawn"));
         act(window, cx, |window, cx| {
             outliner.update(cx, |this, cx| this.hover_link(run, None, gpui_kit::point(px(400.), px(400.)), window, cx))
         });
@@ -3467,6 +3474,33 @@ pub(crate) mod tests {
         outliner.read_with(cx, |this, _| {
             assert_eq!(this.editing, None);
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```rust\nlet x = 1;\n```");
+        });
+    }
+
+    /// Click a time at the start of the block, just past the bullet.
+    pub(crate) fn click_timestamp(window: &mut Window, block: NodeId, cx: &mut App) {
+        let row = ("block", key(block));
+        let bounds = window.find(row).bounds();
+        let bullet = window.within(row).find("bullet").bounds();
+        let offset = gpui_kit::point(bullet.right() - bounds.left() + px(12.), bullet.center().y - bounds.top());
+        window.click_at(row, offset, cx);
+    }
+
+    #[cfg(not(feature = "media"))]
+    #[gpui_kit::test]
+    fn timestamps_edit_like_plain_text_without_playback(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let block = outliner.update(cx, |this, cx| {
+            let page = this.workspace.today().unwrap();
+            let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block, content: "#time(1:23)".into() }).unwrap();
+            cx.notify();
+            block
+        });
+        act(window, cx, |window, cx| click_timestamp(window, block, cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(block));
+            assert_eq!(this.editor.read(cx).value().as_ref(), "#time(1:23)");
         });
     }
 

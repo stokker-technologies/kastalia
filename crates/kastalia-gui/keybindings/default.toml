@@ -79,6 +79,7 @@
 "secondary-shift-z" = "RedoEdit"
 "secondary-y" = "RedoEdit"
 "secondary-shift-a" = "AttachToBlock"
+"secondary-shift-t" = "InsertTimestamp"
 "secondary-enter" = "CycleTask"
 "shift-up" = "SelectUp"
 "shift-down" = "SelectDown"

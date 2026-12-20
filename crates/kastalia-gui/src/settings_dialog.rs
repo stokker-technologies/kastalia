@@ -323,7 +323,48 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
             writer(entity, |this, window, cx| this.set_zoom(1., window, cx)),
         )
     };
-    page("Appearance").group(SettingGroup::new().item(theme.item()).item(text_size.item()))
+    let page = page("Appearance").group(SettingGroup::new().item(theme.item()).item(text_size.item()));
+    #[cfg(feature = "media")]
+    let page = page.group(playback(entity));
+    page
+}
+
+#[cfg(feature = "media")]
+fn playback(entity: &Entity<Outliner>) -> SettingGroup {
+    let outliner = entity.downgrade();
+    let speed = Row::new("Default Speed", move |_, cx| {
+        let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let current = entity.read(cx).settings.playback.speed;
+        let mut rates = kastalia_media::SPEEDS.to_vec();
+        if !rates.contains(&current) {
+            rates.push(current);
+            rates.sort_by(f32::total_cmp);
+        }
+        let choices = rates
+            .into_iter()
+            .map(|rate| {
+                let pick: Pick = Rc::new(writer(&entity, move |this, _, cx| this.playback_speed(rate, cx)));
+                (format!("{rate}×"), rate == current, pick)
+            })
+            .collect();
+        dropdown("playback-speed", choices).into_any_element()
+    })
+    .resets(reader(entity, false, |this, _| this.settings.playback.speed != 1.), writer(entity, |this, _, cx| this.playback_speed(1., cx)));
+    let remember = Row::new(
+        "Remember Positions",
+        switch(
+            entity,
+            "remember-positions",
+            |this| this.settings.playback.remember_positions,
+            |this, cx| this.remember_positions(!this.settings.playback.remember_positions, cx),
+        ),
+    )
+    .description("Resume recordings on this device. Turning this off clears saved positions.")
+    .resets(
+        reader(entity, false, |this, _| !this.settings.playback.remember_positions),
+        writer(entity, |this, _, cx| this.remember_positions(true, cx)),
+    );
+    SettingGroup::new().title("Playback").item(speed.item()).item(remember.item())
 }
 
 /// Sidebar: which entries the left sidebar lists, and whether the right sidebar is open.

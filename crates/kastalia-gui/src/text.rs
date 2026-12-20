@@ -60,6 +60,8 @@ struct Piece {
     reference: Option<String>,
     url: Option<String>,
     block: Option<NodeId>,
+    #[cfg(feature = "media")]
+    timestamp: Option<(u64, Option<NodeId>)>,
 
     /// Bytes of source before the displayed text starts, such as an opening backtick.
     lead: usize,
@@ -96,6 +98,8 @@ pub enum Hit {
     Reference(String),
     Block(NodeId),
     Url(String),
+    #[cfg(feature = "media")]
+    Timestamp(u64, Option<NodeId>),
     Caret(usize),
 }
 
@@ -192,6 +196,11 @@ impl Rendered {
                 source: inline.source.clone(),
                 reference,
                 url,
+                #[cfg(feature = "media")]
+                timestamp: match inline.kind {
+                    InlineKind::Timestamp { millis, target } => Some((millis, target)),
+                    _ => None,
+                },
                 block: block.map(|(id, _)| id),
                 lead,
             });
@@ -235,6 +244,8 @@ impl Rendered {
                     reference: piece.reference.clone(),
                     url: piece.url.clone(),
                     block: piece.block,
+                    #[cfg(feature = "media")]
+                    timestamp: piece.timestamp,
                     lead: piece.lead + from - piece.display.start,
                 });
             }
@@ -285,6 +296,10 @@ impl Rendered {
         let Some(piece) = self.pieces.iter().find(|piece| piece.display.contains(&display)).or(self.pieces.last()) else {
             return Hit::Caret(0);
         };
+        #[cfg(feature = "media")]
+        if let Some((millis, target)) = piece.timestamp {
+            return if piece.display.contains(&display) { Hit::Timestamp(millis, target) } else { Hit::Caret(piece.source.end) };
+        }
         if let Some(title) = &piece.reference {
             if piece.display.contains(&display) {
                 return Hit::Reference(title.clone());
@@ -484,7 +499,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn timestamps_round_trip_as_markdown_and_hit_as_text() {
+    fn timestamps_round_trip_as_markdown_and_hit_their_label() {
         let palette = Palette::light();
         let source = format!("#time(12:34) and #time( 00:42.5 , (({})) )/#time(1:02)", NodeId(17));
         let markdown = kastalia_export::markdown::to_markdown(&source);
@@ -492,6 +507,13 @@ mod tests {
         let rendered = Rendered::new(&source, &palette, &|_| None);
         assert_eq!(rendered.text, "12:34 and 0:42.500/1:02");
         assert_eq!(rendered.runs[0].color, palette.link);
+        #[cfg(feature = "media")]
+        {
+            assert_eq!(rendered.hit(12), Hit::Timestamp(42500, Some(NodeId(17))));
+            assert_eq!(rendered.hit(20), Hit::Timestamp(62000, None));
+            assert_eq!(rendered.hit(rendered.text.len()), Hit::Caret(source.len()));
+        }
+        #[cfg(not(feature = "media"))]
         assert!(matches!(rendered.hit(12), Hit::Caret(_)));
         assert!(segments(&source, &palette, &Math::new(), &no_worker(), 1., &|_| None).is_none());
     }
