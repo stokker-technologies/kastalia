@@ -165,6 +165,9 @@ the larger host operations.
 1. Call `runtime::Manager::open` with the app data directory, stable local
    registration, graph id and explicit developer mode. Retain the notice receiver.
    Only one manager may own that registration and graph at a time.
+   Call `take_diagnostics` after opening to see which enabled packages failed
+   startup. They remain installed and inactive. Repair and reload them or
+   uninstall them without interrupting other guests.
 2. Warn that the developer package is unsigned. Call `install_local` with a
    folder or a flat `.kastalia-plugin` ZIP. The loader reads the root
    `plugin.toml` (up to 256 KiB) and its named component. ZIP entries must be
@@ -181,10 +184,17 @@ the larger host operations.
    approved snapshot. Call `install_local` again to read changed source.
    A pending update leaves the current version running. Approval starts the
    replacement in isolation before atomically publishing the registry and
-   retiring the old activation. The previous snapshot remains cached.
+   retiring the old activation. For a disabled plugin, approval starts and
+   stops the update in isolation before promotion. The previous snapshot
+   remains cached. Drain `take_diagnostics` after changes for shutdown and
+   cleanup errors. These do not undo a committed change.
 5. `disable` retains approval. `revoke` also clears it. `uninstall` removes the
    local record, device key and package directory. `close` stops guests on
    graph switch while preserving enablement for the next open.
+   All three deactivation operations cancel and drain live work before
+   saving. On `Error::Persistence`, the guest stays inactive in this session.
+   Retry the change before reopening the graph because the saved registry
+   can still authorize the previous activation.
 
 The local registry lives at `plugins/<graph-scope>/registry.json` beneath app
 data. The scope hashes the local registration and graph id together. Each

@@ -54,12 +54,23 @@ struct State {
     developer_mode: bool,
     hosts: BTreeMap<String, Host>,
     notices: mpsc::Sender<Notice>,
+    diagnostics: Vec<Diagnostic>,
 }
 
 /* === Enums === */
 
+/// Per-package failures independent of the result of a registry change.
+#[derive(Debug)]
+pub enum Diagnostic {
+    Startup { package: String, error: Error },
+    Shutdown { package: String, error: Error },
+    Cleanup { package: String, error: Error },
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("plugin stopped but registry change was not saved: {0}")]
+    Persistence(#[source] Box<Error>),
     #[error(transparent)]
     Manifest(#[from] crate::Error),
     #[error(transparent)]
@@ -136,12 +147,17 @@ impl Manager {
                     developer_mode,
                     hosts: BTreeMap::new(),
                     notices,
+                    diagnostics: Vec::new(),
                 };
                 if developer_mode {
                     for (id, plugin) in &state.registry.plugins {
                         if plugin.enabled {
-                            let host = Host::start(&state.registry.packages(), plugin, state.notices.clone()).await?;
-                            state.hosts.insert(id.clone(), host);
+                            match Host::start(&state.registry.packages(), plugin, state.notices.clone()).await {
+                                Ok(host) => {
+                                    state.hosts.insert(id.clone(), host);
+                                }
+                                Err(error) => state.diagnostics.push(Diagnostic::Startup { package: id.clone(), error }),
+                            }
                         }
                     }
                 }
@@ -159,6 +175,11 @@ impl Manager {
 
     pub async fn list(&self) -> Vec<Plugin> {
         self.state.lock().await.registry.plugins.values().cloned().collect()
+    }
+
+    /// Drain startup and housekeeping failures after opening or changing packages.
+    pub async fn take_diagnostics(&self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.state.lock().await.diagnostics)
     }
 
     pub async fn pending_approval(&self, id: &str) -> Result<Option<Release>> {
@@ -212,9 +233,7 @@ impl Manager {
 
     /// Check queued messages again before displaying them.
     pub async fn is_current(&self, notice: &Notice) -> bool {
-        self.state.lock().await.hosts.get(&notice.package).is_some_and(|host| {
-            host.active.generation.get() == notice.generation && host.active.manifest.guest == notice.guest && host.active.live()
-        })
+        self.state.lock().await.hosts.get(&notice.package).is_some_and(|host| host.is_current(notice))
     }
 
     /// Stop all guests without changing persistent enablement.
@@ -279,57 +298,79 @@ impl State {
         };
         package.stage(&self.registry.packages().join(id))?;
         self.registry.save(id, Some(plugin.clone()))?;
-        self.registry.prune(id)?;
+        self.cleanup(id, false);
         Ok(plugin)
     }
 
     async fn change(&mut self, id: &str, change: Change) -> Result<()> {
-        let mut plugin = self.registry.get(id)?.clone();
-        let uninstall = matches!(change, Change::Uninstall);
+        let installed = self.registry.get(id)?;
+        let mut plugin = installed.clone();
         match change {
-            Change::Approve(digest) => {
-                self.require_developer()?;
-                plugin.approve(&digest)?;
-            }
-            Change::Enable => {
-                self.require_developer()?;
-                plugin.enabled = true;
-            }
-            Change::Reload => {
-                self.require_developer()?;
-                if !plugin.enabled {
-                    return Err(Error::Denied("plugin disabled"));
-                }
-            }
-            Change::Disable => plugin.enabled = false,
-            Change::Revoke | Change::Uninstall => {
-                plugin.enabled = false;
-                plugin.grant = None;
-            }
+            Change::Disable | Change::Revoke | Change::Uninstall => return self.deactivate(id, plugin, change).await,
+            Change::Approve(digest) => plugin.approve(&digest)?,
+            Change::Enable => plugin.enabled = true,
+            Change::Reload if !plugin.enabled => return Err(Error::Denied("plugin disabled")),
+            Change::Reload => {}
         }
-        // Start the candidate in isolation. Until the registry rename succeeds it cannot receive commands.
-        let candidate =
-            if plugin.enabled { Some(Host::start(&self.registry.packages(), &plugin, self.notices.clone()).await?) } else { None };
-        if let Err(error) = self.registry.save(id, (!uninstall).then_some(plugin)) {
-            if let Some(host) = candidate {
+        self.require_developer()?;
+        // Only the clone has the proposed release and grant. Validate disabled
+        // updates in isolation too, without publishing a command target.
+        let candidate = if plugin.enabled || plugin.current.digest != installed.current.digest {
+            let host = Host::start(&self.registry.packages(), &plugin, self.notices.clone()).await?;
+            if plugin.enabled {
+                Some(host)
+            } else {
                 host.stop().await?;
+                None
+            }
+        } else {
+            None
+        };
+        // Registry rename is the commit point. The state lock excludes dispatch
+        // until the new host is published. Cleanup cannot roll back a commit.
+        if let Err(error) = self.registry.save(id, Some(plugin)) {
+            if let Some(host) = candidate {
+                self.retire(id, host).await;
             }
             return Err(error);
         }
-        let previous = self.hosts.remove(id);
-        if let Some(host) = &previous {
-            host.active.revoke();
+        if let Some(host) = candidate
+            && let Some(previous) = self.hosts.insert(id.to_owned(), host)
+        {
+            self.retire(id, previous).await;
         }
-        if let Some(host) = candidate {
-            self.hosts.insert(id.to_owned(), host);
+        self.cleanup(id, false);
+        Ok(())
+    }
+
+    async fn deactivate(&mut self, id: &str, mut plugin: Plugin, change: Change) -> Result<()> {
+        if let Some(host) = self.hosts.remove(id) {
+            self.retire(id, host).await;
         }
-        let stopped = if let Some(host) = previous { host.stop().await } else { Ok(()) };
-        if uninstall {
-            fs_remove_package(&self.registry, id)?;
-        } else {
-            self.registry.prune(id)?;
+        plugin.enabled = false;
+        if !matches!(change, Change::Disable) {
+            plugin.grant = None;
         }
-        stopped
+        // On write failure keep the session fail-closed and the record retryable,
+        // even for uninstall. Never delete files still referenced on disk.
+        let uninstall = matches!(change, Change::Uninstall);
+        self.registry.plugins.insert(id.into(), plugin.clone());
+        self.registry.save(id, (!uninstall).then_some(plugin)).map_err(|e| Error::Persistence(Box::new(e)))?;
+        self.cleanup(id, uninstall);
+        Ok(())
+    }
+
+    async fn retire(&mut self, id: &str, host: Host) {
+        if let Err(error) = host.stop().await {
+            self.diagnostics.push(Diagnostic::Shutdown { package: id.into(), error });
+        }
+    }
+
+    fn cleanup(&mut self, id: &str, uninstall: bool) {
+        let result = if uninstall { fs_remove_package(&self.registry, id) } else { self.registry.prune(id) };
+        if let Err(error) = result {
+            self.diagnostics.push(Diagnostic::Cleanup { package: id.into(), error });
+        }
     }
 }
 

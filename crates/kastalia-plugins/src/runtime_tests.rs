@@ -22,7 +22,7 @@ use zip::write::SimpleFileOptions;
 use crate::grants::{Plugin, Registry, Release};
 use crate::host;
 use crate::package::{COMPONENT, MIB, Package};
-use crate::runtime::{Error, Manager};
+use crate::runtime::{Diagnostic, Error, Manager};
 
 /* === Constants === */
 
@@ -102,8 +102,6 @@ fn archive_attacks() {
     }
     assert!(read(duplicate).is_err());
     assert!(read(archive(SOURCE, b"", &[], true)).is_err());
-    let names: Vec<_> = (0..255).map(|n| n.to_string()).collect();
-    assert!(read(archive(SOURCE, b"", &names.iter().map(String::as_str).collect::<Vec<_>>(), false)).is_err());
     let mut bomb = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     bomb.start_file("plugin.toml", deflated).unwrap();
@@ -112,6 +110,32 @@ fn archive_attacks() {
     bomb.write_all(&vec![0; MIB]).unwrap();
     assert!(matches!(read(bomb.finish().unwrap().into_inner()), Err(Error::Invalid("zip expansion limit"))));
     assert!(!dir.path().join("escape").exists());
+}
+
+#[test]
+fn directory_limits() {
+    let dir = temp();
+    let path = dir.path().join("dev.kastalia-plugin");
+    for zip64 in [false, true] {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        if zip64 {
+            zip.set_raw_zip64_extensible_data_sector(Box::default());
+        }
+        for n in 0..257 {
+            zip.start_file(n.to_string(), SimpleFileOptions::default()).unwrap();
+        }
+        let mut bytes = zip.finish().unwrap().into_inner();
+        // A corrupt entry would fail parsing if the limit were applied too late.
+        let second = bytes.windows(4).enumerate().filter(|(_, sig)| *sig == b"PK\x01\x02").nth(1).unwrap().0;
+        bytes[second] = 0;
+        if zip64 {
+            assert!(bytes.windows(4).any(|sig| sig == b"PK\x06\x06"));
+            let end = bytes.len() - 22;
+            bytes[end + 8..end + 12].fill(0xff);
+        }
+        fs::write(&path, bytes).unwrap();
+        assert!(matches!(Package::read(&path), Err(Error::Invalid("too many zip entries"))));
+    }
 }
 
 #[test]
@@ -170,6 +194,35 @@ fn local_authority() {
 }
 
 #[test]
+fn broken_startup() {
+    let root = temp();
+    let source = temp();
+    fs::write(source.path().join("plugin.toml"), SOURCE).unwrap();
+    fs::write(source.path().join("test.wasm"), b"module").unwrap();
+    let package = Package::read(source.path()).unwrap();
+    let mut plugin = Plugin::new(Release::new(&package)).unwrap();
+    plugin.approve(&package.digest()).unwrap();
+    plugin.enabled = true;
+    let mut registry = Registry::open(root.path(), "here", "g").unwrap();
+    registry.save(ID, Some(plugin)).unwrap();
+    drop(registry);
+
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let (manager, _) = Manager::open(root.path().into(), "here".into(), "g".into(), true).await.unwrap();
+        assert!(matches!(manager.take_diagnostics().await.as_slice(),
+            [Diagnostic::Startup { package, error: Error::Io(_) }] if package == ID));
+        assert!(matches!(manager.invoke(ID, command("say")).await, Err(Error::Denied(_))));
+        // Pruning a missing directory fails after commit. The change still succeeded.
+        manager.disable(ID).await.unwrap();
+        assert!(matches!(manager.take_diagnostics().await.as_slice(),
+            [Diagnostic::Cleanup { package, .. }] if package == ID));
+        assert!(!manager.list().await[0].enabled);
+        manager.uninstall(ID).await.unwrap();
+        manager.close().await.unwrap();
+    });
+}
+
+#[test]
 fn disabled_development() {
     let root = temp();
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
@@ -222,12 +275,44 @@ fn real_guest_lifecycle() {
         assert!(matches!(manager.approve(ID, &update.digest).await, Err(Error::Denied(_))));
         assert!(manager.is_current(&notice).await);
         assert_eq!(manager.list().await[0].grant.as_ref().unwrap().digest, plugin.current.digest);
+        manager.disable(ID).await.unwrap();
+        assert!(matches!(manager.approve(ID, &update.digest).await, Err(Error::Denied(_))));
+        let disabled = &manager.list().await[0];
+        assert!(!disabled.enabled && disabled.approved());
+        assert_eq!(disabled.current.digest, plugin.current.digest);
+        assert_eq!(disabled.pending.as_ref().unwrap().digest, update.digest);
+        manager.enable(ID).await.unwrap();
         fs::write(candidate, &bytes).unwrap();
+        // Block the atomic rename after candidate startup. Keep the old grant and host.
+        let registry = graph.join("registry.json");
+        let backup = graph.join("backup");
+        fs::rename(&registry, &backup).unwrap();
+        fs::create_dir(&registry).unwrap();
+        assert!(matches!(manager.approve(ID, &update.digest).await, Err(Error::Io(_))));
+        assert_eq!(manager.list().await[0].grant.as_ref().unwrap().digest, plugin.current.digest);
+        manager.invoke(ID, command("say")).await.unwrap();
+        let notice = notices.try_recv().unwrap();
+        assert!(manager.is_current(&notice).await);
+        fs::remove_dir(&registry).unwrap();
+        fs::rename(&backup, &registry).unwrap();
         manager.approve(ID, &update.digest).await.unwrap();
         assert!(!manager.is_current(&notice).await);
         assert_eq!(manager.list().await[0].previous.as_ref().unwrap().digest, plugin.current.digest);
         manager.close().await.unwrap();
+        // A missing snapshot sorted before the healthy guest must not prevent its startup.
+        {
+            let mut registry = Registry::open(root.path(), "here", "g").unwrap();
+            let mut missing = plugin.clone();
+            missing.current.manifest.id = "broken.guest".into();
+            missing.current.manifest.guest = "missing".into();
+            missing.approve(&plugin.current.digest).unwrap();
+            missing.enabled = true;
+            registry.save("broken.guest", Some(missing)).unwrap();
+        }
         let (manager, mut notices) = open().await.unwrap();
+        assert!(matches!(manager.take_diagnostics().await.as_slice(),
+            [Diagnostic::Startup { package, .. }] if package == "broken.guest"));
+        manager.uninstall("broken.guest").await.unwrap();
         assert_eq!(manager.list().await[0].device_key, plugin.device_key);
         manager.invoke(ID, command("say")).await.unwrap();
         let notice = notices.try_recv().unwrap();
@@ -237,8 +322,28 @@ fn real_guest_lifecycle() {
         assert!(manager.invoke(ID, command("say")).await.is_err());
         manager.enable(ID).await.unwrap();
         assert!(manager.invoke(ID, command("spin")).await.is_err());
-        manager.revoke(ID).await.unwrap();
+        let trapped = notices.try_recv().unwrap();
+        assert!(!manager.is_current(&trapped).await);
+        manager.reload(ID).await.unwrap();
+        fs::rename(&registry, &backup).unwrap();
+        fs::create_dir(&registry).unwrap();
+        {
+            let mut invocation = std::pin::pin!(manager.invoke(ID, command("spin")));
+            let started = tokio::select! {
+                notice = notices.recv() => notice.unwrap(),
+                result = &mut invocation => panic!("command ended before signalling startup: {result:?}"),
+            };
+            assert!(matches!(manager.revoke(ID).await, Err(Error::Persistence(_))));
+            assert!(!manager.is_current(&started).await);
+            let result = invocation.await;
+            assert!(matches!(result, Err(Error::Denied("revoked activation"))), "{result:?}");
+        }
+        assert!(matches!(manager.invoke(ID, command("say")).await, Err(Error::Denied(_))));
+        assert!(!manager.list().await[0].approved());
+        fs::remove_dir(&registry).unwrap();
+        fs::rename(&backup, &registry).unwrap();
         assert!(manager.enable(ID).await.is_err());
+        manager.revoke(ID).await.unwrap();
         manager.uninstall(ID).await.unwrap();
         assert!(manager.list().await.is_empty());
         manager.close().await.unwrap();

@@ -94,6 +94,7 @@ impl Host {
             manifest: package.manifest,
             generation,
             notices: Mutex::new(Some(notices)),
+            cancelled: Default::default(),
         });
         Ok(Self {
             runtime,
@@ -132,21 +133,37 @@ impl Host {
                 return Err(Error::Denied("inactive plugin"));
             }
             let mut invocation = operations.submit_encoded(operations::COMMAND, request.encode_to_vec())?;
-            let bytes = match tokio::time::timeout(DEADLINE, &mut invocation).await {
-                Ok(response) => response?,
-                Err(_) => {
-                    invocation.request_cancel();
-                    let _ = invocation.settle().await;
-                    return Err(Error::Timeout);
-                }
+            let reason = tokio::select! {
+                biased;
+                _ = active.cancelled.notified() => Error::Denied("revoked activation"),
+                _ = tokio::time::sleep(DEADLINE) => Error::Timeout,
+                response = &mut invocation => {
+                    v1::InvokeCommandResponse::decode(response?.as_slice()).map_err(Error::host)?;
+                    return Ok(());
+                },
             };
-            v1::InvokeCommandResponse::decode(bytes.as_slice()).map_err(Error::host)?;
-            Ok(())
+            invocation.request_cancel();
+            invocation.settle().await?;
+            Err(reason)
         }))
+    }
+
+    pub fn is_current(&self, notice: &Notice) -> bool {
+        self.active.live()
+            && self.active.manifest.guest == notice.guest
+            && self.active.generation.get() == notice.generation
+            && self
+                .runtime
+                .plugin
+                .status(&notice.guest)
+                .is_some_and(|status| status.state == guest::PluginState::Ready && status.generation == Some(self.active.generation))
     }
 
     pub async fn stop(self) -> Result<()> {
         self.active.revoke();
+        // Harmos removal fences calls but does not request cancellation. Drain the
+        // single command slot after signalling it and before retiring the guest.
+        let _idle = self.slot.acquire().await.expect("command semaphore stays open");
         let removed = self.runtime.plugin.remove(&self.active.manifest.guest).await;
         self.runtime.stop().await?;
         removed?;

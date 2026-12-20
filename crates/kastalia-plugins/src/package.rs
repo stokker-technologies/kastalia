@@ -18,7 +18,7 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use zip::ZipArchive;
+use zip::unstable::read::ZipIterable;
 
 use crate::Manifest;
 use crate::runtime::{Error, Result};
@@ -91,15 +91,29 @@ impl Package {
     }
 
     fn archive(bytes: Vec<u8>) -> Result<Self> {
-        let mut zip = ZipArchive::new(Cursor::new(bytes))?;
-        if zip.len() > ENTRIES || zip.has_duplicate_names() || zip.has_overlapping_entries()? {
-            return Err(Error::Invalid("too many, duplicate or overlapping zip entries"));
+        // Read only the end records (including ZIP64) before applying the cap.
+        // Keep using this directory so a malformed record cannot cause a second
+        // reader to fall back to another, unbounded directory.
+        let mut zip = ZipIterable::try_new(Cursor::new(bytes.as_slice()), Default::default())?;
+        if zip.len() > ENTRIES {
+            return Err(Error::Invalid("too many zip entries"));
         }
         let mut names = BTreeSet::new();
+        let mut ranges = Vec::with_capacity(zip.len());
+        let mut directory_start = None;
+        let mut source = None;
         let mut remaining = EXPANDED;
+        let mut entries = zip.files_with_cloned_reader(Default::default())?;
         // V1 packages are flat. Never use archive paths as filesystem paths.
-        for index in 0..zip.len() {
-            let mut entry = zip.by_index(index)?;
+        while let Some(mut entry) = entries.next().transpose()? {
+            let end = entry
+                .data_start()
+                .and_then(|start| start.checked_add(entry.compressed_size()))
+                .ok_or(Error::Invalid("invalid zip range"))?;
+            ranges.push((entry.header_start(), end));
+            if end > *directory_start.get_or_insert(entry.central_header_start()) {
+                return Err(Error::Invalid("zip entry overlaps directory"));
+            }
             let name = entry.name()?;
             let kind = entry.unix_mode().unwrap_or_default() & 0o170000;
             if entry.is_symlink()
@@ -118,15 +132,33 @@ impl Package {
                 return Err(Error::Invalid("zip expansion limit"));
             }
             let size = entry.size();
-            if std::io::copy(&mut entry.by_ref().take(size + 1), &mut std::io::sink())? != size {
+            let actual = if name == "plugin.toml" {
+                let bytes = bounded(entry.take(size + 1), MANIFEST)?;
+                let len = bytes.len() as u64;
+                source = Some(text(bytes)?);
+                len
+            } else {
+                std::io::copy(&mut entry.by_ref().take(size + 1), &mut std::io::sink())?
+            };
+            if actual != size {
                 return Err(Error::Invalid("zip size mismatch"));
             }
             remaining -= size as usize;
         }
-        let source = text(bounded(zip.by_name("plugin.toml")?, MANIFEST)?)?;
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err(Error::Invalid("overlapping zip entries"));
+        }
+        let source = source.ok_or(Error::Invalid("missing plugin.toml"))?;
         let manifest = Manifest::parse(&source)?;
-        let component = bounded(zip.by_name(&manifest.module)?, COMPONENT)?;
-        Ok(Self { manifest, source, component })
+        let mut entries = zip.files_with_cloned_reader(Default::default())?;
+        while let Some(entry) = entries.next().transpose()? {
+            if entry.name()? == manifest.module {
+                let component = bounded(entry, COMPONENT)?;
+                return Ok(Self { manifest, source, component });
+            }
+        }
+        Err(Error::Invalid("missing plugin module"))
     }
 }
 

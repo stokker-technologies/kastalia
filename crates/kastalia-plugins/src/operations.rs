@@ -18,7 +18,7 @@ use harmos_runtime::guest::{PluginGeneration, PluginScope};
 use harmos_runtime::operations::{ExecutionContext, Lane, ProtobufOperation, Registration, ServingError, Visibility};
 use kastalia_protocol::plugin::{DESCRIPTORS, v1};
 use prost::Message;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::runtime::{Error, Notice, Result};
 use crate::{Manifest, Value};
@@ -72,6 +72,7 @@ pub(crate) struct Activation {
     pub manifest: Manifest,
     pub generation: PluginGeneration,
     pub notices: Mutex<Option<mpsc::Sender<Notice>>>,
+    pub cancelled: Notify,
 }
 
 /* === Implementations === */
@@ -79,6 +80,8 @@ pub(crate) struct Activation {
 impl Activation {
     pub fn revoke(&self) {
         self.notices.lock().expect("notice sender").take();
+        // One command slot. Keep a permit even if the task hasn't started waiting yet.
+        self.cancelled.notify_one();
     }
     pub fn live(&self) -> bool {
         self.notices.lock().expect("notice sender").is_some()

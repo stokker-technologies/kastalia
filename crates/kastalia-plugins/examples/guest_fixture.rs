@@ -24,11 +24,6 @@ pub fn harmos_register() -> Registration {
             ctx.register(Dependency::<GetSettingsRequest>::new())
         },
         async |ctx, request| {
-            if request.command == "spin" {
-                loop {
-                    core::hint::spin_loop();
-                }
-            }
             if request.command == "settings" {
                 ctx.call(GetSettingsRequest {}).await?;
             }
@@ -37,6 +32,12 @@ pub fn harmos_register() -> Registration {
                 text: request.block.unwrap_or_default(),
             })
             .await?;
+            // Signal that the command has reached the guest before consuming fuel.
+            if request.command == "spin" {
+                loop {
+                    core::hint::spin_loop();
+                }
+            }
             Ok(InvokeCommandResponse {})
         },
     )
