@@ -6324,6 +6324,7 @@ dependencies = [
  "kastalia-server",
  "kastalia-transport",
  "kastalia-update",
+ "notify-rust",
  "regex",
  "robius-authentication",
  "semver",

@@ -66,6 +66,7 @@ mod preview;
 mod problem;
 mod publish;
 mod registry;
+mod reminders;
 mod rename;
 mod search;
 mod security;

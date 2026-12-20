@@ -132,6 +132,8 @@ rubato = { version = "5.1.1", default-features = false }
 rtrb = { version = "0.3.6" }
 
 # Platform
+# Task Reminders: Desktop Notifications Through D-Bus, Notification Center or Windows Toasts.
+notify-rust = { version = "4.19.0" }
 # GStreamer on Linux and Media Foundation on Windows Are Loaded When the System Has Them, Never Linked.
 libloading = { version = "0.8.9" }
 windows = { version = "0.62.2", default-features = false }

@@ -176,12 +176,12 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                let [appearance, sidebar_page, pdf_export, graphs, server, security, updates] = pages(&entity, window, cx);
+                let [appearance, editor_page, sidebar_page, pdf_export, graphs, server, security, updates] = pages(&entity, window, cx);
                 Settings::new("settings")
                     .state(&state)
                     .sidebar_width(sidebar)
                     .with_group_variant(GroupBoxVariant::Outline)
-                    .section(SettingSection::new("General").page(appearance).page(sidebar_page))
+                    .section(SettingSection::new("General").page(appearance).page(editor_page).page(sidebar_page))
                     .section(SettingSection::new("Content").page(pdf_export))
                     .section(SettingSection::new("System").page(graphs).page(server).page(security).page(updates))
                     .into_any_element()
@@ -201,9 +201,10 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
 /* === Private Functions === */
 
 /// Every page, in the order the page list shows them.
-fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 7] {
+fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 8] {
     [
         appearance(entity),
+        editor(entity),
         sidebar(entity),
         pdf_export(entity, cx),
         graphs(entity),
@@ -366,6 +367,40 @@ fn playback(entity: &Entity<Outliner>) -> SettingGroup {
         writer(entity, |this, _, cx| this.remember_positions(true, cx)),
     );
     SettingGroup::new().title("Playback").item(speed.item()).item(remember.item())
+}
+
+/// Editor: how tasks remind and how the outline behaves.
+fn editor(entity: &Entity<Outliner>) -> SettingPage {
+    let reminders = Row::new(
+        "Task Reminders",
+        switch(
+            entity,
+            "task-reminders",
+            |this| this.settings.editor.reminders,
+            |this, cx| this.set_reminders(!this.settings.editor.reminders, cx),
+        ),
+    )
+    .description("Once a day, a notification lists open tasks scheduled for today or due by today.")
+    .keywords(["notification", "deadline", "scheduled", "todo"])
+    .resets(reader(entity, false, |this, _| !this.settings.editor.reminders), writer(entity, |this, _, cx| this.set_reminders(true, cx)));
+    let outliner = entity.downgrade();
+    let remind_at = Row::new("Remind From", move |_, cx| {
+        let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let current = entity.read(cx).settings.editor.remind_at;
+        let choices = (0..24u8)
+            .map(|hour| {
+                let pick: Pick = Rc::new(writer(&entity, move |this, _, cx| this.set_remind_at(hour, cx)));
+                (format!("{hour:02}:00"), hour == current, pick)
+            })
+            .collect();
+        dropdown("remind-at", choices).into_any_element()
+    })
+    .description("The reminder shows at this hour, or when Kastalia opens later in the day.")
+    .resets(
+        reader(entity, false, |this, _| this.settings.editor.remind_at != crate::settings::Editor::default().remind_at),
+        writer(entity, |this, _, cx| this.set_remind_at(crate::settings::Editor::default().remind_at, cx)),
+    );
+    page("Editor").group(SettingGroup::new().title("Tasks").item(reminders.item()).item(remind_at.item()))
 }
 
 /// Sidebar: which entries the left sidebar lists, and whether the right sidebar is open.

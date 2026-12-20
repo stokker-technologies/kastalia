@@ -80,6 +80,15 @@ graphs converted from Markdown files, is read too: the leading marker, a `[#A]` 
 are attributed to `import:logseq` and keyed by the block and start time, so importing again adds
 nothing twice.
 
+## Reminders
+
+Once a day, from the hour set under Settings > Editor > Remind From (09:00 unless changed), the app
+shows a desktop notification listing the open graph's open tasks that are scheduled for today or
+due by today, overdue ones first, naming the first four. It checks every minute while the app runs,
+so a later launch shows it then. The day it showed is kept per graph in `settings.toml`
+(`[editor] reminded`), so it shows once a day per graph; Task Reminders turns it off. Notifications
+go through `notify-rust`: D-Bus on Linux, Notification Center on macOS and toasts on Windows.
+
 ## Graph Service, SDKs and MCP
 
 `ListTasks` lists task blocks, optionally only some statuses, with their properties, and
