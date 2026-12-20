@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package kastalia.plugin.v1;
+
+// Entry points implemented by the guest.
+service PluginService {
+  // Runs one user command.
+  rpc InvokeCommand(InvokeCommandRequest) returns (InvokeCommandResponse);
+}
+
+// UI origin of a command.
+enum Surface {
+  SURFACE_UNSPECIFIED = 0;
+  SURFACE_SLASH = 1;
+  SURFACE_PALETTE = 2;
+  SURFACE_PAGE = 3;
+}
+
+// Context captured when the user invoked the command.
+message InvokeCommandRequest {
+  // Local command id from plugin.toml.
+  string command = 1;
+  // Focused block id, if any.
+  optional string block = 2;
+  // Selected block ids in outline order.
+  repeated string selection = 3;
+  // Current page id, if any.
+  optional string page = 4;
+  // Graph revision at invocation.
+  uint64 revision = 5;
+  // Menu used to invoke the command.
+  Surface surface = 6;
+}
+
+// Successful completion. Failures travel through Harmos.
+message InvokeCommandResponse {}
+
+// POST to the fixed path / with no guest-supplied headers.
+message HttpPostJsonRequest {
+  // Exact granted scheme.
+  string scheme = 1;
+  // Exact host without port or user information.
+  string host = 2;
+  // Explicit TCP port.
+  uint32 port = 3;
+  // UTF-8 JSON subject to the grant's top-level field restriction.
+  bytes json = 4;
+}
+
+// Bounded HTTP result.
+message HttpPostJsonResponse {
+  // HTTP status code.
+  uint32 status = 1;
+  // Response body.
+  bytes json = 2;
+}
+
+// Resolves an attachment through its owner.
+message ReadAttachmentRequest {
+  // Owning block id.
+  string block = 1;
+  // Attached file id.
+  string file_id = 2;
+}
+
+// Attachment metadata and bytes from the same snapshot.
+message ReadAttachmentResponse {
+  // Original file name.
+  string name = 1;
+  // MIME type.
+  string media_type = 2;
+  // File contents.
+  bytes data = 3;
+  // Lowercase hexadecimal SHA-256 of the contents.
+  string sha256 = 4;
+}
+
+// Batch of candidate note blocks.
+message EvaluateAnkiNotesRequest {
+  // Block ids in requested order.
+  repeated string blocks = 1;
+}
+
+// Host evaluation of one anki-note.
+message AnkiNote {
+  // Source block id.
+  string block = 1;
+  // Anki note type.
+  string model = 2;
+  // Target deck.
+  string deck = 3;
+  // Evaluated field values by model field name.
+  map<string, string> fields = 4;
+  // Fields to speak, in order.
+  repeated string speak = 5;
+  // Anki tags.
+  repeated string tags = 6;
+  // Evaluation failure for this block only.
+  optional string typst_error = 7;
+  // Opaque digest covering evaluated inputs.
+  bytes fingerprint = 8;
+  // Stable card key within the block.
+  string card_key = 9;
+}
+
+// Results in request order.
+message EvaluateAnkiNotesResponse {
+  // Evaluations including individual failures.
+  repeated AnkiNote notes = 1;
+  // Revision of the captured inputs.
+  uint64 revision = 2;
+}
+
+// Reads only the calling package's properties.
+message GetOwnPropertiesRequest {
+  // Blocks to inspect.
+  repeated string blocks = 1;
+}
+
+// The host builds plugin/<package-id>.<device-key>.<card-key> and parses
+// the last two components from the right. Neither component contains a dot.
+message Property {
+  // Owning block id.
+  string block = 1;
+  // Stable random key per plugin, graph and device, encoded as 32 lowercase hex digits.
+  string device_key = 2;
+  // Plugin-defined key within this block and device matching [A-Za-z0-9_-]{1,128}.
+  string card_key = 3;
+  // Canonical text. Absence in a change deletes the entry.
+  optional string value = 4;
+}
+
+// Snapshot across all devices, including the local key even on first use.
+message GetOwnPropertiesResponse {
+  // Key the host accepts for local writes.
+  string device_key = 1;
+  // Live values from all devices.
+  repeated Property entries = 2;
+  // Revision for a subsequent guarded edit.
+  uint64 revision = 3;
+}
+
+// The host derives the package from the caller and verifies every device key.
+message SetOwnPropertiesRequest {
+  // Unique members to set or delete atomically.
+  repeated Property changes = 1;
+  // Refuse stale inputs.
+  uint64 expected_revision = 2;
+}
+
+// Successful workspace commit.
+message SetOwnPropertiesResponse {
+  // Resulting graph revision.
+  uint64 revision = 1;
+}
+
+// Requests the caller's settings for this graph.
+message GetSettingsRequest {}
+
+// One value conforming to the declared settings schema.
+message TypedSetting {
+  // Schema field id.
+  string id = 1;
+  oneof value {
+    // Free text.
+    string text = 2;
+    // Boolean switch.
+    bool flag = 3;
+    // Signed integer.
+    int64 integer = 4;
+  }
+}
+
+// Synced settings with validated defaults applied.
+message GetSettingsResponse {
+  // Settings schema version.
+  uint32 schema = 1;
+  // Effective field values.
+  repeated TypedSetting values = 2;
+}
+
+// Ephemeral block indicator.
+enum BadgeState {
+  BADGE_STATE_UNSPECIFIED = 0;
+  BADGE_STATE_NEW = 1;
+  BADGE_STATE_SENT = 2;
+  BADGE_STATE_CHANGED = 3;
+  BADGE_STATE_WAITING = 4;
+  BADGE_STATE_ERROR = 5;
+  BADGE_STATE_CLEAR = 6;
+}
+
+// Changes a badge for this activation.
+message SetBadgeRequest {
+  // Block id.
+  string block = 1;
+  // Declared badge id.
+  string badge = 2;
+  // New state or explicit clear.
+  BadgeState state = 3;
+  // Plain text tooltip.
+  string hover = 4;
+}
+
+// Badge accepted.
+message SetBadgeResponse {}
+
+// Notice importance.
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_INFO = 1;
+  SEVERITY_WARNING = 2;
+  SEVERITY_ERROR = 3;
+}
+
+// User-visible notification.
+message ShowMessageRequest {
+  // Presentation level.
+  Severity severity = 1;
+  // Plain text body.
+  string text = 2;
+}
+
+// Notice accepted.
+message ShowMessageResponse {}

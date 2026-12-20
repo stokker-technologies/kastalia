@@ -10,7 +10,7 @@
 
 [package]
 name = "kastalia-protocol"
-description = "Protobuf messages for the parts of the Kastalia format that evolve: typed property values and the change log."
+description = "Protobuf messages and service contracts for Kastalia graphs, sync and plugins."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,12 +22,17 @@ publish.workspace = true
 
 # === Features === #
 
+[features]
+plugin-host = ["dep:prost-reflect"]
+plugin-sdk = ["dep:harmos"]
+
 # === Dependencies === #
 
 [dependencies]
 # Local
 
 # Git
+harmos = { workspace = true, optional = true }
 
 # Error Handling
 thiserror = { workspace = true }
@@ -39,6 +44,7 @@ thiserror = { workspace = true }
 # Serialization
 serde = { workspace = true }
 prost = { workspace = true }
+prost-reflect = { workspace = true, optional = true }
 
 # Configuration
 toml = { workspace = true }

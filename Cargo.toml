@@ -10,7 +10,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "sdk/rust"]
+members = ["crates/*", "sdk/rust", "sdk/plugin-rust"]
 default-members = ["crates/kastalia-gui"]
 
 # === Workspace Package === #
@@ -53,7 +53,9 @@ kastalia = { path = "sdk/rust" }
 
 # Git
 # Harmos 0.1.35 (Storage Layouts and Superseded Shapes), Pinned by Its dev Commit Until It Reaches crates.io.
-# Only Managed State Is Used, So Default Features Stay Off; harmos-storage Gives the Layout Contract and Its Conformance.
+# The Guest SDK Shares the Managed State and Storage Pin.
+harmos = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
+harmos-protocol = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-storage = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 
@@ -88,6 +90,7 @@ uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", 
 
 # Serialization
 bincode = { version = "1.3.3", default-features = false }
+prost-reflect = { version = "0.16.5", default-features = false }
 prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }

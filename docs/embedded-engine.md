@@ -41,6 +41,7 @@ touches storage directly. The engine grows from it:
 | `kastalia-engine` | Graph jobs, link outboxes, subscriptions, blob fetching and the shared sync service | The desktop app, `kastalia-server`, tests |
 | `kastalia-transport` | Carrying the sync service: TCP with gRPC and gRPC-Web for servers, iroh for peers. No graph logic | The engine's hosts and clients |
 | `kastalia-server` | Configuration, listeners, health, metrics, backups, the CLI. No sync logic of its own | Deployments |
+| `kastalia-plugins` | Plugin manifests, permissions and contributions | Desktop plugin host (planned) |
 | `kastalia-gui` | Views and view state over an `Engine` handle | The desktop app |
 
 Both hosts use `graph.db`. Each keeps its own receipts and checks its own permissions.
