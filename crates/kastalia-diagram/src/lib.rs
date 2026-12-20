@@ -22,7 +22,9 @@
 
 /* === Modules === */
 
+pub mod config;
 pub mod error;
+pub mod starter;
 
 /* === Re-Exports === */
 
@@ -51,7 +53,7 @@ use sha2::{Digest, Sha256};
 pub const WORKER_FLAG: &str = "--render-d2";
 
 /// What draws the diagrams; part of every cache key, so a new renderer draws them again.
-pub const RENDERER: &str = "d2-rs 0.1.14, kastalia 1";
+pub const RENDERER: &str = "d2-rs 0.1.14, kastalia 2";
 
 /// How long a worker may take on one diagram before it is stopped.
 pub const TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -248,16 +250,23 @@ pub fn serve() -> std::process::ExitCode {
 
 /// Draws the D2 `source` in `theme` as SVG, in this process. D2 ends the process on some failures,
 /// so only the worker calls this; the app goes through `Diagrams`.
+///
+/// The settings the source names in `vars.d2-config` win over the app's: a named theme replaces the
+/// app's colours, its overrides are laid over them, and a named padding replaces the app's.
 pub fn draw(source: &str, theme: &Theme) -> Result<String> {
-    check(source)?;
-    let options = serde_json::json!({
-        "pad": PAD,
-        "theme_id": 0,
-        "theme_overrides": theme.slots,
-        "no_xml_tag": true,
-    });
+    let config = check(source)?.unwrap_or_default();
+    let mut options = serde_json::json!({ "no_xml_tag": true });
+    if config.pad.is_none() {
+        options["pad"] = PAD.into();
+    }
+    if config.theme_id.is_none() {
+        let mut slots = theme.slots.clone();
+        slots.extend(config.theme_overrides);
+        options["theme_id"] = 0.into();
+        options["theme_overrides"] = serde_json::json!(slots);
+    }
     let svg = d2_rs_wasm::render_d2_source(source, &options.to_string()).map_err(|_| Error::Failed)?;
-    Ok(local_fonts(&svg))
+    Ok(local_fonts(&svg, config.sketch.unwrap_or(false)))
 }
 
 /// Draws `svg` into pixels at `scale` device pixels per logical pixel.
@@ -301,8 +310,8 @@ pub fn png(svg: &str, scale: f32) -> Result<Vec<u8>> {
 /* === Private Functions === */
 
 /// Parses and compiles `source` without laying it out, so a mistake comes back as a message
-/// instead of reaching the parts of D2 that end the process.
-fn check(source: &str) -> Result<()> {
+/// instead of reaching the parts of D2 that end the process; answers the settings it names.
+fn check(source: &str) -> Result<Option<d2_rs_language::compiler::DiagramConfig>> {
     let parsed = d2_rs_language::parse("index.d2", source.as_bytes(), None);
     if let Some(error) = parsed.error {
         return Err(Error::Invalid(error.to_string()));
@@ -313,13 +322,13 @@ fn check(source: &str) -> Result<()> {
         return Err(Error::Invalid(error.to_string()));
     }
     d2_rs_language::compiler::extract_config_checked(&compiler, root)
-        .map_err(|errors| Error::Invalid(errors.first().map(ToString::to_string).unwrap_or_default()))?;
-    Ok(())
+        .map_err(|errors| Error::Invalid(errors.first().map(ToString::to_string).unwrap_or_default()))
 }
 
 /// Points the fonts D2 embeds as web fonts, which resvg does not read, at the same faces loaded
-/// from D2's own font files, and drops the embedded copies.
-fn local_fonts(svg: &str) -> String {
+/// from D2's own font files, and drops the embedded copies. A `sketch` diagram's labels are in D2's
+/// hand-drawn face.
+fn local_fonts(svg: &str, sketch: bool) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut rest = svg;
     while let Some(start) = rest.find("@font-face{") {
@@ -335,7 +344,7 @@ fn local_fonts(svg: &str) -> String {
         let end = tail.find([';', '}', '"']).unwrap_or(tail.len());
         let name = &tail[..end];
         let variant = name.split_once("-font-").map_or("regular", |(_, variant)| variant);
-        fixed.push_str(face(variant));
+        fixed.push_str(face(variant, sketch));
         rest = &tail[end..];
     }
     fixed.push_str(rest);
@@ -343,8 +352,10 @@ fn local_fonts(svg: &str) -> String {
 }
 
 /// The CSS for one of D2's font variants, such as `bold` or `mono-italic`.
-fn face(variant: &str) -> &'static str {
+fn face(variant: &str, sketch: bool) -> &'static str {
     match variant {
+        "bold" | "semibold" if sketch => "font-family:'Fuzzy Bubbles';font-weight:700",
+        "regular" | "italic" if sketch => "font-family:'Fuzzy Bubbles'",
         "bold" => "font-family:'Source Sans Pro';font-weight:700",
         "semibold" => "font-family:'Source Sans Pro';font-weight:600",
         "italic" => "font-family:'Source Sans Pro';font-style:italic",
@@ -367,6 +378,8 @@ fn options() -> &'static usvg::Options<'static> {
         };
         let fonts = options.fontdb_mut();
         for face in [
+            FUZZY_BUBBLES_REGULAR_TTF,
+            FUZZY_BUBBLES_BOLD_TTF,
             SOURCE_SANS_PRO_REGULAR_TTF,
             SOURCE_SANS_PRO_BOLD_TTF,
             SOURCE_SANS_PRO_SEMIBOLD_TTF,
@@ -437,6 +450,21 @@ mod tests {
         assert!(!svg.contains("@font-face"));
         assert!(!svg.contains("font-family:d2-"));
         assert!(svg.contains("Source Sans Pro"));
+    }
+
+    #[test]
+    fn the_settings_in_the_source_win() {
+        for engine in ["dagre", "elk", "tala"] {
+            let source = config::set_config("a -> b -> c", config::LAYOUT_ENGINE, Some(engine));
+            assert!(draw(&source, &theme()).unwrap().contains("<svg"), "{engine} draws");
+        }
+        let named = config::set_config("a -> b", config::THEME_ID, Some("200"));
+        assert!(!draw(&named, &theme()).unwrap().contains("#0055AA"), "a named theme replaces the app's colours");
+        let sketched = config::set_config("a -> b", config::SKETCH, Some("true"));
+        let svg = draw(&sketched, &theme()).unwrap();
+        assert!(svg.contains("#0055AA"), "the app's colours stay without a named theme");
+        assert!(svg.contains("Fuzzy Bubbles"), "sketches are labelled in the hand-drawn face");
+        assert!(rasterize(&svg, 1.).is_ok());
     }
 
     #[test]

@@ -33,7 +33,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner};
-use crate::components::v_stack;
+use crate::components::{h_stack, v_stack};
 use crate::theme::{MONO, line_px, text_px, ui};
 use kastalia_domain::markup::fence;
 
@@ -56,6 +56,9 @@ const PADDING: f32 = 16.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coding {
     pub language: String,
+
+    /// Whether the D2 guide is open under the toolbar.
+    pub help: bool,
 }
 
 /* === Enums === */
@@ -94,7 +97,10 @@ impl Outliner {
             self.coding = None;
             return false;
         };
-        let coding = Coding { language: fenced.language.to_owned() };
+        let coding = Coding {
+            language: fenced.language.to_owned(),
+            help: false,
+        };
         let body = fenced.body.to_owned();
         let mut caret = offset.saturating_sub(coding.header()).min(body.len());
         while !body.is_char_boundary(caret) {
@@ -194,12 +200,12 @@ impl Outliner {
         }
     }
 
-    /// Stops editing once focus has left both the code and its language field, not when it moves
-    /// between them.
+    /// Stops editing once focus has left the code box, not when it moves between its code, its
+    /// language field and its toolbar's menus.
     fn left_code_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let block = self.editing;
         cx.defer_in(window, move |this, window, cx| {
-            let inside = this.code.focus_handle(cx).is_focused(window) || this.code_language.focus_handle(cx).is_focused(window);
+            let inside = this.code_box.contains_focused(window, cx);
             if inside || this.palette_state.open || this.coding.is_none() || this.editing != block {
                 return;
             }
@@ -271,9 +277,13 @@ impl Outliner {
         }
     }
 
-    /// The code box: the language caption over the highlighted editor, sized to its lines.
+    /// The code box: the language caption, with the toolbar for D2, over the highlighted editor,
+    /// sized to its lines.
     pub(crate) fn render_code_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
+        let d2 = self.coding.as_ref().filter(|coding| coding.language == crate::fenced::D2);
+        let help = d2.is_some_and(|coding| coding.help);
+        let bar = d2.is_some().then(|| self.render_d2_bar(cx));
         let lines = self.code.read(cx).value().lines().count().max(1) + 1;
         let height = line_px(cx) * lines.clamp(MIN_LINES, MAX_LINES) as f32 + px(PADDING);
         v_stack()
@@ -286,25 +296,34 @@ impl Outliner {
             .relative()
             .rounded_md()
             .bg(palette.plate)
+            .track_focus(&self.code_box)
             .capture_key_down(cx.listener(Self::code_key))
             .capture_action(cx.listener(Self::code_enter))
             .child(
-                div()
-                    .id("code-language")
-                    .w(px(140.))
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.code_language.update(cx, |field, cx| field.focus(window, cx));
-                        }),
+                h_stack()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("code-language")
+                            // Narrow Beside the D2 Toolbar, Which Needs the Room; "d2" Is All It Holds There.
+                            .w(px(if d2.is_some() { 56. } else { 140. }))
+                            .flex_none()
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.code_language.update(cx, |field, cx| field.focus(window, cx));
+                                }),
+                            )
+                            .font_family(MONO)
+                            .text_size(ui(11.))
+                            .text_color(palette.faint)
+                            .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
                     )
-                    .font_family(MONO)
-                    .text_size(ui(11.))
-                    .text_color(palette.faint)
-                    .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
+                    .children(bar),
             )
+            .when(help, |code| code.child(self.render_d2_help()))
             .child(
                 Editor::new(&self.code).appearance(false).h(height).font_family(MONO).text_size(text_px(cx) * 0.9).line_height(line_px(cx)),
             )
@@ -341,7 +360,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn fences_round_trip_through_the_code_box() {
-        let coding = Coding { language: "d2".into() };
+        let coding = Coding { language: "d2".into(), help: false };
         assert_eq!(coding.header(), 6);
         assert_eq!(coding.fence("a -> b"), "```d2\na -> b\n```");
         assert_eq!(&coding.fence("a -> b")[coding.header()..][..6], "a -> b");

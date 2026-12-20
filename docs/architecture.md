@@ -211,6 +211,15 @@ small diagram takes about 1.4 ms and a 30-node one about 6 ms in the worker; a w
 about 15 ms, and turning the SVG into a HiDPI image 10 to 130 ms; a cached diagram costs a lookup.
 `mise run bench` measures these in the `diagram` group.
 
+A diagram's settings live in its own source, as D2 spells them: the layout engine (Dagre, ELK or
+TALA), theme and sketch style in `vars: { d2-config: { ... } }` and the flow in a top-level
+`direction`, so they travel with the block and every change is an edit of its text. Settings the
+source names win over the app's: a named theme replaces the palette's colours, its overrides are
+laid over them, and sketches are labelled in D2's hand-drawn face. `kastalia_diagram::config`
+reads and rewrites these entries on the text alone, without running D2 in the app's process,
+and `kastalia_diagram::starter` holds the starter diagrams, insertable pieces and syntax guide of
+the D2 toolbar.
+
 ## Drawings
 
 `kastalia-ink` reads and writes ```` ```drawing ```` blocks. A drawing stays block text: a `size`
@@ -423,6 +432,7 @@ unchanged.
 | `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
+| `d2_bar` | The toolbar over a D2 code box: Layout, Direction, Theme and Sketch, Insert (starter diagrams and pieces), and the Help guide |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |

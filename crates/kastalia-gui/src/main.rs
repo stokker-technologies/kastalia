@@ -38,6 +38,7 @@ mod code;
 mod complete;
 mod components;
 mod connect;
+mod d2_bar;
 mod derived;
 mod diagram;
 mod dialog;
