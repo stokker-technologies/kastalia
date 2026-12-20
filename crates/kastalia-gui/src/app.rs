@@ -218,6 +218,9 @@ pub struct Outliner {
     pub(crate) renaming: Option<NodeId>,
     pub(crate) title_input: Entity<InputState>,
     pub(crate) page_form: crate::page_settings::PageForm,
+
+    /// The Add Bibliography Source dialog.
+    pub(crate) source_form: crate::sources::SourceForm,
     pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
     // The in-window menu bar; macOS shows the menus in the system bar instead.
@@ -401,6 +404,7 @@ impl Outliner {
             None => (Registry::default(), Box::new(Session::default())),
         };
         let page_form = crate::page_settings::PageForm::new(window, cx);
+        let source_form = crate::sources::SourceForm::new(window, cx);
         let page_list = crate::page_list::PageList::new(window, cx);
         let task_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
@@ -518,6 +522,7 @@ impl Outliner {
             renaming: None,
             title_input,
             page_form,
+            source_form,
             page_list,
             task_filter,
             focus,
@@ -2098,6 +2103,7 @@ impl Render for Outliner {
                 cx.listener(|this, _: &crate::page_settings::OpenPageSettings, window, cx| this.open_current_page_settings(window, cx)),
             )
             .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::sources::AddBibliographySource, window, cx| this.open_add_source(window, cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenTypstFolder, _, cx| this.open_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenUserTypstFolder, _, cx| this.open_user_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))

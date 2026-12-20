@@ -76,6 +76,10 @@ file shares its entire contents, including comments, with graph members. Startin
 an empty graph bibliography hides personal sources in this graph. Neither choice
 edits the personal file.
 
+To add sources in the app, use **Graph > Add Bibliography Source…**, the command palette or
+`/add-bibliography-source`. Type one source, or choose **Import File…** for every source in a
+`.bib`, `.yml` or `.yaml` file. An empty key is made from the first author and the year.
+
 Adding a source or importing a `.bib`, `.yml` or `.yaml` file appends new entries.
 Existing bytes, comments and order stay intact. Identical entries are skipped.
 A different source with an existing key is refused. Fix errors and duplicate keys

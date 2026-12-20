@@ -131,6 +131,9 @@ pub enum Action {
     /// Makes the block a task with this status, or a plain block again.
     Task(Option<Status>),
 
+    /// Opens the dialog that adds a source to the graph's bibliography.
+    AddSource,
+
     /// Asks for a name and makes the block a template.
     MakeTemplate,
 
@@ -293,6 +296,14 @@ impl Default for Commands {
                     "Attach a File",
                     Action::Attach(FileKind::Any),
                 ),
+                command(
+                    "add-bibliography-source",
+                    "Add Bibliography Source",
+                    Group::Insert,
+                    &["citation", "cite", "reference", "source", "bibtex"],
+                    "typst/bibliography.yml",
+                    Action::AddSource,
+                ),
                 command("audio", "Audio", Group::Insert, &["recording", "sound"], "Add a Recording", Action::Attach(FileKind::Audio)),
                 command("video", "Video", Group::Insert, &["movie", "film"], "Add a Video", Action::Attach(FileKind::Video)),
                 command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", Action::Timestamp),
@@ -446,6 +457,7 @@ impl Outliner {
             }
             Action::Attach(_)
             | Action::Task(_)
+            | Action::AddSource
             | Action::MakeTemplate
             | Action::Template(_)
             | Action::Prefix(_)
@@ -472,6 +484,10 @@ impl Outliner {
             && let Some(block) = self.editing
         {
             self.set_task_status(block, status, window, cx);
+        }
+        if command.action == Action::AddSource {
+            self.commit_text(window, cx);
+            self.open_add_source(window, cx);
         }
         if command.action == Action::MakeTemplate
             && let Some(block) = self.editing

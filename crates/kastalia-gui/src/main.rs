@@ -89,6 +89,7 @@ mod shortcuts;
 mod sidebar;
 mod slash;
 mod snippet;
+mod sources;
 mod sync_status;
 mod syntax;
 mod system;
