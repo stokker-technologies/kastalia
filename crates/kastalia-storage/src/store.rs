@@ -183,7 +183,8 @@ impl Store {
             .query_row("SELECT value FROM sync_state WHERE key = 'role'", [], |row| row.get::<_, String>(0))
             .is_ok_and(|role| role == "host");
         let head = if hosting { crate::sync::host_head(&connection)? } else { 0 };
-        let graph = read_graph(&connection)?;
+        let mut graph = read_graph(&connection)?;
+        graph.project = Some(NodeId::project(graph_id));
         let clock = kastalia_domain::merge::Hlc::from_packed(hlc)?;
         let restore = || crate::ledger::restore(&connection, clock, now());
         let (merge, index) = if indexed && graph.nodes.len() >= 1024 {
@@ -358,13 +359,17 @@ impl Store {
     }
 
     fn read(&self) -> Result<Graph> {
-        read_graph(&self.connection)
+        let mut graph = read_graph(&self.connection)?;
+        graph.project = Some(NodeId::project(self.graph_id));
+        Ok(graph)
     }
 
     /// The node ids of live blocks referencing `title`, read from the stored reference index.
     pub fn referencing(&self, title: &str) -> Result<Vec<NodeId>> {
-        let mut statement = self.connection.prepare("SELECT DISTINCT source FROM refs WHERE target_name = ?1 ORDER BY source")?;
-        let ids = statement.query_map([normalize(title)], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        let mut statement = self.connection.prepare("SELECT DISTINCT source FROM refs JOIN blocks ON blocks.id=source WHERE target_name = ?1 AND blocks.page IS NOT ?2 ORDER BY source")?;
+        let ids = statement
+            .query_map([normalize(title), NodeId::project(self.graph_id()).to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         ids.iter().map(|id| parse_id(id)).collect()
     }
 

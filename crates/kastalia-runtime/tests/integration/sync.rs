@@ -411,13 +411,15 @@ fn concurrent_project_registers() {
         } else {
             fs::remove_file(&b).unwrap();
         }
-        host.sync_project(false).unwrap();
-        peer.sync_project(false).unwrap();
+        host.sync_project(&dir.path().join("user"), false).unwrap();
+        peer.sync_project(&dir.path().join("user"), false).unwrap();
         push(&mut peer, &mut host);
         pull(&mut peer, &host);
         assert_eq!(shape(&host), shape(&peer));
-        assert!(host.sync_project(false).unwrap().published.is_empty());
-        assert!(peer.sync_project(false).unwrap().published.is_empty());
+        let left = host.sync_project(&dir.path().join("user"), false).unwrap();
+        let right = peer.sync_project(&dir.path().join("user"), false).unwrap();
+        assert!(left.published.is_empty() && right.published.is_empty());
+        assert_eq!([left.superseded, right.superseded].concat(), ["lib.typ"]);
         assert_eq!(fs::read(&a).ok(), fs::read(&b).ok());
         assert!(theirs.is_none() || a.exists());
     }
@@ -436,44 +438,53 @@ fn project_replicas() {
     fs::create_dir(&b).unwrap();
     fs::write(a.join("lib.typ"), "first").unwrap();
     fs::write(b.join("anki.typ"), "other").unwrap();
-    host.sync_project(false).unwrap();
-    peer.sync_project(false).unwrap();
+    host.sync_project(&dir.path().join("user"), false).unwrap();
+    peer.sync_project(&dir.path().join("user"), false).unwrap();
     push(&mut peer, &mut host);
     pull(&mut peer, &host);
     assert_eq!(shape(&host), shape(&peer));
-    assert_eq!(peer.sync_project(false).unwrap().pending, ["lib.typ"]);
+    assert_eq!(peer.sync_project(&dir.path().join("user"), false).unwrap().pending, ["lib.typ"]);
     host.blobs().put(b"other").unwrap();
     peer.blobs().put(b"first").unwrap();
-    peer.sync_project(false).unwrap();
-    host.sync_project(false).unwrap();
+    peer.sync_project(&dir.path().join("user"), false).unwrap();
+    host.sync_project(&dir.path().join("user"), false).unwrap();
     assert_eq!(fs::read(a.join("anki.typ")).unwrap(), b"other");
     assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"first");
+
+    // A Later Edit That Saw the First Publication Is Not a Concurrent Winner.
+    fs::write(b.join("lib.typ"), "second").unwrap();
+    peer.sync_project(&dir.path().join("user"), false).unwrap();
+    host.blobs().put(b"second").unwrap();
+    push(&mut peer, &mut host);
+    let report = host.sync_project(&dir.path().join("user"), false).unwrap();
+    assert!(report.superseded.is_empty());
+    assert_eq!(fs::read(a.join("lib.typ")).unwrap(), b"second");
 
     // A Local Save and an Incoming Save.
     fs::write(a.join("lib.typ"), "remote").unwrap();
     fs::write(b.join("lib.typ"), "local").unwrap();
-    host.sync_project(false).unwrap();
+    host.sync_project(&dir.path().join("user"), false).unwrap();
     pull(&mut peer, &host);
     peer.blobs().put(b"remote").unwrap();
-    let conflict = peer.sync_project(false).unwrap().conflicts.remove(0);
+    let conflict = peer.sync_project(&dir.path().join("user"), false).unwrap().conflicts.remove(0);
     assert_eq!(fs::read(b.join(&conflict)).unwrap(), b"local");
     assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"remote");
 
     // An Incoming Delete Preserves an Unpublished Edit.
     fs::remove_file(a.join("lib.typ")).unwrap();
     fs::write(b.join("lib.typ"), "saved").unwrap();
-    host.sync_project(false).unwrap();
+    host.sync_project(&dir.path().join("user"), false).unwrap();
     pull(&mut peer, &host);
-    let conflict = peer.sync_project(false).unwrap().conflicts.remove(0);
+    let conflict = peer.sync_project(&dir.path().join("user"), false).unwrap().conflicts.remove(0);
     assert_eq!(fs::read(b.join(&conflict)).unwrap(), b"saved");
     assert!(!b.join("lib.typ").exists());
 
     // The Same File Register Can Be Reattached.
     fs::write(a.join("lib.typ"), "again").unwrap();
-    host.sync_project(false).unwrap();
+    host.sync_project(&dir.path().join("user"), false).unwrap();
     pull(&mut peer, &host);
     peer.blobs().put(b"again").unwrap();
-    peer.sync_project(false).unwrap();
+    peer.sync_project(&dir.path().join("user"), false).unwrap();
     assert_eq!(fs::read(b.join("lib.typ")).unwrap(), b"again");
 }
 

@@ -17,7 +17,7 @@
 
 // Standard Library Imports
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 // Third Party Imports
@@ -139,7 +139,19 @@ impl BlobStore for Folder {
     }
 
     fn get(&self, hash: &str) -> Result<Vec<u8>> {
-        let bytes = fs::read(self.local_path(hash)?)?;
+        self.get_limited(hash, u64::MAX)
+    }
+
+    fn get_limited(&self, hash: &str, limit: u64) -> Result<Vec<u8>> {
+        let file = fs::File::open(self.local_path(hash)?)?;
+        if file.metadata()?.len() > limit {
+            return Err(Error::Limit(limit));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(Error::Limit(limit));
+        }
         // A Blob Damaged on Disk Is Reported Rather Than Shown as the File.
         if crate::hash(&bytes) != hash {
             return Err(Error::Corrupt(hash.to_owned()));
@@ -265,3 +277,13 @@ fn read_stamp(root: &Path) -> Result<(Option<String>, OpenOutcome)> {
 }
 
 /* === Tests === */
+
+#[test]
+fn oversized_blobs_are_rejected_before_hashing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = Folder::new(tmp.path());
+    let key = folder.put(b"abc").unwrap();
+    assert_eq!(folder.get_limited(&key, 3).unwrap(), b"abc");
+    fs::write(folder.local_path(&key).unwrap(), b"corrupt").unwrap();
+    assert!(matches!(folder.get_limited(&key, 3), Err(Error::Limit(3))));
+}

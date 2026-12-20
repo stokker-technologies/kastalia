@@ -403,20 +403,28 @@ impl Outliner {
         // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
         let project = self.typst.project.clone();
         let checked = project.clone();
+        let exported = self.workspace.path().map(Path::to_path_buf);
         let drawing =
             cx.background_spawn(
                 async move { (draw_diagrams(&service, &sources, &theme), check_snippets(&typst, &checked, snippet_sources)) },
             );
         cx.spawn_in(window, async move |this, cx| {
             let ((diagrams, undrawn), snippets) = drawing.await;
-            let Ok((prepared, title)) = this.update(cx, |this, _| {
+            let Ok(Some((prepared, title))) = this.update(cx, |this, cx| {
+                // Another Graph Opened Meanwhile Has Other Pages, or a Copy's Pages Under the Same Ids.
+                if this.workspace.path() != exported.as_deref() {
+                    this.export.busy = false;
+                    this.export.error = Some("Export stopped because another graph was opened.".into());
+                    cx.notify();
+                    return None;
+                }
                 let title = match pages.as_slice() {
                     [(page, _)] => this.workspace.read(|graph| graph.display_title(*page)),
                     pages => format!("{} pages", pages.len()),
                 };
                 // Only the Document Is Written Here; Its Images Are Read in the Background.
                 let prepared = this.workspace.read(|graph| Prepared::without_images(graph, &pages, &diagrams, &snippets));
-                (prepared.map(|prepared| (prepared, this.workspace.blob_store())), title)
+                Some((prepared.map(|prepared| (prepared, this.workspace.blob_store())), title))
             }) else {
                 return;
             };

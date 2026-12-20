@@ -157,6 +157,24 @@ impl BlobStore for S3 {
         self.cache.get(hash)
     }
 
+    fn get_limited(&self, hash: &str, limit: u64) -> Result<Vec<u8>> {
+        if self.cache.has(hash)? {
+            return self.cache.get_limited(hash, limit);
+        }
+        let key = self.key(hash)?;
+        let size = self.runtime.block_on(self.bucket.head(&key)).map_err(remote)?.size;
+        if size > limit {
+            return Err(Error::Limit(limit));
+        }
+        let bytes =
+            if size == 0 { Vec::new() } else { self.runtime.block_on(self.bucket.get_range(&key, 0..size)).map_err(remote)?.to_vec() };
+        if crate::hash(&bytes) != hash {
+            return Err(Error::Corrupt(hash.into()));
+        }
+        self.cache.put_hashed(hash, &bytes)?;
+        Ok(bytes)
+    }
+
     fn has(&self, hash: &str) -> Result<bool> {
         Ok(self.cache.has(hash)? || self.remote_has(hash)?)
     }

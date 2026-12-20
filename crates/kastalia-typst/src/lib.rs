@@ -68,9 +68,40 @@ pub struct Project {
 /// One side of the overlay. A missing directory differs from an empty directory.
 #[derive(Default)]
 pub struct Folder {
+    pub stamp: Stamp,
     pub exists: bool,
     pub files: Files,
     pub skipped: Vec<String>,
+}
+
+/// Metadata captured before each read. Validate without reopening file contents.
+#[derive(Default)]
+pub struct Stamp(Vec<(PathBuf, Option<fs::Metadata>)>);
+
+impl Stamp {
+    pub fn record(&mut self, path: &Path) -> Result<()> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        self.0.push((path.into(), meta));
+        Ok(())
+    }
+
+    pub fn current(&self) -> bool {
+        self.0.iter().all(|(path, old)| match (old, fs::symlink_metadata(path)) {
+            (Some(a), Ok(b)) => {
+                a.file_type() == b.file_type()
+                    && a.len() == b.len()
+                    && a.modified().ok() == b.modified().ok()
+                    && a.created().ok() == b.created().ok()
+                    && !linked(&b)
+            }
+            (None, Err(e)) => e.kind() == io::ErrorKind::NotFound,
+            _ => false,
+        })
+    }
 }
 
 /* === Enums === */
@@ -98,8 +129,12 @@ pub enum Error {
 impl Project {
     /// Loads the user's files first. A second library shares the same virtual root.
     pub fn load(user: &Path, graph: &Path) -> Result<Self> {
-        let Folder { mut files, mut skipped, .. } = scan(user)?;
-        let local = scan(graph)?;
+        Self::overlay(scan(user)?, scan(graph)?)
+    }
+
+    /// Combine two already scanned trees without reading the project again.
+    pub fn overlay(user: Folder, local: Folder) -> Result<Self> {
+        let Folder { mut files, mut skipped, .. } = user;
         skipped.extend(local.skipped);
         if local.files.contains_key(LIB)
             && let Some(user) = files.remove(LIB)
@@ -145,11 +180,7 @@ impl Project {
 
 /// The project next to the database. This does not create it.
 pub fn folder_for(database: &Path) -> PathBuf {
-    if database.file_name().is_some_and(|name| name == "graph.db") {
-        database.with_file_name("typst")
-    } else {
-        database.with_extension("typst")
-    }
+    if database.file_name().is_some_and(|name| name == "graph.db") { database.with_file_name("typst") } else { companion(database, false) }
 }
 
 /// The per-user overlay next to settings.toml.
@@ -159,7 +190,44 @@ pub fn user_folder(settings: &Path) -> PathBuf {
 
 /// Private reconciliation state, outside both overlays.
 pub fn state_for(database: &Path) -> PathBuf {
-    database.with_extension("typst-state")
+    companion(database, true)
+}
+
+fn companion(database: &Path, state: bool) -> PathBuf {
+    if database.extension().is_some_and(|ext| ext == "db") {
+        database.with_extension(if state { "typst-state" } else { "typst" })
+    } else {
+        database.with_added_extension(if state { "typst-project-state" } else { "typst-project" })
+    }
+}
+
+/// Reject overlap even before either directory has been created.
+pub fn check_roots(user: &Path, graph: &Path) -> Result<()> {
+    fn resolve(path: &Path) -> Result<PathBuf> {
+        let path = std::path::absolute(path)?;
+        let mut existing = path.as_path();
+        while let Err(error) = fs::symlink_metadata(existing) {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+            existing = existing.parent().ok_or(error)?;
+        }
+        let mut resolved = existing.canonicalize()?;
+        for part in path.strip_prefix(existing).expect("ancestor").components() {
+            if !matches!(part, std::path::Component::Normal(_)) {
+                return Err(Error::Path(path.display().to_string()));
+            }
+            resolved.push(part);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        let resolved = PathBuf::from(resolved.to_string_lossy().to_lowercase());
+        Ok(resolved)
+    }
+    let (user, graph) = (resolve(user)?, resolve(graph)?);
+    if user.starts_with(&graph) || graph.starts_with(&user) {
+        return Err(Error::Path("user and graph Typst folders overlap".into()));
+    }
+    Ok(())
 }
 
 /// Imports are fixed strings. No host filename is interpolated into code.
@@ -172,7 +240,7 @@ pub fn scaffold(root: &Path) -> Result<()> {
     for (name, text) in [("typst.toml", MANIFEST), (LIB, START)] {
         let path = destination(root, name)?;
         if !path.try_exists()? {
-            atomic(&path, text.as_bytes(), false)?;
+            atomic(&path, text.as_bytes())?;
         }
     }
     Ok(())
@@ -245,6 +313,9 @@ pub fn read_file(path: &Path, budget: usize) -> Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     let limit = budget.min(MAX_BYTES);
+    if meta.len() > limit as u64 {
+        return Err(Error::Limit);
+    }
     fs::File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         return Err(Error::Limit);
@@ -255,6 +326,7 @@ pub fn read_file(path: &Path, budget: usize) -> Result<Vec<u8>> {
 /// Reads regular files without traversing links or Windows reparse points.
 pub fn scan(root: &Path) -> Result<Folder> {
     let mut out = Folder::default();
+    out.stamp.record(root)?;
     if !directory(root)? {
         return Ok(out);
     }
@@ -274,11 +346,13 @@ pub fn scan(root: &Path) -> Result<Folder> {
             if linked(&meta) {
                 out.skipped.push(name);
             } else if meta.is_dir() {
+                out.stamp.0.push((entry.path(), Some(meta)));
                 pending.push(format!("{name}/"));
             } else if meta.is_file() && allowed(&name) {
                 if out.files.len() >= MAX_FILES {
                     return Err(Error::Limit);
                 }
+                out.stamp.0.push((entry.path(), Some(meta)));
                 let bytes = read_file(&entry.path(), remaining)?;
                 remaining -= bytes.len();
                 out.files.insert(name, bytes);
@@ -318,13 +392,19 @@ pub fn destination(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Replaces a file by rename on the same volume, or installs a new file exclusively.
-pub fn atomic(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(|| Error::Path(path.display().to_string()))?)?;
+/// Install a new file exclusively. Never overwrite an intervening save.
+pub fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    stage(path, bytes)?.persist_noclobber(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// Flush on the worker thread. The final install only needs a rename.
+pub fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let mut temp =
+        tempfile::Builder::new().prefix(".kastalia-").tempfile_in(path.parent().ok_or_else(|| Error::Path(path.display().to_string()))?)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    if replace { temp.persist(path) } else { temp.persist_noclobber(path) }.map_err(|error| error.error)?;
-    Ok(())
+    Ok(temp)
 }
 
 /* === Private Functions === */
@@ -372,6 +452,22 @@ fn directory(path: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roots_are_disjoint_and_database_specific() {
+        let temp = tempfile::tempdir().unwrap();
+        let user = temp.path().join("typst");
+        assert!(check_roots(&user, &user).is_err());
+        assert!(check_roots(&user, &user.join("sub")).is_err());
+        assert!(check_roots(&user.join("sub"), &user).is_err());
+        fs::create_dir(&user).unwrap();
+        assert!(check_roots(&user, &user.join("../typst")).is_err());
+        assert!(check_roots(&user, &temp.path().join("typst2")).is_ok());
+        for other in ["notes.db", "notes.sqlite.db"] {
+            assert_ne!(folder_for(Path::new(other)), folder_for(Path::new("notes.sqlite")));
+            assert_ne!(state_for(Path::new(other)), state_for(Path::new("notes.sqlite")));
+        }
+    }
 
     #[test]
     fn portable_names() {
@@ -470,6 +566,8 @@ mod tests {
             }
             panic!("{e}");
         }
+        assert!(check_roots(&outside, &root.join("link")).is_err());
+        assert!(check_roots(&outside, &root.join("link/missing")).is_err());
         assert!(scan(&root).unwrap().files.is_empty());
         assert!(destination(&root, "link/private.txt").is_err());
     }

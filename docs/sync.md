@@ -186,12 +186,22 @@ Reconciliation commits one patch as `typst`, outside personal outline history.
 
 Compare each local file and each winning attachment with this device's last common hash.
 Identical bytes advance the base. Local changes alone publish a put or detach. Remote changes
-alone replace files by atomic rename or send deletions to the system trash. A concurrent local
-edit is saved in a unique dated conflict copy before applying the graph version. A merge hook
+alone install files exclusively or send deletions to the system trash. First move the actual
+destination aside and compare its bytes with the scan. Restore an intervening save or preserve
+it as a conflict copy. Verify the previous blob or retain a copy before discarding any bytes.
+A concurrent local edit is saved in a dated conflict copy before applying the graph version.
+Retries back off and reuse identical copies. A merge hook
 may supply combined bytes for a path such as `bibliography.yml` when the ancestor is available.
 Once two writers have both published, ordinary file version ordering decides the winner.
+A file operation records its observed predecessor in the existing edit name as
+`typst/<device>/<counter>`, or `typst` for a first write. Follow that chain from the winner
+to distinguish a subsequent edit from an independent winner. Report a displaced publication
+as `superseded` when the chain cannot establish ancestry, including older or truncated logs.
 
-Missing blobs postpone their paths. An unreadable folder aborts the scan. A missing folder
+While a replica withholds operations for unavailable blobs, record the highest withheld
+receipt per link in local sync state. Defer local publications until the cursor catches up.
+Check stored size before reading a project blob and bound the read by the declared size.
+Matching disk bytes can repair a missing blob. Other missing blobs postpone their paths. An unreadable folder aborts the scan. A missing folder
 resets the base for restoration, so an incomplete download cannot delete the remaining files.
 Readers retain and report local edits. A replica needs a confirmed writable link to publish.
 Only the graph's own [project](typst.md) participates.

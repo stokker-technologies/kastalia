@@ -134,7 +134,7 @@ impl Assets {
 /// One page as a Markdown file named `name`, with its attached files in an `assets` folder beside it.
 pub fn page(graph: &Graph, page: NodeId, name: &str) -> Result<Bundle> {
     let mut assets = Assets::default();
-    if graph.node(page).is_some_and(|node| node.is_project(page)) {
+    if graph.is_project(page) {
         return Err(Error::NoPage);
     }
     let text = page_text(graph, page, "", &referenced(graph), &mut assets)?;
@@ -152,7 +152,7 @@ pub fn folder(graph: &Graph, pages: &[NodeId]) -> Result<Bundle> {
     let mut taken = HashSet::new();
     let mut files = Vec::new();
     for &page in pages {
-        if graph.node(page).is_some_and(|node| node.is_project(page)) {
+        if graph.is_project(page) {
             continue;
         }
         let node = graph.node(page).ok_or(Error::NoPage)?;

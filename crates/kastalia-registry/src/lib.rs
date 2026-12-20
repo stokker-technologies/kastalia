@@ -227,7 +227,8 @@ impl Registry {
             return Err(Error::NameTaken(name.trim().to_owned()));
         }
         let folder = location.join(folder_name(name.trim()));
-        std::fs::create_dir_all(&folder)?;
+        std::fs::create_dir_all(location)?;
+        std::fs::create_dir(&folder)?;
         self.add(name, &folder.join(DATABASE))
     }
 
@@ -405,8 +406,8 @@ impl Registry {
 
     /// `name`, or `name 2`, `name 3` and so on when it is taken.
     pub fn free_name(&self, name: &str) -> String {
-        let name = name.trim();
-        let name = if name.is_empty() { "graph" } else { name };
+        let name = folder_name(name.trim());
+        let name = name.as_str();
         (1..)
             .map(|copy| if copy == 1 { name.to_owned() } else { format!("{name} {copy}") })
             .find(|candidate| self.get(candidate).is_none())
@@ -531,10 +532,27 @@ fn folder_name(name: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
         .collect();
     let cleaned = cleaned.trim().trim_end_matches('.').trim();
-    match cleaned {
-        "" | "." | ".." => "graph".to_owned(),
-        cleaned => cleaned.to_owned(),
-    }
+    if kastalia_typst::allowed(&format!("{cleaned}/lib.typ")) { cleaned.to_owned() } else { "graph".to_owned() }
 }
 
 /* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_names_only_allocate_fresh_children() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        for name in ["..", "../escape", r"C:\outside", r"\\server\share", "/abs", "NUL"] {
+            let mut registry = Registry::default();
+            let local = registry.free_name(name);
+            assert_eq!(Path::new(&local).components().count(), 1);
+            assert!(kastalia_typst::allowed(&format!("{local}/lib.typ")));
+            let location = root.join(format!("test-{}", local.len())).join(&local);
+            std::fs::create_dir_all(&location).unwrap();
+            assert!(registry.create_in(name, location.parent().unwrap()).is_err());
+        }
+    }
+}

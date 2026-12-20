@@ -646,5 +646,17 @@ fn millis(duration: Duration) -> i64 {
 /// A name as people typed it, trimmed and capped, or `fallback` when empty.
 pub(crate) fn clean_name(name: &str, fallback: &str) -> String {
     let name: String = name.trim().chars().filter(|letter| !letter.is_control()).take(80).collect();
-    if name.is_empty() { fallback.to_owned() } else { name }
+    if name.trim_end_matches(['.', ' ']).is_empty() || name.contains(['/', '\\']) || name.as_bytes().get(1) == Some(&b':') {
+        fallback.to_owned()
+    } else {
+        name
+    }
+}
+
+#[test]
+fn server_names_refuse_path_components() {
+    for name in [".", "..", "/tmp", "a/b", r"a\b", "C:foo", r"\\server\dir"] {
+        assert_eq!(clean_name(name, "Untitled"), "Untitled");
+    }
+    assert_eq!(clean_name(" Notes ", "Untitled"), "Notes");
 }

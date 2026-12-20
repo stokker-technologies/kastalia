@@ -275,7 +275,11 @@ drawing takes about 0.9 ms, outlining it 0.13 ms and copying it at 2x about 47 m
 
 `kastalia-typst` loads [two project folders](typst.md) into a bounded virtual filesystem.
 The UI keeps a snapshot and watches each directory. Save-by-rename events are coalesced
-before a callback asks the UI to reconcile and reload. Only the graph folder goes through
+before a callback asks the UI to reconcile and reload. `Workspace::prepare_project` captures
+the carrier and access state. Run the returned task on a background thread to scan the
+disjoint roots, reconcile the graph folder, transfer blob bytes and build the overlay.
+`Workspace::commit_project` checks the workspace, revision, access and disk stamps before
+committing. A stale result requests a fresh pass. Headless clients can use the synchronous
 `Workspace::sync_project` ([sync](sync.md#typst-projects)). The SHA-256 fingerprint covers
 the effective paths and bytes, including both libraries.
 

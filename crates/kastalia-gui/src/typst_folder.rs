@@ -27,11 +27,12 @@ use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::*;
-use kastalia_typst::{Editor, Project, Watch};
 
 // Local Imports
 use crate::app::Outliner;
 use crate::settings::TypstEditor;
+use kastalia_runtime::project::Report;
+use kastalia_typst::{Editor, Project, Watch};
 
 /* === Constants === */
 
@@ -59,6 +60,10 @@ pub struct TypstFolder {
     _watches: Vec<Watch>,
     _events: Option<Task<()>>,
     scheduled: Option<Task<()>>,
+
+    /// The pass under way, and whether something changed since it began.
+    pass: Option<Task<()>>,
+    again: bool,
 }
 
 /* === Enums === */
@@ -128,51 +133,85 @@ impl Outliner {
         self.schedule_typst(SETTLE, cx);
     }
 
-    /// Reconciles the graph's folder with the graph, then loads both folders again.
+    /// Reconciles the graph's folder with the graph and loads both folders again. The files are read,
+    /// hashed and written off the UI thread; only what the graph holds is read and committed here.
+    /// A change that arrives during a pass starts another once it ends.
     fn refresh_typst(&mut self, cx: &mut Context<Self>) {
-        let (Some(graph), Some(user)) = (self.graph_typst_folder(), self.user_typst_folder()) else { return };
-        let mut problem = None;
-        match self.workspace.sync_project(self.read_only()) {
-            Ok(report) => {
-                if !report.conflicts.is_empty() {
-                    self.inform(format!(
-                        "Typst files changed here and on another device. Your versions were kept beside them: {}.",
-                        report.conflicts.join(", ")
-                    ));
-                }
-                if !report.skipped.is_empty() {
-                    problem = Some(format!("These Typst files do not sync: {}", report.skipped.join(", ")));
-                }
-                if !report.pending.is_empty() {
-                    self.schedule_typst(RETRY, cx);
-                }
-            }
-            Err(error) => problem = Some(format!("Cannot sync the Typst folder: {error}")),
+        let Some(user) = self.user_typst_folder().filter(|_| self.graph_typst_folder().is_some()) else { return };
+        if self.typst.pass.is_some() {
+            self.typst.again = true;
+            return;
         }
-        match Project::load(&user, &graph) {
-            Ok(project) => {
+        let task = match self.workspace.prepare_project(&user, self.read_only()) {
+            Ok(task) => task,
+            Err(error) => return self.typst_problem(Some(format!("Cannot sync the Typst folder: {error}")), cx),
+        };
+        let working = cx.background_spawn(async move { task.run() });
+        // Switching Graphs Replaces This State, Which Drops the Pass Before It Can Reach the Next Graph.
+        self.typst.pass = Some(cx.spawn(async move |this, cx| {
+            let prepared = working.await;
+            this.update(cx, |this, cx| {
+                let done = prepared.and_then(|prepared| this.workspace.commit_project(prepared));
+                this.finish_typst_pass(done, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_typst_pass(&mut self, done: kastalia_runtime::Result<Option<(Report, Project)>>, cx: &mut Context<Self>) {
+        self.typst.pass = None;
+        let again = std::mem::take(&mut self.typst.again);
+        match done {
+            Ok(Some((report, project))) => {
                 if project.fingerprint() != self.typst.project.fingerprint() {
                     self.typst.project = Arc::new(project);
                     self.snippets.set_project(self.typst.project.clone());
                 }
+                if !report.pending.is_empty() {
+                    self.schedule_typst(RETRY, cx);
+                }
+                if let Some(news) = news(&report) {
+                    self.inform(news);
+                }
+                self.typst_problem(problem(&report), cx);
             }
+            // The Graph or the Files Moved During the Pass, So It Starts Over.
+            Ok(None) => self.schedule_typst(SETTLE, cx),
             // The Last Project That Loaded Stays, So a Half-Written Folder Does Not Blank the Page.
-            Err(error) => problem = Some(format!("Cannot read the Typst files: {error}")),
+            Err(error) => {
+                self.typst_problem(Some(format!("Cannot sync the Typst folder: {error}")), cx);
+                self.schedule_typst(RETRY, cx);
+            }
         }
+        if again {
+            self.schedule_typst(SETTLE, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows `problem` in the status line when it is a new one.
+    fn typst_problem(&mut self, problem: Option<String>, cx: &mut Context<Self>) {
         if problem != self.typst.problem {
             if let Some(problem) = &problem {
                 tracing::warn!(%problem, "the Typst folder");
                 self.status = Some(problem.clone().into());
             }
             self.typst.problem = problem;
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Opens the open graph's folder in the chosen editor, with its starter files.
     pub(crate) fn open_typst_folder(&mut self, cx: &mut Context<Self>) {
         match self.graph_typst_folder() {
-            Some(folder) => self.open_in_editor(&folder, !self.read_only(), cx),
+            Some(folder) => {
+                // The Person's Own Files Must Never Sit Where a Shared Graph Syncs From.
+                if let Some(Err(error)) = self.user_typst_folder().map(|user| kastalia_typst::check_roots(&user, &folder)) {
+                    self.status = Some(format!("Cannot open {}: {error}", folder.display()).into());
+                    return cx.notify();
+                }
+                self.open_in_editor(&folder, !self.read_only(), cx);
+            }
             None => {
                 self.status = Some("This graph is not saved to a folder, so it has no Typst files.".into());
                 cx.notify();
@@ -243,6 +282,29 @@ impl From<TypstEditor> for Editor {
 
 /* === Private Functions === */
 
+/// What a pass changed that the person should look at.
+fn news(report: &Report) -> Option<String> {
+    if !report.conflicts.is_empty() {
+        return Some(format!(
+            "Typst files changed here and on another device. Your versions were kept beside them: {}.",
+            report.conflicts.join(", ")
+        ));
+    }
+    (!report.superseded.is_empty())
+        .then(|| format!("Another device's version of these Typst files replaced yours: {}.", report.superseded.join(", ")))
+}
+
+/// What keeps files from syncing.
+fn problem(report: &Report) -> Option<String> {
+    if !report.local_only.is_empty() {
+        return Some(format!(
+            "You can only read this graph, so your changes to its Typst files stay on this device: {}",
+            report.local_only.join(", ")
+        ));
+    }
+    (!report.skipped.is_empty()).then(|| format!("These Typst files do not sync: {}", report.skipped.join(", ")))
+}
+
 /* === Tests === */
 
 #[cfg(test)]
@@ -264,7 +326,8 @@ mod tests {
             this.follow_typst_folders(cx);
             this
         });
-        outliner.update(cx, |this, cx| {
+        cx.run_until_parked();
+        let before = outliner.update(cx, |this, cx| {
             assert!(!folder.join("typst").exists(), "nothing is written before the folder is asked for");
             assert_eq!(this.settings.export_template, None, "the old template moved");
             assert!(this.typst.project.files().contains_key("template.typ"));
@@ -272,9 +335,14 @@ mod tests {
             kastalia_typst::scaffold(&this.graph_typst_folder().unwrap()).unwrap();
             std::fs::write(folder.join("typst/lib.typ"), "#let callout(body) = box(body)").unwrap();
             this.refresh_typst(cx);
+            before
+        });
+        cx.run_until_parked();
+        outliner.update(cx, |this, _| {
             assert_ne!(this.typst.project.fingerprint(), before);
             assert_eq!(this.status, None);
-            assert!(this.workspace.sync_project(false).unwrap().published.is_empty(), "the refresh already synced it");
+            let user = this.user_typst_folder().unwrap();
+            assert!(this.workspace.sync_project(&user, false).unwrap().published.is_empty(), "the refresh already synced it");
         });
         assert!(folder.join("config/templates/Report.typ").exists(), "the old template stays");
         cx.update(|window, _| window.remove_window());

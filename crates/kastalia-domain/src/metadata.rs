@@ -202,7 +202,7 @@ impl Index {
             if ordered && found.len() >= limit {
                 break;
             }
-            let Some(node) = graph.nodes.get(&id).filter(|node| !node.is_project(id)) else { continue };
+            let Some(node) = graph.nodes.get(&id).filter(|_| !graph.is_project(id)) else { continue };
             if query.kind.is_some_and(|kind| kind != node.kind) {
                 continue;
             }

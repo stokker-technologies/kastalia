@@ -70,9 +70,17 @@ impl BlobStore for Memory {
     }
 
     fn get(&self, hash: &str) -> Result<Vec<u8>> {
+        self.get_limited(hash, u64::MAX)
+    }
+
+    fn get_limited(&self, hash: &str, limit: u64) -> Result<Vec<u8>> {
         check(hash)?;
         let blobs = self.blobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        blobs.get(hash).cloned().ok_or_else(|| Error::Missing(hash.to_owned()))
+        let bytes = blobs.get(hash).ok_or_else(|| Error::Missing(hash.to_owned()))?;
+        if bytes.len() as u64 > limit {
+            return Err(Error::Limit(limit));
+        }
+        Ok(bytes.clone())
     }
 
     fn has(&self, hash: &str) -> Result<bool> {

@@ -117,7 +117,7 @@ pub fn unused(graph: &Graph) -> Vec<Unused> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<Unused> = Vec::new();
     for (id, node) in &graph.tombstones {
-        if node.is_project(*id) {
+        if graph.is_project(*id) {
             continue;
         }
         for file in &node.files {

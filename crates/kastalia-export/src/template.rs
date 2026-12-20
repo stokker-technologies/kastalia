@@ -90,7 +90,7 @@ pub fn migrate(selected: &Path, user: &Path) -> Result<bool> {
     for (name, bytes) in template.files.into_iter().chain(std::iter::once((ENTRY.into(), entry))) {
         let path = kastalia_typst::destination(user, &name).map_err(fail)?;
         if !path.try_exists().map_err(|e| Error::Template(e.to_string()))? {
-            kastalia_typst::atomic(&path, &bytes, false).map_err(fail)?;
+            kastalia_typst::atomic(&path, &bytes).map_err(fail)?;
         }
     }
     Ok(true)

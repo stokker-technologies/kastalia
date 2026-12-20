@@ -296,14 +296,19 @@ The version 2 log, which listed touched nodes per commit, is kept unchanged as `
 
 The [project](typst.md) lives in `typst/` beside `graph.db`, or `notes.typst/` beside
 `notes.db`. The registry includes it and the adjacent `graph.typst-state` or `notes.typst-state`
-in graph moves and trash. The state holds the carrier and device ids and a relative path to
-SHA-256 map in JSON. It stays outside the synced tree. SQLite snapshots include the committed
+in graph moves and trash. Other extensions keep the complete database name, for example
+`notes.sqlite.typst-project/` and `notes.sqlite.typst-project-state`. The JSON state records
+the carrier and device ids, the common SHA-256 hashes and the local publication counters
+by path. Reconciliation refuses state belonging to another graph. This file stays outside
+the synced tree. SQLite snapshots include the committed
 rows. Local backups of the editable folder and blob store require separate copies. Server
 backup archives include uploaded blobs alongside the relay database.
 
 The carrier is an ordinary non-journal page with UUIDv5 derived from the graph id and
-`typst`. Its name is `kastalia:typst:<graph-uuid>` so `Node::is_project` can verify its id
-without a store. Omit this page from user-facing listings. Each project file is attached
+`typst`. The store supplies the reserved id to the domain graph. `Graph::is_project` recognizes
+that id and its outline descendants even if an older client renames or deletes the page.
+Ordinary edits cannot target them. Reconciliation restores a deleted carrier, and incoming
+sync operations still apply. Omit this subtree from user-facing listings. Each project file is attached
 directly to it. The file id is UUIDv5 of the carrier id and the exact slash-separated relative
 path, which also goes in `files.name`. See [sync](sync.md#typst-projects) for reconciliation.
 

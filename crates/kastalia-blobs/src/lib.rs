@@ -64,6 +64,9 @@ pub trait BlobStore: StorageLayout {
     /// The bytes stored under `hash`.
     fn get(&self, hash: &str) -> Result<Vec<u8>>;
 
+    /// Check stored length before allocating and cap the read even if the blob changes.
+    fn get_limited(&self, hash: &str, limit: u64) -> Result<Vec<u8>>;
+
     /// Whether the store holds `hash`.
     fn has(&self, hash: &str) -> Result<bool>;
 

@@ -34,6 +34,9 @@ use crate::graph::{FileId, NodeId};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("the Typst project is managed by file reconciliation")]
+    Project,
+
     #[error("node {0} does not exist")]
     UnknownNode(NodeId),
 

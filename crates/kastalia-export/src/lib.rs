@@ -276,9 +276,8 @@ impl Assets {
                 continue;
             }
             assets.files.insert(id, Bytes::new(bytes.clone()));
-            if path.ends_with(".typ") {
-                let text = String::from_utf8(bytes.clone()).map_err(|_| Error::Template(format!("{path} is not UTF-8 text")))?;
-                assets.sources.insert(id, Source::new(id, text));
+            if id == entry {
+                assets.sources.remove(&entry);
             }
         }
         Ok(assets)
@@ -324,7 +323,12 @@ impl World for Sheet<'_> {
         if id == self.source.id() {
             return Ok(self.source.clone());
         }
-        self.assets.sources.get(&id).cloned().ok_or(FileError::NotFound(id.vpath().get_without_slash().into()))
+        if let Some(source) = self.assets.sources.get(&id) {
+            return Ok(source.clone());
+        }
+        let bytes = self.file(id)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
+        Ok(Source::new(id, text.to_owned()))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
@@ -394,6 +398,22 @@ mod tests {
     use kastalia_domain::{File, Node, Property, PropertyKind};
 
     #[test]
+    fn modules_are_decoded_only_when_requested() {
+        let mut template = Template::default();
+        template.files.insert("unused.typ".into(), vec![255]);
+        template.files.insert("module.TYP".into(), b"#let value = 42".to_vec());
+        let assets = Assets::new(&template).unwrap();
+        let compiler = Compiler::new();
+        let sheet = Sheet {
+            exporter: &compiler,
+            source: Source::new(main_id(), String::new()),
+            assets: &assets,
+        };
+        assert_eq!(sheet.source(path_id("/module.TYP")).unwrap().text(), "#let value = 42");
+        assert!(matches!(sheet.source(path_id("/unused.typ")), Err(FileError::InvalidUtf8)));
+    }
+
+    #[test]
     fn template_cannot_replace_the_built_in_helpers() {
         let mut template = Template::default();
         template.files.insert("kastalia.typ".into(), b"#panic()".to_vec());
@@ -408,6 +428,7 @@ mod tests {
         let mut graph = Graph::default();
         let scope = NodeId::generate();
         let id = NodeId::project(scope);
+        graph.project = Some(id);
         graph.nodes.insert(id, Node::page(NodeId::project_title(scope), None));
         assert!(document::write(&graph, id).is_none());
         assert!(matches!(markdown::page(&graph, id, "carrier"), Err(Error::NoPage)));

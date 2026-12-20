@@ -151,7 +151,7 @@ pub fn write_with(graph: &Graph, page: NodeId, diagrams: &Diagrams) -> Option<Do
 pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams, snippets: &Snippets) -> Option<Document> {
     let pages: Vec<_> = pages
         .iter()
-        .filter_map(|&(page, depth)| Some((graph.node(page).filter(|node| !node.is_project(page))?, depth, graph.display_title(page))))
+        .filter_map(|&(page, depth)| Some((graph.node(page).filter(|_| !graph.is_project(page))?, depth, graph.display_title(page))))
         .collect();
     let (first, _, first_title) = pages.first()?;
     let mut out = Document {

@@ -219,7 +219,7 @@ impl Index {
     pub(crate) fn index(&mut self, graph: &Graph, ids: impl IntoIterator<Item = NodeId>) {
         for id in ids {
             self.forget(id);
-            let Some(node) = graph.node(id).filter(|node| !node.is_project(id)) else { continue };
+            let Some(node) = graph.node(id).filter(|_| !graph.is_project(id)) else { continue };
             let owned: Vec<(String, String)> = metadata::property_tags(node)
                 .map(|(member, property)| {
                     let tag = if property.value.trim().is_empty() { member } else { property.value.trim() };
@@ -381,6 +381,9 @@ impl Index {
     /// The live blocks that reference block `block` by its id, embeds included, grouped by page in
     /// page order, each group in outline order. Unlike page backlinks, blocks on the same page count.
     pub fn block_referrers(&self, graph: &Graph, block: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
+        if graph.is_project(block) {
+            return Vec::new();
+        }
         let referrers = self.referrers.get(&block).into_iter().flatten().copied().filter(|id| graph.node(*id).is_some());
         group(graph, NodeId::default(), referrers)
     }
@@ -404,7 +407,9 @@ impl Index {
     /// What `page` tags: the pages whose `tags` property holds it, and the blocks on other pages
     /// that tag it, grouped by page like [`Index::backlinks`].
     pub fn tagging(&self, graph: &Graph, page: NodeId) -> (Vec<NodeId>, Vec<(NodeId, Vec<NodeId>)>) {
-        let Some(title) = graph.node(page).map(|_| graph.page_title(page)) else { return Default::default() };
+        let Some(title) = graph.node(page).filter(|_| !graph.is_project(page)).map(|_| graph.page_title(page)) else {
+            return Default::default();
+        };
         let (pages, blocks): (Vec<NodeId>, Vec<NodeId>) = self
             .tagged(&title)
             .into_iter()

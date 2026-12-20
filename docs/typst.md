@@ -3,7 +3,9 @@
 Edit a graph's Typst files in your usual editor. For a graph in its own folder, open
 `typst/` beside `graph.db`. A loose database such as `notes.db` uses `notes.typst/`.
 To share defaults across your graphs on this device, use the `typst/` folder beside
-`settings.toml`.
+`settings.toml`. Other database extensions keep their full name, so `notes.sqlite` uses
+`notes.sqlite.typst-project/`. Keep the personal and graph folders separate. Reconciliation
+refuses aliases, nested roots and project state owned by another graph.
 
 In the app, **Graph > Open Typst Folder** opens the graph's folder and **Graph > Open My Typst
 Folder** the one for every graph. Both write missing starter files first. **Settings > Typst** picks
@@ -72,6 +74,9 @@ Use slash-separated relative paths. A leading slash in Typst code refers to the 
 On a conflict, look beside the original for a file such as `lib (conflict 2026-12-20).typ`.
 Review it before the next sync, which treats it like any other project file. Delete individual
 files to remove them on other devices. Removing the entire directory triggers restoration.
+If two devices already published independent edits, the winning version occupies the path
+and the losing device reports the superseded publication. Files awaiting sync downloads
+stay pending, including new local files while a received edit is waiting for its bytes.
 
 **Back up the whole graph folder.** Rolling and migration backups snapshot the SQLite database,
 including committed file rows and hashes. They exclude the editable folder, pending edits,

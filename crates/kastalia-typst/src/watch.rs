@@ -46,9 +46,17 @@ pub fn watch(root: &Path, mut changed: impl FnMut() + Send + 'static) -> Result<
         let send = send.clone();
         let mut watcher = RecommendedWatcher::new(
             move |event: notify::Result<Event>| {
-                if !matches!(event, Ok(Event { kind: EventKind::Access(_), .. })) {
-                    let _ = send.try_send(());
+                if let Ok(event) = &event
+                    && (matches!(event.kind, EventKind::Access(_))
+                        || (!event.paths.is_empty()
+                            && event
+                                .paths
+                                .iter()
+                                .all(|path| path.components().any(|part| part.as_os_str().to_string_lossy().starts_with(".kastalia-")))))
+                {
+                    return;
                 }
+                let _ = send.try_send(());
             },
             Config::default().with_follow_symlinks(false),
         )?;

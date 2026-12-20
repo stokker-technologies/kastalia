@@ -276,6 +276,10 @@ impl Outliner {
             // Each Use With the Page It Is On, Which the Row Links To.
             let mut keys: BTreeMap<String, Vec<PropertyUse>> = BTreeMap::new();
             for (id, node) in &graph.nodes {
+                // The Page the Typst Files Sync On Is Not the Person's.
+                if graph.is_project(*id) {
+                    continue;
+                }
                 let page = graph.page_of(*id).and_then(|page| graph.node(page).is_some().then(|| (page, graph.display_title(page))));
                 // A Member of a Multi-Valued Property, Such as One Time Log Entry, Is Listed Under Its Key.
                 for (name, property) in &node.properties {
