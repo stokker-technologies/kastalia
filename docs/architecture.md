@@ -165,7 +165,8 @@ property line takes `tags: a, b` and `description: …`.
 ## Markup
 
 `kastalia_domain::markup` tokenizes block text into styled runs: Typst's `*strong*`,
-`_emph_`, `` `raw` `` and `$math$`, `[[Page]]` links, `#tag` / `#[[Multi Word]]` tags, and
+`_emph_`, `` `raw` `` and `$math$`, `[[Page]]` links, `#tag` / `#tag("Multi Word")` tags, template
+variables (`#today`, `#page.title`), and
 Typst function calls, a name directly followed by `[` or `(`. Strike, underline, highlight,
 coloured text, links, quotes and sub and superscripts are read into run styles. A valid
 `#time(12:34)` or `#time(12:34, ((uuid)))` becomes a timestamp with a millisecond position and
@@ -360,8 +361,8 @@ its blocks, a block template its children, or itself when it has none. Inserted 
 the first copied block fills it and its children go beneath it; the rest, or all of them when the
 block has text, follow it as siblings. Copies get fresh ids, keep their folds and properties, and
 drop the `template` name and time logs. `expand` fills variables in the copied text as it goes:
-`<% today %>`, `<% yesterday %>` and `<% tomorrow %>` link the journal day, `<% time %>` is the
-local time, and `<% current page %>` links the page; unknown variables stay as written. The runtime
+`#today`, `#yesterday` and `#tomorrow` link the journal day, `#time` is the local time, and
+`#page.title` (or `#page`) links the page; other Typst code stays as written. The runtime
 supplies their values (`journal::variables`), so the domain keeps no clock. Tasks inside a template
 are left out of the Tasks view.
 

@@ -124,6 +124,11 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
             },
         },
         '#' if previous.is_none_or(char::is_whitespace) => tag(rest, out),
+        '<' if rest.starts_with("<%") && placeholder(rest).is_some() => {
+            let (width, variable) = placeholder(rest).unwrap_or_default();
+            out.push_str(variable);
+            width
+        }
         '*' | '_' => emphasis(rest, previous, out),
         '~' | '=' if after.starts_with(c) => {
             let marker = if c == '~' { "~~" } else { "==" };
@@ -140,13 +145,15 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
                 }
             }
         }
-        // A `#` Inside a Word Is Literal in Kastalia, as in Logseq, Unless It Would Start a Typst Call.
+        // A `#` Inside a Word Is Literal, as in Logseq; Before a Name It Would Start Typst Code.
         '#' => {
             if let Some(call) = kastalia_domain::markup::call(rest, 0) {
                 if call.timestamp().is_some() {
                     out.push_str(&rest[..call.end]);
                     return call.end;
                 }
+                out.push('\\');
+            } else if after.starts_with(|next: char| next.is_alphabetic() || next == '_') {
                 out.push('\\');
             }
             out.push('#');
@@ -190,11 +197,21 @@ fn code(rest: &str, out: &mut String) -> usize {
     run
 }
 
-/// A tag, `#word` or `#[[Title]]`, copied as written; a lone `#` is escaped.
+/// A tag, `#word` or `#[[Title]]`, written as Kastalia writes it: `#word`, or `#tag("Title")` for a
+/// title that is not a bare tag name, such as `area/work` or `quote`; a lone `#` is escaped.
 fn tag(rest: &str, out: &mut String) -> usize {
     if let Some(width) = link(&rest[1..]) {
-        out.push_str(&rest[..1 + width]);
+        let title = rest[3..1 + width - 2].trim();
+        if title.is_empty() {
+            out.push_str(&rest[..1 + width]);
+        } else {
+            out.push_str(&kastalia_domain::markup::tag_markup(title));
+        }
         return 1 + width;
+    }
+    if let Some(call) = kastalia_domain::markup::call(rest, 0).filter(|call| call.timestamp().is_some()) {
+        out.push_str(&rest[..call.end]);
+        return call.end;
     }
     // A Bracket or Parenthesis Ends the Tag, So It Cannot Read as a Typst Call.
     let word = rest[1..].find(|c: char| c.is_whitespace() || c == '[' || c == '(').map_or(&rest[1..], |end| &rest[1..1 + end]);
@@ -203,9 +220,24 @@ fn tag(rest: &str, out: &mut String) -> usize {
         literal('#', out);
         return 1;
     }
-    out.push('#');
-    out.push_str(word);
+    out.push_str(&kastalia_domain::markup::tag_markup(word));
     1 + word.len()
+}
+
+/// A Logseq template placeholder, `<% today %>`, as the Kastalia variable it stands for, `#today`,
+/// and the bytes it takes; `None` for one Kastalia has no variable for.
+fn placeholder(rest: &str) -> Option<(usize, &'static str)> {
+    let close = rest.find("%>")?;
+    let name = rest[2..close].split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let variable = match name.as_str() {
+        "today" => "#today",
+        "yesterday" => "#yesterday",
+        "tomorrow" => "#tomorrow",
+        "time" => "#time",
+        "page" | "current page" => "#page.title",
+        _ => return None,
+    };
+    Some((close + 2, variable))
 }
 
 /// Markdown emphasis: a doubled marker is strong and a single one emphasis. A marker that opens
@@ -358,7 +390,11 @@ mod tests {
     #[test]
     fn code_math_links_and_tags_pass_through() {
         converts("`a*b` and $$x^2$$", "`a*b` and $x^2$");
-        converts("see [[Page *x*]], #tag. and #[[Two Words]]", "see [[Page *x*]], #tag. and #[[Two Words]]");
+        converts("see [[Page *x*]], #rust. and #[[Two Words]]", "see [[Page *x*]], #rust. and #tag(\"Two Words\")");
+        converts("#to-do #area/work #quote", "#to-do #tag(\"area/work\") #tag(\"quote\")");
+        converts("<% today %> at <% time %> on <% current page %>, <% weather %>", "#today at #time on #page.title, <% weather %>");
+        converts("a#b", "a\\#b");
+        converts("#time(1:02) and #time", "#time(1:02) and #tag(\"time\")");
         converts("**bold [[with ** link]]**", "*bold [[with ** link]]*");
     }
 

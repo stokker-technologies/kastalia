@@ -31,7 +31,7 @@ use kastalia_domain::{Index, markup};
 
 /// A block with every inline form, the worst case of one parse.
 const RICH: &str =
-    "Read *ownership* and _borrowing_ in [[The Rust Book]] with `cargo test`, $a^2 + b^2$ and #rust #[[Systems Programming]].";
+    "Read *ownership* and _borrowing_ in [[The Rust Book]] with `cargo test`, $a^2 + b^2$ and #rust #tag(\"Systems Programming\").";
 
 /// A D2 diagram block: the parse must find the fence and leave the body as one raw run.
 const FENCE: &str = "```d2\nclient -> api: request\napi -> db: query\ndb -> api: rows\napi -> client: response\n```";

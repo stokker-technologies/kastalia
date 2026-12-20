@@ -505,7 +505,7 @@ fn inline(inline: &Inline, snippets: &Snippets, out: &mut Document) {
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
             InlineKind::Url(url) | InlineKind::Link(url) => format!("link({}, {})", string(url), string(line)),
             InlineKind::BlockRef(_) => format!("reference({})", string(line)),
-            InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } => string(line),
+            InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } | InlineKind::Variable(_) => string(line),
         };
         let style = inline.style;
         if let Some(script) = style.script {

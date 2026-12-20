@@ -505,7 +505,7 @@ mod tests {
         let block = graph.node(id).unwrap().children[0];
         crate::edits::Edit::from(EditBlock {
             block,
-            content: "Read #rust and #[[Type Theory]]".into(),
+            content: "Read #rust and #tag(\"Type Theory\")".into(),
         })
         .commit_to(&mut graph)
         .unwrap();

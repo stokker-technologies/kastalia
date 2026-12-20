@@ -198,6 +198,9 @@ impl Workspace {
         // Pages From Before Page Names Take Their Own Names Here, Whoever Opens the Graph. A Graph
         // That Cannot Be Arranged Still Opens; Its Pages Keep Their Whole Titles as Names Until Then.
         let _ = workspace.arrange_namespaces();
+        // Text From Before Kastalia's Markup Was Plain Typst Is Converted Once, Whoever Opens It. A
+        // Graph That Cannot Be Converted Still Opens, and the Next Open Tries Again.
+        let _ = workspace.upgrade_markup();
         Ok(workspace)
     }
 
@@ -663,6 +666,27 @@ impl Workspace {
         if !plan.create.is_empty() || !plan.titles.is_empty() || !plan.parents.is_empty() {
             self.apply_as(UPKEEP, plan)?;
         }
+        Ok(changed)
+    }
+
+    /// Converts a graph written before Kastalia's markup was plain Typst, once: tags such as
+    /// `#[[Big Plan]]` become `#tag("Big Plan")` and template placeholders such as `<% today %>`
+    /// become `#today` (see [`kastalia_domain::markup::from_legacy`]). A backup of the graph's file
+    /// is taken first, and the change is one edit of the [`UPKEEP`] principal, so no undo takes it
+    /// back. Returns how many blocks changed.
+    pub fn upgrade_markup(&mut self) -> Result<usize> {
+        if !self.store.legacy_markup()? {
+            return Ok(0);
+        }
+        let mut changed = 0;
+        if let Some(edit) = self.read(kastalia_domain::tag::to_typst) {
+            if let Some(path) = &self.path {
+                kastalia_storage::backup::take(path, &kastalia_storage::backup::folder_for(path))?;
+            }
+            changed = edit.blocks.len();
+            self.apply_as(UPKEEP, edit)?;
+        }
+        self.store.mark_markup_current()?;
         Ok(changed)
     }
 

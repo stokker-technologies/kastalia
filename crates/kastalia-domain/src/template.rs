@@ -10,7 +10,7 @@
 // Templates: a block or a page becomes a template when it has a `template` property naming it.
 // Inserting one copies its outline into the edited block as one undoable `PasteBlocks` edit: a
 // page template's blocks, or a block template's children (or the block itself when it has none).
-// Variables such as `<% today %>` are filled in as the copy is made. Templates are ordinary
+// Typst variables such as `#today` and `#page.title` are filled in as the copy is made. Templates are ordinary
 // properties and blocks, so they sync, import and undo like everything else.
 
 /* === Modules === */
@@ -27,6 +27,7 @@
 use crate::edits::{Entry, ImportedBlock, PasteBlocks};
 use crate::error::Error;
 use crate::graph::{Graph, Kind, Node, NodeId};
+use crate::markup::{self, InlineKind};
 use crate::order;
 use crate::task::LOGBOOK;
 
@@ -34,10 +35,6 @@ use crate::task::LOGBOOK;
 
 /// The property that makes a block or a page a template: its name, as text.
 pub const TEMPLATE: &str = "template";
-
-/// Where a variable opens and closes in template text, as in `<% today %>`.
-const OPEN: &str = "<%";
-const CLOSE: &str = "%>";
 
 /* === Macros === */
 
@@ -119,36 +116,28 @@ impl Graph {
 
 /* === Public Functions === */
 
-/// `text` with every known variable filled in: `<% today %>`, `<% yesterday %>` and `<% tomorrow %>`
-/// link the journal day, `<% time %>` is the time, and `<% current page %>` (or `<% page %>`) links the
-/// page. Names ignore case and spacing; unknown variables stay as they are written.
+/// `text` with every Kastalia variable filled in: `#today`, `#yesterday` and `#tomorrow` link the
+/// journal day, `#time` is the time, and `#page.title` (or `#page`) links the page. A variable in a
+/// raw span or a fenced block stays as it is written, as does `#page` where there is no page.
 pub fn expand(text: &str, variables: &Variables) -> String {
+    let link = |title: &str| format!("[[{title}]]");
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find(OPEN) {
-        let after = &rest[open + OPEN.len()..];
-        let Some(close) = after.find(CLOSE) else { break };
-        let name = after[..close].split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-        let link = |title: &str| format!("[[{title}]]");
+    let mut last = 0;
+    for inline in markup::parse(text) {
+        let InlineKind::Variable(name) = &inline.kind else { continue };
         let value = match name.as_str() {
-            "today" => Some(link(&variables.today)),
-            "yesterday" => Some(link(&variables.yesterday)),
-            "tomorrow" => Some(link(&variables.tomorrow)),
-            "time" => Some(variables.time.clone()),
-            "current page" | "page" if !variables.page.is_empty() => Some(link(&variables.page)),
-            _ => None,
+            "today" => link(&variables.today),
+            "yesterday" => link(&variables.yesterday),
+            "tomorrow" => link(&variables.tomorrow),
+            "time" => variables.time.clone(),
+            "page" | "page.title" if !variables.page.is_empty() => link(&variables.page),
+            _ => continue,
         };
-        let end = open + OPEN.len() + close + CLOSE.len();
-        match value {
-            Some(value) => {
-                out.push_str(&rest[..open]);
-                out.push_str(&value);
-            }
-            None => out.push_str(&rest[..end]),
-        }
-        rest = &rest[end..];
+        out.push_str(&text[last..inline.source.start]);
+        out.push_str(&value);
+        last = inline.source.end;
     }
-    out.push_str(rest);
+    out.push_str(&text[last..]);
     out
 }
 
@@ -298,8 +287,8 @@ mod tests {
                 },
             );
         };
-        insert(3, 2, "Agenda for <% current page %>");
-        insert(4, 3, "Opened <% today %> at <% time %>");
+        insert(3, 2, "Agenda for #page.title");
+        insert(4, 3, "Opened #today at #time");
         insert(5, 2, "Notes");
         insert(21, 10, "after");
         commit(
@@ -338,9 +327,9 @@ mod tests {
 
     #[test]
     fn variables_fill_in_and_unknown_ones_stay() {
-        let filled = expand("<% today %> <%TIME%> <% Current  Page %> <% weather %> <% open", &variables());
-        assert_eq!(filled, "[[Dec 16th, 2026]] 19:24 [[Acme]] <% weather %> <% open");
-        assert_eq!(expand("<% yesterday %>-<% tomorrow %>", &variables()), "[[Dec 15th, 2026]]-[[Dec 17th, 2026]]");
+        let filled = expand("#today #time #page.title #weather `#today` #page", &variables());
+        assert_eq!(filled, "[[Dec 16th, 2026]] 19:24 [[Acme]] #weather `#today` [[Acme]]");
+        assert_eq!(expand("#yesterday-#tomorrow", &variables()), "[[Dec 15th, 2026]]-[[Dec 17th, 2026]]");
     }
 
     #[test]

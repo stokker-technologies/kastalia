@@ -169,7 +169,7 @@ pub enum TokenKind {
     Date,
     /// A quoted string.
     Text,
-    /// `#tag` or `#[[tag]]`.
+    /// `#tag` or `#tag("Two Words")` (and `#[[Two Words]]`, as older text writes it).
     Tag,
     /// `[[page]]`.
     Page,
@@ -1086,7 +1086,12 @@ pub fn tokens(text: &str) -> Vec<Token> {
                 None => (TokenKind::Unknown, rest.find('\n').unwrap_or(rest.len())),
             }
         } else if c == '#' {
-            if rest[1..].starts_with("[[") {
+            if rest[1..].starts_with("tag(") {
+                match crate::markup::call(rest, 0) {
+                    Some(call) => (TokenKind::Tag, call.end),
+                    None => (TokenKind::Unknown, rest.find('\n').unwrap_or(rest.len())),
+                }
+            } else if rest[1..].starts_with("[[") {
                 match rest.find("]]") {
                     Some(end) => (TokenKind::Tag, end + 2),
                     None => (TokenKind::Unknown, rest.find('\n').unwrap_or(rest.len())),
@@ -1359,8 +1364,11 @@ fn anchor(word: &str) -> Option<Anchor> {
     })
 }
 
-/// A tag token's tag, normalized without `#` or brackets.
+/// A tag token's tag, normalized without `#`, brackets or the `tag` call around it.
 fn tag_name(text: &str) -> String {
+    if let Some(title) = crate::markup::call(text, 0).and_then(|call| call.args.and_then(unquote_typst)) {
+        return crate::metadata::tag_key(&title);
+    }
     let inner = text.trim_start_matches('#');
     let inner = inner.strip_prefix("[[").and_then(|inner| inner.strip_suffix("]]")).unwrap_or(inner);
     crate::metadata::tag_key(inner)
@@ -1369,6 +1377,12 @@ fn tag_name(text: &str) -> String {
 /// A link token's page title, as written.
 fn page_name(text: &str) -> String {
     text.trim_start_matches("[[").trim_end_matches("]]").trim().to_owned()
+}
+
+/// The text of a Typst string literal that is the whole of `args`.
+fn unquote_typst(args: &str) -> Option<String> {
+    let args = args.trim();
+    (args.len() >= 2 && args.starts_with('"') && args.ends_with('"')).then(|| unquote(args))
 }
 
 fn unquote(text: &str) -> String {
@@ -1538,13 +1552,14 @@ mod tests {
 
     #[test]
     fn tokens_cover_the_text() {
-        let text = "where #[[Big Tag]] and [[Acme Corp]] != \"a \\\" b\" // done\n";
+        let text = "where #tag(\"Big Tag\") and [[Acme Corp]] != \"a \\\" b\" // done\n";
         let kinds: Vec<TokenKind> = tokens(text).into_iter().map(|token| token.kind).collect();
         assert_eq!(
             kinds,
             [TokenKind::Word, TokenKind::Tag, TokenKind::Word, TokenKind::Page, TokenKind::Operator, TokenKind::Text, TokenKind::Comment]
         );
-        assert_eq!(parse("where #[[Big Tag]]").statement.filter, Some(Expr::Tag("big tag".into())));
+        assert_eq!(parse("where #tag(\"Big Tag\")").statement.filter, Some(Expr::Tag("big tag".into())));
+        assert_eq!(parse("where #[[Big Tag]]").statement.filter, Some(Expr::Tag("big tag".into())), "as older text writes it");
     }
 
     #[test]

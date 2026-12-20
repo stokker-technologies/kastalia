@@ -276,6 +276,11 @@ pub fn migrate(connection: &mut Connection) -> Result<OpenOutcome> {
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('graph_id', ?1), ('device_id', ?2), ('counter', '0'), ('hlc', '0')",
         params![NodeId::generate().to_string(), NodeId::generate().to_string()],
     )?;
+    // A Fresh Graph Is Written in Kastalia's Typst Markup From the Start; One From Before Has No
+    // Mark Until the Workspace Converts Its Text. See `Store::legacy_markup`.
+    if found == 0 {
+        transaction.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('markup', ?1)", [crate::store::MARKUP])?;
+    }
     if found < VERSION {
         transaction.execute("UPDATE sync_links SET graph=(SELECT value FROM meta WHERE key='graph_id')", [])?;
         if found > 0 {

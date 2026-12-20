@@ -315,10 +315,6 @@ impl Database {
         let title = self.title(entity).unwrap_or_default().to_owned();
         let parsed = task::from_markdown(&self.resolve(&title), source);
         let mut text = markup::from_markdown(&parsed.text);
-        // A Bare Tag Is Letters and Digits Only; Logseq's Looser Ones Such as `#to-do` Keep Their Title in Brackets.
-        if let Some(bracketed) = kastalia_domain::markup::bracket_loose_tags(&text) {
-            text = bracketed;
-        }
         // Built-in Classes Such as Task or Query Are Logseq Features, Not Tags People Wrote.
         let tags: Vec<String> = self
             .many(entity, "block/tags")

@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use kastalia_blobs::BlobStore;
-use kastalia_domain::markup::{self, InlineKind, PrefixKind, Script, Style};
+use kastalia_domain::markup::{self, InlineKind, PrefixKind, ReferenceKind, Script, Style};
 use kastalia_domain::metadata::TAGS;
 use kastalia_domain::outline::{self, TextBlock};
 use kastalia_domain::task::{Clock, DEADLINE, LOGBOOK, PRIORITY, Priority, REPEAT, Repeat, SCHEDULED, STATUS, Status};
@@ -207,9 +207,15 @@ pub fn to_markdown(text: &str) -> String {
             {
                 format!("{{{{embed {}}}}}", &text[inline.source.clone()])
             }
-            InlineKind::Reference { .. } | InlineKind::Url(_) | InlineKind::BlockRef(_) | InlineKind::Timestamp { .. } => {
-                text[inline.source.clone()].to_owned()
+            // Markdown Notes Apps Write a Tag of Any Title in Brackets.
+            InlineKind::Reference { title, kind: ReferenceKind::Tag } if text[inline.source.clone()].starts_with("#tag(") => {
+                format!("#[[{title}]]")
             }
+            InlineKind::Reference { .. }
+            | InlineKind::Url(_)
+            | InlineKind::BlockRef(_)
+            | InlineKind::Timestamp { .. }
+            | InlineKind::Variable(_) => text[inline.source.clone()].to_owned(),
             InlineKind::Typst => raw(&inline.text),
             InlineKind::Plain | InlineKind::Link(_) if inline.style.raw => raw(&inline.text),
             InlineKind::Plain | InlineKind::Link(_) if inline.style.math => format!("${}$", inline.text),
@@ -541,7 +547,7 @@ mod tests {
     #[test]
     fn inline_markup_turns_into_markdown() {
         assert_eq!(to_markdown("*bold* and _soft_ with `x*y` and $a^2$"), "**bold** and *soft* with `x*y` and $a^2$");
-        assert_eq!(to_markdown("see [[Some Page]] #tag #[[Two Words]]"), "see [[Some Page]] #tag #[[Two Words]]");
+        assert_eq!(to_markdown("see [[Some Page]] #rust #tag(\"Two Words\")"), "see [[Some Page]] #rust #[[Two Words]]");
         assert_eq!(to_markdown("2 \\* 3 = 6, snake_case"), "2 \\* 3 = 6, snake_case");
         assert_eq!(to_markdown("*bold _both_*"), "**bold** ***both***");
         assert_eq!(to_markdown("\\# not a heading"), "\\# not a heading");

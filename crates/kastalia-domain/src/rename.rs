@@ -9,7 +9,7 @@
 
 // Renaming a page. References are text, `[[Title]]` and `#Title`, so a rename rewrites every block
 // that names the page, keeping each reference's form: a link stays a link and a tag a tag, written
-// `#[[New Title]]` when the new title needs brackets. Pages filed under the page by a slash title,
+// `#tag("New Title")` when the new title is not a bare tag name. Pages filed under the page by a slash title,
 // `Old/Child`, move with it to `New/Child`, and their references follow too. `tags` property members
 // that named a renamed page take its new title. All of it is one `RenamePage` edit.
 
@@ -118,8 +118,7 @@ pub fn rewrite(text: &str, renamed: &HashMap<String, String>) -> Option<String> 
         let source = &text[reference.span.clone()];
         let written = match reference.kind {
             ReferenceKind::Link => format!("[[{new}]]"),
-            ReferenceKind::Tag if source.starts_with("#[[") || !markup::bare_tag(new) => format!("#[[{new}]]"),
-            ReferenceKind::Tag => format!("#{new}"),
+            ReferenceKind::Tag => markup::tag_markup(new),
         };
         if written != source {
             out.push_str(&text[last..reference.span.start]);
@@ -175,7 +174,7 @@ mod tests {
         .commit_to(&mut graph)
         .unwrap();
         assert_eq!(graph.page_title(child), "Project/notes");
-        let (_, links) = page(&mut graph, "Today", "see [[project]], #Project and #[[Project]]; also `[[Project]]`");
+        let (_, links) = page(&mut graph, "Today", "see [[project]], #Project and #tag(\"Project\"); also `[[Project]]`");
         let (_, nested) = page(&mut graph, "Plan", "read [[Project/Notes]] then [[Projects]]");
         Edit::from(SetProperty {
             node: nested,
@@ -193,7 +192,7 @@ mod tests {
         assert_eq!(graph.node(project).unwrap().name, "Big Project");
         assert_eq!(graph.node(child).unwrap().name, "notes", "a page under it keeps its own name");
         assert_eq!(graph.page_title(child), "Big Project/notes");
-        assert_eq!(text(&graph, links), "see [[Big Project]], #[[Big Project]] and #[[Big Project]]; also `[[Project]]`");
+        assert_eq!(text(&graph, links), "see [[Big Project]], #tag(\"Big Project\") and #tag(\"Big Project\"); also `[[Project]]`");
         assert_eq!(text(&graph, nested), "read [[Big Project/notes]] then [[Projects]]");
         let node = graph.node(nested).unwrap();
         assert_eq!(node.properties.get("tags/big project").map(|property| property.value.as_str()), Some("Big Project"));

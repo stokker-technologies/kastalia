@@ -423,7 +423,7 @@ impl Index {
     }
 
     /// Nodes tagged `tag`, ignoring case and a leading `#`: blocks whose text tags it (`#tag` or
-    /// `#[[Multi Word]]`) and pages or blocks whose `tags` property holds it, in id order.
+    /// `#tag("Multi Word")`) and pages or blocks whose `tags` property holds it, in id order.
     pub fn tagged(&self, tag: &str) -> Vec<NodeId> {
         let key = metadata::tag_key(tag);
         let mut out: BTreeSet<NodeId> = self.owners.get(&key).cloned().unwrap_or_default();

@@ -37,6 +37,9 @@ use kastalia_protocol::model::v1 as proto;
 
 /* === Constants === */
 
+/// The mark `meta.markup` holds once a graph's text is written in Kastalia's Typst markup.
+pub(crate) const MARKUP: &str = "typst";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -268,6 +271,23 @@ impl Store {
     /// This device's id, the first half of every operation id it writes.
     pub fn device_id(&self) -> NodeId {
         self.device
+    }
+
+    /// Whether the graph's text is written in the markup from before tags, block references and
+    /// template variables were plain Typst, so the workspace still has to convert it.
+    pub fn legacy_markup(&self) -> Result<bool> {
+        let mark: Option<String> =
+            self.connection.query_row("SELECT value FROM meta WHERE key = 'markup'", [], |row| row.get(0)).optional()?;
+        Ok(mark.as_deref() != Some(MARKUP))
+    }
+
+    /// Records that the graph's text is written in the current markup.
+    pub fn mark_markup_current(&self) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO meta (key, value) VALUES ('markup', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [MARKUP],
+        )?;
+        Ok(())
     }
 
     /// Writes every node of `graph`, live and deleted, with all their rows, and the context's

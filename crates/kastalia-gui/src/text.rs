@@ -136,7 +136,7 @@ impl Rendered {
                     None => out.text.push_str(&inline.text),
                 },
             }
-            let typst = inline.kind == InlineKind::Typst;
+            let typst = matches!(inline.kind, InlineKind::Typst | InlineKind::Variable(_));
             let mut font = font(if style.raw || style.math || typst { MONO } else { SANS });
             if style.strong {
                 font.weight = FontWeight::BOLD;
@@ -160,6 +160,8 @@ impl Rendered {
                 InlineKind::BlockRef(_) if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
                 InlineKind::BlockRef(_) => (palette.faint, None, None),
                 InlineKind::Typst => (palette.muted, Some(palette.plate), None),
+                // A Template Variable Reads as Code Waiting to Be Filled In.
+                InlineKind::Variable(_) => (palette.accent, Some(palette.plate), None),
                 InlineKind::Plain if style.raw => (palette.ink, Some(palette.plate), None),
                 InlineKind::Plain if style.math => (palette.accent, None, None),
                 InlineKind::Plain => (palette.ink, None, None),

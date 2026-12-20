@@ -24,7 +24,7 @@ limit 50
 | `list` | Matching blocks grouped by page, with their children (the default view) |
 | `table a, b, …` | One row per match with the named columns; `title` and `page` when none |
 | `tasks` | Like `list`, limited to blocks with a status |
-| `from …` | `#tag`, `[[Page]]` (blocks on or linking to it), `journals`, `pages`, `blocks`, `tasks`, combined with `and`, `or`, `not` and parentheses |
+| `from …` | `#tag` or `#tag("Two Words")`, `[[Page]]` (blocks on or linking to it), `journals`, `pages`, `blocks`, `tasks`, combined with `and`, `or`, `not` and parentheses |
 | `where …` | Conditions with `=`, `!=`, `<`, `<=`, `>`, `>=`, `in (a, b)`, `contains("text")`, a bare field (it is set), `not`, `and`, `or` |
 | `group by field` | Groups rows under headings |
 | `sort field [asc\|desc], …` | Orders rows; priorities and statuses sort by rank, numbers numerically, empty values last |

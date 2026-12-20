@@ -86,7 +86,7 @@ def test_tasks_log_time(graph: kastalia.Graph) -> None:
 
 def test_search_tags_and_references(graph: kastalia.Graph) -> None:
     homer = graph.create_page("Homer", ["Poet"])
-    graph.create_page("Notes", ["Read [[Homer]] #todo", "homer was blind", "#todo #[[Big Idea]]"])
+    graph.create_page("Notes", ["Read [[Homer]] #todo", "homer was blind", '#todo #tag("Big Idea")'])
     hits = graph.search("homer")
     assert hits[0].kind == proto.NODE_KIND_PAGE
     assert len(hits) == 3

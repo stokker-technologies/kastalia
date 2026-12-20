@@ -481,11 +481,6 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, dialect:
     } else {
         markup::from_markdown(&obsidian_links(&parsed.text))
     };
-    // A Bare Tag Is Letters and Digits Only; Logseq's and Obsidian's Looser Ones Such as `#to-do`
-    // or `#area/work` Keep Their Title in Brackets.
-    if let Some(bracketed) = kastalia_domain::markup::bracket_loose_tags(&content) {
-        content = bracketed;
-    }
     // Logseq Writes a Heading or Numbered Item as a Property; Kastalia as Typst Block Markup.
     let property = |name: &str| block.properties.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim());
     if !markup_fenced(&content) && kastalia_domain::markup::prefix(&content).is_none() {
