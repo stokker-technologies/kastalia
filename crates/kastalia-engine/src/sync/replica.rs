@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 // Third Party Imports
 use kastalia_protocol::sync::v1::{self as pb, sync_service_client::SyncServiceClient};
@@ -108,11 +108,39 @@ pub struct Joined {
 /// A running replica; dropping it stops syncing.
 pub struct Replica {
     status: watch::Receiver<Status>,
+    stats: watch::Receiver<Stats>,
     presence: broadcast::Sender<Presence>,
 
     /// Where this person is now; only the latest place matters, so a slow host never queues old ones.
     here: watch::Sender<Place>,
     task: JoinHandle<()>,
+}
+
+/// What a replica has exchanged with its host since it started, for showing how fresh the graph is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// When the replica last knew it held everything the host had and had sent all it could.
+    pub synced_at: Option<SystemTime>,
+
+    /// When the current connection opened, or `None` while the host is out of reach.
+    pub connected_at: Option<SystemTime>,
+
+    /// When an operation last went up, or another device's came down.
+    pub sent_at: Option<SystemTime>,
+    pub received_at: Option<SystemTime>,
+
+    /// Operations the host accepted from this device, and other devices' operations applied here.
+    pub sent: u64,
+    pub received: u64,
+
+    /// Attached files moved each way, and their bytes.
+    pub uploaded: u64,
+    pub uploaded_bytes: u64,
+    pub downloaded: u64,
+    pub downloaded_bytes: u64,
+
+    /// How many times the connection was opened.
+    pub connections: u64,
 }
 
 /// A page and block someone is at.
@@ -179,10 +207,16 @@ impl Replica {
     /// Starts following the host. `host` is the job queue to the local graph's owner.
     pub fn start(host: Host, options: ReplicaOptions, host_name: &str) -> Self {
         let (status_sender, status) = watch::channel(Status::Connecting);
+        let (stats_sender, stats) = watch::channel(Stats::default());
         let presence = broadcast::channel(256).0;
         let (here, places) = watch::channel((None, None));
-        let task = tokio::spawn(follow(host, options, host_name.to_owned(), status_sender, presence.clone(), places));
-        Self { status, presence, here, task }
+        let task = tokio::spawn(follow(host, options, host_name.to_owned(), status_sender, stats_sender, presence.clone(), places));
+        Self { status, stats, presence, here, task }
+    }
+
+    /// What the replica has exchanged with its host, and when, as it changes.
+    pub fn stats(&self) -> watch::Receiver<Stats> {
+        self.stats.clone()
     }
 
     /// What the replica is doing now, and as it changes.
@@ -576,14 +610,15 @@ async fn run<R: Send + 'static>(host: &Host, call: impl for<'w> FnOnce(&mut crat
 
 /// The replica's whole life: sessions with the host, with backoff between them.
 async fn follow(
-    host: Host, options: ReplicaOptions, host_name: String, status: watch::Sender<Status>, presence: broadcast::Sender<Presence>,
-    mut places: watch::Receiver<Place>,
+    host: Host, options: ReplicaOptions, host_name: String, status: watch::Sender<Status>, stats: watch::Sender<Stats>,
+    presence: broadcast::Sender<Presence>, mut places: watch::Receiver<Place>,
 ) {
     let mut backoff = Duration::from_millis(500);
     let mut host_name = host_name;
     loop {
         let started = tokio::time::Instant::now();
-        let outcome = session(&host, &options, &mut host_name, &status, &presence, &mut places).await;
+        let outcome = session(&host, &options, &mut host_name, &status, &stats, &presence, &mut places).await;
+        stats.send_modify(|stats| stats.connected_at = None);
         let state = match outcome {
             Err(Error::SignIn) => Status::SignIn,
             Err(Error::Denied(reason)) => Status::Refused { reason },
@@ -606,8 +641,8 @@ async fn follow(
 /// One connection to the host: catch up, then follow the stream and push local edits until either
 /// side drops.
 async fn session(
-    host: &Host, options: &ReplicaOptions, host_name: &mut String, status: &watch::Sender<Status>, presence: &broadcast::Sender<Presence>,
-    places: &mut watch::Receiver<Place>,
+    host: &Host, options: &ReplicaOptions, host_name: &mut String, status: &watch::Sender<Status>, stats: &watch::Sender<Stats>,
+    presence: &broadcast::Sender<Presence>, places: &mut watch::Receiver<Place>,
 ) -> Result<()> {
     let graph = options.graph.to_string();
     let mut client = server_client(&options.server)?;
@@ -623,12 +658,12 @@ async fn session(
     let role = state.role;
     let initial_head = state.head;
     state.host_name.clone_into(host_name);
-    let cursor = run(host, move |graph| {
+    let (cursor, device) = run(host, move |graph| {
         let workspace = graph.workspace_mut()?;
         workspace.save_pending()?;
         let store = workspace.store_mut();
         state.connect(store, link)?;
-        Ok(store.cursor(link)?)
+        Ok((store.cursor(link)?, store.device_id()))
     })
     .await?;
     let files = Folder::open(files_folder(&options.database))?;
@@ -642,7 +677,14 @@ async fn session(
     let mut check = tokio::time::interval(options.check_interval.filter(|period| !period.is_zero()).unwrap_or(Duration::from_secs(30)));
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     check.tick().await;
-    let mut transfers = Transfers::default();
+    let mut transfers = Transfers {
+        device: Some(device),
+        ..Transfers::default()
+    };
+    stats.send_modify(|stats| {
+        stats.connected_at = Some(SystemTime::now());
+        stats.connections += 1;
+    });
     let mut received = cursor;
     let mut send = true;
     loop {
@@ -652,12 +694,16 @@ async fn session(
             let mut pending = if role.can_edit() { log.pending(link)? } else { 0 };
             if send && pending > 0 {
                 report(status, host_name, role, pending, log.refusal(link)?);
-                push(&mut client, host, options, &files, &mut log, &mut transfers).await?;
+                transfers.counts.sent += push(&mut client, host, options, &files, &mut log, &mut transfers).await?;
                 pending = log.pending(link)?;
             }
             let refusal = if role.can_edit() { log.refusal(link)? } else { None };
             let download = transfers.errors.iter().find_map(|(job, error)| matches!(job, Transfer::Download(_)).then(|| error.to_string()));
+            let synced = pending == 0 && refusal.is_none() && download.is_none() && transfers.waiting.is_empty();
+            note(stats, std::mem::take(&mut transfers.counts), synced);
             report(status, host_name, role, pending, download.or(refusal));
+        } else {
+            note(stats, std::mem::take(&mut transfers.counts), false);
         }
         send = false;
         tokio::select! {
@@ -668,8 +714,16 @@ async fn session(
                 match result {
                     Err(Error::SignIn) => return Err(Error::SignIn),
                     Err(e) => { transfers.errors.insert(job, e); }
-                    Ok(()) => if let Transfer::Upload(hash) = job {
-                        transfers.uploaded.insert(hash);
+                    Ok(size) => match job {
+                        Transfer::Upload(hash) => {
+                            transfers.uploaded.insert(hash);
+                            transfers.counts.uploaded += 1;
+                            transfers.counts.uploaded_bytes += size;
+                        }
+                        Transfer::Download(_) => {
+                            transfers.counts.downloaded += 1;
+                            transfers.counts.downloaded_bytes += size;
+                        }
                     }
                 }
                 transfers.receive(host, options, &files, vec![]).await?;
@@ -737,6 +791,38 @@ async fn session(
             }
         }
     }
+}
+
+/// Adds what moved since the last note to the replica's stats, and marks it synced now when it is.
+/// A synced replica restamps at most once a second, so a busy stream does not flood the window.
+fn note(stats: &watch::Sender<Stats>, moved: Counts, synced: bool) {
+    let now = SystemTime::now();
+    stats.send_if_modified(|stats| {
+        let mut changed = false;
+        if moved.sent > 0 {
+            stats.sent += moved.sent;
+            stats.sent_at = Some(now);
+            changed = true;
+        }
+        if moved.received > 0 {
+            stats.received += moved.received;
+            stats.received_at = Some(now);
+            changed = true;
+        }
+        if moved.uploaded > 0 || moved.downloaded > 0 {
+            stats.uploaded += moved.uploaded;
+            stats.uploaded_bytes += moved.uploaded_bytes;
+            stats.downloaded += moved.downloaded;
+            stats.downloaded_bytes += moved.downloaded_bytes;
+            changed = true;
+        }
+        let stale = stats.synced_at.is_none_or(|at| now.duration_since(at).unwrap_or_default() >= Duration::from_secs(1));
+        if synced && (changed || stale) {
+            stats.synced_at = Some(now);
+            changed = true;
+        }
+        changed
+    });
 }
 
 fn report(status: &watch::Sender<Status>, name: &str, role: Role, pending: i64, refusal: Option<String>) {
@@ -820,11 +906,28 @@ enum Transfer {
 /// unacknowledged originals and the cursor before any missing downloads.
 #[derive(Default)]
 struct Transfers {
-    tasks: tokio::task::JoinSet<(Transfer, Result<()>)>,
+    tasks: tokio::task::JoinSet<(Transfer, Result<u64>)>,
     active: BTreeSet<Transfer>,
     uploaded: BTreeSet<String>,
     errors: BTreeMap<Transfer, Error>,
     waiting: BTreeMap<i64, Envelope>,
+
+    /// This device, whose own operations coming back from the host are not counted as received.
+    device: Option<NodeId>,
+
+    /// What moved since the stats last took it.
+    counts: Counts,
+}
+
+/// Operations and files moved during part of a session.
+#[derive(Default)]
+struct Counts {
+    sent: u64,
+    received: u64,
+    uploaded: u64,
+    uploaded_bytes: u64,
+    downloaded: u64,
+    downloaded_bytes: u64,
 }
 
 impl Transfers {
@@ -836,7 +939,7 @@ impl Transfers {
         self.tasks.spawn(async move {
             let result = match &job {
                 Transfer::Upload(hash) => upload(&options, &files, hash, size).await,
-                Transfer::Download(hash) => recover(&options, &files, hash, size).await.map(drop),
+                Transfer::Download(hash) => recover(&options, &files, hash, size).await.map(|data| data.len() as u64),
             };
             (job, result)
         });
@@ -879,6 +982,8 @@ impl Transfers {
             }
         }
         if !ready.is_empty() || !unavailable.is_empty() {
+            let theirs = ready.iter().chain(&unavailable).filter(|e| Some(e.device) != self.device).count();
+            self.counts.received += theirs as u64;
             let link = options.link;
             let waiting = run(host, move |graph| {
                 let workspace = graph.workspace_mut()?;
@@ -900,7 +1005,8 @@ impl Transfers {
     }
 }
 
-async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<()> {
+/// Puts a file on the host unless it already holds it, returning the bytes sent.
+async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<u64> {
     let mut client = server_client(&options.server)?;
     let graph = options.graph.to_string();
     let timeout = |_| Error::Sync(format!("Timed out transferring file {hash}"));
@@ -927,11 +1033,12 @@ async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result
     .await
     .map_err(timeout)?;
     match existing {
-        Ok(found) if found.get_ref().data == data => return Ok(()),
+        Ok(found) if found.get_ref().data == data => return Ok(0),
         Err(e) if e.code() != tonic::Code::NotFound => return Err(status(e)),
         _ => {}
     }
     let request = pb::PutBlobRequest { graph, data, locator };
+    let sent = request.data.len() as u64;
     let stored = tokio::time::timeout(transfer_time(request.data.len() as u64), client.put_blob(request))
         .await
         .map_err(timeout)?
@@ -940,18 +1047,20 @@ async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result
     if stored.hash != place {
         return Err(Error::Sync(format!("The server did not store file {hash}")));
     }
-    Ok(())
+    Ok(sent)
 }
 
 /// Advance by local sequence even when the server accepts only part of a page.
 /// All outbox scans use the WAL reader, outside the graph owner's edit queue.
-async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, log: &mut Log, transfers: &mut Transfers) -> Result<()> {
+/// Sends the outbox, returning how many operations the host accepted.
+async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, log: &mut Log, transfers: &mut Transfers) -> Result<u64> {
     let link = options.link;
     let mut after = 0;
+    let mut sent = 0;
     loop {
         let (page, last) = log.unsent_after(link, after, BATCH)?;
         if page.is_empty() {
-            return Ok(());
+            return Ok(sent);
         }
         after = last;
         let mut ready = Vec::new();
@@ -1062,6 +1171,7 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
         if acks.is_empty() && refused.is_empty() {
             continue;
         }
+        sent += acks.len() as u64;
         run(host, move |graph| {
             let workspace = graph.workspace_mut()?;
             workspace.acknowledge(link, &acks)?;
@@ -1072,7 +1182,7 @@ async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, 
         })
         .await?;
         if page.len() < BATCH {
-            return Ok(());
+            return Ok(sent);
         }
     }
 }

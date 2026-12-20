@@ -85,6 +85,7 @@ mod shortcuts;
 mod sidebar;
 mod slash;
 mod snippet;
+mod sync_status;
 mod syntax;
 mod system;
 mod tasks;
