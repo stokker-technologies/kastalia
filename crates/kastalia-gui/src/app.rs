@@ -266,11 +266,14 @@ pub struct Outliner {
     pub(crate) highlights: crate::syntax::Highlights,
     pub(crate) sketch: Option<crate::drawing::Sketch>,
 
+    /// The diagram shown over the whole window, when one is.
+    pub(crate) diagram_board: Option<crate::fenced::DiagramBoard>,
+
     /// Open time logs, the Tasks view's filter, and the ticker that repaints running clocks.
     pub(crate) tasks: crate::tasks::Tasks,
     _ticker: Task<()>,
 
-    /// True while the window is full screen because a whiteboard asked for it.
+    /// True while the window is full screen because a whiteboard or a diagram asked for it.
     pub(crate) board_fullscreen: bool,
 
     /// New releases: the install kind, the update key and the phase of a check or download.
@@ -465,6 +468,7 @@ impl Outliner {
             inks: crate::drawing::Inks::default(),
             highlights: crate::syntax::Highlights::default(),
             sketch: None,
+            diagram_board: None,
             tasks: crate::tasks::Tasks::default(),
             _ticker: Self::start_ticker(cx),
             board_fullscreen: false,
@@ -923,7 +927,7 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_completion(cx) || self.dismiss_slash(cx) || self.stop_sketch(cx) {
+        if self.dismiss_completion(cx) || self.dismiss_slash(cx) || self.close_diagram(cx) || self.stop_sketch(cx) {
             return;
         }
         if self.clear_selection(cx) {
@@ -2021,6 +2025,7 @@ impl Render for Outliner {
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
             .children(self.render_whiteboard(cx))
+            .children(self.render_diagram_board(cx))
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
             .children(self.render_link_preview(cx))
@@ -3441,6 +3446,57 @@ pub(crate) mod tests {
         let body = kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body.to_owned();
         outliner.update(cx, |this, cx| this.copy_drawing(&body, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn diagrams_expand_to_a_full_screen_board_that_escape_closes(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="400" height="200" fill="red"/></svg>"#;
+        outliner.update(cx, |this, cx| {
+            this.diagrams.show("a -> b", svg);
+            let result = this.workspace.apply(kastalia_domain::edits::EditBlock {
+                block: first,
+                content: "```d2\na -> b\n```".into(),
+            });
+            this.report(result);
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // Expand Shows the Diagram Over the Window, Fitted to the Board, Which Zooms and Fits Again
+        act(window, cx, {
+            let outliner = outliner.clone();
+            move |window, cx| outliner.update(cx, |this, cx| this.expand_diagram(first, "a -> b".into(), window, cx))
+        });
+        cx.run_until_parked();
+        let view = |outliner: &Entity<Outliner>, cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.diagram_board.as_ref().unwrap().view.get())
+        };
+        let fitted = view(&outliner, cx);
+        assert!(fitted.fitted, "the first paint fits the diagram to the board");
+        assert!(fitted.zoom <= 1., "a fit never magnifies");
+        outliner.update(cx, |this, cx| this.zoom_diagram(Some(2.), cx));
+        assert!((view(&outliner, cx).zoom - fitted.zoom * 2.).abs() < 1e-3);
+        outliner.update(cx, |this, cx| this.zoom_diagram(None, cx));
+        assert_eq!(view(&outliner, cx).zoom, fitted.zoom, "Fit shows all of it again");
+
+        // Zoomed In, It Is Drawn Again Sharper; Escape Closes the Board and Leaves the Block As It Was
+        outliner.update(cx, |this, cx| this.zoom_diagram(Some(4.), cx));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| {
+            let sharp = this.diagram_board.as_ref().unwrap().sharp_scale();
+            assert!(sharp.is_some_and(|scale| scale > this.diagrams.scale()), "{sharp:?}");
+        });
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.diagram_board.is_none());
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\n```");
+        });
     }
 
     #[gpui_kit::test]

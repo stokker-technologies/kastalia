@@ -30,6 +30,7 @@ mod agents;
 mod app;
 mod backups;
 mod blockref;
+mod board;
 mod clipboard;
 mod code;
 mod complete;

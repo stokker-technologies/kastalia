@@ -161,6 +161,31 @@ impl Diagrams {
         State::Pending
     }
 
+    /// The window's scale the diagrams are drawn at.
+    pub fn scale(&self) -> f32 {
+        self.scale.get()
+    }
+
+    /// Hands back an image drawn outside the cache, such as a sharper one for a diagram in full
+    /// screen, so its atlas space is freed with the cache's.
+    pub fn retire_image(&self, image: Arc<RenderImage>) {
+        self.retired.borrow_mut().push(image);
+    }
+
+    /// Shows `svg` as the drawn diagram of `source`, for tests that cannot start a worker.
+    #[cfg(test)]
+    pub fn show(&self, source: &str, svg: &str) {
+        let raster = kastalia_diagram::rasterize(svg, self.scale.get()).unwrap();
+        let (width, height) = (raster.width, raster.height);
+        let shown = Shown {
+            image: image(raster).unwrap(),
+            width,
+            height,
+            svg: svg.into(),
+        };
+        self.states.borrow_mut().insert(source.to_owned(), State::Ready(shown));
+    }
+
     /// The workers and cache behind these diagrams, for drawing outside the window, such as exports.
     pub fn service(&self) -> Arc<kastalia_diagram::Diagrams> {
         self.service.clone()
@@ -220,6 +245,17 @@ pub fn theme(palette: &Palette) -> Theme {
     ])
 }
 
+/// `raster` as an image GPUI can paint; `None` when its pixels do not match its size.
+pub fn image(raster: kastalia_diagram::Raster) -> Option<Arc<RenderImage>> {
+    let mut pixels = raster.pixels;
+    // GPUI Draws Straight BGRA.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = RgbaImage::from_raw(raster.pixel_width, raster.pixel_height, pixels)?;
+    Some(Arc::new(RenderImage::new([Frame::new(buffer)])))
+}
+
 /* === Private Functions === */
 
 /// Draws one diagram into an image; runs on a background thread.
@@ -227,18 +263,9 @@ fn draw(service: &kastalia_diagram::Diagrams, source: &str, theme: &Theme, scale
     let drawn = service.svg(source, theme).and_then(|svg| kastalia_diagram::rasterize(&svg, scale).map(|raster| (svg, raster)));
     match drawn {
         Ok((svg, raster)) => {
-            let mut pixels = raster.pixels;
-            // GPUI Draws Straight BGRA.
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-            match RgbaImage::from_raw(raster.pixel_width, raster.pixel_height, pixels) {
-                Some(buffer) => State::Ready(Shown {
-                    image: Arc::new(RenderImage::new([Frame::new(buffer)])),
-                    width: raster.width,
-                    height: raster.height,
-                    svg,
-                }),
+            let (width, height) = (raster.width, raster.height);
+            match image(raster) {
+                Some(image) => State::Ready(Shown { image, width, height, svg }),
                 None => State::Failed(Error::Image("wrong image size".into()).to_string()),
             }
         }

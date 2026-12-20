@@ -42,6 +42,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{Caret, Outliner, key};
+use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
 use crate::theme::{Palette, ui, zoom};
@@ -74,20 +75,6 @@ const CACHE_LIMIT: usize = 64;
 
 /// The space kept around the strokes when a whiteboard canvas grows, in canvas pixels.
 const BOARD_MARGIN: f32 = 40.;
-
-/// The space around a whiteboard's strokes when they are fitted to the window, in logical pixels.
-const BOARD_PADDING: f32 = 60.;
-
-/// The spacing of the whiteboard's dot grid in canvas pixels, and the closest the dots may be on
-/// screen before every other one is left out, in logical pixels.
-const GRID_STEP: f32 = 32.;
-const GRID_MIN_GAP: f32 = 24.;
-
-/// How far a whiteboard zooms out and in.
-const BOARD_ZOOM: (f32, f32) = (0.1, 8.);
-
-/// The zoom of one toolbar step.
-const ZOOM_STEP: f32 = 1.25;
 
 /// How many pictures stay decoded for painting.
 const PICTURE_LIMIT: usize = 64;
@@ -178,27 +165,6 @@ pub struct Sketch {
     pub board: Option<Rc<Cell<View>>>,
 }
 
-/// How a whiteboard shows its canvas: a canvas point `p` is painted at `offset + p * zoom` from the
-/// board's corner. The canvas paints it, so panning and zooming with the pointer need no render.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View {
-    pub offset: (f32, f32),
-    pub zoom: f32,
-
-    /// False until the first paint fits the strokes to the board.
-    pub fitted: bool,
-
-    /// True once the pointer pans, zooms or draws; until then the strokes are fitted again when the
-    /// board changes size, as when the window goes full screen.
-    touched: bool,
-
-    /// The board's size, as last painted.
-    pub size: (f32, f32),
-
-    /// Where a pan started, in window pixels, and the offset then.
-    pan: Option<(Point<Pixels>, (f32, f32))>,
-}
-
 /* === Enums === */
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,38 +241,6 @@ impl Brush {
     }
 }
 
-impl View {
-    fn new() -> Self {
-        Self {
-            offset: (0., 0.),
-            zoom: 1.,
-            fitted: false,
-            touched: false,
-            size: (0., 0.),
-            pan: None,
-        }
-    }
-
-    /// Shows the canvas rectangle `extent` (left, top, right, bottom) in the middle of the board, no
-    /// larger than its own size.
-    fn fit(&mut self, extent: (f32, f32, f32, f32)) {
-        let (w, h) = self.size;
-        let (width, height) = ((extent.2 - extent.0).max(1.), (extent.3 - extent.1).max(1.));
-        let zoom = ((w - 2. * BOARD_PADDING) / width).min((h - 2. * BOARD_PADDING) / height);
-        self.zoom = zoom.clamp(BOARD_ZOOM.0, 1.);
-        self.offset = ((w - width * self.zoom) / 2. - extent.0 * self.zoom, (h - height * self.zoom) / 2. - extent.1 * self.zoom);
-        self.fitted = true;
-    }
-
-    /// Zooms by `factor`, keeping the point at `at` (from the board's corner) where it is.
-    fn zoom_at(&mut self, factor: f32, at: (f32, f32)) {
-        let zoom = (self.zoom * factor).clamp(BOARD_ZOOM.0, BOARD_ZOOM.1);
-        let ratio = zoom / self.zoom;
-        self.offset = (at.0 - (at.0 - self.offset.0) * ratio, at.1 - (at.1 - self.offset.1) * ratio);
-        self.zoom = zoom;
-    }
-}
-
 impl Outliner {
     /// Opens the drawing block `block` for drawing, leaving any block being edited.
     pub(crate) fn start_sketch(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,31 +290,12 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Puts the window in full screen while a whiteboard is open, and back when it closes, unless it
-    /// was full screen already.
-    pub(crate) fn sync_fullscreen(&mut self, window: &mut Window) {
-        let board = self.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some());
-        if board && !self.board_fullscreen && !window.is_fullscreen() {
-            window.toggle_fullscreen();
-            self.board_fullscreen = true;
-        } else if !board && self.board_fullscreen {
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
-            self.board_fullscreen = false;
-        }
-    }
-
     /// Zooms the whiteboard by `factor` around its middle, or fits the canvas to it with `None`.
     pub(crate) fn zoom_board(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
         let Some(sketch) = &self.sketch else { return };
         let Some(board) = &sketch.board else { return };
         let mut view = board.get();
-        match factor {
-            Some(factor) => view.zoom_at(factor, (view.size.0 / 2., view.size.1 / 2.)),
-            None => view.fit(extent(&sketch.inked)),
-        }
-        view.touched = true;
+        view.step(factor, extent(&sketch.inked));
         board.set(view);
         cx.notify();
     }
@@ -809,13 +724,7 @@ impl Outliner {
             Some((board, hand)),
         ));
         let surface = arrange_menu(surface, cx.entity().downgrade());
-        let toolbar =
-            h_stack().w_full().justify_center().p_2().border_b_1().border_color(palette.rule).child(self.sketch_toolbar(sketch, cx));
-        Some(
-            deferred(v_stack().id("whiteboard").absolute().inset_0().occlude().bg(palette.ground).child(toolbar).child(surface))
-                .with_priority(3)
-                .into_any_element(),
-        )
+        Some(board::overlay("whiteboard", palette, self.sketch_toolbar(sketch, cx), surface))
     }
 
     /// The tools of the open drawing: brushes, colours, undo and the view, then Done.
@@ -858,37 +767,16 @@ impl Outliner {
                     cx.notify();
                 }))
         });
-        let separator = || div().w(px(1.)).h(px(18.)).mx_1().bg(palette.rule);
+        // The Tools Are Made Before the View Tools, Which Borrow the Context Mutably.
+        let (brushes, colours): (Vec<_>, Vec<_>) = (brushes.collect(), colours.into_iter().collect());
+        let separator = || board::separator(palette);
         let view = match on_board {
             None => h_stack().child(ToolButton::new("expand", "maximize-2").on_click(cx.listener(|this, _, _, cx| this.expand_sketch(cx)))),
-            Some(view) => h_stack()
-                .gap_0p5()
-                .child(
-                    ToolButton::new("zoom-out", "zoom-out")
-                        .on_click(cx.listener(|this, _, _, cx| this.zoom_board(Some(1. / ZOOM_STEP), cx))),
-                )
-                .child(
-                    div()
-                        .min_w(px(44.))
-                        .text_center()
-                        .text_size(ui(12.))
-                        .text_color(palette.muted)
-                        .child(format!("{:.0}%", view.zoom * 100.)),
-                )
-                .child(ToolButton::new("zoom-in", "zoom-in").on_click(cx.listener(|this, _, _, cx| this.zoom_board(Some(ZOOM_STEP), cx))))
-                .child(ToolButton::new("fit", "scan").on_click(cx.listener(|this, _, _, cx| this.zoom_board(None, cx))))
-                .child(ToolButton::new("shrink", "minimize-2").on_click(cx.listener(|this, _, _, cx| {
-                    this.stop_sketch(cx);
-                }))),
+            Some(view) => board::view_tools(view.zoom, palette, cx, Self::zoom_board, |this, cx| {
+                this.stop_sketch(cx);
+            }),
         };
-        h_stack()
-            .self_start()
-            .gap_0p5()
-            .p_0p5()
-            .rounded_md()
-            .bg(palette.ground)
-            .border_1()
-            .border_color(palette.rule)
+        board::toolbar(palette)
             .children(brushes)
             .child(separator())
             .children(colours)
@@ -903,24 +791,10 @@ impl Outliner {
             .child(separator())
             .child(view)
             .child(separator())
-            .child(
-                h_stack()
-                    .id("done")
-                    .gap_1()
-                    .px_2()
-                    .h(px(28.))
-                    .rounded(px(2.))
-                    .cursor_pointer()
-                    .text_size(ui(13.))
-                    .text_color(palette.muted)
-                    .hover(move |done| done.bg(palette.plate))
-                    .child(icon("check", palette.muted, 16.))
-                    .child("Done")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sketch = None;
-                        cx.notify();
-                    })),
-            )
+            .child(board::done(palette, cx, |this, cx| {
+                this.sketch = None;
+                cx.notify();
+            }))
     }
 
     fn render_sketch(&self, id: NodeId, sketch: &Sketch, cx: &mut Context<Self>) -> AnyElement {
@@ -1058,10 +932,7 @@ fn paint(
                 Some((view, _)) => {
                     let mut shown = view.get();
                     let size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-                    let resized = shown.size != size;
-                    shown.size = size;
-                    if !shown.fitted || (resized && !shown.touched) {
-                        shown.fit(extent(&inked));
+                    if shown.follow(size, extent(&inked)) {
                         // The Toolbar Shows the Zoom the Fit Chose.
                         if let Some(outliner) = outliner.clone() {
                             cx.defer(move |cx| {
@@ -1081,7 +952,7 @@ fn paint(
             let to_window = move |x: f32, y: f32| point(origin.x + px(offset.0 + x * scale), origin.y + px(offset.1 + y * scale));
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 if board.is_some() {
-                    paint_grid(window, bounds, offset, scale, palette.rule);
+                    board::paint_grid(window, bounds, offset, scale, palette.rule);
                 }
                 let rect = |picture: &Picture| {
                     Bounds::from_corners(to_window(picture.x, picture.y), to_window(picture.x + picture.width, picture.y + picture.height))
@@ -1168,9 +1039,7 @@ fn paint(
                     && (event.button == MouseButton::Middle || (event.button == MouseButton::Left && hand))
                 {
                     cx.stop_propagation();
-                    let mut moved = view.get();
-                    moved.pan = Some((event.position, moved.offset));
-                    view.set(moved);
+                    board::start_pan(view, event.position);
                 } else if event.button == MouseButton::Left {
                     cx.stop_propagation();
                     press.update(cx, |this, cx| this.sketch_press(at(event.position), cx)).ok();
@@ -1185,14 +1054,8 @@ fn paint(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                if let Some(view) = &drag_view
-                    && let Some((start, from)) = view.get().pan
-                {
-                    let mut moved = view.get();
-                    moved.offset = (from.0 + (event.position.x - start.x).as_f32(), from.1 + (event.position.y - start.y).as_f32());
-                    view.set(moved);
-                    window.refresh();
-                } else if event.pressed_button == Some(MouseButton::Left) {
+                let panned = drag_view.as_ref().is_some_and(|view| board::follow_pan(view, event.position, window));
+                if !panned && event.pressed_button == Some(MouseButton::Left) {
                     drag.update(cx, |this, cx| this.sketch_drag(at(event.position), event.position.y, cx)).ok();
                 }
             });
@@ -1202,35 +1065,13 @@ fn paint(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                if let Some(view) = &release_view
-                    && view.get().pan.is_some()
-                {
-                    let mut moved = view.get();
-                    moved.pan = None;
-                    view.set(moved);
-                } else if event.button == MouseButton::Left {
+                let panned = release_view.as_ref().is_some_and(|view| board::end_pan(view));
+                if !panned && event.button == MouseButton::Left {
                     release.update(cx, |this, cx| this.sketch_release(cx)).ok();
                 }
             });
             let Some(view) = view else { return };
-            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
-                    return;
-                }
-                cx.stop_propagation();
-                let delta = event.delta.pixel_delta(px(20.));
-                let mut moved = view.get();
-                moved.touched = true;
-                if event.modifiers.secondary(cx) {
-                    let factor = 1.002_f32.powf(delta.y.as_f32());
-                    moved.zoom_at(factor, ((event.position.x - origin.x).as_f32(), (event.position.y - origin.y).as_f32()));
-                } else {
-                    moved.offset = (moved.offset.0 + delta.x.as_f32(), moved.offset.1 + delta.y.as_f32());
-                }
-                view.set(moved);
-                // The Toolbar Shows the Zoom.
-                outliner.update(cx, |_, cx| cx.notify()).ok();
-            });
+            board::on_scroll(window, hitbox, view, origin, outliner);
         },
     )
     .absolute()
@@ -1243,28 +1084,6 @@ fn extent(inked: &Inked) -> (f32, f32, f32, f32) {
     let mut points = inked.drawing.items.iter().map(Item::bounds).flat_map(|(left, top, right, bottom)| [(left, top), (right, bottom)]);
     let Some((x, y)) = points.next() else { return (0., 0., inked.drawing.width, inked.drawing.height) };
     points.fold((x, y, x, y), |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)))
-}
-
-/// Paints the whiteboard's dot grid over `bounds` for the view `offset` and `zoom`, leaving out
-/// dots while they would crowd.
-fn paint_grid(window: &mut Window, bounds: Bounds<Pixels>, offset: (f32, f32), zoom: f32, colour: Hsla) {
-    let mut step = GRID_STEP * zoom;
-    while step < GRID_MIN_GAP {
-        step *= 2.;
-    }
-    let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-    let (first_x, first_y) = (offset.0.rem_euclid(step), offset.1.rem_euclid(step));
-    let dot = px(2.);
-    let mut y = first_y;
-    while y < height {
-        let mut x = first_x;
-        while x < width {
-            let at = point(bounds.origin.x + px(x) - dot / 2., bounds.origin.y + px(y) - dot / 2.);
-            window.paint_quad(fill(Bounds::new(at, size(dot, dot)), colour).corner_radii(dot / 2.));
-            x += step;
-        }
-        y += step;
-    }
 }
 
 /// A picture's size in pixels, read from its header without decoding it.
@@ -1316,25 +1135,5 @@ mod tests {
         assert!(Rc::ptr_eq(&first, &inks.get(body)));
         assert_eq!(first.shapes.len(), 1);
         assert_eq!(first.drawing.width, 300.);
-    }
-
-    #[::core::prelude::v1::test]
-    fn whiteboards_fit_and_zoom_around_the_pointer() {
-        let mut view = View::new();
-        view.size = (1000., 600.);
-        view.fit((100., 50., 500., 250.));
-        assert!(view.fitted);
-        assert_eq!(view.zoom, 1., "a fit never magnifies");
-        assert_eq!(view.offset, (500. - 200. - 100., 300. - 100. - 50.), "the strokes sit in the middle");
-        view.fit((0., 0., 2000., 400.));
-        assert!((view.zoom - 880. / 2000.).abs() < 1e-3, "{}", view.zoom);
-        // The Canvas Point Under the Pointer Stays Under It.
-        let at = (300., 200.);
-        let before = ((at.0 - view.offset.0) / view.zoom, (at.1 - view.offset.1) / view.zoom);
-        view.zoom_at(2., at);
-        let after = ((at.0 - view.offset.0) / view.zoom, (at.1 - view.offset.1) / view.zoom);
-        assert!((before.0 - after.0).abs() < 1e-3 && (before.1 - after.1).abs() < 1e-3);
-        view.zoom_at(1000., at);
-        assert_eq!(view.zoom, BOARD_ZOOM.1);
     }
 }
