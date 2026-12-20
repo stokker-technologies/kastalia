@@ -245,8 +245,29 @@ fn page_text(graph: &Graph, page: NodeId, up: &str, referenced: &HashSet<NodeId>
         out.push_str("---\n\n");
     }
     let blocks: Vec<TextBlock> = node.children.iter().filter_map(|child| block(graph, *child, up, referenced, assets)).collect();
-    out.push_str(&outline::write(&blocks));
+    match kastalia_domain::layout::is_document(node) {
+        true => paragraphs(&blocks, &mut out),
+        false => out.push_str(&outline::write(&blocks)),
+    }
     Ok(out)
+}
+
+/// A document page's blocks as paragraphs separated by blank lines, children after their parent,
+/// since indented Markdown would read as code. Property lines stay under their paragraph.
+fn paragraphs(blocks: &[TextBlock], out: &mut String) {
+    for block in blocks {
+        if !block.content.trim().is_empty() || !block.properties.is_empty() {
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                out.push_str(if out.ends_with('\n') { "\n" } else { "\n\n" });
+            }
+            out.push_str(block.content.trim_end());
+            for (key, value) in &block.properties {
+                out.push_str(&format!("\n{key}:: {value}"));
+            }
+            out.push('\n');
+        }
+        paragraphs(&block.children, out);
+    }
 }
 
 /// The blocks some block references or embeds by id, which carry an `id::` property in Markdown so
@@ -259,7 +280,8 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
     let node = graph.node(id)?;
     let mut lines: Vec<String> = Vec::new();
     let mut first = String::new();
-    if let Some(status) = node.properties.get(STATUS).and_then(|property| Status::parse(&property.value)) {
+    // A Status of the Graph's Own Naming Is Written as the Marker of What It Counts As.
+    if let Some(status) = node.properties.contains_key(STATUS).then(|| graph.task(id)).flatten().map(|task| task.status) {
         first.push_str(match status {
             Status::Todo => "TODO ",
             Status::Doing => "DOING ",
@@ -616,6 +638,26 @@ mod tests {
              \x20 - child\n"
         );
         assert_eq!(bundle.assets, vec![(PathBuf::from("assets/My Shot.png"), "ab".repeat(32))]);
+    }
+
+    #[test]
+    fn a_document_page_exports_as_paragraphs() {
+        let mut graph = Graph::default();
+        let mut page = Node::page("Essay", None);
+        page.properties.insert(
+            kastalia_domain::layout::LAYOUT.into(),
+            Property {
+                kind: PropertyKind::Text,
+                value: "document".into(),
+            },
+        );
+        let page = add(&mut graph, page);
+        let first = add(&mut graph, Node::block(page, "= Opening"));
+        add(&mut graph, Node::block(first, "It was *late*."));
+        add(&mut graph, Node::block(page, ""));
+        add(&mut graph, Node::block(page, "The end."));
+        let bundle = super::page(&graph, page, "Essay.md").unwrap();
+        assert_eq!(bundle.files[0].1, "---\ntitle: Essay\nlayout: document\n---\n\n# Opening\n\nIt was **late**.\n\nThe end.\n");
     }
 
     #[test]

@@ -192,3 +192,30 @@ fn storage_status_reports_the_database_and_its_files() {
     assert!(status.iter().all(|layout| layout.outcome == harmos_runtime::storage::OpenOutcome::Current));
     assert!(status[0].to_string().starts_with("kastalia.graph layout 7 (upgrades from 3), current, sha256:"), "{}", status[0]);
 }
+
+#[test]
+fn graph_task_statuses_persist_across_reopen_and_undo() {
+    use kastalia_domain::task::{Workflow, set_workflow};
+    // A Page Already Titled Task Statuses Keeps Its Title; the Statuses Page Takes the Next One.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+
+    let mut workspace = Workspace::open(&path).unwrap();
+    workspace.page("Task Statuses").unwrap();
+    let edit = workspace.read(|graph| set_workflow(graph, &Workflow::parse("Todo, Waiting, Doing, Done")));
+    workspace.apply(edit).unwrap();
+    assert_eq!(workspace.read(|graph| graph.workflow().states[1].key.clone()), "waiting");
+    assert!(workspace.read(|graph| graph.find_titled("Task Statuses 2")).is_some());
+    workspace.save_pending().unwrap();
+    workspace.close().unwrap();
+
+    let mut reopened = Workspace::open(&path).unwrap();
+    assert_eq!(reopened.read(|graph| graph.workflow().states[1].key.clone()), "waiting");
+    let edit = reopened.read(|graph| set_workflow(graph, &Workflow::default()));
+    reopened.apply(edit).unwrap();
+    assert_eq!(reopened.read(|graph| graph.workflow()), Workflow::default());
+    assert!(reopened.undo().unwrap());
+    assert_eq!(reopened.read(|graph| graph.workflow().states.len()), 4);
+    assert_eq!(reopened.read(|graph| graph.workflow().states[1].key.clone()), "waiting");
+    reopened.close().unwrap();
+}

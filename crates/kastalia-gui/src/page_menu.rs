@@ -100,6 +100,8 @@ impl Outliner {
                 (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
             let markdown = outliner.clone();
             let merge = outliner.clone();
+            let layout = outliner.clone();
+            let document = outliner.upgrade().is_some_and(|entity| entity.read(cx).is_document(page));
             let journal = outliner
                 .upgrade()
                 .is_none_or(|entity| entity.read(cx).workspace.read(|graph| graph.node(page).is_none_or(|node| node.journal.is_some())));
@@ -122,6 +124,9 @@ impl Outliner {
             }))
             .item(PopupMenuItem::new("Merge Into Page…").disabled(journal).on_click(move |_, window, cx| {
                 merge.update(cx, |this, cx| this.open_merge_page(page, window, cx)).ok();
+            }))
+            .item(PopupMenuItem::new("Document Layout").checked(document).on_click(move |_, _, cx| {
+                layout.update(cx, |this, cx| this.toggle_document(page, cx)).ok();
             }))
             .separator()
             .item(PopupMenuItem::new("Export as PDF…").on_click(move |_, window, cx| {

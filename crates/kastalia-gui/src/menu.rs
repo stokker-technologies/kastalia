@@ -93,8 +93,8 @@ pub struct Menus(Vec<Menu>);
 /* === Implementations === */
 
 impl Menus {
-    /// File, Edit, View, Go and Help, with `theme` and the right sidebar's `panel` checked under View.
-    pub fn standard(theme: &Choice, panel: Panel) -> Self {
+    /// File, Edit, View, Go and Help, with `theme`, the right sidebar's `panel` and Vim mode checked under View.
+    pub fn standard(theme: &Choice, panel: Panel, vim: bool) -> Self {
         let named = |name: &str| matches!(theme, Choice::Named(current) if current == name);
         let file = Menu::new("File").items([
             MenuItem::action("New Graph…", NewGraph),
@@ -157,6 +157,9 @@ impl Menus {
                 MenuItem::action("Zoom Out of Block", ZoomOut),
                 MenuItem::action("Collapse All Blocks", CollapseAll),
                 MenuItem::action("Expand All Blocks", ExpandAll),
+                MenuItem::action("Document Layout", crate::document::ToggleDocumentLayout),
+                MenuItem::separator(),
+                checked("Vim Mode", crate::vim::ToggleVimMode, vim),
                 MenuItem::separator(),
                 MenuItem::action("Increase Text Size", IncreaseTextSize),
                 MenuItem::action("Decrease Text Size", DecreaseTextSize),
@@ -287,7 +290,7 @@ mod tests {
 
     #[test]
     fn additions_join_their_menu_or_go_before_help() {
-        let menus = Menus::standard(&Choice::System, Panel::Pages).add("Go", [MenuItem::separator()]).add("Plugins", []);
+        let menus = Menus::standard(&Choice::System, Panel::Pages, false).add("Go", [MenuItem::separator()]).add("Plugins", []);
         let expected = ["File", "Edit", "View", "Go", "Plugins", "Help"];
         assert_eq!(menus.names().iter().rev().take(expected.len()).rev().collect::<Vec<_>>(), expected);
     }

@@ -115,6 +115,16 @@ pub struct Editor {
     /// The hour of the day, local time, from which the day's reminder may show.
     pub remind_at: u8,
 
+    /// Whether opening a page folds every block with children.
+    pub collapsed: bool,
+
+    /// Whether past journal days nobody wrote in are deleted when a graph opens.
+    pub prune_journals: bool,
+
+    /// Whether Vim mode is on: Escape leaves a block for Normal mode, where letters move between
+    /// blocks and act on them.
+    pub vim: bool,
+
     /// The day each graph's reminder last showed, as `YYYY-MM-DD` by graph name, so it shows once a day.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reminded: BTreeMap<String, String>,
@@ -229,6 +239,9 @@ impl Default for Editor {
         Self {
             reminders: true,
             remind_at: 9,
+            collapsed: false,
+            prune_journals: true,
+            vim: false,
             reminded: BTreeMap::new(),
         }
     }

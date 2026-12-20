@@ -49,7 +49,6 @@ use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
 use kastalia_domain::namespace::PARENT;
-use kastalia_domain::task::Task;
 use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
@@ -545,9 +544,10 @@ impl Outliner {
             // A File Block's Own File Is Its Body; Any Other File Rows Show Under It.
             let own = kastalia_domain::file_block::source(&node.content);
             let files: Vec<File> = node.files.iter().filter(|file| Some(file.hash.as_str()) != own).cloned().collect();
-            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, Task::of(node), template, number, scale))
+            let document = graph.in_document(id);
+            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, graph.task(id), template, number, scale, document))
         });
-        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale)) = shown else {
+        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale, document)) = shown else {
             return div().into_any_element();
         };
         // While Edited, the Block Takes the Size of the Text Typed, So a New Heading Grows at Once.
@@ -590,7 +590,7 @@ impl Outliner {
             Some(task) => h_stack()
                 .items_start()
                 .w_full()
-                .child(self.render_task_marker(id, task.status, cx))
+                .child(self.render_task_marker(id, task, cx))
                 .child(div().flex_1().min_w_0().when(closed, |text| text.opacity(0.55)).child(text))
                 .into_any_element(),
             None => text,
@@ -651,6 +651,7 @@ impl Outliner {
             .child(
                 BlockRow::new(("block", key(id)), depth, body.into_any_element())
                     .spacer(spacer && !editing)
+                    .document(document)
                     .number(number)
                     .line_scale(scale)
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))

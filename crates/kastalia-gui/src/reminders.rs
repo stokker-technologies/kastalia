@@ -102,7 +102,7 @@ impl Outliner {
             return tasks;
         }
         let (summary, body) = message(&tasks);
-        self.status = Some(summary.clone().into());
+        self.inform(summary.clone());
         cx.notify();
         if self.config_dir.is_some() {
             cx.background_executor()

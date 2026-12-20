@@ -400,7 +400,47 @@ fn editor(entity: &Entity<Outliner>) -> SettingPage {
         reader(entity, false, |this, _| this.settings.editor.remind_at != crate::settings::Editor::default().remind_at),
         writer(entity, |this, _, cx| this.set_remind_at(crate::settings::Editor::default().remind_at, cx)),
     );
-    page("Editor").group(SettingGroup::new().title("Tasks").item(reminders.item()).item(remind_at.item()))
+    let collapsed = Row::new(
+        "Collapse Blocks by Default",
+        switch(
+            entity,
+            "collapse-by-default",
+            |this| this.settings.editor.collapsed,
+            |this, cx| this.set_collapse_by_default(!this.settings.editor.collapsed, cx),
+        ),
+    )
+    .description("Opening a page folds every block with children, so long pages start as an overview.")
+    .keywords(["fold", "outline", "expand"])
+    .resets(
+        reader(entity, false, |this, _| this.settings.editor.collapsed),
+        writer(entity, |this, _, cx| this.set_collapse_by_default(false, cx)),
+    );
+    let prune = Row::new(
+        "Delete Empty Journals",
+        switch(
+            entity,
+            "prune-journals",
+            |this| this.settings.editor.prune_journals,
+            |this, cx| this.set_prune_journals(!this.settings.editor.prune_journals, cx),
+        ),
+    )
+    .description("Past days with nothing written and nothing linking to them leave the journal when a graph opens.")
+    .keywords(["journal", "daily", "clean"])
+    .resets(
+        reader(entity, false, |this, _| !this.settings.editor.prune_journals),
+        writer(entity, |this, _, cx| this.set_prune_journals(true, cx)),
+    );
+    let vim = Row::new(
+        "Vim Mode",
+        switch(entity, "vim-mode", |this| this.settings.editor.vim, |this, cx| this.set_vim(!this.settings.editor.vim, cx)),
+    )
+    .description("Escape leaves a block for Normal mode, where j and k move between blocks and i, o, dd, yy and p act on them.")
+    .keywords(["vim", "keyboard", "modal", "normal", "insert"])
+    .resets(reader(entity, false, |this, _| this.settings.editor.vim), writer(entity, |this, _, cx| this.set_vim(false, cx)));
+    page("Editor")
+        .group(SettingGroup::new().title("Keyboard").item(vim.item()))
+        .group(SettingGroup::new().title("Outline").item(collapsed.item()).item(prune.item()))
+        .group(SettingGroup::new().title("Tasks").item(reminders.item()).item(remind_at.item()))
 }
 
 /// Sidebar: which entries the left sidebar lists, and whether the right sidebar is open.

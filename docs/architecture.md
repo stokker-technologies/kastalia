@@ -299,6 +299,16 @@ ticking a page ticks its branch; the ticked pages export as one PDF in tree orde
 `Exporter::export_pages`, each page after the first opening with the template's `section` helper.
 The dialog also picks the format and the template before asking where to save.
 
+### Document Pages
+
+A page with the property `layout: document` (`kastalia_domain::layout`) is for long-form writing:
+the app lays its blocks out as the PDF export prints them, as paragraphs with children indented,
+with no nesting guides and with bullets that show only on hover (still the drag handle and block
+menu; numbers and a collapsed block's bullet stay). Editing is unchanged, so Enter still starts the
+next paragraph. View > Document Layout, the page menu and the command palette switch it as one
+undoable edit, and Markdown export writes such a page as paragraphs separated by blank lines with
+the flag in its front matter, so it comes back as a document when imported.
+
 ## Edits and History
 
 The workspace checks each edit and lowers it to field operations. Storage reserves their
@@ -407,7 +417,9 @@ unchanged.
 | `media` | Recording probes, session playback, inline audio controls and the compact player |
 | `panels` | The right sidebar and its panels (Pages, Agent Edits with agent pairing), chosen under View > Panels |
 | `views` | All pages, tags, properties and the graph view |
-| `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker and the Tasks view |
+| `tasks` | Task markers, chips and time logs on blocks, the task menu, typed markers, the clock ticker, the Tasks view and Edit Statuses |
+| `document` | Document Layout for long-form pages (View menu, page menu, palette) |
+| `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |

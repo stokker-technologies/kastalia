@@ -104,7 +104,7 @@ impl Outliner {
         let result = self.workspace.apply(file_block::restore(entry));
         if self.report(result).is_some() {
             let place = entry.page.as_deref().map(|page| format!(" on {page}")).unwrap_or_default();
-            self.status = Some(format!("Restored {}{place}", entry.file.name).into());
+            self.inform(format!("Restored {}{place}", entry.file.name));
         }
         cx.notify();
     }
@@ -113,9 +113,9 @@ impl Outliner {
     pub(crate) fn purge_unused(&mut self, cx: &mut Context<Self>) {
         let result = self.workspace.purge_unused();
         if let Some(count) = self.report(result) {
-            self.status = Some(match count {
-                1 => "Deleted 1 unused file".into(),
-                count => format!("Deleted {count} unused files").into(),
+            self.inform(match count {
+                1 => "Deleted 1 unused file".to_owned(),
+                count => format!("Deleted {count} unused files"),
             });
         }
         cx.notify();

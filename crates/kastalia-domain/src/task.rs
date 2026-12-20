@@ -47,6 +47,21 @@ pub const DEADLINE: &str = "deadline";
 /// How a task repeats, as Logseq writes it: `+1w`, `++1w` or `.+1w`; see [`Repeat`].
 pub const REPEAT: &str = "repeat";
 
+/// The day a task was done, `YYYY-MM-DD`, set when it enters a done status and cleared when it reopens.
+pub const COMPLETED: &str = "completed";
+
+/// The property of the graph's statuses page listing its task statuses, in order, as
+/// `Todo, Next, Waiting, Doing: active, Done: done, Canceled: canceled`; see [`Workflow`].
+pub const STATUSES: &str = "statuses";
+
+/// The page holding the graph's task statuses in its `statuses` property: an ordinary page, so the
+/// list syncs, undoes and can be read or edited like any other, with one identity in every graph so
+/// two devices that both create it end up with one page.
+pub const STATUSES_PAGE: NodeId = NodeId(0x0000_0000_0000_7000_8000_7374_6174_7573);
+
+/// The title [`set_workflow`] gives the statuses page when it creates it.
+pub const STATUSES_TITLE: &str = "Task Statuses";
+
 /// The multi-valued property holding a task's time log: one [`Clock`] per member, keyed
 /// `logbook/<entry id>`.
 pub const LOGBOOK: &str = "logbook";
@@ -85,10 +100,40 @@ pub struct Day {
     pub day: u32,
 }
 
+/// One status of a graph's task workflow: a name of the graph's choosing, such as Waiting, and the
+/// built-in [`Status`] it counts as for clocks, filters, reminders and queries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    /// What the `status` property holds: the name in lower case with spaces as hyphens, `waiting`.
+    pub key: String,
+
+    /// The name as the graph writes it, `Waiting`.
+    pub label: String,
+
+    /// What it counts as: open (Todo), active (Doing), done or canceled.
+    pub category: Status,
+}
+
+/// A graph's task statuses in cycle order. Without its own list a graph has Todo, Doing, Done and
+/// Canceled. It always has an open status and a done one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workflow {
+    pub states: Vec<State>,
+}
+
 /// A task as its block's properties describe it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
+    /// What the task's status counts as.
     pub status: Status,
+
+    /// The status as the block holds it, such as `waiting`, and its label in the graph's workflow.
+    pub state: String,
+    pub label: String,
+
+    /// The day it was done, `YYYY-MM-DD`.
+    pub completed: Option<String>,
+
     pub priority: Option<Priority>,
     pub repeat: Option<Repeat>,
     /// `YYYY-MM-DD`.
@@ -443,12 +488,26 @@ impl Day {
 }
 
 impl Task {
-    /// The task `node` is, when it has a status.
+    /// The task `node` is, when it has a status, read with the built-in statuses. Prefer
+    /// [`Graph::task`], which reads the graph's own statuses.
     pub fn of(node: &Node) -> Option<Self> {
+        Self::of_in(node, &Workflow::default())
+    }
+
+    /// The task `node` is, with statuses read from `workflow`. A status the workflow does not know,
+    /// such as one since removed, counts as open and keeps its text.
+    pub fn of_in(node: &Node, workflow: &Workflow) -> Option<Self> {
         if node.kind != Kind::Block {
             return None;
         }
-        let status = Status::parse(&node.properties.get(STATUS)?.value)?;
+        let written = node.properties.get(STATUS)?.value.trim();
+        if written.is_empty() {
+            return None;
+        }
+        let (status, state, label) = match workflow.find(written) {
+            Some(state) => (state.category, state.key.clone(), state.label.clone()),
+            None => (Status::Todo, key_of(written), written.to_owned()),
+        };
         let text = |key: &str| node.properties.get(key).map(|property| property.value.trim().to_owned()).filter(|value| !value.is_empty());
         let mut clocks: Vec<(String, Clock)> = node
             .properties
@@ -459,6 +518,9 @@ impl Task {
         clocks.sort_by(|left, right| (left.1.start, &left.0).cmp(&(right.1.start, &right.0)));
         Some(Self {
             status,
+            state,
+            label,
+            completed: text(COMPLETED),
             priority: text(PRIORITY).as_deref().and_then(Priority::parse),
             repeat: text(REPEAT).as_deref().and_then(Repeat::parse),
             scheduled: text(SCHEDULED),
@@ -478,27 +540,161 @@ impl Task {
     }
 }
 
+impl Default for Workflow {
+    fn default() -> Self {
+        Self::parse("")
+    }
+}
+
+impl Workflow {
+    /// Reads a status list, `Todo, Next, Waiting, Doing: active, Done: done, Canceled: canceled`: each
+    /// name may say what it counts as (`open`, `active`, `done` or `canceled`, or a built-in name);
+    /// without one, a built-in name or marker counts as itself and any other name as open. Repeats
+    /// are dropped. An empty list is the built-in four; a list with no open or no done status gains
+    /// Todo or Done.
+    pub fn parse(text: &str) -> Self {
+        let mut states: Vec<State> = Vec::new();
+        for item in text.split([',', '\n']) {
+            let (name, kind) = match item.split_once(':') {
+                Some((name, kind)) => (name.trim(), Some(kind.trim())),
+                None => (item.trim(), None),
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let category = kind
+                .and_then(|kind| match kind.to_ascii_lowercase().as_str() {
+                    "open" => Some(Status::Todo),
+                    "active" => Some(Status::Doing),
+                    other => Status::parse(other),
+                })
+                .or_else(|| Status::parse(name))
+                .unwrap_or(Status::Todo);
+            let key = key_of(name);
+            if !states.iter().any(|state| state.key == key) {
+                states.push(State { key, label: name.to_owned(), category });
+            }
+        }
+        if states.is_empty() {
+            states = Status::ALL.iter().map(|status| State::builtin(*status)).collect();
+        }
+        if !states.iter().any(|state| state.category == Status::Todo) {
+            states.insert(0, State::builtin(Status::Todo));
+        }
+        if !states.iter().any(|state| state.category == Status::Done) {
+            states.push(State::builtin(Status::Done));
+        }
+        Self { states }
+    }
+
+    /// The list as [`Workflow::parse`] reads it, naming what each status counts as only where its name
+    /// alone would read differently.
+    pub fn to_text(&self) -> String {
+        self.states
+            .iter()
+            .map(|state| {
+                let implied = Status::parse(&state.label).unwrap_or(Status::Todo);
+                match state.category == implied {
+                    true => state.label.clone(),
+                    false => format!("{}: {}", state.label, category_word(state.category)),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The status `text` names, by key or label ignoring case; a marker other outliners write, such
+    /// as `LATER` or `NOW`, names the first status counting as what it means.
+    pub fn find(&self, text: &str) -> Option<&State> {
+        let key = key_of(text);
+        self.states.iter().find(|state| state.key == key).or_else(|| Status::parse(text).and_then(|status| self.first(status)))
+    }
+
+    /// The status marker at the start of `text` and the text after it: an upper-case word naming one
+    /// of the workflow's statuses or a marker other outliners write, such as `WAITING ` or `TODO `,
+    /// followed by a space.
+    pub fn strip_marker<'a>(&self, text: &'a str) -> Option<(&State, &'a str)> {
+        let (word, rest) = text.split_once(' ')?;
+        if word.is_empty() || !word.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'-' || byte == b'_') {
+            return None;
+        }
+        Some((self.find(word)?, rest.trim_start()))
+    }
+
+    /// The first status that counts as `status`.
+    pub fn first(&self, status: Status) -> Option<&State> {
+        self.states.iter().find(|state| state.category == status)
+    }
+
+    /// The status a click on a task's marker moves to: the next one in the list, passing over
+    /// canceled ones, and from the last back to the first.
+    pub fn next(&self, current: &str) -> &State {
+        let cycle: Vec<&State> = self.states.iter().filter(|state| state.category != Status::Canceled).collect();
+        let at = self.find(current).and_then(|found| cycle.iter().position(|state| state.key == found.key));
+        match at {
+            Some(at) => cycle[(at + 1) % cycle.len()],
+            None => cycle[0],
+        }
+    }
+
+    /// The step the cycle shortcut takes: a plain block becomes the first status, each status the
+    /// next, and a done or canceled one a plain block again.
+    pub fn cycle(&self, current: Option<&str>) -> Option<&State> {
+        match current.and_then(|current| self.find(current)) {
+            None if current.is_some() => self.first(Status::Todo),
+            None => self.states.first(),
+            Some(state) if state.category.closed() => None,
+            Some(state) => Some(self.next(&state.key)),
+        }
+    }
+}
+
+impl State {
+    fn builtin(status: Status) -> Self {
+        Self {
+            key: status.as_str().to_owned(),
+            label: status.label().to_owned(),
+            category: status,
+        }
+    }
+}
+
 impl Graph {
+    /// The graph's task statuses: its statuses page's `statuses`, else the built-in four.
+    pub fn workflow(&self) -> Workflow {
+        self.node(STATUSES_PAGE)
+            .and_then(|node| node.properties.get(STATUSES))
+            .map(|property| Workflow::parse(&property.value))
+            .unwrap_or_default()
+    }
+
+    /// The task block `id` is, read with the graph's statuses.
+    pub fn task(&self, id: NodeId) -> Option<Task> {
+        let node = self.node(id).filter(|node| node.properties.contains_key(STATUS))?;
+        Task::of_in(node, &self.workflow())
+    }
+
     /// Every live task, in page order and then outline order, leaving out tasks inside templates.
     pub fn tasks(&self) -> Vec<(NodeId, Task)> {
+        let workflow = self.workflow();
         let mut out = Vec::new();
         for page in self.pages().into_iter().filter(|page| !self.in_template(*page)) {
-            self.collect_tasks(page, &mut out);
+            self.collect_tasks(page, &workflow, &mut out);
         }
         out
     }
 
-    fn collect_tasks(&self, id: NodeId, out: &mut Vec<(NodeId, Task)>) {
+    fn collect_tasks(&self, id: NodeId, workflow: &Workflow, out: &mut Vec<(NodeId, Task)>) {
         let Some(node) = self.node(id) else { return };
         for &child in &node.children {
             // A Template's Subtree Holds No Real Tasks; Its Ancestors Were Already Checked on the Way Down.
             if self.node(child).is_some_and(|node| node.properties.contains_key(crate::template::TEMPLATE)) {
                 continue;
             }
-            if let Some(task) = self.node(child).and_then(Task::of) {
+            if let Some(task) = self.node(child).and_then(|node| Task::of_in(node, workflow)) {
                 out.push((child, task));
             }
-            self.collect_tasks(child, out);
+            self.collect_tasks(child, workflow, out);
         }
     }
 }
@@ -509,17 +705,31 @@ impl Graph {
 /// step. Entering Doing starts a clock for `principal` under the new entry id `entry`; leaving Doing
 /// stops every running clock at `now`. Removing the status keeps the time log and the dates. A
 /// repeating task with a date that is marked done stays to do, its dates moved on from `today`.
+/// A built-in status names the graph's first status that counts as it.
 pub fn set_status(
     graph: &Graph, node: NodeId, status: Option<Status>, now: i64, principal: &str, entry: NodeId, today: &str,
+) -> Result<SetProperties, Error> {
+    let workflow = graph.workflow();
+    let state = status.map(|status| workflow.first(status).map_or_else(|| status.as_str().to_owned(), |state| state.key.clone()));
+    set_state(graph, node, state.as_deref(), now, principal, entry, today)
+}
+
+/// The edit that moves `node` to the graph status `state`, such as `waiting`, or makes it a plain
+/// block again with `None`, as [`set_status`] describes. Entering a done status records the day in
+/// `completed`; moving to an open, active or canceled status clears it.
+pub fn set_state(
+    graph: &Graph, node: NodeId, state: Option<&str>, now: i64, principal: &str, entry: NodeId, today: &str,
 ) -> Result<SetProperties, Error> {
     let block = graph.require(node)?;
     if block.kind != Kind::Block {
         return Err(Error::NotABlock(node));
     }
-    let task = Task::of(block);
+    let workflow = graph.workflow();
+    let task = Task::of_in(block, &workflow);
     let before = task.as_ref().map(|task| task.status);
     let mut moved = Vec::new();
-    let mut status = status;
+    let mut written: Option<String> = state.map(|state| workflow.find(state).map_or_else(|| key_of(state), |found| found.key.clone()));
+    let mut status = state.map(|state| workflow.find(state).map_or(Status::Todo, |found| found.category));
     if status == Some(Status::Done)
         && let Some(task) = &task
         && let Some(repeat) = task.repeat
@@ -538,15 +748,27 @@ pub fn set_status(
         }
         if !moved.is_empty() {
             status = Some(Status::Todo);
+            written = Some(workflow.first(Status::Todo).map_or_else(|| Status::Todo.as_str().to_owned(), |state| state.key.clone()));
         }
     }
     let mut changes = vec![PropertyChange {
         key: STATUS.to_owned(),
-        value: status.map(|status| Property {
-            kind: PropertyKind::Text,
-            value: status.as_str().to_owned(),
-        }),
+        value: written.map(|value| Property { kind: PropertyKind::Text, value }),
     }];
+    let completed = task.as_ref().and_then(|task| task.completed.clone());
+    match status {
+        Some(Status::Done) if before != Some(Status::Done) || completed.is_none() => changes.push(PropertyChange {
+            key: COMPLETED.to_owned(),
+            value: Some(Property {
+                kind: PropertyKind::Date,
+                value: today.to_owned(),
+            }),
+        }),
+        Some(Status::Todo | Status::Doing | Status::Canceled) if completed.is_some() => {
+            changes.push(PropertyChange { key: COMPLETED.to_owned(), value: None });
+        }
+        _ => {}
+    }
     if status != Some(Status::Doing) {
         for (id, clock) in task.iter().flat_map(|task| &task.clocks).filter(|(_, clock)| clock.running()) {
             changes.push(PropertyChange {
@@ -626,6 +848,53 @@ pub fn strip_marker(text: &str) -> Option<(Status, &str)> {
     Some((Status::parse(word)?, rest.trim_start()))
 }
 
+/// The edit that gives the graph `workflow` as its task statuses, creating its statuses page when
+/// missing, titled Task Statuses or, when a page already has that title, Task Statuses 2 and so on.
+/// Blocks keep the status text they hold.
+pub fn set_workflow(graph: &Graph, workflow: &Workflow) -> crate::edits::Patch {
+    use crate::edits::{CreateNode, Op, SetValue};
+    let mut ops = Vec::new();
+    if graph.node(STATUSES_PAGE).is_none() {
+        let title = std::iter::once(STATUSES_TITLE.to_owned())
+            .chain((2..).map(|number| format!("{STATUSES_TITLE} {number}")))
+            .find(|title| graph.find_titled(title).is_none())
+            .unwrap_or_default();
+        ops.push(Op::Create(CreateNode {
+            id: STATUSES_PAGE,
+            kind: Kind::Page,
+            parent: None,
+            order: String::new(),
+            title,
+            content: String::new(),
+            journal: None,
+        }));
+    }
+    ops.push(Op::Value(SetValue {
+        node: STATUSES_PAGE,
+        key: STATUSES.to_owned(),
+        value: Some(Property {
+            kind: PropertyKind::Text,
+            value: workflow.to_text(),
+        }),
+    }));
+    crate::edits::Patch { ops }
+}
+
+/// A status name as the `status` property holds it: lower case, spaces and underscores as hyphens.
+pub fn key_of(name: &str) -> String {
+    name.trim().to_lowercase().split([' ', '_', '-']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// The word [`Workflow::parse`] reads for what a status counts as.
+fn category_word(status: Status) -> &'static str {
+    match status {
+        Status::Todo => "open",
+        Status::Doing => "active",
+        Status::Done => "done",
+        Status::Canceled => "canceled",
+    }
+}
+
 /// A duration as the app shows it: `0:42`, `1:05:09`, rounded down to the second, hours unbounded.
 pub fn format_duration(ms: i64) -> String {
     let seconds = ms.max(0) / 1000;
@@ -684,6 +953,77 @@ mod tests {
         assert_eq!(Repeat::parse("+1w").unwrap().next(day("2026-12-01"), today), day("2026-12-08"), "+ moves on once");
         assert_eq!(Repeat::parse("++1w").unwrap().next(day("2026-12-01"), today), day("2026-12-22"), "++ moves past today");
         assert_eq!(Repeat::parse(".+1w").unwrap().next(day("2026-12-01"), today), day("2026-12-26"), ".+ counts from today");
+    }
+
+    #[test]
+    fn a_workflow_reads_its_own_statuses_and_what_they_count_as() {
+        let workflow = Workflow::parse("Todo, Next, Waiting, In Review: active, Done, Won't Do: canceled");
+        let keys: Vec<&str> = workflow.states.iter().map(|state| state.key.as_str()).collect();
+        assert_eq!(keys, ["todo", "next", "waiting", "in-review", "done", "won't-do"]);
+        assert_eq!(workflow.find("In Review").unwrap().category, Status::Doing);
+        assert_eq!(workflow.find("waiting").unwrap().category, Status::Todo);
+        assert_eq!(workflow.find("NOW").unwrap().key, "in-review", "a foreign marker names the first status of its kind");
+        assert_eq!(Workflow::parse(&workflow.to_text()), workflow, "the text form reads back the same");
+        assert_eq!(workflow.next("waiting").key, "in-review");
+        assert_eq!(workflow.next("done").key, "todo", "the cycle passes over canceled and wraps");
+        assert_eq!(workflow.cycle(None).unwrap().key, "todo");
+        assert_eq!(workflow.cycle(Some("done")), None, "a done task becomes a plain block");
+        let (state, rest) = workflow.strip_marker("WAITING on Ana").unwrap();
+        assert_eq!((state.key.as_str(), rest), ("waiting", "on Ana"));
+        assert_eq!(workflow.strip_marker("LATER buy milk").unwrap().0.key, "todo");
+        assert!(workflow.strip_marker("NASA called").is_none());
+
+        let lean = Workflow::parse("Backlog: open, Shipped: done");
+        assert_eq!(lean.states.len(), 2, "a list with an open and a done status gains nothing");
+        let keys: Vec<String> = Workflow::parse("Doing").states.into_iter().map(|state| state.key).collect();
+        assert_eq!(keys, ["todo", "doing", "done"], "a list gains Todo and Done when it lacks them");
+        assert_eq!(Workflow::parse(" , "), Workflow::default());
+    }
+
+    #[test]
+    fn graph_statuses_live_on_their_page_and_done_records_the_day() {
+        let mut graph = graph();
+        Edit::from(set_workflow(&graph, &Workflow::parse("Todo, Waiting, Doing, Done, Canceled"))).commit_to(&mut graph).unwrap();
+        assert_eq!(graph.find_page("task statuses"), Some(STATUSES_PAGE));
+        assert_eq!(graph.workflow().states[1].label, "Waiting");
+
+        let edit = set_state(&graph, NodeId(2), Some("Waiting"), 0, "local", NodeId(10), "2026-12-19").unwrap();
+        apply(&mut graph, edit);
+        let task = graph.task(NodeId(2)).unwrap();
+        assert_eq!((task.state.as_str(), task.label.as_str(), task.status), ("waiting", "Waiting", Status::Todo));
+        assert_eq!(graph.tasks().len(), 1);
+
+        let edit = set_state(&graph, NodeId(2), Some("done"), 0, "local", NodeId(11), "2026-12-20").unwrap();
+        apply(&mut graph, edit);
+        assert_eq!(graph.task(NodeId(2)).unwrap().completed.as_deref(), Some("2026-12-20"));
+        let edit = set_state(&graph, NodeId(2), Some("done"), 0, "local", NodeId(12), "2026-12-21").unwrap();
+        apply(&mut graph, edit);
+        assert_eq!(graph.task(NodeId(2)).unwrap().completed.as_deref(), Some("2026-12-20"), "staying done keeps the day");
+        let edit = set_status(&graph, NodeId(2), Some(Status::Todo), 0, "local", NodeId(13), "2026-12-21").unwrap();
+        apply(&mut graph, edit);
+        assert_eq!(graph.task(NodeId(2)).unwrap().completed, None, "reopening clears it");
+
+        // A Status Since Removed From the List Counts as Open and Keeps Its Text.
+        Edit::from(set_workflow(&graph, &Workflow::default())).commit_to(&mut graph).unwrap();
+        let edit = set_state(&graph, NodeId(2), Some("waiting"), 0, "local", NodeId(14), "2026-12-21").unwrap();
+        apply(&mut graph, edit);
+        let task = graph.task(NodeId(2)).unwrap();
+        assert_eq!((task.state.as_str(), task.status), ("todo", Status::Todo), "a foreign word for open names Todo");
+        apply(
+            &mut graph,
+            SetProperties {
+                node: NodeId(2),
+                changes: vec![PropertyChange {
+                    key: STATUS.to_owned(),
+                    value: Some(Property {
+                        kind: PropertyKind::Text,
+                        value: "blocked".to_owned(),
+                    }),
+                }],
+            },
+        );
+        let task = graph.task(NodeId(2)).unwrap();
+        assert_eq!((task.label.as_str(), task.status), ("blocked", Status::Todo));
     }
 
     #[test]

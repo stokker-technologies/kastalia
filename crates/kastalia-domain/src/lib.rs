@@ -19,6 +19,7 @@ pub mod file_block;
 pub mod fixture;
 pub mod graph;
 pub mod index;
+pub mod layout;
 pub mod markup;
 pub mod merge;
 pub mod metadata;
