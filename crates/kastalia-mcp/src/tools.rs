@@ -44,7 +44,9 @@ const TODAY: &str = "kastalia://journal/today";
 const INSTRUCTIONS: &str = "Tools for one Kastalia graph: an outliner of pages made of nested blocks, plus daily \
 journal pages. Block text is plain Typst markup: *strong*, _emph_, `raw`, $math$, [[Page]] links and #tags \
 (#rust, or #tag(\"Machine Learning\") for a name with spaces or one Typst defines, such as #tag(\"quote\")); \
-((block-id)) quotes another block by its id and {{embed ((block-id))}} or {{embed [[Page]]}} as a whole block embeds it. \
+@label quotes another block by the readable label in its `label` property (@label[text] shows text instead), and \
+#embed(<label>) or #embed(\"Page\") as a whole block embeds it; give a block a label with set_property first if it \
+has none (a bare ((block-id)) also still quotes a block). \
 Find things with search, then read them with get_page or get_journal; results carry ids, which the editing \
 tools take. Edits appear in the person's app at once and undo only your own changes; prefer one create_page or \
 append_blocks call with a nested outline over many insert_block calls.";
@@ -564,7 +566,7 @@ impl GraphTools {
         Ok(Json(Backlinks { linked, unlinked }))
     }
 
-    /// Lists blocks that quote or embed a block by its id, as `((id))` or `{{embed ((id))}}`,
+    /// Lists blocks that quote or embed a block, by its label (`@label`, `#embed(<label>)`) or its id (`((id))`),
     /// grouped by the page they are on.
     #[tool(annotations(read_only_hint = true))]
     async fn get_block_references(&self, Parameters(args): Parameters<IdArgs>) -> Answer<BlockReferences> {

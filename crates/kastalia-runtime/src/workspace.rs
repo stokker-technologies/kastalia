@@ -202,6 +202,7 @@ impl Workspace {
         // Text From Before Kastalia's Markup Was Plain Typst Is Converted Once, Whoever Opens It. A
         // Graph That Cannot Be Converted Still Opens, and the Next Open Tries Again.
         let _ = workspace.upgrade_markup();
+        let _ = workspace.upgrade_block_refs();
         Ok(workspace)
     }
 
@@ -717,6 +718,70 @@ impl Workspace {
         }
         self.store.mark_markup_current()?;
         Ok(changed)
+    }
+
+    /// Converts a graph whose blocks reference each other by id, `((id))`, as Kastalia wrote them
+    /// before block labels, once: each referenced block gets a label and references become
+    /// `@label` and `#embed(<label>)` (see [`kastalia_domain::label::to_labels`]). A backup of the
+    /// graph's file is taken first, and the change is one edit of the [`UPKEEP`] principal, so no
+    /// undo takes it back. Returns how many nodes changed.
+    pub fn upgrade_block_refs(&mut self) -> Result<usize> {
+        if !self.store.legacy_block_refs()? {
+            return Ok(0);
+        }
+        let mut changed = 0;
+        let edit = {
+            let index = &self.index;
+            self.read(|graph| kastalia_domain::label::to_labels(graph, index, true))
+        };
+        if let Some(edit) = edit {
+            if let Some(path) = &self.path {
+                kastalia_storage::backup::take(path, &kastalia_storage::backup::folder_for(path))?;
+            }
+            changed = edit.labels.len() + edit.blocks.len();
+            self.apply_as(UPKEEP, edit)?;
+        }
+        self.store.mark_block_refs_current()?;
+        Ok(changed)
+    }
+
+    /// Converts blocks that reference others by id, as an import writes them, to reference them by
+    /// label, as one undoable edit; see [`Workspace::upgrade_block_refs`].
+    pub fn label_references(&mut self) -> Result<usize> {
+        let edit = {
+            let index = &self.index;
+            self.read(|graph| kastalia_domain::label::to_labels(graph, index, false))
+        };
+        let Some(edit) = edit else { return Ok(0) };
+        let changed = edit.labels.len() + edit.blocks.len();
+        self.apply(edit)?;
+        Ok(changed)
+    }
+
+    /// Gives `block` a label when it has none, made from its words, and returns its label: what a
+    /// reference to it writes. The label is its own undoable edit.
+    pub fn ensure_label(&mut self, block: NodeId) -> Result<String> {
+        let found = {
+            let index = &self.index;
+            self.read(|graph| kastalia_domain::label::ensure(graph, index, block))
+        };
+        let Some((name, edit)) = found else { return Err(Error::Refused(kastalia_domain::Error::NotABlock(block))) };
+        if let Some(edit) = edit {
+            self.apply(edit)?;
+        }
+        Ok(name)
+    }
+
+    /// Renames `block`'s label to `name`, rewriting every reference to it, as one undoable edit.
+    pub fn rename_label(&mut self, block: NodeId, name: &str) -> Result<()> {
+        let edit = {
+            let index = &self.index;
+            self.read(|graph| kastalia_domain::label::rename(graph, index, block, name))
+        };
+        match edit {
+            Some(edit) => self.apply(edit).map(|_| ()),
+            None => Err(Error::Refused(kastalia_domain::Error::InvalidLabel(name.to_owned()))),
+        }
     }
 
     /// The page titled `title`, created with the pages missing above it when there is none: each

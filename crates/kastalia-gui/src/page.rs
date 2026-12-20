@@ -579,7 +579,14 @@ impl Outliner {
                     Some(embed) => Err(AtRest::Embed(embed)),
                     None if layout.is_some() => Err(AtRest::Layout(layout.unwrap_or((markup::LayoutKind::Columns, 2)))),
                     None => Ok((
-                        text::body(&node.content, &self.palette, &self.math, &self.snippets, scale, &|target| graph.ref_text(target)),
+                        text::body(
+                            &node.content,
+                            &self.palette,
+                            &self.math,
+                            &self.snippets,
+                            scale,
+                            &text::resolver(graph, self.workspace.index()),
+                        ),
                         scale,
                         crate::format::is_heading(&node.content),
                     )),
@@ -701,6 +708,9 @@ impl Outliner {
         let dragged = self.dragged(id);
         // A Click on the Bullet Zooms Into the Block; a Drag Moves It.
         let zoom = cx.listener(move |this, _: &ClickEvent, window, cx| this.zoom_into(id, window, cx));
+        // The Bullet Shows the Block's Label on Hover, So It Can Be Referenced by Name.
+        let index = self.workspace.index();
+        let hint = crate::blockref::bullet_hint(index.label_of(id), index.label_shadowed(id));
         let drop = self.drop_target.filter(|(target, _)| *target == id).map(|(_, place)| place);
         // Files Dropped on a Block Are Attached to It; Blocks Dropped on It Move Beside or Beneath It.
         div()
@@ -728,6 +738,9 @@ impl Outliner {
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
                     .bullet(move |bullet| {
                         bullet
+                            .when_some(hint, |bullet, hint| {
+                                bullet.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx))
+                            })
                             .test_support()
                             .cursor_grab()
                             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))

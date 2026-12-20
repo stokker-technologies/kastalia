@@ -33,9 +33,12 @@
 // A web address written out, `https://…` or `http://…` after a space or an opening bracket, is a
 // link to it, up to the next space; punctuation that ends a sentence is left out of it.
 //
-// `((id))` references one block by its id and shows that block's text, as Logseq writes it.
-// `{{embed ((id))}}` embeds the block with its children, and `{{embed [[Page]]}}` a whole page; the
-// braces are markers, so the reference inside reads like any other and a page embed is a link.
+// A block is referenced by its label, a short readable name the block keeps in its `label`
+// property, as Typst references a labelled element: `@acme-kickoff` shows that block's text, and
+// `@acme-kickoff[the kickoff]` shows the text given. `#embed(<acme-kickoff>)` written as a whole
+// block embeds the block with its children, and `#embed("Acme")` a whole page, which reads as a link
+// to it. Text written before labels references a block by its id, `((id))`, and embeds it with
+// `{{embed ((id))}}` or `{{embed [[Page]]}}`; those still read, and opening a graph rewrites them.
 
 /* === Modules === */
 
@@ -279,7 +282,10 @@ pub enum LayoutKind {
 /// What a block written as one `{{embed …}}` shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Embed {
-    /// A block and its children.
+    /// A block and its children, by its label.
+    Label(String),
+
+    /// A block and its children, by its id, as text written before labels embeds one.
     Block(NodeId),
 
     /// A page's blocks, by the page's title as written.
@@ -302,13 +308,27 @@ pub enum InlineKind {
     /// A reference to one block, shown as that block's text. The run's text is the id until a view
     /// replaces it.
     BlockRef(NodeId),
+    /// A reference to the block labelled `name`, written `@name`, shown as that block's text until
+    /// a view replaces it; `custom` when it is written `@name[text]`, whose text it shows instead.
+    Label {
+        name: String,
+        custom: bool,
+    },
     /// A position in a recording, shown as a compact time.
     Timestamp {
         millis: u64,
-        target: Option<NodeId>,
+        target: Option<Target>,
     },
     /// One of Kastalia's [`VARIABLES`], written `#today`, filled in when a template is inserted.
     Variable(String),
+}
+
+/// The block a timestamp names: by its label, `<name>`, or by its id, `((id))`, as text written
+/// before labels names one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Label(String),
+    Id(NodeId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,7 +373,7 @@ pub enum Script {
 
 impl Call<'_> {
     /// Reads the position and optional recording of a timestamp call.
-    pub fn timestamp(&self) -> Option<(u64, Option<NodeId>)> {
+    pub fn timestamp(&self) -> Option<(u64, Option<Target>)> {
         if self.name != "time" || !self.bodies.is_empty() {
             return None;
         }
@@ -361,8 +381,8 @@ impl Call<'_> {
         let millis = position(args.next()?)?;
         let target = match args.next() {
             None => None,
-            Some(text) if text.len() == ID_LEN + 4 => Some(block_id(text)?),
-            _ => return None,
+            Some(text) if text.len() == ID_LEN + 4 && text.starts_with("((") => Some(Target::Id(block_id(text)?)),
+            Some(text) => Some(Target::Label(label_at(text).filter(|name| name.len() + 2 == text.len())?.to_owned())),
         };
         args.next().is_none().then_some((millis, target))
     }
@@ -578,6 +598,7 @@ impl<'a> Parser<'a> {
             }
             '#' if self.legacy => self.call() || self.legacy_tag(rest),
             '#' => self.call() || self.variable(rest),
+            '@' if !self.legacy => self.label_ref(rest),
             'h' => self.url(rest),
             '(' => {
                 let Some(id) = block_id(rest) else { return false };
@@ -621,7 +642,7 @@ impl<'a> Parser<'a> {
     fn call(&mut self) -> bool {
         let Some(call) = call(&self.text[..self.end], self.cursor) else { return false };
         let start = self.cursor;
-        if let Some((millis, target)) = call.timestamp() {
+        if let Some((millis, target)) = call.timestamp().filter(|(_, target)| !self.legacy || !matches!(target, Some(Target::Label(_)))) {
             self.push(time_label(millis), self.style, InlineKind::Timestamp { millis, target }, call.end);
             return true;
         }
@@ -674,6 +695,22 @@ impl<'a> Parser<'a> {
                     kind: ReferenceKind::Tag,
                 };
                 self.push(format!("#{title}"), self.style, kind, call.end);
+                return true;
+            }
+            ("embed", 0) if !self.legacy => {
+                if let Some(name) = label_at(args).filter(|name| name.len() + 2 == args.len()) {
+                    let kind = InlineKind::Label { name: name.to_owned(), custom: false };
+                    self.push(name.to_owned(), self.style, kind, call.end);
+                    return true;
+                }
+                let Some(title) = string_literal(args).map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()) else {
+                    return false;
+                };
+                let kind = InlineKind::Reference {
+                    title: title.clone(),
+                    kind: ReferenceKind::Link,
+                };
+                self.push(title, self.style, kind, call.end);
                 return true;
             }
             ("link", 0 | 1) => {
@@ -754,6 +791,26 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// A reference to a labelled block, `@name`, or `@name[text]` with the text to show.
+    fn label_ref(&mut self, rest: &'a str) -> bool {
+        if self.previous().is_some_and(|previous| previous.is_alphanumeric() || previous == '_') {
+            return false;
+        }
+        let Some(name) = reference_at(rest) else { return false };
+        let after = self.cursor + 1 + name.len();
+        if self.text[after..self.end].starts_with('[')
+            && let Some(close) = scan(&self.text[..self.end], after, ']')
+        {
+            let shown = self.text[after + 1..close].to_owned();
+            let kind = InlineKind::Label { name: name.to_owned(), custom: true };
+            self.push(shown, self.style, kind, close + 1);
+            return true;
+        }
+        let kind = InlineKind::Label { name: name.to_owned(), custom: false };
+        self.push(name.to_owned(), self.style, kind, after);
+        true
+    }
+
     /// A tag as Kastalia wrote it before it was plain Typst: `#[[Multi Word]]`, or a bare `#name` up to a space
     /// or punctuation, which may be `#to-do` or `#Projects/Acme` from before bare tags were letters
     /// and digits; at least one letter makes it a tag, so `#42` stays text.
@@ -824,6 +881,12 @@ pub fn parse(text: &str) -> Vec<Inline> {
     }
     let start = prefix(text).map_or(0, |prefix| prefix.len);
     Parser::new(text, start).run()
+}
+
+/// Whether `name` can be a block's label, written `<name>` and referenced as `@name`: letters,
+/// digits, `-`, `_`, `.` and `:`, at least one a letter, not ending in `.` or `:`.
+pub fn label_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(label_char) && name.chars().any(char::is_alphabetic) && !name.ends_with(['.', ':'])
 }
 
 /// Whether `name` can be written as a bare tag, `#name`: a Typst identifier (letters, digits, `_`
@@ -1099,6 +1162,7 @@ pub fn references(text: &str) -> Vec<Reference> {
             | InlineKind::Typst
             | InlineKind::BlockRef(_)
             | InlineKind::Timestamp { .. }
+            | InlineKind::Label { .. }
             | InlineKind::Variable(_) => None,
         })
         .collect()
@@ -1108,7 +1172,7 @@ pub fn block_refs(text: &str) -> Vec<BlockRef> {
     parse(text)
         .into_iter()
         .filter_map(|inline| match inline.kind {
-            InlineKind::Timestamp { target: Some(id), .. } => {
+            InlineKind::Timestamp { target: Some(Target::Id(id)), .. } => {
                 let start = inline.source.start + text[inline.source].find("((")?;
                 Some(BlockRef {
                     id,
@@ -1193,6 +1257,13 @@ fn arguments(args: &str) -> Vec<&str> {
 /// What a block whose whole text is one `{{embed …}}` embeds.
 pub fn embed(text: &str) -> Option<Embed> {
     let text = text.trim();
+    if let Some(call) = call(text, 0).filter(|call| call.name == "embed" && call.end == text.len() && call.bodies.is_empty()) {
+        let args = call.args?.trim();
+        if let Some(name) = label_at(args).filter(|name| name.len() + 2 == args.len()) {
+            return Some(Embed::Label(name.to_owned()));
+        }
+        return string_literal(args).map(|title| title.trim().to_owned()).filter(|title| !title.is_empty()).map(Embed::Page);
+    }
     let (inner, width) = embed_target(text)?;
     if width != text.len() {
         return None;
@@ -1203,28 +1274,53 @@ pub fn embed(text: &str) -> Option<Embed> {
     }
 }
 
-/// Writes a timestamp, optionally naming the recording it plays.
-pub fn timestamp(millis: u64, target: Option<NodeId>) -> String {
-    let label = time_label(millis);
+/// Writes a timestamp, optionally naming the recording it plays by its label.
+pub fn timestamp(millis: u64, target: Option<&str>) -> String {
+    let time = time_label(millis);
     match target {
-        Some(id) => format!("#time({label}, {})", block_ref(id)),
-        None => format!("#time({label})"),
+        Some(label) => format!("#time({time}, <{label}>)"),
+        None => format!("#time({time})"),
     }
 }
 
-/// How a reference to block `id` is written.
-pub fn block_ref(id: NodeId) -> String {
-    format!("(({id}))")
+/// How a reference to the block labelled `label` is written.
+pub fn block_ref(label: &str) -> String {
+    format!("@{label}")
 }
 
-/// How an embed of block `id` is written.
-pub fn block_embed(id: NodeId) -> String {
-    format!("{EMBED}(({id}))}}}}")
+/// How an embed of the block labelled `label` is written.
+pub fn block_embed(label: &str) -> String {
+    format!("#embed(<{label}>)")
 }
 
 /// How an embed of the page titled `title` is written.
 pub fn page_embed(title: &str) -> String {
-    format!("{EMBED}[[{title}]]}}}}")
+    format!("#embed({})", typst_string(title))
+}
+
+/// How a reference to block `id` was written before labels, as imports still write one until the
+/// graph gives the block a label.
+pub fn id_ref(id: NodeId) -> String {
+    format!("(({id}))")
+}
+
+/// Every reference to a labelled block in `text`, embeds and timestamps included, in order: the
+/// label and the bytes that name it, which a rename rewrites.
+pub fn label_refs(text: &str) -> Vec<(String, Range<usize>)> {
+    parse(text)
+        .into_iter()
+        .filter_map(|inline| {
+            let source = &text[inline.source.clone()];
+            let name = match inline.kind {
+                InlineKind::Label { name, .. } => name,
+                InlineKind::Timestamp { target: Some(Target::Label(name)), .. } => name,
+                _ => return None,
+            };
+            let offset = if source.starts_with('@') { 1 } else { source.find('<')? + 1 };
+            let at = inline.source.start + offset;
+            Some((name.clone(), at..at + name.len()))
+        })
+        .collect()
 }
 
 /// The text a reader sees: markers removed, references shown by their label.
@@ -1260,6 +1356,28 @@ fn name_len(rest: &str) -> usize {
     }
     // A Hyphen Ending the Name Is Text After It, as in `#yesterday-#tomorrow`.
     rest[..name_end].trim_end_matches('-').len()
+}
+
+/// Whether `c` may be part of a label, as Typst reads one.
+fn label_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')
+}
+
+/// The name of the label, `<name>`, that `rest` opens with.
+fn label_at(rest: &str) -> Option<&str> {
+    let inner = rest.strip_prefix('<')?;
+    let end = inner.find(|c: char| !label_char(c))?;
+    let name = &inner[..end];
+    (inner[end..].starts_with('>') && name.chars().any(char::is_alphabetic)).then_some(name)
+}
+
+/// The label a reference, `@name`, at the start of `rest` names; a `.` or `:` ending it ends the
+/// sentence instead, as in Typst.
+fn reference_at(rest: &str) -> Option<&str> {
+    let inner = rest.strip_prefix('@')?;
+    let end = inner.find(|c: char| !label_char(c)).unwrap_or(inner.len());
+    let name = inner[..end].trim_end_matches(['.', ':']);
+    name.chars().any(char::is_alphabetic).then_some(name)
 }
 
 /// The template placeholders in `text` written the way Kastalia wrote them before variables were
@@ -1828,17 +1946,18 @@ mod tests {
         }
         let id = NodeId(17);
         for millis in [0, 1, 59_999, 3_600_000, u64::MAX] {
-            for target in [None, Some(id)] {
-                assert_eq!(parse(&timestamp(millis, target))[0].kind, InlineKind::Timestamp { millis, target });
-            }
+            assert_eq!(parse(&timestamp(millis, None))[0].kind, InlineKind::Timestamp { millis, target: None });
+            let target = Some(Target::Label("talk".into()));
+            assert_eq!(parse(&timestamp(millis, Some("talk")))[0].kind, InlineKind::Timestamp { millis, target });
         }
         let text = format!("é #time( 12:34 , (({id})) ) now");
         let found = block_refs(&text);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, id);
         assert!(!found[0].embed);
-        assert_eq!(&text[found[0].span.clone()], block_ref(id));
+        assert_eq!(&text[found[0].span.clone()], id_ref(id));
         assert_eq!(plain(&text), "é 12:34 now");
+        assert_eq!(label_refs("#time(1:00, <talk>) and @talk."), [("talk".to_owned(), 13..17), ("talk".to_owned(), 25..29)]);
     }
 
     #[test]
@@ -1884,12 +2003,40 @@ mod tests {
         assert!(found[1].embed);
         assert_eq!(titles(&text), vec![("Rust".to_owned(), ReferenceKind::Link)]);
         assert_eq!(plain(&text), format!("see {id} and {id} and Rust"));
-        assert_eq!(embed(&block_embed(id)), Some(Embed::Block(id)));
+        assert_eq!(embed(&format!("{{{{embed (({id}))}}}}")), Some(Embed::Block(id)));
+        assert_eq!(embed("{{embed [[Big Page]]}}"), Some(Embed::Page("Big Page".into())));
+        assert_eq!(embed(&block_embed("kickoff")), Some(Embed::Label("kickoff".into())));
         assert_eq!(embed(&format!("  {}  ", page_embed("Big Page"))), Some(Embed::Page("Big Page".into())));
-        assert_eq!(embed(&format!("x {}", block_embed(id))), None);
+        assert_eq!(embed(&format!("x {}", block_embed("kickoff"))), None);
         assert_eq!(embed("{{embed ((nope))}}"), None);
         assert_eq!(plain("((not an id)) {{embed}} {{video x}}"), "((not an id)) {{embed}} {{video x}}");
         assert!(block_refs(&format!("`(({id}))`")).is_empty(), "raw text holds no references");
+    }
+
+    #[test]
+    fn labels_reference_blocks_as_typst_does() {
+        let kinds = |text: &str| -> Vec<(InlineKind, String)> {
+            parse(text).into_iter().filter(|inline| inline.kind != InlineKind::Plain).map(|inline| (inline.kind, inline.text)).collect()
+        };
+        let label = |name: &str, custom: bool| InlineKind::Label { name: name.into(), custom };
+        assert_eq!(kinds("see @acme-kickoff."), [(label("acme-kickoff", false), "acme-kickoff".into())]);
+        assert_eq!(kinds("see @kickoff[the *kickoff*] now"), [(label("kickoff", true), "the *kickoff*".into())]);
+        assert!(kinds("mail me@example.com, \\@x or @42").is_empty(), "an address, an escape and a number stay text");
+        assert_eq!(kinds("#embed(<kickoff>)"), [(label("kickoff", false), "kickoff".into())]);
+        assert_eq!(
+            kinds("#embed(\"Acme\")"),
+            [(
+                InlineKind::Reference {
+                    title: "Acme".into(),
+                    kind: ReferenceKind::Link
+                },
+                "Acme".into()
+            )]
+        );
+        assert!(label_name("acme-kickoff") && label_name("v1.2") && !label_name("42") && !label_name("end.") && !label_name("a b"));
+        assert_eq!(block_ref("kickoff"), "@kickoff");
+        assert_eq!(block_embed("kickoff"), "#embed(<kickoff>)");
+        assert_eq!(page_embed("Big \"Page\""), "#embed(\"Big \\\"Page\\\"\")");
     }
 
     #[test]

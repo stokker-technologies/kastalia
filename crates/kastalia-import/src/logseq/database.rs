@@ -400,7 +400,7 @@ impl Database {
             if let (Some(uuid), Some(entity)) = (parsed, entity)
                 && self.has(*entity, "block/page")
             {
-                out.push_str(&kastalia_domain::markup::block_ref(kastalia_domain::NodeId(uuid)));
+                out.push_str(&kastalia_domain::markup::id_ref(kastalia_domain::NodeId(uuid)));
                 rest = &after[38..];
                 continue;
             }
@@ -607,7 +607,7 @@ fn date(millis: i64) -> Option<String> {
 
 /// How an embed of the Logseq block `uuid` is written before the import rewrites its id.
 fn markup_embed_block(uuid: u128) -> String {
-    kastalia_domain::markup::block_embed(kastalia_domain::NodeId(uuid))
+    format!("{{{{embed {}}}}}", kastalia_domain::markup::id_ref(kastalia_domain::NodeId(uuid)))
 }
 
 /* === Tests === */

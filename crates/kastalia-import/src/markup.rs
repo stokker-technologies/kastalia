@@ -124,6 +124,13 @@ fn step(rest: &str, previous: Option<char>, out: &mut String) -> usize {
             },
         },
         '#' if previous.is_none_or(char::is_whitespace) => tag(rest, out),
+        // An `@name` in Markdown Is a Mention, Not a Reference to a Labelled Block.
+        '@' if previous.is_none_or(|previous| !previous.is_alphanumeric() && previous != '_')
+            && after.starts_with(|next: char| next.is_alphanumeric()) =>
+        {
+            out.push_str("\\@");
+            1
+        }
         '<' if rest.starts_with("<%") && placeholder(rest).is_some() => {
             let (width, variable) = placeholder(rest).unwrap_or_default();
             out.push_str(variable);
@@ -394,6 +401,7 @@ mod tests {
         converts("#to-do #area/work #quote", "#to-do #tag(\"area/work\") #tag(\"quote\")");
         converts("<% today %> at <% time %> on <% current page %>, <% weather %>", "#today at #time on #page.title, <% weather %>");
         converts("a#b", "a\\#b");
+        converts("ask @riccardo or me@example.com", "ask \\@riccardo or me@example.com");
         converts("#time(1:02) and #time", "#time(1:02) and #tag(\"time\")");
         converts("**bold [[with ** link]]**", "*bold [[with ** link]]*");
     }

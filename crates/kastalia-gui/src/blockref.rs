@@ -7,8 +7,11 @@
  * ***
  */
 
-// Block references and embeds in the outline. A `((id))` shows the referenced block's text, and a
-// click on it jumps to that block. A referenced block shows a count of the blocks referencing it,
+// Block references and embeds in the outline. A block is referenced by its label, as Typst
+// references a labelled element: `@label` shows the referenced block's text (`@label[text]` shows
+// `text`), and a click on it jumps to that block. The bullet shows a block's label on hover, and its
+// menu copies a reference or an embed, giving the block a label made from its words first. An
+// older `((id))` still resolves. A referenced block shows a count of the blocks referencing it,
 // which opens them under it, editable in place. A block written as one `{{embed …}}` shows the
 // embedded block with its children, or a page's blocks, in a frame where they edit in place.
 //
@@ -49,19 +52,27 @@ impl Outliner {
     pub(crate) fn render_embed(&self, host: NodeId, embed: Embed, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let looped = hosts.contains(&host) || hosts.len() >= MAX_HOSTS;
+        let index = self.workspace.index();
+        let block = match &embed {
+            Embed::Block(target) => Some(*target),
+            Embed::Label(name) => index.labelled(name),
+            Embed::Page(_) => None,
+        };
         let (source, title, rows) = self.workspace.read(|graph| match &embed {
-            Embed::Block(target) => match graph.node(*target).filter(|node| node.kind == Kind::Block) {
-                Some(node) => {
-                    let page = graph.page_of(*target);
-                    let title = page.map(|page| graph.display_title(page)).unwrap_or_default();
-                    let mut rows = vec![(*target, 0)];
-                    if !node.collapsed {
-                        rows.extend(graph.visible(*target).into_iter().map(|(child, depth)| (child, depth + 1)));
+            Embed::Block(_) | Embed::Label(_) => {
+                match block.and_then(|target| Some((target, graph.node(target)?))).filter(|(_, node)| node.kind == Kind::Block) {
+                    Some((target, node)) => {
+                        let page = graph.page_of(target);
+                        let title = page.map(|page| graph.display_title(page)).unwrap_or_default();
+                        let mut rows = vec![(target, 0)];
+                        if !node.collapsed {
+                            rows.extend(graph.visible(target).into_iter().map(|(child, depth)| (child, depth + 1)));
+                        }
+                        (Some(target), title, rows)
                     }
-                    (Some(*target), title, rows)
+                    None => (None, String::new(), Vec::new()),
                 }
-                None => (None, String::new(), Vec::new()),
-            },
+            }
             Embed::Page(name) => match graph.find_page(name).and_then(|page| Some((page, graph.node(page)?))) {
                 Some((page, _)) => (Some(page), graph.display_title(page), graph.visible(page)),
                 None => (None, name.clone(), Vec::new()),
@@ -226,6 +237,17 @@ impl Outliner {
         self.edit(block, Caret::End, window, cx);
     }
 
+    /// Copies a reference to `block`, `@label`, or an embed of it, `#embed(<label>)`, giving the block
+    /// a label made from its words first when it has none.
+    pub(crate) fn copy_reference(&mut self, block: NodeId, embed: bool, cx: &mut Context<Self>) {
+        let result = self.workspace.ensure_label(block);
+        if let Some(label) = self.report(result) {
+            let text = if embed { markup::block_embed(&label) } else { markup::block_ref(&label) };
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
     /// Whether the embed or reference list of `host` shows `block`, so the editor can open there.
     pub(crate) fn host_shows(&self, host: NodeId, block: NodeId) -> bool {
         self.workspace.read(|graph| {
@@ -235,6 +257,7 @@ impl Outliner {
             }
             match markup::embed(&node.content) {
                 Some(Embed::Block(target)) => graph.is_within(block, target),
+                Some(Embed::Label(name)) => self.workspace.index().labelled(&name).is_some_and(|target| graph.is_within(block, target)),
                 Some(Embed::Page(title)) => graph.find_page(&title).is_some_and(|page| graph.is_within(block, page)),
                 None => self
                     .workspace
@@ -250,18 +273,30 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// The menu on a block's bullet: copying a reference to the block or an embed of it, and turning
-/// the block into a page.
+/// The menu on a block's bullet: copying a reference to the block or an embed of it, which gives the
+/// block a label first when it has none, and turning the block into a page.
 pub fn bullet_menu(popup: PopupMenu, block: NodeId, outliner: WeakEntity<crate::app::Outliner>) -> PopupMenu {
+    let embed = outliner.clone();
+    let page = outliner.clone();
     popup
-        .item(PopupMenuItem::new("Copy Block Ref").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(markup::block_ref(block)));
+        .item(PopupMenuItem::new("Copy Reference").on_click(move |_, _, cx| {
+            outliner.update(cx, |this, cx| this.copy_reference(block, false, cx)).ok();
         }))
-        .item(PopupMenuItem::new("Copy Block Embed").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(markup::block_embed(block)));
+        .item(PopupMenuItem::new("Copy Embed").on_click(move |_, _, cx| {
+            embed.update(cx, |this, cx| this.copy_reference(block, true, cx)).ok();
         }))
         .separator()
         .item(PopupMenuItem::new("Turn Into Page").on_click(move |_, window, cx| {
-            outliner.update(cx, |this, cx| this.turn_into_page(block, window, cx)).ok();
+            page.update(cx, |this, cx| this.turn_into_page(block, window, cx)).ok();
         }))
+}
+
+/// What the bullet of a block labelled `label` says on hover: the label as a reference writes it.
+/// A block without a label says nothing; its menu gives it one.
+pub fn bullet_hint(label: Option<&str>, shadowed: bool) -> Option<String> {
+    let label = label?;
+    Some(match shadowed {
+        true => format!("@{label} · an Earlier Block Has This Label, So References Go There"),
+        false => format!("@{label} · Right-Click to Copy a Reference"),
+    })
 }

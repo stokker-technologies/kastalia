@@ -40,6 +40,9 @@ use kastalia_protocol::model::v1 as proto;
 /// The mark `meta.markup` holds once a graph's text is written in Kastalia's Typst markup.
 pub(crate) const MARKUP: &str = "typst";
 
+/// The mark `meta.block_refs` holds once a graph's blocks reference each other by label.
+pub(crate) const BLOCK_REFS: &str = "labels";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -280,6 +283,23 @@ impl Store {
         let mark: Option<String> =
             self.connection.query_row("SELECT value FROM meta WHERE key = 'markup'", [], |row| row.get(0)).optional()?;
         Ok(mark.as_deref() != Some(MARKUP))
+    }
+
+    /// Whether the graph's blocks still reference each other by id, as Kastalia wrote them before
+    /// block labels, so the workspace still has to convert them.
+    pub fn legacy_block_refs(&self) -> Result<bool> {
+        let mark: Option<String> =
+            self.connection.query_row("SELECT value FROM meta WHERE key = 'block_refs'", [], |row| row.get(0)).optional()?;
+        Ok(mark.as_deref() != Some(BLOCK_REFS))
+    }
+
+    /// Records that the graph's blocks reference each other by label.
+    pub fn mark_block_refs_current(&self) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO meta (key, value) VALUES ('block_refs', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [BLOCK_REFS],
+        )?;
+        Ok(())
     }
 
     /// Records that the graph's text is written in the current markup.

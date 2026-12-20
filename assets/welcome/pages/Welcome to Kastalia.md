@@ -20,7 +20,7 @@ description:: A tour of every kind of block in Kastalia. This page ships with th
 	- A reference shows another block's text live: ((7e1c0b2a-5d3f-4c6e-9a8b-0c1d2e3f4a01))
 	- An embed shows the whole block, editable in place:
 	- {{embed ((7e1c0b2a-5d3f-4c6e-9a8b-0c1d2e3f4a01))}}
-	- Right-click a bullet to copy a reference to its block. `{{embed [[Page]]}}` embeds a whole page.
+	- Hover a bullet to see its block's label, and right-click it to copy a reference, written `@label` as Typst references a label. Typing (( searches blocks to reference, and `#embed("Page")` embeds a whole page.
 - == Tasks
 	- Write TODO at the start of a block to make it a task, and *Ctrl+Enter* to move it along. Go > Tasks (Alt+6) lists every open task.
 	- DOING Read this page

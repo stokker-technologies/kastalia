@@ -122,14 +122,6 @@ impl Item {
             Self::Function(name) => name,
         }
     }
-
-    /// What picking the item writes inside its marker: a title, or a block's id.
-    fn written(&self) -> String {
-        match self {
-            Self::Block { id, .. } => id.to_string(),
-            other => other.title().to_owned(),
-        }
-    }
 }
 
 impl Outliner {
@@ -278,6 +270,17 @@ impl Outliner {
             let created = self.workspace.page(title);
             self.report(created);
         }
+        // A Picked Block Is Written by Its Label, Which It Gets From Its Words When It Has None.
+        let written = match item {
+            Item::Block { id, .. } => {
+                let result = self.workspace.ensure_label(*id);
+                match self.report(result) {
+                    Some(label) => label,
+                    None => return true,
+                }
+            }
+            item => item.title().to_owned(),
+        };
         let (value, cursor) = {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor().min(editor.value().len()))
@@ -288,7 +291,7 @@ impl Outliner {
                 (open.trigger.start..cursor, format!("{before}{after}"), open.trigger.start + before.len())
             }
             _ => {
-                let (range, text) = replacement(&value, cursor, &open.trigger, &item.written());
+                let (range, text) = replacement(&value, cursor, &open.trigger, &written);
                 let caret = range.start + text.len();
                 (range, text, caret)
             }
@@ -435,8 +438,22 @@ pub fn replacement(value: &str, cursor: usize, trigger: &Trigger, title: &str) -
     };
     let end = cursor + if !close.is_empty() && after.starts_with(close) { 2 } else { 0 };
     let text = match trigger.kind {
-        Marker::Block => format!("(({title}))"),
-        Marker::Link => format!("[[{title}]]"),
+        // A Block Is Referenced by Its Label, as Typst References a Labelled Element; Inside a
+        // Logseq Style Embed Being Typed, the Whole Embed Becomes Typst's.
+        Marker::Block => match value[..trigger.start].strip_suffix("{{embed ") {
+            Some(before) => {
+                let end = end + if value[end..].starts_with("}}") { 2 } else { 0 };
+                return (before.len()..end, kastalia_domain::markup::block_embed(title));
+            }
+            None => kastalia_domain::markup::block_ref(title),
+        },
+        Marker::Link => match value[..trigger.start].strip_suffix("{{embed ") {
+            Some(before) => {
+                let end = end + if value[end..].starts_with("}}") { 2 } else { 0 };
+                return (before.len()..end, kastalia_domain::markup::page_embed(title));
+            }
+            None => format!("[[{title}]]"),
+        },
         Marker::Tag => kastalia_domain::markup::tag_markup(title),
         Marker::BracketTag => kastalia_domain::markup::tag_markup(title),
     };
@@ -509,6 +526,10 @@ mod tests {
         let bracket = detect("#[[Big", 6).unwrap();
         assert_eq!(replacement("#[[Big", 6, &bracket, "Big Project"), (0..6, "#tag(\"Big Project\")".into()));
         let block = detect("see ((dec))", 9).unwrap();
-        assert_eq!(replacement("see ((dec))", 9, &block, "abc"), (4..11, "((abc))".into()));
+        assert_eq!(replacement("see ((dec))", 9, &block, "abc"), (4..11, "@abc".into()));
+        let embed = detect("{{embed ((dec))}}", 13).unwrap();
+        assert_eq!(replacement("{{embed ((dec))}}", 13, &embed, "abc"), (0..17, "#embed(<abc>)".into()));
+        let page = detect("{{embed [[Pro]]}}", 13).unwrap();
+        assert_eq!(replacement("{{embed [[Pro]]}}", 13, &page, "Projects"), (0..17, "#embed(\"Projects\")".into()));
     }
 }

@@ -453,18 +453,36 @@ impl Graph {
 
     /// The text a block reference to `id` shows: the block's text as a reader sees it, on one line,
     /// with block references inside it resolved a few levels deep; `None` when no live block has
-    /// the id.
+    /// the id. A reference by label inside it is looked up among the graph's blocks; with an index
+    /// at hand, [`Graph::ref_text_by`] looks it up there instead.
     pub fn ref_text(&self, id: NodeId) -> Option<String> {
-        self.ref_text_within(id, 3)
+        let labelled = |name: &str| {
+            self.nodes
+                .iter()
+                .filter(|(_, node)| node.kind == Kind::Block && crate::label::label_of(node) == Some(name))
+                .map(|(id, _)| *id)
+                .min()
+        };
+        self.ref_text_within(id, 3, &labelled)
     }
 
-    fn ref_text_within(&self, id: NodeId, depth: usize) -> Option<String> {
+    /// [`Graph::ref_text`], with `labelled` naming the block a label references.
+    pub fn ref_text_by(&self, id: NodeId, labelled: &dyn Fn(&str) -> Option<NodeId>) -> Option<String> {
+        self.ref_text_within(id, 3, labelled)
+    }
+
+    fn ref_text_within(&self, id: NodeId, depth: usize, labelled: &dyn Fn(&str) -> Option<NodeId>) -> Option<String> {
         let node = self.nodes.get(&id).filter(|node| node.kind == Kind::Block && !self.is_project(id))?;
         let mut out = String::new();
         for inline in crate::markup::parse(&node.content) {
-            match inline.kind {
-                crate::markup::InlineKind::BlockRef(inner) if depth > 0 && inner != id => {
-                    out.push_str(&self.ref_text_within(inner, depth - 1).unwrap_or(inline.text));
+            let inner = match &inline.kind {
+                crate::markup::InlineKind::BlockRef(inner) => Some(*inner),
+                crate::markup::InlineKind::Label { name, custom: false } => labelled(name),
+                _ => None,
+            };
+            match inner {
+                Some(inner) if depth > 0 && inner != id => {
+                    out.push_str(&self.ref_text_within(inner, depth - 1, labelled).unwrap_or(inline.text));
                 }
                 _ => out.push_str(&inline.text),
             }

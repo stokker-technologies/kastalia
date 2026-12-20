@@ -20,7 +20,7 @@
 // Third Party Imports
 
 // Local Imports
-use kastalia_domain::EditBlock;
+use kastalia_domain::{EditBlock, InsertBlock};
 use kastalia_runtime::Workspace;
 use kastalia_storage::backup;
 
@@ -149,4 +149,48 @@ fn a_graph_from_before_typst_markup_is_converted_once_after_a_backup() {
     workspace.close().unwrap();
     let workspace = Workspace::open(&path).unwrap();
     assert_eq!(workspace.read(|graph| graph.node(block).unwrap().content.clone()), "#[[kept]]");
+}
+
+#[test]
+fn a_graph_from_before_labels_references_blocks_by_label_after_a_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("default").join("graph.db");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (target, referrer) = {
+        let mut workspace = Workspace::open(&path).unwrap();
+        let page = workspace.page("Notes").unwrap();
+        let target = workspace.read(|graph| graph.node(page).unwrap().children[0]);
+        workspace
+            .apply(EditBlock {
+                block: target,
+                content: "Use SQLite".into(),
+            })
+            .unwrap();
+        let referrer = workspace.allocate();
+        let order = workspace.read(|graph| graph.order_at(page, 1, None));
+        let content = format!("see (({target})), ask @riccardo");
+        workspace
+            .apply(InsertBlock {
+                block: referrer,
+                parent: page,
+                order,
+                content,
+            })
+            .unwrap();
+        workspace.close().unwrap();
+        (target, referrer)
+    };
+    // As a Graph From Before Holds It: No Mark That Blocks Are Referenced by Label.
+    rusqlite::Connection::open(&path).unwrap().execute("DELETE FROM meta WHERE key = 'block_refs'", []).unwrap();
+
+    let mut workspace = Workspace::open(&path).unwrap();
+    assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @use-sqlite, ask \\@riccardo");
+    assert_eq!(workspace.index().labelled("use-sqlite"), Some(target));
+    assert_eq!(workspace.index().block_reference_count(target), 1);
+    assert!(!workspace.reversals().unwrap().undoable, "no undo takes the conversion back");
+    assert_eq!(backup::list(&backup::folder_for(&path)).unwrap().len(), 1, "a backup is taken first");
+    assert_eq!(workspace.ensure_label(target).unwrap(), "use-sqlite", "a labelled block keeps its label");
+    workspace.rename_label(target, "sqlite").unwrap();
+    assert_eq!(workspace.read(|graph| graph.node(referrer).unwrap().content.clone()), "see @sqlite, ask \\@riccardo");
+    workspace.close().unwrap();
 }

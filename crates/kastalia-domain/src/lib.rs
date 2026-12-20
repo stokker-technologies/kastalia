@@ -19,6 +19,7 @@ pub mod file_block;
 pub mod fixture;
 pub mod graph;
 pub mod index;
+pub mod label;
 pub mod layout;
 pub mod markup;
 pub mod merge;
@@ -40,9 +41,9 @@ pub mod toc;
 pub use edits::{
     ArrangePages, AttachFile, CollapseBlocks, ConvertTags, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage,
     DetachFile, Edit, EditBlock, EditBlocks, Entry, ImportPage, ImportedBlock, InsertBlock, InsertFiles, MergeBlock, MoveBlock, MoveBlocks,
-    NestBlock, NewFile, NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Publish, Rebase, RenamePage,
-    SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock, UndeleteNode,
-    catalog, invert, snapshot,
+    NestBlock, NewFile, NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Publish, Rebase, Relabel,
+    RenamePage, SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock,
+    UndeleteNode, catalog, invert, snapshot,
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind, mime};

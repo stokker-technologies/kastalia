@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use kastalia_blobs::BlobStore;
+use kastalia_domain::label;
 use kastalia_domain::markup::{self, InlineKind, PrefixKind, ReferenceKind, Script, Style};
 use kastalia_domain::metadata::TAGS;
 use kastalia_domain::outline::{self, TextBlock};
@@ -220,6 +221,7 @@ pub fn to_markdown(text: &str) -> String {
             InlineKind::Reference { .. }
             | InlineKind::Url(_)
             | InlineKind::BlockRef(_)
+            | InlineKind::Label { .. }
             | InlineKind::Timestamp { .. }
             | InlineKind::Variable(_) => text[inline.source.clone()].to_owned(),
             InlineKind::Typst => raw(&inline.text),
@@ -239,7 +241,7 @@ pub fn to_markdown(text: &str) -> String {
 
 /// The Markdown file of `page`: front matter for its properties, then its blocks as an outline.
 /// `up` leads from the file's folder back to the bundle's root, where `assets` is.
-fn page_text(graph: &Graph, page: NodeId, up: &str, referenced: &HashSet<NodeId>, assets: &mut Assets) -> Result<String> {
+fn page_text(graph: &Graph, page: NodeId, up: &str, referenced: &Referenced, assets: &mut Assets) -> Result<String> {
     let node = graph.node(page).ok_or(Error::NoPage)?;
     let mut out = String::new();
     let mut front = Vec::new();
@@ -282,13 +284,26 @@ fn paragraphs(blocks: &[TextBlock], out: &mut String) {
     }
 }
 
-/// The blocks some block references or embeds by id, which carry an `id::` property in Markdown so
-/// Logseq finds them.
-fn referenced(graph: &Graph) -> HashSet<NodeId> {
-    graph.nodes.values().flat_map(|node| markup::block_refs(&node.content)).map(|reference| reference.id).collect()
+/// The blocks some block references or embeds, by id or by label, which carry an `id::` property in
+/// Markdown so Logseq finds them, with the graph's labels, which Markdown writes as those ids.
+struct Referenced {
+    ids: HashSet<NodeId>,
+    labels: HashMap<String, NodeId>,
 }
 
-fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, assets: &mut Assets) -> Option<TextBlock> {
+fn referenced(graph: &Graph) -> Referenced {
+    let labels = label::labels(graph);
+    let mut ids: HashSet<NodeId> = HashSet::new();
+    for node in graph.nodes.values() {
+        ids.extend(markup::block_refs(&node.content).into_iter().map(|reference| reference.id));
+        if node.content.contains(['@', '<']) {
+            ids.extend(markup::label_refs(&node.content).into_iter().filter_map(|(name, _)| labels.get(&name).copied()));
+        }
+    }
+    Referenced { ids, labels }
+}
+
+fn block(graph: &Graph, id: NodeId, up: &str, referenced: &Referenced, assets: &mut Assets) -> Option<TextBlock> {
     let node = graph.node(id)?;
     let mut lines: Vec<String> = Vec::new();
     let mut first = String::new();
@@ -311,7 +326,7 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
     // A File Block Is Written as Its File Link Alone, Which Logseq Reads as an Embedded File.
     let file_block = kastalia_domain::file_block::is_file_block(&node.content);
     if !file_block {
-        first.push_str(&to_markdown(&node.content));
+        first.push_str(&to_markdown(&label::to_ids(&node.content, |name| referenced.labels.get(name).copied())));
     }
     lines.push(first);
     // A Repeat Rides on Each Date, as Logseq Writes It: `SCHEDULED: <2026-12-19 Sat .+1d>`.
@@ -351,7 +366,7 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &HashSet<NodeId>, asse
     }
     let mut properties: Vec<(String, String)> =
         properties(graph, node).into_iter().filter(|(key, _)| key != STATUS && key != PRIORITY && key != "id").collect();
-    if referenced.contains(&id) {
+    if referenced.ids.contains(&id) {
         properties.insert(0, ("id".to_owned(), id.to_string()));
     }
     Some(TextBlock {
@@ -583,12 +598,15 @@ mod tests {
         let mut graph = Graph::default();
         let page = add(&mut graph, Node::page("Notes", None));
         let target = add(&mut graph, Node::block(page, "Decision"));
-        add(&mut graph, Node::block(page, format!("see {} and {}", markup::block_ref(target), markup::block_embed(target))));
+        graph.nodes.get_mut(&target).unwrap().properties.insert(label::LABEL.into(), label::set(target, "decision").value.unwrap());
+        add(&mut graph, Node::block(page, format!("see {} and {}", markup::block_ref("decision"), markup::block_embed("decision"))));
+        add(&mut graph, Node::block(page, format!("old {} and @decision[the call]", markup::id_ref(target))));
         add(&mut graph, Node::block(page, markup::page_embed("Other")));
         let bundle = self::page(&graph, page, "Notes.md").unwrap();
         let text = &bundle.files[0].1;
         assert!(text.contains(&format!("- Decision\n  id:: {target}\n")), "{text}");
         assert!(text.contains(&format!("- see (({target})) and {{{{embed (({target}))}}}}\n")), "{text}");
+        assert!(text.contains(&format!("- old (({target})) and [the call]((({target})))\n")), "{text}");
         assert!(text.contains("- {{embed [[Other]]}}"), "{text}");
     }
 

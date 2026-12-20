@@ -380,7 +380,9 @@ Block text uses Typst markup:
 | `[[Page]]` | Link to a page |
 | `#tag`, `#tag("Multi Word")` | Tag, a reference to the page of that name |
 | `#today`, `#yesterday`, `#tomorrow`, `#time`, `#page.title` | A template variable, filled in when a template is inserted |
-| `#time(12:34)`, `#time(12:34, ((uuid)))` | A position in a recording, optionally naming the recording by block id |
+| `@label`, `@label[text]` | A reference to the block whose `label` property is `label`: it shows that block's text, or `text` |
+| `#embed(<label>)`, `#embed("Page")` | As the whole block: the labelled block with its children, or the page's blocks, in place |
+| `#time(12:34)`, `#time(12:34, <label>)` | A position in a recording, optionally naming the recording by its label |
 | `#name[…]`, `#name(…)`, `#name(…)[…]` | A Typst function call: a name directly followed by a bracket or parenthesis (see below) |
 | `= `, `== ` … `====== ` at the start | The block is a heading of that level |
 | `+ ` at the start | The block is an item of a numbered list; a run of such siblings counts from 1 |
@@ -393,8 +395,9 @@ An optional decimal fraction of one to three digits gives fractions of a second.
 `#time(90:00.5)` displays as `1:30:00.500`. Labels omit zero hours and zero fractions and show
 nonzero fractions with three digits. The position must fit in unsigned 64-bit milliseconds.
 
-Spaces may surround either argument and the comma. The only optional argument is one `((uuid))`.
-That span counts as a block reference for backlinks, import id rewriting and Markdown `id::` lines.
+Spaces may surround either argument and the comma. The only optional argument is one `<label>`
+(or, in text from before labels, `((uuid))`). It counts as a block reference for backlinks and
+Markdown `id::` lines.
 Markdown preserves the call. Invalid times, other arguments and trailing content brackets leave
 the call to Typst. Bare times, escaped hashes, raw text, math and fences hold no timestamps.
 
@@ -437,6 +440,22 @@ Typst and shown inline like a formula, with its source while the block is edited
 worker process with only the [project](typst.md) files and no packages, network or clock, which is stopped after 3
 seconds or once it holds 512 MB; a call that fails shows its source underlined, with Typst's message
 on hover. PDF export runs only calls that typeset in that sandbox and prints the rest as source.
+
+**Block references.** A block is referenced the way Typst references a labelled element. A
+referenced block carries a readable label in its text property `label`, such as `acme-kickoff`,
+made from its first words the first time something references it (`-2`, `-3` and so on keep it
+unique) and renamable, which rewrites the references. `@acme-kickoff` shows the block's text,
+`@acme-kickoff[the kickoff]` shows the text given, and a block written as `#embed(<acme-kickoff>)` or
+`#embed("Projects/Acme")` embeds the block or the page. A label is a Typst label name (letters,
+digits, `_`, `-`, `.` and `:`, not ending in `.` or `:`). Where two blocks carry one label,
+references go to the one with the lower id and the app marks the other. `[[Page]]` links are the one
+form that is not Typst. The older `((uuid))` reference still resolves; opening a graph written before
+labels (`meta.block_refs` absent) takes a backup and converts once: each referenced block gets a
+label, `((uuid))` becomes `@label`, `{{embed ((uuid))}}` becomes `#embed(<label>)`,
+`{{embed [[Page]]}}` becomes `#embed("Page")` and a timestamp's `((uuid))` becomes `<label>`. An
+`@name` written before that, such as a mention, is escaped as `\@name` so it stays text. Imports
+do the same after they rewrite Logseq's ids. Markdown export writes Logseq's forms back:
+`((uuid))`, `[text](((uuid)))` and `{{embed …}}`, with `id::` on referenced blocks.
 
 **Typing it.** Shortcuts wrap the selection: Ctrl+B bold, Ctrl+I italic, Ctrl+U underline,
 Ctrl+Shift+S strikethrough, Ctrl+Shift+H highlight and Ctrl+Shift+K link (Cmd on macOS), and the same

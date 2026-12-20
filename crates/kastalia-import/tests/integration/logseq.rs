@@ -155,8 +155,13 @@ fn imports_pages_outlines_and_properties_once() {
     let first_id = graph.node(rust).unwrap().children[0];
     let first = graph.node(first_id).unwrap();
     let costs = first.children[0];
-    assert_eq!(blocks[2], format!("price: (({costs}))"), "a block reference points at the imported block");
-    assert_eq!(kastalia_domain::markup::embed(blocks[3]), Some(kastalia_domain::markup::Embed::Block(first_id)), "an embed too");
+    assert_eq!(blocks[2], "price: @costs-5", "a block reference names the imported block by its label");
+    assert_eq!(workspace.index().labelled("costs-5"), Some(costs));
+    let embedded = match kastalia_domain::markup::embed(blocks[3]) {
+        Some(kastalia_domain::markup::Embed::Label(name)) => workspace.index().labelled(&name),
+        _ => None,
+    };
+    assert_eq!(embedded, Some(first_id), "an embed too");
     assert!(first.collapsed);
     assert_eq!(graph.node(first.children[0]).unwrap().content, "costs \\$5");
     let second = graph.node(graph.node(rust).unwrap().children[1]).unwrap();

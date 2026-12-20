@@ -495,8 +495,15 @@ impl Outliner {
         } else {
             let id = loaded.track.block;
             let implicit = self.workspace.read(|graph| recording::bind(graph, block, None));
-            let target = (implicit != recording::Binding::Recording(id)).then_some(id);
-            let text = timestamp_text(&self.editor.read(cx).value(), range.clone(), at, target);
+            // A Recording Other Than the One the Block Binds To Is Named by Its Label.
+            let label = match (implicit != recording::Binding::Recording(id)).then(|| self.workspace.ensure_label(id)) {
+                Some(result) => match self.report(result) {
+                    Some(label) => Some(label),
+                    None => return false,
+                },
+                None => None,
+            };
+            let text = timestamp_text(&self.editor.read(cx).value(), range.clone(), at, label.as_deref());
             self.editor.update(cx, |editor, cx| {
                 editor.set_selected_range(range, cx);
                 editor.replace(text, window, cx);
@@ -875,7 +882,7 @@ fn sync(slider: &Entity<SliderState>, value: f32, max: f32, window: &mut Window,
 }
 
 /// Check the resulting block so escaped hashes, raw spans and math keep their meaning.
-fn timestamp_text(source: &str, range: Range<usize>, at: Duration, target: Option<NodeId>) -> String {
+fn timestamp_text(source: &str, range: Range<usize>, at: Duration, target: Option<&str>) -> String {
     let mut call = markup::timestamp(at.as_secs() * 1000, target);
     if source[range.end..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '[' | '(')) {
         call.push(' ');
@@ -1079,7 +1086,8 @@ mod tests {
             let files = this.workspace.add_files(parent, &[("one.wav".into(), wav(0)), ("two.wav".into(), wav(1))]).unwrap();
             let nested = note(this, files[0], "#time(0:00.25)");
             let sibling = note(this, parent, "#time(1:40)");
-            let explicit = note(this, parent, &markup::timestamp(600, Some(remote)));
+            let label = this.workspace.ensure_label(remote).unwrap();
+            let explicit = note(this, parent, &markup::timestamp(600, Some(&label)));
             cx.notify();
             (parent, files[0], nested, files[1], sibling, remote, explicit)
         });
@@ -1132,7 +1140,8 @@ mod tests {
             let source = this.workspace.page("Other").unwrap();
             let recording = this.workspace.add_files(source, &[("source.wav".into(), wav(0))]).unwrap()[0];
             let timestamp = note(this, source, "#time(0:00.25)");
-            note(this, parent, &markup::block_embed(timestamp));
+            let label = this.workspace.ensure_label(timestamp).unwrap();
+            note(this, parent, &markup::block_embed(&label));
             cx.notify();
             (parent, recording, timestamp)
         });
@@ -1210,7 +1219,7 @@ mod tests {
         act(window, cx, |window, cx| window.input("/timestamp", cx));
         act(window, cx, |window, cx| window.press("enter", cx));
         view.read_with(cx, |this, cx| {
-            assert_eq!(this.editor.read(cx).value().as_ref(), markup::timestamp(100000, Some(blocks[1])));
+            assert_eq!(this.editor.read(cx).value().as_ref(), markup::timestamp(100000, this.workspace.index().label_of(blocks[1])));
             let loaded = this.media.read(cx).loaded.as_ref().unwrap();
             assert_eq!(loaded.state, State::Paused);
             assert_eq!(loaded.player.position(), Duration::from_millis(100999));
@@ -1244,7 +1253,9 @@ mod tests {
         act(window, cx, |window, cx| window.press("enter", cx));
         view.read_with(cx, |this, cx| {
             assert_eq!(this.editing, Some(parent));
-            assert_eq!(this.editor.read(cx).value().as_ref(), format!("keep {}", markup::timestamp(0, Some(blocks[1]))));
+            let label = this.workspace.index().label_of(blocks[1]);
+            assert!(label.is_some());
+            assert_eq!(this.editor.read(cx).value().as_ref(), format!("keep {}", markup::timestamp(0, label)));
         });
     }
 

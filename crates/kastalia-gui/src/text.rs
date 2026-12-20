@@ -12,8 +12,9 @@
 // text, sub and superscripts and links are run styles. A block with typeset formulas or Typst
 // snippets becomes a row of words and images instead, since a text run cannot hold an image; a
 // formula that does not typeset stays in the text as its source, and a snippet that fails shows its
-// source underlined in red with Typst's message on hover. A block reference shows the referenced
-// block's text, which the caller resolves, and a click on it reports the block.
+// source underlined in red with Typst's message on hover. A block reference, `@label` or an older
+// `((id))`, shows the referenced block's text, which the caller resolves, or the text it was given,
+// `@label[text]`; a click on it reports the block.
 
 /* === Modules === */
 
@@ -31,8 +32,8 @@ use gpui_kit::*;
 use crate::math::{Math, Shown};
 use crate::snippet::{self, Snippets};
 use crate::theme::{MONO, Palette, SANS};
-use kastalia_domain::NodeId;
-use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKind, Script, parse, script};
+use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKind, Script, Target, parse, script};
+use kastalia_domain::{Graph, Index, NodeId};
 
 /* === Constants === */
 
@@ -40,10 +41,22 @@ use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKi
 
 /* === Type Aliases === */
 
-/// The text a block reference shows, by the referenced block; `None` when no such block is live.
-pub type Resolve<'a> = &'a dyn Fn(NodeId) -> Option<String>;
+/// The block a reference names, by label or id, with the text a reference to it shows; `None` when
+/// no live block answers to it.
+pub type Resolve<'a> = &'a dyn Fn(&Target) -> Option<(NodeId, String)>;
 
 /* === Structs === */
+
+/// The [`Resolve`] of a graph and its index: a label names the block the index has for it.
+pub fn resolver<'a>(graph: &'a Graph, index: &'a Index) -> impl Fn(&Target) -> Option<(NodeId, String)> + 'a {
+    move |target| {
+        let id = match target {
+            Target::Id(id) => *id,
+            Target::Label(name) => index.labelled(name)?,
+        };
+        Some((id, graph.ref_text_by(id, &|name| index.labelled(name))?))
+    }
+}
 
 /// Block text ready to paint, with what each displayed byte came from.
 #[derive(Clone, Debug, Default)]
@@ -118,15 +131,25 @@ impl Rendered {
         let mut out = Self::default();
         for inline in inlines {
             let start = out.text.len();
-            let block = match inline.kind {
-                InlineKind::BlockRef(id) => Some((id, resolve(id))),
-                _ => None,
+            // A Reference Goes to the Block It Resolves To; an Older `((id))` Names Its Block Even When Gone.
+            let (block, custom) = match &inline.kind {
+                InlineKind::BlockRef(id) => (Some((Some(*id), resolve(&Target::Id(*id)).map(|(_, text)| text))), false),
+                InlineKind::Label { name, custom } => {
+                    let found = resolve(&Target::Label(name.clone()));
+                    (Some((found.as_ref().map(|(id, _)| *id), found.map(|(_, text)| text))), *custom)
+                }
+                _ => (None, false),
             };
             let style = inline.style;
             match &block {
+                Some((Some(_), _)) if custom => out.text.push_str(&inline.text),
                 Some((_, Some(text))) if !text.trim().is_empty() => out.text.push_str(text),
                 Some((_, Some(_))) => out.text.push_str("Empty Block"),
-                Some((_, None)) => out.text.push_str("Missing Block"),
+                Some((_, None)) if custom => out.text.push_str(&inline.text),
+                Some((_, None)) => match &inline.kind {
+                    InlineKind::Label { name, .. } => out.text.push_str(&format!("@{name}")),
+                    _ => out.text.push_str("Missing Block"),
+                },
                 // A Link Named by Its Namespaced Title Shows Its Divider Spaced, as Everywhere Else.
                 None if matches!(&inline.kind, InlineKind::Reference { title, kind: ReferenceKind::Link } if *title == inline.text) => {
                     out.text.push_str(&kastalia_domain::namespace::display(&inline.text))
@@ -157,8 +180,8 @@ impl Rendered {
                     (color, None, Some(title.clone()))
                 }
                 InlineKind::Url(_) | InlineKind::Link(_) | InlineKind::Timestamp { .. } => (palette.link, None, None),
-                InlineKind::BlockRef(_) if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
-                InlineKind::BlockRef(_) => (palette.faint, None, None),
+                InlineKind::BlockRef(_) | InlineKind::Label { .. } if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
+                InlineKind::BlockRef(_) | InlineKind::Label { .. } => (palette.faint, None, None),
                 InlineKind::Typst => (palette.muted, Some(palette.plate), None),
                 // A Template Variable Reads as Code Waiting to Be Filled In.
                 InlineKind::Variable(_) => (palette.accent, Some(palette.plate), None),
@@ -199,11 +222,17 @@ impl Rendered {
                 reference,
                 url,
                 #[cfg(feature = "media")]
-                timestamp: match inline.kind {
-                    InlineKind::Timestamp { millis, target } => Some((millis, target)),
+                timestamp: match &inline.kind {
+                    InlineKind::Timestamp { millis, target } => Some((
+                        *millis,
+                        target.as_ref().and_then(|target| match target {
+                            Target::Id(id) => Some(*id),
+                            Target::Label(_) => resolve(target).map(|(id, _)| id),
+                        }),
+                    )),
                     _ => None,
                 },
-                block: block.map(|(id, _)| id),
+                block: block.and_then(|(id, _)| id),
                 lead,
             });
         }
@@ -576,12 +605,22 @@ mod tests {
     fn block_references_show_the_resolved_text_and_hit_the_block() {
         let id = NodeId::generate();
         let source = format!("as said (({id})) ok");
-        let quoted = Rendered::new(&source, &Palette::light(), &|found| (found == id).then(|| "Use SQLite".to_owned()));
+        let quoted = Rendered::new(&source, &Palette::light(), &|found| (*found == Target::Id(id)).then(|| (id, "Use SQLite".to_owned())));
         assert_eq!(quoted.text, "as said Use SQLite ok");
         assert_eq!(quoted.hit(10), Hit::Block(id));
         assert_eq!(quoted.hit(20), Hit::Caret(source.len() - 1));
         let missing = Rendered::new(&source, &Palette::light(), &|_| None);
         assert_eq!(missing.text, "as said Missing Block ok");
+        let labelled = |found: &Target| (*found == Target::Label("sqlite".into())).then(|| (id, "Use SQLite".to_owned()));
+        let by_label = Rendered::new("as said @sqlite ok", &Palette::light(), &labelled);
+        assert_eq!(by_label.text, "as said Use SQLite ok");
+        assert_eq!(by_label.hit(10), Hit::Block(id));
+        let shown = Rendered::new("as said @sqlite[the call] ok", &Palette::light(), &labelled);
+        assert_eq!(shown.text, "as said the call ok");
+        assert_eq!(shown.hit(10), Hit::Block(id));
+        let unknown = Rendered::new("as said @nobody ok", &Palette::light(), &|_| None);
+        assert_eq!(unknown.text, "as said @nobody ok");
+        assert!(matches!(unknown.hit(10), Hit::Caret(_)), "an unknown label is text");
     }
 
     #[::core::prelude::v1::test]
