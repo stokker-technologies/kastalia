@@ -32,6 +32,20 @@ version going in the next time the app starts.
 Development builds never check on their own. If an automatic download or staging fails, the
 toolbar shows **Update Available** instead, and the dialog explains why and offers to try again.
 
+## What's New
+
+On the first start after an update, Kastalia opens a **What's New** window with one page that holds
+the notes of every version since the one last seen, newest first under a heading each, at most ten.
+The notes are Kastalia pages from `assets/whats-new`, which every installer puts beside the app as
+`whats-new/` next to the theme pack, so they can show drawings, diagrams, pictures and animated GIFs
+offline, and none of them lands in the person's data. The window is a read-only outliner over a
+graph built from that folder in the cache directory, replaced each time it opens.
+
+`settings.toml` keeps only `whats_new`, the version last seen. A fresh install shows the welcome
+guide instead and counts its own version as seen; a build from before What's New shows only the
+latest notes. **Help > What's New** opens the ten latest versions again. `KASTALIA_WHATS_NEW`
+points the app at another folder, to preview a page being written.
+
 ## How Each Install Updates
 
 | Install | Detected by | Staged as | Goes in |

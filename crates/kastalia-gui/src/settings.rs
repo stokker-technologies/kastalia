@@ -95,6 +95,10 @@ pub struct Settings {
     /// Whether the welcome guide was offered, which happens once, on the first launch.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub welcomed: bool,
+
+    /// The version whose What's New notes were last shown, or counted as seen on a fresh install.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whats_new: Option<String>,
 }
 
 /// The `[playback]` table.

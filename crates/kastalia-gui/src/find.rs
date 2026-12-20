@@ -159,7 +159,7 @@ impl Outliner {
         self.find.open = false;
         let current = self.find_matches(cx).get(self.find.current).cloned();
         match current {
-            Some(found) if !self.peers.read_only() => {
+            Some(found) if !self.read_only() => {
                 self.edit(found.block, Caret::At(found.range.start), window, cx);
                 self.editor.update(cx, |editor, cx| editor.set_selected_range(found.range.clone(), cx));
             }
@@ -270,7 +270,7 @@ impl Outliner {
     }
 
     fn can_replace(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.peers.read_only() {
+        if self.read_only() {
             self.notice = Some("You can view this graph but not change it.".into());
             cx.notify();
             return false;

@@ -249,6 +249,7 @@ impl Outliner {
         let image = shows_as_image(file);
         let (opened, menu) = (file.clone(), file.clone());
         let outliner = cx.entity().downgrade();
+        let editable = !self.reader;
         let video = matches!(holder, Holder::Block(_)) && crate::media::video(file);
         let duration = video.then(|| self.media.read(cx).duration_label(file)).flatten();
         h_stack()
@@ -283,20 +284,22 @@ impl Outliner {
             )
             .when_some(duration, |row, time| row.child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.muted).child(time)))
             .child(div().flex_shrink_0().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
-            .child(
-                div()
-                    .id("remove")
-                    .flex_shrink_0()
-                    .opacity(0.)
-                    .group_hover("file", |cross| cross.opacity(1.))
-                    .child(icon("x", palette.muted, 12.))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.remove_file(holder, id, window, cx);
-                    })),
-            )
+            .when(!self.reader, |row| {
+                row.child(
+                    div()
+                        .id("remove")
+                        .flex_shrink_0()
+                        .opacity(0.)
+                        .group_hover("file", |cross| cross.opacity(1.))
+                        .child(icon("x", palette.muted, 12.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.remove_file(holder, id, window, cx);
+                        })),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
-            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu))
+            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu, editable))
     }
 
     /// One file as a tile: an image above its name, any other file as its name alone.
@@ -310,6 +313,7 @@ impl Outliner {
         let selected = matches!(holder, Holder::Block(block) if self.selected_now.contains(&block));
         let (copied, image_menu) = (file.clone(), file.clone());
         let image_outliner = cx.entity().downgrade();
+        let editable = !self.reader;
         let name = self.file_name(holder, &file, path.is_some(), cx);
         // An Image Fills Its Column Without Growing Past Its Own Width or a Screen's Height.
         let pixels = path.as_ref().filter(|_| image).and_then(|path| self.attachments.image_size(&file.hash, path));
@@ -339,11 +343,16 @@ impl Outliner {
                     .child(
                         HoverTools::new(
                             SharedString::from(format!("image-tools-{id}")),
-                            img(path).w(px(width)).h(px(height)).object_fit(ObjectFit::Contain),
+                            // An Image With an Id Keeps Its Frame Between Renders, So an Animated GIF Plays.
+                            img(path)
+                                .id(SharedString::from(format!("picture-{id}")))
+                                .w(px(width))
+                                .h(px(height))
+                                .object_fit(ObjectFit::Contain),
                         )
                         .tool(ToolButton::new("copy", "copy").on_click(copy)),
                     )
-                    .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu))
+                    .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu, editable))
             }
         });
         let shows_picture = picture.is_some();
@@ -393,7 +402,7 @@ fn shows_as_image(file: &File) -> bool {
 
 /// A file's right-click menu: Open, Download, Copy Image for images, and Delete, which deletes a
 /// file block or detaches a file row.
-fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File) -> PopupMenu {
+fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File, editable: bool) -> PopupMenu {
     let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
     let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
     popup
@@ -408,10 +417,11 @@ fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, 
                 copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
             }))
         })
-        .separator()
-        .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
-            delete.update(cx, |this, cx| this.remove_file(holder, id, window, cx)).ok();
-        }))
+        .when(editable, |popup| {
+            popup.separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
+                delete.update(cx, |this, cx| this.remove_file(holder, id, window, cx)).ok();
+            }))
+        })
 }
 
 /// A byte count for people: `512 B`, `14 KB`, `3.2 MB`.

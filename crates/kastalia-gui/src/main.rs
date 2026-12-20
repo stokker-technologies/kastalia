@@ -88,6 +88,7 @@ mod theme;
 mod updates;
 mod views;
 mod welcome;
+mod whats_new;
 mod zoom;
 
 /* === Re-Exports === */
@@ -227,24 +228,35 @@ fn main() -> ExitCode {
         theme::load_fonts(cx);
         pack::install(cx);
         keymap::bind(Some(&settings::config_dir().join("keybindings")), cx);
-        let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(pack::Pack::get(cx).name()),
-                ..Default::default()
-            }),
-            app_id: Some(APP_ID.to_owned()),
-            icon: window_icon(),
-            ..Default::default()
-        };
+        let options = window_options(size(px(1320.), px(860.)), pack::Pack::get(cx).name(), cx);
         gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| Outliner::new(workspace, graph_name, Some(settings::config_dir()), window, cx))
         })
         .detach();
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // The Main Window Closes the What's New One With It, So the App Quits Once None Is Left.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
     });
     ExitCode::SUCCESS
+}
+
+/// A window of `size`, centred, titled `title`, with the app's id and icon.
+pub(crate) fn window_options(size: Size<Pixels>, title: impl Into<SharedString>, cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size, cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        app_id: Some(APP_ID.to_owned()),
+        icon: window_icon(),
+        ..Default::default()
+    }
 }
 
 /// The desktop entry's name on Linux, so Wayland compositors and X11 docks match the window to
