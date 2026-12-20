@@ -335,12 +335,12 @@ and relay sealed envelopes and blobs, check roles and signatures, and never hold
 The local `graph.db` stays plaintext and relies on disk encryption. `kastalia-crypto` holds the
 primitives and pins their formats with test vectors.
 
-- **Account key.** Random, holding an X25519 key that receives graph keys and an Ed25519 key that
-  signs device enrollments and membership changes. Servers store it only wrapped by an unlock key:
-  Argon2id over the account's encryption password, or a 256-bit secret such as a passkey's PRF
-  output. Each device keeps it in the OS keychain, so the password is typed only on a new device
-  that no signed-in device approves. Approval seals the account key to the new device's one-time
-  X25519 key.
+- **Account key.** Random, made at first sign-in, holding an X25519 key that receives graph
+  keys and an Ed25519 key that signs device enrollments and membership changes. Trusted devices
+  keep it in the OS keychain. A new device gets it by approval from a trusted device, which seals
+  it to the new device's one-time X25519 key ([onboarding](onboarding.md)). Servers store one
+  wrapped copy per recovery method: a passkey's PRF output, a recovery password through Argon2id,
+  or the 256-bit secret of a Recovery Kit.
 - **Graph key.** Random, numbered by epoch, sealed to each member account. Removing a member or
   revoking a device moves the graph to a new epoch for future writes. Prior access cannot be
   taken back.
