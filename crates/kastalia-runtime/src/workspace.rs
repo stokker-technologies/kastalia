@@ -34,10 +34,13 @@ use kastalia_blobs::{BlobStore, Folder, Memory};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::merge::{Field, Version};
 use kastalia_domain::namespace;
+use kastalia_domain::query;
+use kastalia_domain::task::Day;
 use kastalia_domain::{
     ArrangePages, AttachFile, CreatePage, DetachFile, Edit, File, FileId, Graph, Index, Kind, Metadata, NodeId, Op, PageParent, PageTitle,
     Query, RenamePage, SetProperty, Stamp, invert,
 };
+use kastalia_storage::query::{Results as QueryResults, Row as QueryRow};
 use kastalia_storage::{Batch, Cause, Context, Envelope, Store, store::now};
 
 /* === Constants === */
@@ -101,6 +104,17 @@ struct Step {
 struct History {
     undo: VecDeque<Step>,
     redo: VecDeque<Step>,
+}
+
+/// Where a query runs: the day it counts relative dates from, the time zone, and the page and block
+/// it sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryScope {
+    pub context: query::Context,
+    /// The local offset from UTC, in seconds.
+    pub offset: i32,
+    pub page: Option<NodeId>,
+    pub block: Option<NodeId>,
 }
 
 pub struct Workspace {
@@ -945,9 +959,87 @@ impl Workspace {
     pub fn query(&self, query: &Query) -> Vec<NodeId> {
         self.read(|graph| self.index.query(graph, query, |id| self.store.stamp(id)))
     }
+
+    /// Runs a statement of the query language over the stored graph, as of the last saved edit.
+    ///
+    /// `[[page]]` matches the page by its title or an alias, and links to any of its names. Results
+    /// a query does not sort come grouped by page in outline order, as the pages show them.
+    pub fn run_query(&self, statement: &query::Statement, scope: QueryScope) -> Result<QueryResults> {
+        self.read(|graph| {
+            let resolve = |title: &str| {
+                let page = graph.find_page(title)?;
+                let node = graph.node(page)?;
+                let mut names = vec![normalize(&graph.page_title(page)), normalize(title)];
+                names.extend(kastalia_domain::alias::aliases(node).iter().map(|alias| normalize(alias)));
+                names.sort();
+                names.dedup();
+                Some((page, names))
+            };
+            let scope = kastalia_storage::query::Scope {
+                context: scope.context,
+                offset: scope.offset,
+                page: scope.page,
+                block: scope.block,
+                resolve: Some(&resolve),
+            };
+            let mut results = self.store.query(statement, &scope)?;
+            if statement.sort.is_empty() {
+                outline_order(graph, &mut results.rows, statement.group.is_some());
+            }
+            Ok(results)
+        })
+    }
+
+    /// Every property key a live node has, for checking and completing queries.
+    pub fn property_keys(&self) -> Result<Vec<String>> {
+        Ok(self.store.property_keys()?)
+    }
+}
+
+impl QueryScope {
+    /// A query run now, here: today in the local time zone, on no page.
+    pub fn now() -> Self {
+        let offset = kastalia_storage::query::local_offset();
+        let local = time::OffsetDateTime::now_utc().to_offset(time::UtcOffset::from_whole_seconds(offset).unwrap_or(time::UtcOffset::UTC));
+        let today = Day {
+            year: local.year(),
+            month: u32::from(u8::from(local.month())),
+            day: u32::from(local.day()),
+        };
+        Self {
+            context: query::Context::new(today),
+            offset,
+            page: None,
+            block: None,
+        }
+    }
 }
 
 /* === Public Functions === */
+
+/// Puts rows that share a page in the order the page shows them, keeping the pages, and any groups,
+/// in the order they came.
+fn outline_order(graph: &Graph, rows: &mut [QueryRow], grouped: bool) {
+    let position = |id: NodeId| {
+        let mut path = Vec::new();
+        let mut at = id;
+        while let Some(node) = graph.node(at) {
+            let Some(parent) = node.parent else { break };
+            let siblings = graph.node(parent).map(|parent| parent.children.as_slice()).unwrap_or_default();
+            path.push(siblings.iter().position(|sibling| *sibling == at).unwrap_or(usize::MAX));
+            at = parent;
+        }
+        path.reverse();
+        path
+    };
+    let mut start = 0;
+    while start < rows.len() {
+        let same = |row: &QueryRow| row.page == rows[start].page && (!grouped || row.group == rows[start].group);
+        let end = start + rows[start..].iter().take_while(|row| same(row)).count();
+        rows[start..end].sort_by_cached_key(|row| position(row.id));
+        start = end;
+    }
+}
 
 /// The folder that holds a graph database's attached files: `files` in a graph folder, or `<name>.files`
 /// beside an older or loose database.

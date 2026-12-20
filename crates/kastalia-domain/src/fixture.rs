@@ -21,7 +21,8 @@
 // Third Party Imports
 
 // Local Imports
-use crate::graph::{Graph, Node, NodeId};
+use crate::graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
+use crate::task::{DEADLINE, Day, PRIORITY, STATUS};
 
 /* === Constants === */
 
@@ -93,6 +94,13 @@ impl Shape {
         depth: 3,
     };
 
+    /// About 100,000 blocks over 5,000 pages, the size query refreshes are measured at.
+    pub const HUGE: Self = Self {
+        pages: 5_000,
+        blocks_per_page: 20,
+        depth: 3,
+    };
+
     /// About 2,000 blocks over 100 pages.
     pub const SMALL: Self = Self {
         pages: 100,
@@ -158,6 +166,45 @@ pub fn generate(shape: Shape) -> Fixture {
         }
     }
     Fixture { graph, pages, popular }
+}
+
+/// Gives the graph what queries look for: every tenth page becomes a journal day, about one block
+/// in ten becomes a task with a status, a deadline and, for some, a priority, and one in fifty says
+/// "follow up".
+pub fn add_tasks(fixture: &mut Fixture) {
+    let mut sequence = Sequence(0x7A5C_7A5C_7A5C_7A5C);
+    let first = Day { year: 2026, month: 1, day: 1 };
+    for (index, page) in fixture.pages.iter().enumerate().filter(|(index, _)| index % 10 == 5) {
+        let day = first.add_days(i64::try_from(index / 10).unwrap_or(0));
+        let node = fixture.graph.nodes.get_mut(page).expect("page exists");
+        node.name = day.to_text();
+        node.journal = Some(u32::try_from(day.year).unwrap_or(0) * 10_000 + day.month * 100 + day.day);
+    }
+    let text = |value: &str| Property {
+        kind: PropertyKind::Text,
+        value: value.to_owned(),
+    };
+    for node in fixture.graph.nodes.values_mut().filter(|node| node.kind == Kind::Block) {
+        if sequence.below(50) == 0 {
+            node.content.push_str(" follow up");
+        }
+        if sequence.below(10) != 0 {
+            continue;
+        }
+        let status = ["todo", "todo", "doing", "done", "done", "canceled"][sequence.below(6)];
+        node.properties.insert(STATUS.into(), text(status));
+        let deadline = first.add_days(i64::try_from(sequence.below(730)).unwrap_or(0));
+        node.properties.insert(
+            DEADLINE.into(),
+            Property {
+                kind: PropertyKind::Date,
+                value: deadline.to_text(),
+            },
+        );
+        if sequence.below(3) == 0 {
+            node.properties.insert(PRIORITY.into(), text(["urgent", "high", "medium", "low"][sequence.below(4)]));
+        }
+    }
 }
 
 /* === Private Functions === */

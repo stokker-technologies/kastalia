@@ -92,8 +92,13 @@ struct Sharp {
 pub enum Fenced {
     Diagram(String),
     Drawing(String),
+    /// A query, shown as its live results.
+    Query(String),
     File,
-    Code { language: String, body: String },
+    Code {
+        language: String,
+        body: String,
+    },
 }
 
 /* === Traits === */
@@ -115,6 +120,7 @@ impl Fenced {
         Some(match fence.language {
             D2 => Self::Diagram(fence.body.to_owned()),
             kastalia_ink::LANGUAGE => Self::Drawing(fence.body.to_owned()),
+            kastalia_domain::query::LANGUAGE => Self::Query(fence.body.to_owned()),
             kastalia_domain::file_block::LANGUAGE => Self::File,
             language => Self::Code {
                 language: language.to_owned(),
@@ -131,12 +137,21 @@ impl Outliner {
             Fenced::File => self.render_file_block(id, host, cx),
             Fenced::Diagram(source) => self.render_diagram(id, source, cx),
             Fenced::Drawing(body) => self.render_drawing(id, body, cx),
+            Fenced::Query(body) => self.render_query(id, &body, false, cx),
             Fenced::Code { language, body } => self.render_code(id, language, body, cx),
         }
     }
 
     /// The editor of a D2 block with the diagram of its text below it.
     pub(crate) fn render_diagram_editor(&self, editor: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        // A Query's Results Follow Its Text Under the Code Box as It Is Typed.
+        if let (Some(block), Some(coding)) = (self.editing, &self.coding)
+            && coding.language == kastalia_domain::query::LANGUAGE
+        {
+            let body = self.code.read(cx).value().to_string();
+            let results = self.render_query(block, &body, true, cx);
+            return v_stack().w_full().gap_1().child(editor).child(results).into_any_element();
+        }
         let Some(source) = self.preview.clone() else { return editor };
         let preview = self.render_preview(&source, cx);
         v_stack().w_full().gap_2().child(editor).child(preview).into_any_element()

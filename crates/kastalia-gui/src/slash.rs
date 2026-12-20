@@ -219,6 +219,14 @@ impl Default for Commands {
                     "Draw by Hand",
                     Action::Drawing,
                 ),
+                command(
+                    "query",
+                    "Query",
+                    Group::Diagrams,
+                    &["search", "filter", "table", "dataview", "list", "find"],
+                    "```query … ```",
+                    wrap("```query\ntable title, status\nwhere ", "\n```"),
+                ),
                 command("todo", "Todo", Group::Tasks, &["task", "later", "checkbox"], "Make a Task", Action::Task(Some(Status::Todo))),
                 command(
                     "doing",
@@ -645,7 +653,7 @@ mod tests {
             action: Action::Wrap { before: "```mermaid\n", after: "\n```" },
         });
         let all: Vec<_> = commands.matching("").into_iter().map(|command| command.name.to_string()).collect();
-        assert_eq!(all[..3], ["D2 Diagram", "Drawing", "Mermaid Diagram"]);
+        assert_eq!(all[..4], ["D2 Diagram", "Drawing", "Query", "Mermaid Diagram"]);
     }
 
     #[::core::prelude::v1::test]

@@ -155,6 +155,11 @@ name = "workspace"
 path = "benches/workspace/main.rs"
 harness = false
 
+[[bench]]
+name = "query"
+path = "benches/query/main.rs"
+harness = false
+
 # === Example Targets === #
 
 [[example]]

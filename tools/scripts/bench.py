@@ -43,6 +43,14 @@ BASELINE = "dev"
 CURRENT = "current"
 REGRESSION_PERCENT = 20.0
 
+# Absolute Ceilings in Nanoseconds, by Benchmark Name Prefix; the Longest Matching Prefix Applies.
+# A Query Block Refreshes After Every Save, So Each Query Over the 100,000-Block Fixture Must Stay
+# Under 10 ms. Sorting Thousands of Overdue Tasks Is SQLite's Floor at About 14 ms, So It Has 20 ms.
+BUDGETS = {
+    "query/": 10e6,
+    "query/overdue": 20e6,
+}
+
 
 # === Types === #
 
@@ -68,6 +76,7 @@ def main() -> int:
         print(f"no benchmark could be compared with {arguments.against}", file=sys.stderr)
         return 1
     regressions = [name for name, _, change in rows if change is not None and change > arguments.threshold]
+    regressions += [name for name, median, _ in rows if median > budget(name) and name not in regressions]
     write(rows, arguments.threshold)
     for name in regressions:
         print(f"benchmark regression: {name}", file=sys.stderr)
@@ -127,6 +136,12 @@ def compare() -> list[tuple[str, float, float | None]]:
     return rows
 
 
+def budget(name: str) -> float:
+    """The absolute ceiling for a benchmark's median, or infinity when it has none."""
+    matches = [prefix for prefix in BUDGETS if name.startswith(prefix)]
+    return BUDGETS[max(matches, key=len)] if matches else float("inf")
+
+
 def median_of(path: Path) -> float:
     return json.loads(path.read_text(encoding="utf-8"))["median"]["point_estimate"]
 
@@ -136,6 +151,8 @@ def write(rows: list[tuple[str, float, float | None]], threshold: float) -> None
     lines = [f"| Benchmark | Median | Change (fails over {threshold:g}%) |", "| --- | ---: | ---: |"]
     for name, median, change in rows:
         shown = "new" if change is None else f"{change:+.1f}%"
+        if median > budget(name):
+            shown += f" (over the {duration(budget(name))} budget)"
         lines.append(f"| `{name}` | {duration(median)} | {shown} |")
     text = "\n".join(lines) + "\n"
     REPORT.parent.mkdir(parents=True, exist_ok=True)

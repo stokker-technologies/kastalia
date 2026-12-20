@@ -28,6 +28,7 @@
 // Third Party Imports
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Editor, EditorState, Enter, Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
@@ -99,15 +100,21 @@ impl Outliner {
         while !body.is_char_boundary(caret) {
             caret -= 1;
         }
-        let language = crate::syntax::grammar(&coding.language).unwrap_or("text");
         let named = coding.language.clone();
         self.code_language.update(cx, |field, cx| field.set_value(named, window, cx));
+        self.use_code_box(&coding.language, cx);
+        let language = highlighter_language(&coding.language);
         self.code.update(cx, |code, cx| {
             code.set_highlighter(language, cx);
             code.set_value(body, window, cx);
             code.set_selected_range(caret..caret, cx);
         });
+        let query = coding.language == kastalia_domain::query::LANGUAGE;
         self.coding = Some(coding);
+        if query {
+            self.query_changed(cx);
+            self.query_suggest = None;
+        }
         true
     }
 
@@ -120,11 +127,26 @@ impl Outliner {
         match event {
             InputEvent::Change => {
                 self.mirror_code(window, cx);
+                if self.coding.as_ref().is_some_and(|coding| coding.language == kastalia_domain::query::LANGUAGE) {
+                    self.query_changed(cx);
+                }
                 self.schedule_autosave(window, cx);
             }
             InputEvent::Blur => self.left_code_box(window, cx),
             _ => {}
         }
+    }
+
+    /// Points the code box at the editor for `language`: the query editor for queries, the plain one
+    /// for every other fence, moving the text across when the language changes between them.
+    fn use_code_box(&mut self, language: &str, cx: &mut Context<Self>) -> bool {
+        let wanted = if language == kastalia_domain::query::LANGUAGE { self.query_code.clone() } else { self.plain_code.clone() };
+        let switched = wanted != self.code;
+        self.code = wanted;
+        if switched {
+            cx.notify();
+        }
+        switched
     }
 
     /// Enter in the code box, before the code editor sees it: Enter ends the block and starts a new
@@ -134,6 +156,9 @@ impl Outliner {
             return;
         }
         cx.stop_propagation();
+        if !action.secondary && self.query_suggest_key("enter", window, cx) {
+            return;
+        }
         if action.secondary {
             new_line(window, cx);
         } else {
@@ -150,9 +175,14 @@ impl Outliner {
                 if typed == coding.language {
                     return;
                 }
-                coding.language = typed;
-                let language = crate::syntax::grammar(&coding.language).unwrap_or("text");
+                coding.language = typed.clone();
+                let before = self.code.read(cx).value().to_string();
+                if self.use_code_box(&typed, cx) {
+                    self.code.update(cx, |code, cx| code.set_value(before, window, cx));
+                }
+                let language = highlighter_language(&typed);
                 self.code.update(cx, |code, cx| code.set_highlighter(language, cx));
+                self.query_suggest = None;
                 self.mirror_code(window, cx);
             }
             InputEvent::PressEnter { .. } => {
@@ -209,6 +239,11 @@ impl Outliner {
         if keystroke.modifiers.modified() {
             return;
         }
+        // The Query Completion List Takes Its Keys First; Enter Reaches It Through the Enter Action.
+        if matches!(keystroke.key.as_str(), "up" | "down" | "tab" | "escape") && self.query_suggest_key(&keystroke.key, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let Some(block) = self.editing else { return };
         let (first_line, last_line) = {
             let code = self.code.read(cx);
@@ -248,6 +283,7 @@ impl Outliner {
             .px_1()
             .py_1()
             .gap_0p5()
+            .relative()
             .rounded_md()
             .bg(palette.plate)
             .capture_key_down(cx.listener(Self::code_key))
@@ -272,6 +308,9 @@ impl Outliner {
             .child(
                 Editor::new(&self.code).appearance(false).h(height).font_family(MONO).text_size(text_px(cx) * 0.9).line_height(line_px(cx)),
             )
+            .when_some(self.render_query_suggest(cx), |code, list| {
+                code.child(deferred(div().absolute().top_full().left_0().child(list)).with_priority(1))
+            })
             .into_any_element()
     }
 }
@@ -285,6 +324,14 @@ pub(crate) fn new_line(window: &mut Window, cx: &mut App) {
 }
 
 /* === Private Functions === */
+
+/// The highlighter language of a fence language: the query language, a grammar, or plain text.
+fn highlighter_language(language: &str) -> &'static str {
+    match language {
+        kastalia_domain::query::LANGUAGE => kastalia_domain::query::LANGUAGE,
+        other => crate::syntax::grammar(other).unwrap_or("text"),
+    }
+}
 
 /* === Tests === */
 

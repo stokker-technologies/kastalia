@@ -230,6 +230,9 @@ impl Outliner {
     pub(crate) fn host_shows(&self, host: NodeId, block: NodeId) -> bool {
         self.workspace.read(|graph| {
             let Some(node) = graph.node(host) else { return false };
+            if markup::fence(&node.content).is_some_and(|fence| fence.language == kastalia_domain::query::LANGUAGE) {
+                return self.query_shows(host, block);
+            }
             match markup::embed(&node.content) {
                 Some(Embed::Block(target)) => graph.is_within(block, target),
                 Some(Embed::Page(title)) => graph.find_page(&title).is_some_and(|page| graph.is_within(block, page)),

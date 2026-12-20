@@ -187,7 +187,16 @@ pub struct Outliner {
 
     /// The code box fence blocks are edited in, and the fence it holds while one is edited.
     pub(crate) code: Entity<gpui_kit::component::input::EditorState>,
+    /// The code box for every fence but queries, and the one for queries, with the query highlighter;
+    /// `code` is whichever the edited fence uses.
+    pub(crate) plain_code: Entity<gpui_kit::component::input::EditorState>,
+    pub(crate) query_code: Entity<gpui_kit::component::input::EditorState>,
     pub(crate) coding: Option<crate::code::Coding>,
+    /// Query blocks' answers, the edited query's completion list, and the table cell being edited.
+    pub(crate) queries: crate::query::Queries,
+    pub(crate) query_suggest: Option<crate::query::Suggest>,
+    pub(crate) query_cell: Entity<InputState>,
+    pub(crate) query_cell_edit: Option<crate::query::CellEdit>,
     pub(crate) code_language: Entity<InputState>,
     /// The search palette, opened with Ctrl+K.
     pub(crate) search: crate::search::Search,
@@ -351,6 +360,8 @@ impl Outliner {
         let editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400).submit_on_enter(true));
         let format_bar = cx.new(|cx| crate::format::FormatBar::new(editor.clone(), cx));
         let code = Self::code_editor(window, cx);
+        let query_code = Self::query_code_editor(window, cx);
+        let query_cell = Self::query_cell_field(window, cx);
         let code_language = Self::language_field(window, cx);
         let search = crate::search::Search::new(window, cx);
         let find = crate::find::FindBar::new(window, cx);
@@ -377,6 +388,8 @@ impl Outliner {
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
             cx.subscribe_in(&code, window, Self::on_code),
+            cx.subscribe_in(&query_code, window, Self::on_code),
+            cx.subscribe_in(&query_cell, window, Self::on_query_cell),
             cx.subscribe_in(&code_language, window, Self::on_code_language),
             cx.subscribe_in(&search.input, window, Self::on_search),
             cx.subscribe_in(&find.query, window, Self::on_find),
@@ -467,8 +480,14 @@ impl Outliner {
             backed_up: None,
             editor,
             format_bar,
+            plain_code: code.clone(),
             code,
+            query_code,
             coding: None,
+            queries: crate::query::Queries::default(),
+            query_suggest: None,
+            query_cell,
+            query_cell_edit: None,
             code_language,
             search,
             find,
@@ -1418,6 +1437,7 @@ impl Outliner {
         self.editing_start.clear();
         self.autosave = None;
         self.coding = None;
+        self.query_suggest = None;
         self.preview = None;
         self.preview_task = None;
         self.last_preview.replace(None);
