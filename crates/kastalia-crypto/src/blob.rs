@@ -64,7 +64,8 @@ impl BlobKey {
         Self::from_key(&graph.key.derive(&info))
     }
 
-    fn from_key(key: &Key) -> Result<Self> {
+    /// A key for bytes that are not a graph's file, such as a backup archive under its own random key.
+    pub fn from_key(key: &Key) -> Result<Self> {
         let mut prefix = [0; PREFIX_LEN];
         prefix.copy_from_slice(&key.derive(b"kastalia blob nonce v1").as_bytes()[..PREFIX_LEN]);
         let cipher = XChaCha20Poly1305::new_from_slice(key.derive(b"kastalia blob cipher v1").as_bytes()).map_err(|_| Error::Parameters)?;

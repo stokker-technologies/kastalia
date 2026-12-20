@@ -18,10 +18,14 @@
 // - A [`DeviceKey`] signs what a device writes, so servers and peers verify authorship of bytes
 //   they cannot read.
 //
+// Server backups use [`backup`]: archives sealed to operator keys, so a server cannot read its own
+// backups.
+//
 // The formats are versioned and pinned by the test vectors in `tests/integration/vectors.rs`.
 
 /* === Modules === */
 
+pub mod backup;
 pub mod blob;
 pub mod envelope;
 pub mod error;

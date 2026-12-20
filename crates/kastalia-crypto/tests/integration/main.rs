@@ -11,6 +11,7 @@
 
 /* === Modules === */
 
+mod backup;
 mod blob;
 mod envelope;
 mod keys;
