@@ -94,6 +94,15 @@ impl BlobKey {
 
 /* === Public Functions === */
 
+/// Where a file is stored on a server: a keyed hash of its plaintext hash under one graph key
+/// epoch, as 64 hex digits. Members find a file from the hash in its operation; the server learns
+/// neither the hash nor whether two graphs hold the same file.
+pub fn locator(graph: &GraphKey, plaintext_hash: &[u8]) -> String {
+    let mut info = b"kastalia blob locator v1".to_vec();
+    info.extend_from_slice(plaintext_hash);
+    graph.key.derive(&info).as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Size of the sealed file for `plaintext_len` bytes.
 pub fn sealed_len(plaintext_len: u64) -> u64 {
     let chunks = plaintext_len.div_ceil(CHUNK as u64).max(1);

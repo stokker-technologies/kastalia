@@ -17,7 +17,9 @@
 
 // Standard Library Imports
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 // Third Party Imports
@@ -32,6 +34,7 @@ use tokio_stream::StreamExt as _;
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
 use crate::sync::convert::{envelope_from_pb, envelope_to_pb, role_from_pb};
+use crate::sync::sealed::{self, ENCRYPTION_HEADER, Identity, SEALED, Sealer};
 use crate::sync::service::{Presence, presence_from_pb};
 use crate::sync::{PRINCIPAL, Role};
 use kastalia_blobs::{BlobStore, Folder};
@@ -51,6 +54,9 @@ const FETCHES: usize = 4;
 
 /// The longest wait between attempts to reach the host.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How long joining waits for a member who is online to share the graph's key.
+const KEY_WAIT: Duration = Duration::from_secs(20);
 
 /// The database file in a joined graph's folder.
 const DATABASE: &str = "graph.db";
@@ -74,6 +80,16 @@ pub struct ReplicaOptions {
 
     /// The replica's database, whose log is watched for local edits.
     pub database: PathBuf,
+
+    /// The account and device keys, which a server that relays sealed operations requires.
+    pub identity: Option<Arc<Identity>>,
+}
+
+/// A session's options with the sealer for its graph, when the server relays sealed operations.
+#[derive(Clone)]
+struct Link {
+    options: ReplicaOptions,
+    sealer: Option<Arc<Sealer>>,
 }
 
 /// The outcome of [`join_server`].
@@ -130,6 +146,14 @@ pub enum Status {
 
 /* === Implementations === */
 
+impl Deref for Link {
+    type Target = ReplicaOptions;
+
+    fn deref(&self) -> &ReplicaOptions {
+        &self.options
+    }
+}
+
 impl Replica {
     /// Starts following the host. `host` is the job queue to the local graph's owner.
     pub fn start(host: Host, options: ReplicaOptions, host_name: &str) -> Self {
@@ -182,14 +206,16 @@ impl Status {
 
 /// Builds the replica of `graph`, which a `kastalia-server` hosts for the signed-in account, in
 /// `folder` (as `graph.db` and `files`) from the server's log. The folder must not hold a graph.
-pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path) -> Result<Joined> {
+/// `identity` is required when the server relays sealed operations.
+pub async fn join_server(server: &ServerAddress, graph: NodeId, folder: &Path, identity: Option<Arc<Identity>>) -> Result<Joined> {
     let database = folder.join(DATABASE);
     if database.exists() {
         return Err(Error::Invalid(format!("{} already holds a graph", folder.display())));
     }
     let mut client = server_client(server)?;
     let state = hello(&mut client, server, graph).await?;
-    let link = build(&mut client, server.clone(), &database, state.clone()).await?;
+    let sealer = sealer_for(server, identity.as_deref(), &state, Vec::new(), None).await?;
+    let link = build(&mut client, server.clone(), &database, state.clone(), identity, sealer).await?;
     Ok(Joined {
         link,
         graph,
@@ -219,6 +245,9 @@ pub struct FollowState {
     graph_name: String,
     host_name: String,
     pub role: Role,
+
+    /// Whether the server stores only sealed operations.
+    pub sealed: bool,
 }
 
 impl FollowState {
@@ -256,6 +285,7 @@ async fn hello(client: &mut Client, server: &ServerAddress, graph: NodeId) -> Re
     };
     let account = header("kastalia-account")?;
     let generation = header("kastalia-generation")?;
+    let sealed = response.metadata().get(ENCRYPTION_HEADER).and_then(|value| value.to_str().ok()) == Some(SEALED);
     let hello = response.into_inner();
     let role = role_from_pb(hello.role).ok_or_else(|| Error::Denied("The server granted no role.".into()))?;
     Ok(FollowState {
@@ -267,6 +297,7 @@ async fn hello(client: &mut Client, server: &ServerAddress, graph: NodeId) -> Re
         graph_name: hello.graph_name,
         host_name: hello.host_name,
         role,
+        sealed,
     })
 }
 
@@ -287,7 +318,10 @@ pub fn set_follow_state(database: &Path, state: &FollowState) -> Result<i64> {
 
 /// Writes a new replica of `graph` at `database` from the host's log and the files it
 /// references, with the sync state `values` that say whom it follows.
-async fn build(client: &mut Client, server: ServerAddress, database: &Path, values: FollowState) -> Result<i64> {
+async fn build(
+    client: &mut Client, server: ServerAddress, database: &Path, values: FollowState, identity: Option<Arc<Identity>>,
+    sealer: Option<Arc<Sealer>>,
+) -> Result<i64> {
     // Keep the workspace and its executor on a blocking thread, including failed joins.
     let target = database.to_path_buf();
     let mut client = client.clone();
@@ -300,13 +334,20 @@ async fn build(client: &mut Client, server: ServerAddress, database: &Path, valu
         let mut workspace = Workspace::open(&target)?;
         workspace.store_mut().adopt_graph_id(graph)?;
         let link = values.install(workspace.store_mut())?;
-        let options = ReplicaOptions {
-            check_interval: None,
-            graph,
-            link,
-            server,
-            database: target,
-            sources: Vec::new(),
+        if let Some(sealer) = &sealer {
+            workspace.store_mut().add_graph_keys(&sealer.stored_keys())?;
+        }
+        let options = Link {
+            options: ReplicaOptions {
+                check_interval: None,
+                graph,
+                link,
+                server,
+                database: target,
+                sources: Vec::new(),
+                identity,
+            },
+            sealer,
         };
         let mut after = 0;
         let mut missing = Vec::new();
@@ -321,7 +362,7 @@ async fn build(client: &mut Client, server: ServerAddress, database: &Path, valu
                 .into_inner();
             // Page past a missing attachment without crossing its durable cursor
             // gap. Subscribe retries it and can still deliver all later operations.
-            let envelopes = sequenced(page.ops)?;
+            let envelopes = sequenced(options.sealer.as_deref(), page.ops)?;
             let cursor = envelopes.last().and_then(|e| e.server_seq).unwrap_or(after);
             let (ready, unavailable) = handle.block_on(available(&options, &files, envelopes))?;
             missing.extend(unavailable);
@@ -376,7 +417,7 @@ fn hello_status(status: tonic::Status) -> Error {
 
 /// Fetch at most FETCHES hashes at a time. Missing bytes leave a gap only
 /// for the operations which reference them, including during a first join.
-async fn available(options: &ReplicaOptions, files: &Folder, page: Vec<Envelope>) -> Result<(Vec<Envelope>, Vec<Envelope>)> {
+async fn available(options: &Link, files: &Folder, page: Vec<Envelope>) -> Result<(Vec<Envelope>, Vec<Envelope>)> {
     let hashes: BTreeMap<_, _> = page.iter().flat_map(attachments).collect();
     if hashes.is_empty() {
         return Ok((page, Vec::new()));
@@ -413,14 +454,68 @@ fn apply_superseded(workspace: &mut Workspace, link: i64, missing: Vec<Envelope>
 
 /// The operations of a page of the host's sequenced log. A malformed one, or one without its
 /// sequence number, refuses the whole page, so the replica never logs it as its own outbox.
-fn sequenced(ops: Vec<pb::Envelope>) -> Result<Vec<Envelope>> {
+/// With a `sealer`, every operation must be sealed, and is opened first; without one, none may be.
+fn sequenced(sealer: Option<&Sealer>, ops: Vec<pb::Envelope>) -> Result<Vec<Envelope>> {
     ops.into_iter()
         .map(|op| {
+            let op = match (sealer, op.sealed.is_empty()) {
+                (Some(sealer), false) => sealer.open(op)?,
+                (None, true) => op,
+                (Some(_), true) => return Err(Error::Sync("the server sent an operation that is not encrypted".into())),
+                (None, false) => return Err(Error::Sync("the server sent an encrypted operation this replica cannot open".into())),
+            };
             envelope_from_pb(op)
                 .filter(|envelope| envelope.server_seq.is_some())
                 .ok_or_else(|| Error::Sync("the host sent a malformed operation".into()))
         })
         .collect()
+}
+
+/// The sealer for a session with a server that relays sealed operations, or `None` for one that
+/// does not. Registers the account and device with the server, finds the graph's keys and shares
+/// them with its members. An owner that finds none makes the first: on the graph's owner thread
+/// when `host` is given, so links to several servers agree on one key.
+async fn sealer_for(
+    server: &ServerAddress, identity: Option<&Identity>, state: &FollowState, held: Vec<kastalia_crypto::GraphKey>, host: Option<&Host>,
+) -> Result<Option<Arc<Sealer>>> {
+    if !state.sealed {
+        return Ok(None);
+    }
+    let identity = identity.ok_or_else(|| {
+        Error::Denied("This graph is end-to-end encrypted and this device has no account key yet. Approve it from a device you use.".into())
+    })?;
+    sealed::register(server, identity).await?;
+    let mut keys = sealed::fetch_keys(server, identity, state.graph, held.clone()).await?;
+    // A New Member Joining Waits a Little for a Member Who Is Online to Share the Key.
+    if host.is_none() && state.role != Role::Owner {
+        let deadline = tokio::time::Instant::now() + KEY_WAIT;
+        while keys.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            keys = sealed::fetch_keys(server, identity, state.graph, held.clone()).await?;
+        }
+    }
+    if keys.is_empty() && state.role == Role::Owner {
+        keys = match host {
+            Some(host) => {
+                let first = sealed::keys_to_store(&[sealed::first_key()?]);
+                let stored = run(host, move |graph| {
+                    let store = graph.workspace_mut()?.store_mut();
+                    store.add_graph_keys(&first)?;
+                    Ok(store.graph_keys()?)
+                })
+                .await?;
+                sealed::keys_from_store(stored)
+            }
+            None => vec![sealed::first_key()?],
+        };
+    }
+    if keys.is_empty() {
+        return Err(Error::Denied("Waiting for the graph's owner to share its encryption key with you.".into()));
+    }
+    if state.role.can_edit() {
+        sealed::share_keys(server, state.graph, &keys).await?;
+    }
+    Ok(Some(Arc::new(Sealer::new(state.graph, keys, &identity.device)?)))
 }
 
 /// Runs `call` on the local graph's owner.
@@ -470,6 +565,13 @@ async fn session(
     let mut client = server_client(&options.server)?;
     let link = options.link;
     let state = hello(&mut client, &options.server, options.graph).await?;
+    let held = run(host, |graph| Ok(graph.workspace_mut()?.store().graph_keys()?)).await?;
+    let sealer = sealer_for(&options.server, options.identity.as_deref(), &state, sealed::keys_from_store(held), Some(host)).await?;
+    if let Some(sealer) = &sealer {
+        let keys = sealer.stored_keys();
+        run(host, move |graph| Ok(graph.workspace_mut()?.store_mut().add_graph_keys(&keys)?)).await?;
+    }
+    let options = &Link { options: options.clone(), sealer };
     let role = state.role;
     let initial_head = state.head;
     state.host_name.clone_into(host_name);
@@ -535,6 +637,12 @@ async fn session(
             }
             _ = check.tick() => {
                 let fresh = hello(&mut client, &options.server, options.graph).await?;
+                // Members Who Joined Since Get the Graph's Keys From Whoever Edits It Next.
+                if let Some(sealer) = &options.sealer
+                    && role.can_edit()
+                {
+                    sealed::share_keys(&options.server, options.graph, sealer.keys()).await?;
+                }
                 let head = fresh.head;
                 fresh.host_name.clone_into(host_name);
                 let after = run(host, move |graph| {
@@ -605,21 +713,36 @@ fn report(status: &watch::Sender<Status>, name: &str, role: Role, pending: i64, 
 }
 
 /// Race authorized sources so an unreachable server cannot hold up another source.
-async fn recover(options: &ReplicaOptions, files: &Folder, hash: &str, size: u64) -> Result<Vec<u8>> {
+async fn recover(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<Vec<u8>> {
+    // A Sealed Graph Asks Only by Locator, So No Server Learns Which File It Holds.
+    let places = match &options.sealer {
+        Some(sealer) => sealer.file_locators(hash)?.into_iter().map(|(epoch, locator)| (Some(epoch), locator)).collect(),
+        None => vec![(None, hash.to_owned())],
+    };
     let mut requests = tokio::task::JoinSet::new();
     for server in std::iter::once(&options.server).chain(&options.sources) {
-        let Ok(mut client) = server_client(server) else { continue };
-        let request = pb::GetBlobRequest {
-            graph: options.graph.to_string(),
-            hash: hash.to_owned(),
-        };
-        requests.spawn(async move { client.get_blob(request).await.map(|response| response.into_inner().data) });
+        for (epoch, place) in &places {
+            let Ok(mut client) = server_client(server) else { continue };
+            let request = pb::GetBlobRequest {
+                graph: options.graph.to_string(),
+                hash: place.clone(),
+            };
+            let epoch = *epoch;
+            requests.spawn(async move { client.get_blob(request).await.map(|response| (epoch, response.into_inner().data)) });
+        }
     }
+    let sealer = options.sealer.clone();
     let found = tokio::time::timeout(transfer_time(size), async {
         while let Some(result) = requests.join_next().await {
-            if let Ok(Ok(data)) = result
-                && kastalia_blobs::hash(&data) == hash
-            {
+            let Ok(Ok((epoch, data))) = result else { continue };
+            let data = match (epoch, &sealer) {
+                (Some(epoch), Some(sealer)) => match sealer.open_file(epoch, hash, &data) {
+                    Ok(data) => data,
+                    Err(_) => continue,
+                },
+                _ => data,
+            };
+            if kastalia_blobs::hash(&data) == hash {
                 return Some(data);
             }
         }
@@ -662,7 +785,7 @@ struct Transfers {
 }
 
 impl Transfers {
-    fn start(&mut self, options: &ReplicaOptions, files: &Folder, job: Transfer, size: u64) {
+    fn start(&mut self, options: &Link, files: &Folder, job: Transfer, size: u64) {
         if self.tasks.len() >= FETCHES || self.errors.contains_key(&job) || !self.active.insert(job.clone()) {
             return;
         }
@@ -676,9 +799,9 @@ impl Transfers {
         });
     }
 
-    async fn receive(&mut self, host: &Host, options: &ReplicaOptions, files: &Folder, ops: Vec<pb::Envelope>) -> Result<i64> {
+    async fn receive(&mut self, host: &Host, options: &Link, files: &Folder, ops: Vec<pb::Envelope>) -> Result<i64> {
         let mut last = 0;
-        for e in sequenced(ops)? {
+        for e in sequenced(options.sealer.as_deref(), ops)? {
             let seq = e.server_seq.expect("sequenced operation");
             last = last.max(seq);
             if let Some(old) = self.waiting.get(&seq)
@@ -734,35 +857,44 @@ impl Transfers {
     }
 }
 
-async fn upload(options: &ReplicaOptions, files: &Folder, hash: &str, size: u64) -> Result<()> {
+async fn upload(options: &Link, files: &Folder, hash: &str, size: u64) -> Result<()> {
     let mut client = server_client(&options.server)?;
     let graph = options.graph.to_string();
-    // GetBlob doubles as an existence check on the current protocol.
     let timeout = |_| Error::Sync(format!("Timed out transferring file {hash}"));
-    match tokio::time::timeout(
-        transfer_time(size),
-        client.get_blob(pb::GetBlobRequest {
-            graph: graph.clone(),
-            hash: hash.to_owned(),
-        }),
-    )
-    .await
-    .map_err(timeout)?
-    {
-        Ok(bytes) if kastalia_blobs::hash(&bytes.get_ref().data) == hash => return Ok(()),
-        Err(e) if e.code() != tonic::Code::NotFound => return Err(status(e)),
-        _ => {}
-    }
     let data = match files.get(hash) {
         Ok(data) => data,
         Err(_) => recover(options, files, hash, size).await?,
     };
-    let stored = tokio::time::timeout(transfer_time(data.len() as u64), client.put_blob(pb::PutBlobRequest { graph, data }))
+    // A Sealed File Goes Up Under Its Locator; the Same File Always Seals the Same Way.
+    let (place, data, locator) = match &options.sealer {
+        Some(sealer) => {
+            let (locator, sealed) = sealer.seal_file(hash, &data)?;
+            (locator.clone(), sealed, locator)
+        }
+        None => (hash.to_owned(), data, String::new()),
+    };
+    // GetBlob doubles as an existence check on the current protocol.
+    let existing = tokio::time::timeout(
+        transfer_time(size),
+        client.get_blob(pb::GetBlobRequest {
+            graph: graph.clone(),
+            hash: place.clone(),
+        }),
+    )
+    .await
+    .map_err(timeout)?;
+    match existing {
+        Ok(found) if found.get_ref().data == data => return Ok(()),
+        Err(e) if e.code() != tonic::Code::NotFound => return Err(status(e)),
+        _ => {}
+    }
+    let request = pb::PutBlobRequest { graph, data, locator };
+    let stored = tokio::time::timeout(transfer_time(request.data.len() as u64), client.put_blob(request))
         .await
         .map_err(timeout)?
         .map_err(status)?
         .into_inner();
-    if stored.hash != hash {
+    if stored.hash != place {
         return Err(Error::Sync(format!("The server did not store file {hash}")));
     }
     Ok(())
@@ -770,9 +902,7 @@ async fn upload(options: &ReplicaOptions, files: &Folder, hash: &str, size: u64)
 
 /// Advance by local sequence even when the server accepts only part of a page.
 /// All outbox scans use the WAL reader, outside the graph owner's edit queue.
-async fn push(
-    client: &mut Client, host: &Host, options: &ReplicaOptions, files: &Folder, log: &mut Log, transfers: &mut Transfers,
-) -> Result<()> {
+async fn push(client: &mut Client, host: &Host, options: &Link, files: &Folder, log: &mut Log, transfers: &mut Transfers) -> Result<()> {
     let link = options.link;
     let mut after = 0;
     loop {
@@ -834,7 +964,10 @@ async fn push(
             }
             let request = pb::PushRequest {
                 graph: options.graph.to_string(),
-                ops: batch.iter().map(|e| envelope_to_pb(e)).collect(),
+                ops: match &options.sealer {
+                    Some(sealer) => batch.iter().map(|e| sealer.seal(e)).collect::<Result<_>>()?,
+                    None => batch.iter().map(|e| envelope_to_pb(e)).collect(),
+                },
             };
             let response = match timed(client.push(request)).await {
                 Ok(response) => response.into_inner(),
@@ -917,9 +1050,9 @@ mod tests {
             ..pb::Envelope::default()
         };
         let device = NodeId::generate().to_string();
-        assert_eq!(sequenced(vec![op(device.clone(), 7)]).unwrap()[0].server_seq, Some(7));
-        assert!(sequenced(vec![op(device.clone(), 7), op("not an id".into(), 8)]).is_err());
-        assert!(sequenced(vec![op(device, 0)]).is_err(), "an unsequenced operation would join the outbox");
+        assert_eq!(sequenced(None, vec![op(device.clone(), 7)]).unwrap()[0].server_seq, Some(7));
+        assert!(sequenced(None, vec![op(device.clone(), 7), op("not an id".into(), 8)]).is_err());
+        assert!(sequenced(None, vec![op(device, 0)]).is_err(), "an unsequenced operation would join the outbox");
     }
 
     #[test]

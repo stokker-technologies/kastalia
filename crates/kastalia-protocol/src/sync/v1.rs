@@ -176,7 +176,7 @@ pub struct GetBlobRequest {
     /// The graph's id.
     #[prost(string, tag = "1")]
     pub graph: ::prost::alloc::string::String,
-    /// The file's content hash.
+    /// The file's content hash, or its locator in an end-to-end encrypted graph.
     #[prost(string, tag = "2")]
     pub hash: ::prost::alloc::string::String,
 }
@@ -198,12 +198,16 @@ pub struct PutBlobRequest {
     /// The bytes; the host stores them under their hash.
     #[prost(bytes = "vec", tag = "2")]
     pub data: ::prost::alloc::vec::Vec<u8>,
+    /// In an end-to-end encrypted graph, the sealed file's locator, which the host stores it under
+    /// instead; a file already stored under it is kept.
+    #[prost(string, tag = "3")]
+    pub locator: ::prost::alloc::string::String,
 }
 /// Where the host stored a file.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PutBlobResponse {
-    /// The file's content hash.
+    /// The file's content hash, or the locator it was stored under.
     #[prost(string, tag = "1")]
     pub hash: ::prost::alloc::string::String,
 }

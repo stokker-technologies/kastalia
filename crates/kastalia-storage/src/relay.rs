@@ -83,6 +83,7 @@ pub struct Relay {
 impl Relay {
     /// Opens or creates the log at `path` for `graph`. Refuses a log of another graph.
     pub fn open(path: impl AsRef<Path>, graph: &str) -> Result<Self> {
+        let path = path.as_ref();
         let mut connection = Connection::open(path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
@@ -102,6 +103,21 @@ impl Relay {
         let stored: String = connection.query_row("SELECT value FROM meta WHERE key = 'graph'", [], |row| row.get(0))?;
         if stored != graph {
             return Err(crate::Error::ForeignRelay { stored, wanted: graph.to_owned() });
+        }
+        // A Copy or a Restored Backup May Number Again What Devices Already Saw: a New Generation
+        // Tells Them to Start Over.
+        if let Some(identity) = crate::store::file_identity(path) {
+            let recorded: Option<String> =
+                connection.query_row("SELECT value FROM meta WHERE key = 'file'", [], |row| row.get(0)).optional()?;
+            if recorded.as_deref() != Some(identity.as_str()) {
+                if recorded.is_some() {
+                    connection.execute("UPDATE meta SET value = lower(hex(randomblob(16))) WHERE key = 'generation'", [])?;
+                }
+                connection.execute(
+                    "INSERT INTO meta (key, value) VALUES ('file', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [identity],
+                )?;
+            }
         }
         Ok(Self { connection })
     }

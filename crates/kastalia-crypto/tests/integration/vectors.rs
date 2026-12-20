@@ -70,3 +70,9 @@ fn blob_ciphertext() {
     let key = BlobKey::new(&graph(), &Sha256::digest(&plain)).unwrap();
     assert_eq!(hex(&Sha256::digest(blob::seal(&key, &plain).unwrap())), "0e5a9ee497fe2c427bc4ae9de073fd5bd655ab224376f227acdaced2b6bac7b6");
 }
+
+#[test]
+fn blob_locator() {
+    let plain = vec![42u8; 70_000];
+    assert_eq!(blob::locator(&graph(), &Sha256::digest(&plain)), "1fa205efec304c8683fc977bd0a36c9f5ca6871ceba2c14a4888af49b8bfde71");
+}

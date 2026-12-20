@@ -13,10 +13,10 @@
 //!
 //! A run writes, in this order, so a listed archive always has what it needs:
 //!
-//! - `blobs/<sha256>`: each attached file once, sealed on its own; later runs skip what is there.
+//! - `blobs/<sha256>`: each stored file once, sealed again on its own; later runs skip what is there.
 //! - `archives/kastalia-<UTC time>.blobs`: the blob hashes the archive refers to, so thinning can
 //!   drop blobs no kept archive needs without opening archives.
-//! - `archives/kastalia-<UTC time>.kbk`: a gzipped tar of `control.db`, each `graphs/<folder>/graph.db`
+//! - `archives/kastalia-<UTC time>.kbk`: a gzipped tar of `control.db`, each `graphs/<folder>/relay.db`
 //!   and a trailing `manifest.json` with every file's size and SHA-256, sealed as a whole.
 //!
 //! The server holds only public recipients, so it cannot read its own backups. A restore needs one
@@ -54,6 +54,13 @@ const PREFIX: &str = "kastalia-";
 const ARCHIVE: &str = ".kbk";
 const LIST: &str = ".blobs";
 const MANIFEST: &str = "manifest.json";
+
+/// The databases a graph folder may hold: a relayed graph's sealed log, or a graph from before
+/// end-to-end encryption.
+const DATABASES: [&str; 2] = ["relay.db", "graph.db"];
+
+/// The folders of a graph's files: sealed files of a relayed graph, or plaintext attachments.
+const FILE_FOLDERS: [&str; 2] = ["sealed", "files"];
 
 /// Files in a graph's `files` folder that are not attachments.
 const SKIPPED: [&str; 2] = [".trash", "kastalia-blobs.format"];
@@ -494,16 +501,21 @@ fn run_in(settings: &Settings, store: &Store, data: &Path, library: &Path, stagi
     if library.is_dir() {
         for folder in fs::read_dir(library)? {
             let folder = folder?.path();
-            let database = folder.join("graph.db");
             let Some(folder_name) = folder.file_name().and_then(|name| name.to_str()).map(str::to_owned) else { continue };
-            if !database.is_file() || folder_name.starts_with('.') {
+            // A Relayed Graph Is Its Sealed Log; a Folder From Before Encryption Keeps Its graph.db.
+            let databases: Vec<_> = DATABASES.iter().filter(|name| folder.join(name).is_file()).collect();
+            if databases.is_empty() || folder_name.starts_with('.') {
                 continue;
             }
-            let relative = format!("graphs/{folder_name}/graph.db");
-            snapshot(&database, &staging.join(&relative))?;
-            manifest.files.insert(relative.clone(), entry(&staging.join(&relative))?);
+            for name in databases {
+                let relative = format!("graphs/{folder_name}/{name}");
+                snapshot(&folder.join(name), &staging.join(&relative))?;
+                manifest.files.insert(relative.clone(), entry(&staging.join(&relative))?);
+            }
             report.graphs += 1;
-            collect_blobs(&folder.join("files"), &format!("graphs/{folder_name}/files"), &mut blob_paths)?;
+            for files in FILE_FOLDERS {
+                collect_blobs(&folder.join(files), &format!("graphs/{folder_name}/{files}"), &mut blob_paths)?;
+            }
         }
     }
 
@@ -587,7 +599,7 @@ fn collect_blobs(folder: &Path, relative: &str, out: &mut Vec<(String, PathBuf)>
     for item in fs::read_dir(folder)? {
         let item = item?;
         let name = item.file_name().to_string_lossy().into_owned();
-        if SKIPPED.contains(&name.as_str()) || name.starts_with(".new-") {
+        if SKIPPED.contains(&name.as_str()) || name.starts_with(".new-") || name.starts_with(".upload-") {
             continue;
         }
         let path = item.path();
@@ -667,6 +679,10 @@ mod tests {
         fs::create_dir_all(library.join("notes/files/ab")).unwrap();
         fs::write(library.join("notes/files/ab/abcd"), b"picture").unwrap();
         fs::write(library.join("notes/files/kastalia-blobs.format"), b"1").unwrap();
+        database(&library.join("diary/relay.db"), "diary");
+        fs::create_dir_all(library.join("diary/sealed")).unwrap();
+        fs::write(library.join("diary/sealed/ef01"), b"sealed picture").unwrap();
+        fs::write(library.join("diary/sealed/.upload-1"), b"half").unwrap();
         (data, library)
     }
 
@@ -682,7 +698,7 @@ mod tests {
             recipients: vec![secret.recipient()],
         };
         let first = run(&settings, &data, &library).unwrap();
-        assert_eq!((first.graphs, first.blobs_uploaded), (1, 1));
+        assert_eq!((first.graphs, first.blobs_uploaded), (2, 2));
         assert!(read_state(&data).last_success.is_some());
         assert!(due_in(&settings, &data) > Duration::from_secs(3500));
         // The Target Holds Only Sealed Bytes.
@@ -698,6 +714,9 @@ mod tests {
         assert_eq!(value(&restored_data.join("control.db")), "accounts");
         assert_eq!(value(&restored_library.join("notes/graph.db")), "notes");
         assert_eq!(fs::read(restored_library.join("notes/files/ab/abcd")).unwrap(), b"picture");
+        assert_eq!(value(&restored_library.join("diary/relay.db")), "diary");
+        assert_eq!(fs::read(restored_library.join("diary/sealed/ef01")).unwrap(), b"sealed picture");
+        assert!(!restored_library.join("diary/sealed/.upload-1").exists());
         assert!(restore(&settings.target, &secret, None, &restored_data, &restored_library).is_err(), "never over a server");
     }
 
@@ -715,7 +734,7 @@ mod tests {
         run(&settings, &data, &library).unwrap();
         std::thread::sleep(Duration::from_millis(1100));
         let second = run(&settings, &data, &library).unwrap();
-        assert_eq!((second.blobs_uploaded, second.blobs_kept), (0, 1));
+        assert_eq!((second.blobs_uploaded, second.blobs_kept), (0, 2));
     }
 
     #[test]

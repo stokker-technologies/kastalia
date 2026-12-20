@@ -6236,6 +6236,7 @@ version = "0.1.7"
 dependencies = [
  "criterion",
  "kastalia-blobs",
+ "kastalia-crypto",
  "kastalia-domain",
  "kastalia-protocol",
  "kastalia-runtime",
@@ -6452,6 +6453,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "tonic",

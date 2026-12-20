@@ -1,0 +1,558 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The sync service for the graphs the server keeps for accounts. Every such graph is end-to-end
+// encrypted, so the server never opens it: it keeps an append-only log of the sealed, signed
+// operations members upload, numbers each on receipt and streams the log back, and keeps sealed
+// files under the locators members compute. Graphs shared from the app's own PC still go to the
+// [`HostService`], which the [`SyncRouter`] picks for the graphs it serves.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
+
+// Third Party Imports
+use kastalia_crypto::envelope::{Header, signing_message};
+use kastalia_crypto::{DevicePublic, Signature};
+use kastalia_engine::service::MESSAGE_LIMIT as MAX_MESSAGE;
+use kastalia_engine::sync::sealed::{ENCRYPTION_HEADER, SEALED};
+use kastalia_engine::sync::{Caller, Gate, HostService, Presence, Role};
+use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
+use kastalia_storage::control::Control;
+use kastalia_storage::relay::{self, Relay, Sealed};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_stream::Stream;
+use tonic::service::Routes;
+use tonic::{Request, Response, Status};
+
+// Local Imports
+use kastalia_domain::NodeId;
+
+/* === Constants === */
+
+/// The most operations one pull or stream message carries.
+const PAGE: usize = 1_000;
+
+/// The folder of sealed files in a relayed graph's folder.
+pub(crate) const FILES: &str = "sealed";
+
+/* === Type Aliases === */
+
+type Stream_ = Pin<Box<dyn Stream<Item = Result<pb::SubscribeResponse, Status>> + Send>>;
+
+/* === Structs === */
+
+/// The relayed graphs, by id.
+#[derive(Clone)]
+pub(crate) struct Relays {
+    shared: Arc<Shared>,
+}
+
+/// The sync service the server answers: the host service for graphs shared from this PC, the
+/// relay for every other graph.
+#[derive(Clone)]
+pub(crate) struct SyncRouter {
+    pub(crate) host: HostService,
+    pub(crate) relays: Relays,
+}
+
+struct Shared {
+    gate: Box<dyn Gate>,
+    control: Arc<Mutex<Control>>,
+    host_name: String,
+    graphs: RwLock<HashMap<String, Arc<Graph>>>,
+}
+
+struct Graph {
+    name: RwLock<String>,
+    log: Mutex<Relay>,
+    files: PathBuf,
+
+    /// The newest number in the log, which wakes live streams.
+    head: watch::Sender<i64>,
+
+    /// Set once the graph closes, which ends its live streams.
+    closed: watch::Sender<bool>,
+    presence: broadcast::Sender<Presence>,
+    present: Mutex<HashMap<String, Presence>>,
+}
+
+/* === Implementations === */
+
+impl Relays {
+    pub(crate) fn new(host_name: &str, control: Arc<Mutex<Control>>, gate: impl Gate) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                gate: Box::new(gate),
+                control,
+                host_name: host_name.to_owned(),
+                graphs: RwLock::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Starts relaying the graph `id` named `name` from `folder`, making its log on first use.
+    pub(crate) fn open(&self, id: &str, name: &str, folder: &Path) -> crate::Result<()> {
+        let log = Relay::open(folder.join(relay::FILE), id)?;
+        let files = folder.join(FILES);
+        std::fs::create_dir_all(&files)?;
+        let head = log.head()?;
+        let graph = Arc::new(Graph {
+            name: RwLock::new(name.to_owned()),
+            log: Mutex::new(log),
+            files,
+            head: watch::channel(head).0,
+            closed: watch::channel(false).0,
+            presence: broadcast::channel(256).0,
+            present: Mutex::new(HashMap::new()),
+        });
+        self.shared.graphs.write().expect("graphs lock").insert(id.to_owned(), graph);
+        Ok(())
+    }
+
+    /// Stops relaying a graph; its streams end and its log closes once they have.
+    pub(crate) fn close(&self, id: &str) {
+        if let Some(graph) = self.shared.graphs.write().expect("graphs lock").remove(id) {
+            graph.closed.send_replace(true);
+        }
+    }
+
+    pub(crate) fn close_all(&self) {
+        for (_, graph) in self.shared.graphs.write().expect("graphs lock").drain() {
+            graph.closed.send_replace(true);
+        }
+    }
+
+    pub(crate) fn relays(&self, id: &str) -> bool {
+        self.shared.graphs.read().expect("graphs lock").contains_key(id)
+    }
+
+    fn graph(&self, id: &str) -> Option<Arc<Graph>> {
+        self.shared.graphs.read().expect("graphs lock").get(id).cloned()
+    }
+
+    /// The graph a request names and its caller; refuses a caller without the role `needs`.
+    fn admit<T>(&self, request: &Request<T>, graph: &str, needs: Role) -> Result<(Arc<Graph>, Caller), Status> {
+        let id = NodeId::parse(graph).ok_or_else(|| Status::invalid_argument("not a graph id"))?;
+        let caller = match self.shared.gate.admit(request.extensions(), id)? {
+            Some(caller) if caller.role >= needs => caller,
+            Some(_) => return Err(Status::permission_denied("your role on this graph does not allow this")),
+            None => return Err(Status::permission_denied("this graph is not shared with you")),
+        };
+        let found = self.graph(graph).ok_or_else(|| Status::unavailable("the server is not serving this graph right now"))?;
+        Ok((found, caller))
+    }
+
+    /// Whether `signer` may have signed an operation for `graph`: a device this server does not
+    /// know, which another server enrolled, or one whose account may edit the graph here.
+    fn signer_may_write(&self, graph: &str, signer: &[u8]) -> Result<bool, Status> {
+        let control = self.shared.control.lock().expect("control lock");
+        let found = control.device_for_signer(signer).map_err(unavailable)?;
+        match found {
+            None => Ok(true),
+            Some((_, _, true)) => Ok(false),
+            Some((_, account, false)) => Ok(control.role(graph, &account).map_err(unavailable)?.is_some_and(Role::can_edit)),
+        }
+    }
+}
+
+impl Graph {
+    fn announce(&self, presence: Presence) {
+        let mut present = self.present.lock().expect("presence lock");
+        match presence.online {
+            true => present.insert(presence.device.clone(), presence.clone()),
+            false => present.remove(&presence.device),
+        };
+        let _ = self.presence.send(presence);
+    }
+
+    async fn read<R: Send + 'static>(
+        self: &Arc<Self>, read: impl FnOnce(&mut Relay) -> kastalia_storage::Result<R> + Send + 'static,
+    ) -> Result<R, Status> {
+        let graph = Arc::clone(self);
+        tokio::task::spawn_blocking(move || read(&mut graph.log.lock().expect("log lock"))).await.map_err(internal)?.map_err(internal)
+    }
+
+    fn file(&self, locator: &str) -> Result<PathBuf, Status> {
+        if locator.len() != 64 || !locator.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+            return Err(Status::invalid_argument("not a file locator"));
+        }
+        Ok(self.files.join(locator))
+    }
+}
+
+#[tonic::async_trait]
+impl SyncService for Relays {
+    type SubscribeStream = Stream_;
+
+    async fn hello(&self, request: Request<pb::HelloRequest>) -> Result<Response<pb::HelloResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, caller) = self.admit(&request, &graph, Role::Viewer)?;
+        let (head, generation) = found.read(|log| Ok((log.head()?, log.generation()?))).await?;
+        let mut response = Response::new(pb::HelloResponse {
+            role: kastalia_engine::sync::convert::role_to_pb(Some(caller.role)) as i32,
+            head,
+            host_name: self.shared.host_name.clone(),
+            graph_name: found.name.read().expect("name lock").clone(),
+        });
+        let metadata = response.metadata_mut();
+        metadata.insert("kastalia-account", caller.account.parse().map_err(internal)?);
+        metadata.insert("kastalia-generation", generation.parse().map_err(internal)?);
+        metadata.insert(ENCRYPTION_HEADER, SEALED.parse().map_err(internal)?);
+        Ok(response)
+    }
+
+    async fn join(&self, _: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
+        Err(Status::unimplemented("join a graph with a share code instead"))
+    }
+
+    async fn get_snapshot(&self, _: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {
+        Err(Status::unimplemented("this graph is end-to-end encrypted: pull its log instead"))
+    }
+
+    async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, caller) = self.admit(&request, &graph, Role::Editor)?;
+        let mut sealed = Vec::new();
+        for op in request.into_inner().ops {
+            let checked = check(&graph, op)?;
+            if !self.signer_may_write(&graph, &checked.signer)? {
+                return Err(Status::permission_denied("a device that may not edit this graph signed an operation"));
+            }
+            sealed.push(checked);
+        }
+        if sealed.is_empty() {
+            return Ok(Response::new(pb::PushResponse::default()));
+        }
+        let uploader = caller.id.clone();
+        let (numbers, head) = found
+            .read(move |log| {
+                // The Same Id Signed Over Other Bytes Is Refused Whole, So Nothing Half-Lands.
+                for op in &sealed {
+                    if log.conflicts(op)? {
+                        return Ok(Err(format!("operation {}:{} was already stored with other content", op.device, op.counter)));
+                    }
+                }
+                let numbers = log.append(&uploader, &sealed)?;
+                let acks: Vec<_> = sealed
+                    .iter()
+                    .zip(numbers)
+                    .map(|(op, seq)| pb::Ack {
+                        device: op.device.clone(),
+                        counter: op.counter,
+                        seq,
+                    })
+                    .collect();
+                Ok(Ok((acks, log.head()?)))
+            })
+            .await?
+            .map_err(Status::invalid_argument)?;
+        found.head.send_if_modified(|old| std::mem::replace(old, head) != head);
+        Ok(Response::new(pb::PushResponse { acks: numbers }))
+    }
+
+    async fn pull(&self, request: Request<pb::PullRequest>) -> Result<Response<pb::PullResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let pull = request.into_inner();
+        let limit = usize::try_from(pull.limit).unwrap_or(PAGE).clamp(1, PAGE);
+        let (ops, head) = found.read(move |log| Ok((log.after(pull.after, limit)?, log.head()?))).await?;
+        Ok(Response::new(pb::PullResponse {
+            ops: ops.into_iter().map(to_pb).collect(),
+            head,
+        }))
+    }
+
+    async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, Caller { id: me, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let mut cursor = request.into_inner().after;
+        let (sender, receiver) = mpsc::channel::<Result<pb::SubscribeResponse, Status>>(16);
+        let mut head = found.head.subscribe();
+        let mut closed = found.closed.subscribe();
+        let mut presence = found.presence.subscribe();
+        let present: Vec<Presence> = found.present.lock().expect("presence lock").values().cloned().collect();
+        tokio::spawn(async move {
+            for other in present.into_iter().filter(|other| other.device != me) {
+                if sender.send(Ok(presence_event(other))).await.is_err() {
+                    return;
+                }
+            }
+            'stream: loop {
+                loop {
+                    let page = found.read(move |log| Ok((log.after(cursor, PAGE)?, log.head()?))).await;
+                    let (ops, newest) = match page {
+                        Ok(page) => page,
+                        Err(error) => {
+                            let _ = sender.send(Err(error)).await;
+                            break 'stream;
+                        }
+                    };
+                    let Some(last) = ops.last().map(|op| op.seq) else { break };
+                    cursor = last;
+                    let event = pb::subscribe_response::Event::Operations(pb::Operations {
+                        ops: ops.into_iter().map(to_pb).collect(),
+                        head: newest,
+                    });
+                    if sender.send(Ok(pb::SubscribeResponse { event: Some(event) })).await.is_err() {
+                        break 'stream;
+                    }
+                }
+                let mut woke = false;
+                while !woke {
+                    tokio::select! {
+                        changed = head.changed() => match changed {
+                            Ok(()) => woke = true,
+                            Err(_) => break 'stream,
+                        },
+                        event = presence.recv() => match event {
+                            Ok(event) if event.device != me => {
+                                if sender.send(Ok(presence_event(event))).await.is_err() {
+                                    break 'stream;
+                                }
+                            }
+                            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                            Err(broadcast::error::RecvError::Closed) => break 'stream,
+                        },
+                        _ = async { closed.wait_for(|closed| *closed).await.map(drop) } => {
+                            let _ = sender.send(Err(Status::not_found("the server no longer serves this graph"))).await;
+                            break 'stream;
+                        }
+                        () = sender.closed() => break 'stream,
+                    }
+                }
+            }
+            found.announce(Presence {
+                device: me,
+                name,
+                page: String::new(),
+                block: String::new(),
+                online: false,
+            });
+        });
+        Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))))
+    }
+
+    async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, Caller { id: device, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let present = request.into_inner();
+        found.announce(Presence {
+            device,
+            name,
+            page: present.page,
+            block: present.block,
+            online: true,
+        });
+        Ok(Response::new(pb::PresentResponse {}))
+    }
+
+    async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Viewer)?;
+        let path = found.file(&request.into_inner().hash)?;
+        let data =
+            tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(internal)?.map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Status::not_found("the server does not have that file"),
+                _ => internal(error),
+            })?;
+        Ok(Response::new(pb::GetBlobResponse { data }))
+    }
+
+    async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
+        let graph = request.get_ref().graph.clone();
+        let (found, _) = self.admit(&request, &graph, Role::Editor)?;
+        let put = request.into_inner();
+        if put.locator.is_empty() {
+            return Err(Status::invalid_argument("this graph is end-to-end encrypted: upload sealed files under their locator"));
+        }
+        let path = found.file(&put.locator)?;
+        let folder = found.files.clone();
+        tokio::task::spawn_blocking(move || store(&folder, &path, &put.data)).await.map_err(internal)?.map_err(internal)?;
+        Ok(Response::new(pb::PutBlobResponse { hash: put.locator }))
+    }
+}
+
+#[tonic::async_trait]
+impl SyncService for SyncRouter {
+    type SubscribeStream = Stream_;
+
+    async fn hello(&self, request: Request<pb::HelloRequest>) -> Result<Response<pb::HelloResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.hello(request).await,
+            false => self.relays.hello(request).await,
+        }
+    }
+
+    async fn join(&self, request: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.join(request).await,
+            false => self.relays.join(request).await,
+        }
+    }
+
+    async fn get_snapshot(&self, request: Request<pb::GetSnapshotRequest>) -> Result<Response<pb::GetSnapshotResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.get_snapshot(request).await,
+            false => self.relays.get_snapshot(request).await,
+        }
+    }
+
+    async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.push(request).await,
+            false => self.relays.push(request).await,
+        }
+    }
+
+    async fn pull(&self, request: Request<pb::PullRequest>) -> Result<Response<pb::PullResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.pull(request).await,
+            false => self.relays.pull(request).await,
+        }
+    }
+
+    async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => Ok(self.host.subscribe(request).await?.map(|stream| stream as Stream_)),
+            false => self.relays.subscribe(request).await,
+        }
+    }
+
+    async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.present(request).await,
+            false => self.relays.present(request).await,
+        }
+    }
+
+    async fn get_blob(&self, request: Request<pb::GetBlobRequest>) -> Result<Response<pb::GetBlobResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.get_blob(request).await,
+            false => self.relays.get_blob(request).await,
+        }
+    }
+
+    async fn put_blob(&self, request: Request<pb::PutBlobRequest>) -> Result<Response<pb::PutBlobResponse>, Status> {
+        match self.hosts(&request.get_ref().graph) {
+            true => self.host.put_blob(request).await,
+            false => self.relays.put_blob(request).await,
+        }
+    }
+}
+
+impl SyncRouter {
+    /// The gRPC routes to serve.
+    pub(crate) fn routes(&self) -> Routes {
+        Routes::new(SyncServiceServer::new(self.clone()).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+    }
+
+    /// Whether the graph is one this PC shares from the app, rather than one the server relays.
+    fn hosts(&self, graph: &str) -> bool {
+        NodeId::parse(graph).is_some_and(|id| self.host.is_shared(id)) && !self.relays.relays(graph)
+    }
+}
+
+/* === Private Functions === */
+
+/// The sealed operation a message carries, once its signature checks out over its clear fields.
+fn check(graph: &str, op: pb::Envelope) -> Result<Sealed, Status> {
+    if op.sealed.is_empty() {
+        return Err(Status::invalid_argument("this graph is end-to-end encrypted: upload sealed operations only"));
+    }
+    if NodeId::parse(&op.device).is_none() || op.counter <= 0 {
+        return Err(Status::invalid_argument("malformed operation"));
+    }
+    let id = op.counter.to_string();
+    let clock = op.hlc.to_be_bytes();
+    let header = Header {
+        graph,
+        id: &id,
+        device: &op.device,
+        clock: &clock,
+    };
+    let signer = DevicePublic(op.signer.as_slice().try_into().map_err(|_| Status::invalid_argument("malformed signer"))?);
+    let signature = Signature::from_slice(&op.signature).map_err(|_| Status::invalid_argument("malformed signature"))?;
+    signer
+        .verify(&signing_message(&header, &op.sealed), &signature)
+        .map_err(|_| Status::invalid_argument("an operation's signature does not match"))?;
+    Ok(Sealed {
+        device: op.device,
+        counter: op.counter,
+        hlc: op.hlc,
+        epoch: op.epoch,
+        sealed: op.sealed,
+        signature: op.signature,
+        signer: op.signer,
+        seq: 0,
+    })
+}
+
+fn to_pb(op: Sealed) -> pb::Envelope {
+    pb::Envelope {
+        device: op.device,
+        counter: op.counter,
+        hlc: op.hlc,
+        epoch: op.epoch,
+        sealed: op.sealed,
+        signature: op.signature,
+        signer: op.signer,
+        seq: op.seq,
+        ..pb::Envelope::default()
+    }
+}
+
+/// Stores a sealed file under `path`, unless one is there already: written aside, then renamed in.
+fn store(folder: &Path, path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    let mut staged = tempfile_in(folder)?;
+    staged.1.write_all(data)?;
+    staged.1.sync_all()?;
+    drop(staged.1);
+    match std::fs::hard_link(&staged.0, path) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            drop(std::fs::remove_file(&staged.0));
+            Err(error)
+        }
+        _ => std::fs::remove_file(&staged.0),
+    }
+}
+
+fn tempfile_in(folder: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let path = folder.join(format!(".upload-{}", uuid::Uuid::new_v4().simple()));
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    Ok((path, file))
+}
+
+fn presence_event(presence: Presence) -> pb::SubscribeResponse {
+    pb::SubscribeResponse {
+        event: Some(pb::subscribe_response::Event::Presence(pb::Presence {
+            device: presence.device,
+            name: presence.name,
+            page: presence.page,
+            block: presence.block,
+            online: presence.online,
+        })),
+    }
+}
+
+fn unavailable(error: impl std::fmt::Display) -> Status {
+    Status::unavailable(format!("the server cannot check access right now: {error}"))
+}
+
+fn internal(error: impl std::fmt::Display) -> Status {
+    Status::internal(error.to_string())
+}

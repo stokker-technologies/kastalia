@@ -173,6 +173,36 @@ impl Store {
         Ok(links)
     }
 
+    /// The graph's end-to-end encryption keys this replica holds, by epoch. They live beside the
+    /// plaintext graph they open, never on a server.
+    pub fn graph_keys(&self) -> Result<Vec<(u32, Vec<u8>)>> {
+        let mut query = self.connection.prepare("SELECT key, value FROM sync_state WHERE key LIKE 'graph_key:%'")?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let (name, value) = row?;
+            let epoch = name.strip_prefix("graph_key:").and_then(|epoch| epoch.parse().ok());
+            let bytes =
+                (0..value.len()).step_by(2).map(|at| value.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
+            if let (Some(epoch), Some(bytes)) = (epoch, bytes) {
+                keys.push((epoch, bytes));
+            }
+        }
+        keys.sort_by_key(|(epoch, _)| *epoch);
+        Ok(keys)
+    }
+
+    /// Keeps graph keys this replica learned. A held epoch keeps its first key.
+    pub fn add_graph_keys(&mut self, keys: &[(u32, Vec<u8>)]) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        for (epoch, key) in keys {
+            let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+            tx.execute("INSERT OR IGNORE INTO sync_state (key, value) VALUES (?1, ?2)", params![format!("graph_key:{epoch}"), hex])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn has_links(&self) -> Result<bool> {
         Ok(self
             .connection

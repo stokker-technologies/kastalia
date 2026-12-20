@@ -332,8 +332,11 @@ Files already freed before a graph gains its first link do not reach that server
 
 Every graph that syncs with a server is end-to-end encrypted, with no opt-out. Servers store
 and relay sealed envelopes and blobs, check roles and signatures, and never hold a graph key.
-The local `graph.db` stays plaintext and relies on disk encryption. `kastalia-crypto` holds the
-primitives and pins their formats with test vectors.
+The local `graph.db` stays plaintext and relies on disk encryption, and keeps the graph keys it
+holds. `kastalia-crypto` holds the primitives and pins their formats with test vectors; the
+replica's side is `kastalia-engine::sync::sealed`, the server's `kastalia-server` relay. A graph
+shared from this PC is served from the app's own plaintext copy over the encrypted tunnel, so
+its peers sync without sealing.
 
 - **Account key.** Random, made at first sign-in, holding an X25519 key that receives graph
   keys and an Ed25519 key that signs device enrollments and membership changes. Trusted devices
@@ -341,21 +344,25 @@ primitives and pins their formats with test vectors.
   it to the new device's one-time X25519 key ([onboarding](onboarding.md)). Servers store one
   wrapped copy per recovery method: a passkey's PRF output, a recovery password through Argon2id,
   or the 256-bit secret of a Recovery Kit.
-- **Graph key.** Random, numbered by epoch, sealed to each member account. Removing a member or
-  revoking a device moves the graph to a new epoch for future writes. Prior access cannot be
-  taken back.
+- **Graph key.** Random, numbered by epoch, sealed to each member account. The first epoch is
+  random below 2^31, so copies of one graph started on servers that never met get keys a
+  bridging device holds side by side; it seals with the highest. Removing a member or revoking a
+  device moves the graph to a new epoch for future writes. Prior access cannot be taken back.
 - **Envelopes.** [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
   with random nonces, a subkey per kind (operations, snapshots, presence, metadata), and graph,
-  id, device, clock, kind and epoch bound as associated data. The device signs the sealed bytes.
+  id, device, clock, kind and epoch bound as associated data. The device signs the clear header
+  and the sealed bytes. A device relaying another link's operation seals and signs it again.
 - **Blobs.** A key per file derived from the graph key and the plaintext hash, sealed in 64 KiB
   chunks so any chunk opens alone. One file seals to the same bytes within a graph, so it
-  deduplicates there and leaks nothing across graphs. The blob id is the ciphertext hash; file
-  operations carry the plaintext hash inside their sealed payload.
+  deduplicates there and leaks nothing across graphs. A server stores it under a locator, a keyed
+  hash of the plaintext hash under the graph key, which members compute and servers cannot link to
+  the file; file operations carry the plaintext hash inside their sealed payload.
 - **Invites.** The share link carries a secret in its URL fragment that unwraps the graph key,
   so the server never sees it. Key distribution stays separate from link credentials.
 
-Servers still see graph ids, members and roles, sizes, counts and timing, and the account names
-they sign in. Server-side search, agents and plaintext web views need a member device instead.
+Servers still see graph ids and names, members and roles, sizes, counts and timing, presence
+(which node a member is on) and the account names they sign in. Server-side search, agents and
+plaintext web views need a member device instead.
 
 ## Agents and MCP
 
@@ -433,8 +440,11 @@ The first three phases ship together in the next release. Each lands as its own 
 4. **Signed operations.** Device keys, enrollment and verification at every hop. Until then a
    server trusts the authenticated uploader, which is fine while every link belongs to one
    person.
-5. **Later.** Named versions on version manifests, receipt-chain audit, Loro text with a seed
-   transition, encrypted relay.
+5. **Encrypted relay.** Servers keep only sealed, signed operations and files; devices register
+   account keys, enroll device keys and share graph keys (see End-to-End Encryption). Members,
+   invites with the key in the link, rotation and recovery follow.
+6. **Later.** Named versions on version manifests, receipt-chain audit, Loro text with a seed
+   transition.
 
 ## Risks
 

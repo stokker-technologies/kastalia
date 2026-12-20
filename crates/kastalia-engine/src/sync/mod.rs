@@ -20,6 +20,7 @@
 
 pub mod convert;
 pub mod replica;
+pub mod sealed;
 pub mod service;
 
 /* === Re-Exports === */
@@ -29,6 +30,7 @@ pub use kastalia_transport::web::ServerAddress;
 pub use replica::{
     FollowState, Joined, Replica, ReplicaOptions, Status, follow_state, join_server, publishable, publishable_at, set_follow_state,
 };
+pub use sealed::{Identity, Sealer};
 pub use service::{Caller, Gate, HostService, Hosted, Presence};
 
 /* === Constants === */
