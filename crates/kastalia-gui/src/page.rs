@@ -95,6 +95,7 @@ impl Outliner {
             .child(self.render_toolbar(cx))
             .children(self.render_find(cx))
             .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body))
+            .children(self.compact_player(cx))
             .when_some(
                 self.status.clone().map(|text| (text, true)).or_else(|| self.notice.clone().map(|text| (text, false))),
                 |main, (status, problem)| {
@@ -636,6 +637,7 @@ impl Outliner {
                     .when(parent, |row| row.children(collapsed, cx.listener(move |this, _, _, cx| this.toggle(id, cx))))
                     .bullet(move |bullet| {
                         bullet
+                            .test_support()
                             .cursor_grab()
                             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                             .on_click(zoom)
@@ -672,7 +674,7 @@ impl Outliner {
             }
             Some(Err(AtRest::Fenced(Fenced::File))) => {
                 let file = self.workspace.read(|graph| graph.node(id).and_then(kastalia_domain::file_block::file_of).cloned());
-                problems.extend(self.file_problem(file.as_ref()));
+                problems.extend(self.file_problem(file.as_ref(), cx));
             }
             Some(Err(AtRest::Fenced(Fenced::Drawing(body)))) => {
                 let inked = self.inks.get(body);

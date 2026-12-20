@@ -51,7 +51,9 @@ pub enum Binding {
 pub fn is_recording(node: &Node) -> bool {
     node.kind == Kind::Block
         && file_block::file_of(node).is_some_and(|file| {
-            file.mime.split_once('/').is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("audio") || kind.eq_ignore_ascii_case("video"))
+            file.media_type()
+                .split_once('/')
+                .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("audio") || kind.eq_ignore_ascii_case("video"))
         })
 }
 
@@ -104,7 +106,7 @@ mod tests {
         let file = File {
             id: FileId::generate(),
             hash: "ab".repeat(32),
-            name: "clip".into(),
+            name: "clip.FLAC".into(),
             mime: mime.into(),
             size: 1,
         };
@@ -126,6 +128,32 @@ mod tests {
         .commit_to(graph)
         .unwrap();
         block
+    }
+
+    #[test]
+    fn generic_files_use_the_name_without_changing_the_row() {
+        let mut graph = Graph::default();
+        let page = NodeId(1);
+        Edit::from(CreatePage {
+            page,
+            title: "Audio".into(),
+            journal: None,
+            block: NodeId(2),
+        })
+        .commit_to(&mut graph)
+        .unwrap();
+        let audio = file(&mut graph, page, "Application/Octet-Stream");
+        let note = insert(&mut graph, page, "#time(00:03)");
+        assert_eq!(bind(&graph, note, None), Binding::Recording(audio));
+        let mut row = graph.node(audio).unwrap().files[0].clone();
+        assert_eq!(row.media_type(), "audio/flac");
+        assert_eq!(row.mime, "Application/Octet-Stream");
+        row.mime = "text/plain".into();
+        assert_eq!(row.media_type(), "text/plain");
+        row.mime.clear();
+        assert_eq!(row.media_type(), "audio/flac");
+        row.name = "clip.unknown".into();
+        assert_eq!(row.media_type(), "application/octet-stream");
     }
 
     #[test]

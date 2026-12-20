@@ -8,9 +8,9 @@
  */
 
 // Files in the outline. Every file is a block of its own (see `kastalia_domain::file_block`),
-// shown as a tile: an image above its name, any other file as its name alone. File blocks that
-// sit side by side under one parent, with no children of their own, are drawn together as one
-// gallery: a masonry that fills across first. A click on a file's name opens it with the system's
+// shown as a tile with its name and size below any image. Adjacent sibling files without children
+// form a gallery that fills across first. Each audio player breaks the gallery and takes a row
+// of its own, with controls above the file caption. A click on a file's name opens it with the system's
 // default app, a right-click offers Open, Download and Delete, and the cross deletes the block.
 // A file block that cannot be shown, such as one whose bytes are not on this device, is drawn as
 // a block of its own with an error card under it. File rows a block holds without being a file
@@ -118,14 +118,16 @@ impl Outliner {
         let mut at = 0;
         while at < rows.len() {
             let (id, depth) = rows[at];
-            if self.gallery_file(id, host).is_none() {
+            if self.gallery_file(id, host, cx).is_none() {
                 out.push(self.render_block_in(id, depth, hosts, cx));
                 at += 1;
                 continue;
             }
             let mut run = Vec::new();
-            while let Some((block, file)) =
-                rows.get(at).filter(|(_, level)| *level == depth).and_then(|(block, _)| Some((*block, self.gallery_file(*block, host)?)))
+            while let Some((block, file)) = rows
+                .get(at)
+                .filter(|(_, level)| *level == depth)
+                .and_then(|(block, _)| Some((*block, self.gallery_file(*block, host, cx)?)))
             {
                 run.push((block, file));
                 at += 1;
@@ -137,7 +139,7 @@ impl Outliner {
 
     /// The file a block shows in a gallery: a file block with no children, not being edited, whose
     /// file can be shown. Any other block is drawn as a block.
-    fn gallery_file(&self, id: NodeId, host: Option<NodeId>) -> Option<File> {
+    fn gallery_file(&self, id: NodeId, host: Option<NodeId>, cx: &mut Context<Self>) -> Option<File> {
         if self.editing == Some(id) && self.edit_host == host {
             return None;
         }
@@ -145,7 +147,7 @@ impl Outliner {
             let node = graph.node(id).filter(|node| node.children.is_empty())?;
             file_block::file_of(node).cloned()
         })?;
-        self.file_problem(Some(&file)).is_none().then_some(file)
+        (!crate::media::audio(&file) && self.file_problem(Some(&file), cx).is_none()).then_some(file)
     }
 
     /// File blocks side by side, `depth` levels deep, as one masonry, indented like their text.
@@ -155,6 +157,7 @@ impl Outliner {
         let tiles = run.into_iter().map(|(block, file)| self.file_tile(Holder::Block(block), file, cx)).collect();
         div()
             .id(("gallery", key(lead)))
+            .test_support()
             .relative()
             .w_full()
             .pl(px(depth as f32 * INDENT + TEXT_OFFSET))
@@ -166,8 +169,12 @@ impl Outliner {
     /// A file block drawn as a block, such as one with children: its file as a lone tile.
     pub(crate) fn render_file_block(&self, id: NodeId, host: Option<NodeId>, cx: &mut Context<Self>) -> AnyElement {
         let file = self.workspace.read(|graph| graph.node(id).and_then(file_block::file_of).cloned());
-        match file.filter(|file| self.file_problem(Some(file)).is_none()) {
+        match file.filter(|file| self.file_problem(Some(file), cx).is_none()) {
             Some(file) => {
+                if crate::media::audio(&file) {
+                    let caption = self.file_name(Holder::Block(id), &file, true, cx).into_any_element();
+                    return self.audio_tile(id, file, caption, cx);
+                }
                 let tile = self.file_tile(Holder::Block(id), file, cx);
                 self.file_masonry(host, id, vec![tile], cx).into_any_element()
             }
@@ -189,7 +196,7 @@ impl Outliner {
 
     /// What keeps a file from being shown, or `None` when it shows. `None` for the file means the
     /// file block names no file it holds.
-    pub(crate) fn file_problem(&self, file: Option<&File>) -> Option<Problem> {
+    pub(crate) fn file_problem(&self, file: Option<&File>, cx: &mut Context<Self>) -> Option<Problem> {
         let Some(file) = file else {
             return Some(
                 Problem::new("This File Block Names No File")
@@ -211,13 +218,13 @@ impl Outliner {
         if shows_as_image(file) && self.attachments.image_size(&file.hash, &path).is_none() {
             return Some(
                 Problem::new("This Image Cannot Be Shown")
-                    .detail(format!("{} ({}) does not read as an image.", file.name, file.mime))
+                    .detail(format!("{} ({}) does not read as an image.", file.name, file.media_type()))
                     .step("Choose Open File to check it in another app.")
                     .step("If it opens there, save it as PNG, JPEG, GIF or WebP and drop that in instead.")
                     .fix(Fix::OpenFile),
             );
         }
-        None
+        self.recording_problem(file, path, cx)
     }
 
     /// The tiles as a masonry led by `block`, with space above and below it.
@@ -235,19 +242,16 @@ impl Outliner {
         )
     }
 
-    /// One file as a tile: an image above its name, any other file as its name alone.
-    fn file_tile(&self, holder: Holder, file: File, cx: &mut Context<Self>) -> Tile {
+    /// The name, size and file actions shared by tiles and the audio player.
+    fn file_name(&self, holder: Holder, file: &File, available: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
-        let scale = zoom(cx);
-        let caption = CAPTION_HEIGHT * scale;
-        let path = self.workspace.blobs().local_path(&file.hash).ok();
-        let image = shows_as_image(&file);
         let id = file.id;
-        let selected = matches!(holder, Holder::Block(block) if self.selected_now.contains(&block));
-        let (opened, menu, copied, image_menu) = (file.clone(), file.clone(), file.clone(), file.clone());
+        let image = shows_as_image(file);
+        let (opened, menu) = (file.clone(), file.clone());
         let outliner = cx.entity().downgrade();
-        let image_outliner = outliner.clone();
-        let name = h_stack()
+        let video = matches!(holder, Holder::Block(_)) && crate::media::video(file);
+        let duration = video.then(|| self.media.read(cx).duration_label(file)).flatten();
+        h_stack()
             .id(SharedString::from(format!("file-{id}")))
             .w_full()
             .gap_2()
@@ -256,15 +260,28 @@ impl Outliner {
             .text_size(ui(13.))
             .cursor_pointer()
             .hover(move |name| name.bg(palette.rule.opacity(0.5)))
-            .child(icon(if image { "image" } else { "paperclip" }, palette.muted, 14.))
+            .child(icon(
+                if image {
+                    "image"
+                } else if crate::media::audio(file) {
+                    "music"
+                } else if video {
+                    "film"
+                } else {
+                    "paperclip"
+                },
+                palette.muted,
+                14.,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(if path.is_some() { palette.ink } else { palette.faint })
+                    .text_color(if available { palette.ink } else { palette.faint })
                     .child(file.name.clone()),
             )
+            .when_some(duration, |row, time| row.child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.muted).child(time)))
             .child(div().flex_shrink_0().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
             .child(
                 div()
@@ -279,7 +296,21 @@ impl Outliner {
                     })),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
-            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu));
+            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu))
+    }
+
+    /// One file as a tile: an image above its name, any other file as its name alone.
+    fn file_tile(&self, holder: Holder, file: File, cx: &mut Context<Self>) -> Tile {
+        let palette = self.palette;
+        let scale = zoom(cx);
+        let caption = CAPTION_HEIGHT * scale;
+        let path = self.workspace.blobs().local_path(&file.hash).ok();
+        let image = shows_as_image(&file);
+        let id = file.id;
+        let selected = matches!(holder, Holder::Block(block) if self.selected_now.contains(&block));
+        let (copied, image_menu) = (file.clone(), file.clone());
+        let image_outliner = cx.entity().downgrade();
+        let name = self.file_name(holder, &file, path.is_some(), cx);
         // An Image Fills Its Column Without Growing Past Its Own Width or a Screen's Height.
         let pixels = path.as_ref().filter(|_| image).and_then(|path| self.attachments.image_size(&file.hash, path));
         let fitted = move |column: f32| -> (f32, f32) {
@@ -357,7 +388,7 @@ impl Outliner {
 
 /// Whether a file shows as a picture: any image the app decodes, which leaves out SVG.
 fn shows_as_image(file: &File) -> bool {
-    file.mime.starts_with("image/") && file.mime != "image/svg+xml"
+    file.media_type().starts_with("image/") && file.media_type() != "image/svg+xml"
 }
 
 /// A file's right-click menu: Open, Download, Copy Image for images, and Delete, which deletes a
@@ -372,7 +403,7 @@ fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, 
         .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
             download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
         }))
-        .when(crate::clipboard::is_image(&file.mime), |popup| {
+        .when(crate::clipboard::is_image(file.media_type()), |popup| {
             popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
                 copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
             }))

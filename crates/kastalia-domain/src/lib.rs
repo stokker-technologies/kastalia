@@ -40,7 +40,7 @@ pub use edits::{
     catalog, invert, snapshot,
 };
 pub use error::Error;
-pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind};
+pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind, mime};
 pub use index::{Hit, Index};
 pub use metadata::{Bounds, Condition, Metadata, Query, Sort, Stamp};
 pub use namespace::Hierarchy;
