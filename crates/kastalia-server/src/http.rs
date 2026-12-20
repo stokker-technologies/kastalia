@@ -53,8 +53,14 @@ impl Server {
             .add_service(AccountServiceServer::new(Accounts::new(self.clone())))
             .into_axum_router()
             .layer(GrpcWebLayer::new());
+        let backups = self.clone();
         Router::new()
             .route("/healthz", get(|| async { "ok" }))
+            // Backup Age for Monitoring; Never Part of /healthz, So a Late Backup Restarts Nothing.
+            .route(
+                "/backupz",
+                get(move || async move { axum::Json(crate::backup::status(backups.config().backup.as_ref(), &backups.config().data)) }),
+            )
             .route("/.well-known/kastalia", get(move || async move { axum::Json(info) }))
             .merge(services)
             .layer(middleware::from_fn_with_state(self.clone(), authenticate))

@@ -21,7 +21,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 // Local Imports
+use crate::backup::{self, Keep, Target};
 use crate::secret;
+use kastalia_crypto::backup::BackupRecipient;
 
 /* === Constants === */
 
@@ -64,6 +66,9 @@ pub struct Config {
     /// Whether the server opens its recorded graphs itself. The app attaches the graphs it has
     /// open instead, so it never opens one twice.
     pub open_graphs: bool,
+
+    /// Built-in backups, on once at least one recipient is set.
+    pub backup: Option<backup::Settings>,
 }
 
 /// What `config.toml` may hold.
@@ -74,6 +79,17 @@ struct File {
     server_name: Option<String>,
     owner_code: Option<String>,
     admins: Vec<String>,
+    backup: BackupFile,
+}
+
+/// The `[backup]` table of `config.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct BackupFile {
+    target: Option<String>,
+    interval: Option<String>,
+    keep: Option<String>,
+    recipients: Vec<String>,
 }
 
 /* === Implementations === */
@@ -81,7 +97,9 @@ struct File {
 impl Config {
     /// Settings from `KASTALIA_DATA` (default `./data`), the `config.toml` in it and the
     /// environment: `KASTALIA_ADDRESS` (default `0.0.0.0:$PORT`, or port 8080),
-    /// `KASTALIA_SERVER_NAME`, `KASTALIA_OWNER_CODE` and `KASTALIA_ADMINS`.
+    /// `KASTALIA_SERVER_NAME`, `KASTALIA_OWNER_CODE`, `KASTALIA_ADMINS` and the backup settings
+    /// `KASTALIA_BACKUP_RECIPIENTS`, `KASTALIA_BACKUP_TARGET`, `KASTALIA_BACKUP_INTERVAL` and
+    /// `KASTALIA_BACKUP_KEEP`.
     pub fn from_env() -> Result<Self, String> {
         Self::resolve(|key| std::env::var(key).ok())
     }
@@ -115,6 +133,7 @@ impl Config {
             Some(ids) => ids.split(',').map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()).collect(),
             None => file.admins,
         };
+        let backup = backup_settings(&get, file.backup, &data)?;
         Ok(Self {
             library: data.join("graphs"),
             data,
@@ -124,6 +143,7 @@ impl Config {
             admins,
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
             open_graphs: true,
+            backup,
         })
     }
 
@@ -139,6 +159,7 @@ impl Config {
             admins: Vec::new(),
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
             open_graphs: false,
+            backup: None,
         }
     }
 
@@ -159,8 +180,65 @@ impl Config {
             admins: Vec::new(),
             device_idle: Duration::from_secs(90 * 24 * 60 * 60),
             open_graphs: true,
+            backup: None,
         }
     }
+}
+
+/* === Private Functions === */
+
+/// Backups from the environment over the `[backup]` table. Off without recipients; a target or
+/// schedule without recipients is a mistake that stops the start.
+fn backup_settings(
+    get: &impl Fn(&str) -> Option<String>, file: BackupFile, data: &std::path::Path,
+) -> Result<Option<backup::Settings>, String> {
+    let recipients: Vec<String> = match get("KASTALIA_BACKUP_RECIPIENTS") {
+        Some(list) => list.split(',').map(|item| item.trim().to_owned()).filter(|item| !item.is_empty()).collect(),
+        None => file.recipients,
+    };
+    let target = get("KASTALIA_BACKUP_TARGET").or(file.target);
+    let interval = get("KASTALIA_BACKUP_INTERVAL").or(file.interval);
+    let keep = get("KASTALIA_BACKUP_KEEP").or(file.keep);
+    if recipients.is_empty() {
+        if target.is_some() || interval.is_some() || keep.is_some() {
+            return Err("backups need KASTALIA_BACKUP_RECIPIENTS; make a key with `kastalia-server backup-key`".to_owned());
+        }
+        return Ok(None);
+    }
+    let recipients = recipients
+        .iter()
+        .map(|text| {
+            BackupRecipient::decode(text).map_err(|_| format!("the backup recipient {text:?} is not a kastalia-backup-public- key"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let target = match target {
+        Some(text) => Target::parse(&text).map_err(|error| format!("the backup target {text:?}: {error}"))?,
+        None => Target::Folder(data.join("backups")),
+    };
+    let interval = match interval {
+        Some(text) => {
+            parse_interval(&text).ok_or_else(|| format!("the backup interval {text:?}: use minutes, hours or days, such as 6h"))?
+        }
+        None => Duration::from_secs(24 * 60 * 60),
+    };
+    let keep = match keep {
+        Some(text) => Keep::parse(&text).map_err(|error| format!("the backup retention {text:?}: {error}"))?,
+        None => Keep::default(),
+    };
+    Ok(Some(backup::Settings { target, interval, keep, recipients }))
+}
+
+/// `30m`, `6h`, `1d`, or a number of hours; at least ten minutes.
+fn parse_interval(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    let (number, unit) = match text.char_indices().last()? {
+        (index, 'm') => (&text[..index], 60),
+        (index, 'h') => (&text[..index], 60 * 60),
+        (index, 'd') => (&text[..index], 24 * 60 * 60),
+        _ => (text, 60 * 60),
+    };
+    let seconds = number.trim().parse::<u64>().ok()?.checked_mul(unit)?;
+    (seconds >= 600).then(|| Duration::from_secs(seconds))
 }
 
 /* === Tests === */
@@ -199,5 +277,26 @@ mod tests {
         std::fs::write(data.path().join(FILE), "owner_cod = \"abcd-efgh-jkmn-pqrs\"\n").unwrap();
         let error = resolve(data.path(), &[]).unwrap_err();
         assert!(error.contains("owner_cod") && !error.contains("abcd"), "{error}");
+    }
+
+    #[test]
+    fn backups_turn_on_with_a_recipient_and_refuse_half_settings() {
+        let data = tempfile::tempdir().unwrap();
+        assert!(resolve(data.path(), &[]).unwrap().backup.is_none());
+        let error = resolve(data.path(), &[("KASTALIA_BACKUP_TARGET", "s3://bucket")]).unwrap_err();
+        assert!(error.contains("KASTALIA_BACKUP_RECIPIENTS"), "{error}");
+        let recipient = kastalia_crypto::backup::BackupSecret::generate().unwrap().recipient().encode();
+        let on = resolve(data.path(), &[("KASTALIA_BACKUP_RECIPIENTS", &recipient)]).unwrap().backup.unwrap();
+        assert_eq!((on.target, on.interval), (Target::Folder(data.path().join("backups")), Duration::from_secs(86_400)));
+        let variables =
+            [("KASTALIA_BACKUP_RECIPIENTS", recipient.as_str()), ("KASTALIA_BACKUP_INTERVAL", "6h"), ("KASTALIA_BACKUP_KEEP", "1,2,3")];
+        let set = resolve(data.path(), &variables).unwrap().backup.unwrap();
+        assert_eq!((set.interval, set.keep), (Duration::from_secs(6 * 3600), Keep { daily: 1, weekly: 2, monthly: 3 }));
+        assert!(resolve(data.path(), &[("KASTALIA_BACKUP_RECIPIENTS", "age1xyz")]).is_err());
+        assert!(resolve(data.path(), &[("KASTALIA_BACKUP_RECIPIENTS", recipient.as_str()), ("KASTALIA_BACKUP_INTERVAL", "1m")]).is_err());
+        let text = format!("[backup]\nrecipients = [\"{recipient}\"]\ntarget = \"s3://b/p\"\n");
+        std::fs::write(data.path().join(FILE), text).unwrap();
+        let file = resolve(data.path(), &[]).unwrap().backup.unwrap();
+        assert_eq!(file.target, Target::S3 { bucket: "b".into(), prefix: "p".into() });
     }
 }

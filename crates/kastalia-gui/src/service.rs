@@ -373,6 +373,7 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         admins: Vec::new(),
         device_idle: DEVICE_IDLE,
         open_graphs: false,
+        backup: None,
     };
     let server = Server::open(config).map_err(|error| error.to_string())?;
     let preferred = SocketAddr::from((Ipv4Addr::LOCALHOST, PREFERRED_PORT));

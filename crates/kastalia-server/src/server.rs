@@ -177,6 +177,15 @@ impl Server {
         Ok(server)
     }
 
+    /// Starts the scheduled backups the settings ask for, until the server stops serving.
+    pub fn start_backups(&self) -> Result<()> {
+        let config = &self.shared.config;
+        if let Some(settings) = config.backup.clone() {
+            crate::backup::schedule(settings, config.data.clone(), config.library.clone(), self.shared.stop.clone())?;
+        }
+        Ok(())
+    }
+
     pub fn config(&self) -> &Config {
         &self.shared.config
     }
