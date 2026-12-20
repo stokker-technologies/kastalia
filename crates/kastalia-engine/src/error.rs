@@ -80,6 +80,9 @@ pub enum Error {
     #[error("sync: {0}")]
     Sync(String),
 
+    #[error("sign in again")]
+    SignIn,
+
     /// The host of a shared graph refused this device.
     #[error("the host refused: {0}")]
     Denied(String),

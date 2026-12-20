@@ -44,6 +44,7 @@ pub struct Batch {
     pub delta: Delta,
     pub duplicates: usize,
     pub acknowledged: usize,
+    link: Option<i64>,
     receipts: BTreeMap<i64, (NodeId, i64)>,
     cursor: Option<i64>,
     reset: bool,
@@ -60,9 +61,10 @@ pub struct Batch {
 /* === Public Functions === */
 
 impl Batch {
-    /// A local scalar can be applied directly only when its target is visible.
+    /// A single visible scalar or an effective move within its page has the
+    /// same result as publishing the resolved slots. Skipped moves never qualify.
     pub fn direct_patch(&self) -> bool {
-        self.single.is_some() && self.delta.history.is_empty()
+        self.single.is_some()
     }
 }
 
@@ -112,6 +114,7 @@ impl Store {
             && before.0.is_some()
             && before.1.is_none()
             && before == self.merge.location(node)
+            && self.merge.ledger().get(&kastalia_domain::merge::Field::Place(node)) == batch.delta.accepted.first()
         {
             // A move within the same visible page changes the two child lists in memory,
             // but only the moved block has a different SQLite row.
@@ -126,18 +129,24 @@ impl Store {
             batch.single = None;
         }
         batch.ids = self.merge.affected(&batch.delta);
+        if let Some((node, _)) = batch.single
+            && matches!(context.ops, [Op::Place(_)])
+        {
+            // Patch maintains both child lists. Neither parent's indexed content changes.
+            batch.ids = BTreeSet::from([node]);
+        }
         Ok(batch)
     }
 
-    pub fn prepare_remote(&mut self, envelopes: &[Envelope], now: i64) -> Result<Batch> {
-        let mut batch = Batch::default();
+    pub fn prepare_remote(&mut self, link: Option<i64>, envelopes: &[Envelope], now: i64) -> Result<Batch> {
+        let mut batch = Batch { link, ..Batch::default() };
         let limit = Hlc::pack(now.saturating_add(FUTURE_ALLOWANCE_MS), u16::MAX).map_or(i64::MAX, Hlc::packed);
         let ready = sync::due(&self.connection, limit)?;
         let mut seen = BTreeMap::new();
         let mut ops = Vec::new();
         for e in envelopes.iter().chain(&ready) {
             let id = (e.device, e.counter);
-            if !self.hosting
+            if link.is_some()
                 && let Some(seq) = e.server_seq.filter(|s| *s > 0)
                 && let Some(old) = batch.receipts.insert(seq, id)
                 && old != id
@@ -175,7 +184,7 @@ impl Store {
                     return Err(Error::Conflict(e.device, e.counter));
                 }
                 if !deferred {
-                    if e.server_seq.is_some() && self.is_unsent(e.device, e.counter)? {
+                    if link.is_some() && e.server_seq.is_some() && self.sequence_of(link, e.device, e.counter)?.is_none() {
                         batch.acknowledged += 1;
                     } else {
                         batch.duplicates += 1;
@@ -204,18 +213,20 @@ impl Store {
                 }
             }
         }
-        if !batch.receipts.is_empty() {
+        if let Some(link) = link
+            && !batch.receipts.is_empty()
+        {
             // Invalid input must fail before publication, never enter the disk retry queue.
             let mut identities = BTreeSet::new();
             for (&seq, &(device, counter)) in &batch.receipts {
                 if !identities.insert((device, counter)) {
                     return Err(Error::Conflict(device, counter));
                 }
-                sync::validate_receipt(&self.connection, device, counter, seq)?;
+                sync::validate_receipt(&self.connection, link, device, counter, seq)?;
             }
-            let cursor = sync::contiguous(&self.connection, &batch.receipts.keys().copied().collect())?;
+            let cursor = sync::contiguous(&self.connection, link, &batch.receipts.keys().copied().collect())?;
             batch.cursor = Some(cursor);
-            let cut: i64 = self.connection.query_row("SELECT snapshot_cut FROM sync_links WHERE link=1", [], |r| r.get(0))?;
+            let cut = sync::snapshot_cut(&self.connection, link)?;
             if cut > 0 && cursor >= cut {
                 // Retire invented snapshot identities only once their originals are durable.
                 let mut merge = Merge::restore(self.merge.clock(), now, [], [], [])?;
@@ -250,10 +261,8 @@ impl Store {
         let tx = self.connection.transaction()?;
         let mut counter = self.counter;
         if batch.reset {
-            tx.execute_batch(
-                "DELETE FROM ledger; DELETE FROM movements; DELETE FROM changes WHERE provisional=1;
-                UPDATE sync_links SET snapshot_cut=0 WHERE link=1;",
-            )?;
+            tx.execute_batch("DELETE FROM ledger; DELETE FROM movements; DELETE FROM changes WHERE provisional=1;")?;
+            tx.execute("UPDATE sync_links SET snapshot_cut=0 WHERE link=?1", [batch.link])?;
         }
         for (i, e) in batch.originals.iter().enumerate() {
             let local = if batch.local { self.merge.operation(batch.delta.accepted[i]) } else { None };
@@ -271,11 +280,11 @@ impl Store {
                 params![e.device.to_string(), e.counter, e.hlc, e.at, e.actor, e.cause, e.edit, e.batch, e.op.encode_to_vec()],
             )?;
         }
-        for (&seq, &(device, counter)) in &batch.receipts {
-            sync::receipt(&tx, device, counter, seq)?;
-        }
-        if let Some(cursor) = batch.cursor {
-            tx.execute("UPDATE sync_links SET cursor=?1 WHERE link=1", [cursor])?;
+        if let (Some(link), Some(cursor)) = (batch.link, batch.cursor) {
+            for (&seq, &(device, counter)) in &batch.receipts {
+                sync::receipt(&tx, link, device, counter, seq)?;
+            }
+            tx.execute("UPDATE sync_links SET cursor=?1 WHERE link=?2", [cursor, link])?;
         }
         ledger::save(&tx, &batch.delta)?;
         let stamps = if let Some((node, page)) = batch.single {
@@ -289,11 +298,7 @@ impl Store {
             "UPDATE meta SET value=CASE key WHEN 'counter' THEN ?1 ELSE ?2 END WHERE key IN ('counter','hlc')",
             params![counter.to_string(), self.merge.clock().packed().to_string()],
         )?;
-        let head = if self.hosting && !batch.originals.is_empty() {
-            sync::host_head(&tx)?
-        } else {
-            batch.receipts.last_key_value().map_or(self.head, |(&seq, _)| self.head.max(seq))
-        };
+        let head = if self.hosting && !batch.originals.is_empty() { sync::host_head(&tx)? } else { self.head };
         tx.commit()?;
         self.counter = counter;
         self.head = head;

@@ -291,7 +291,7 @@ fn exported_files_keep_their_name_and_never_overwrite() {
 }
 
 #[test]
-fn deleted_files_free_their_blobs_only_when_the_graph_opens_again() {
+fn retained_file_history() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");
     let mut workspace = Workspace::open(&path).unwrap();
@@ -304,6 +304,7 @@ fn deleted_files_free_their_blobs_only_when_the_graph_opens_again() {
     workspace.detach(block, gone).unwrap();
     assert!(workspace.blobs().has(&gone_hash).unwrap(), "an undo could still bring it back");
     // A Drawing Names Its Pictures as blob: Words in Its Text, Without Attaching Them.
+    let orphan = workspace.blobs().put(b"orphan").unwrap();
     let drawn = workspace.blobs().put(b"drawn bytes").unwrap();
     let content = format!("```drawing\nsize 300 100\nimage blob:{drawn} 0 0 10 10\n```");
     workspace.apply(EditBlock { block, content }).unwrap();
@@ -311,19 +312,21 @@ fn deleted_files_free_their_blobs_only_when_the_graph_opens_again() {
 
     let reopened = Workspace::open(&path).unwrap();
     assert_eq!(reopened.collect_blobs().unwrap(), 1);
-    assert!(!reopened.blobs().has(&gone_hash).unwrap());
+    assert!(!reopened.blobs().has(&orphan).unwrap());
+    assert!(reopened.blobs().has(&gone_hash).unwrap(), "a new server needs the original put");
     assert!(reopened.blobs().has(&kept_hash).unwrap(), "a file still attached keeps its blob");
     assert!(reopened.blobs().has(&drawn).unwrap(), "a blob the text references is kept");
-    assert_eq!(reopened.blobs().get(&gone_hash).unwrap(), b"gone bytes", "a collected blob waits in the trash");
+    assert_eq!(reopened.blobs().get(&orphan).unwrap(), b"orphan", "a collected blob waits in the trash");
     assert_eq!(reopened.collect_blobs().unwrap(), 0);
     let mut reopened = reopened;
     // A Graph That Names the Blob Again, as an Older Build's Rows Might, Brings It Back From the Trash.
     reopened
         .apply(EditBlock {
             block,
-            content: format!("see blob:{gone_hash}"),
+            content: format!("see blob:{orphan}"),
         })
         .unwrap();
-    assert_eq!(reopened.collect_blobs().unwrap(), 1, "only the drawing's picture goes now");
-    assert!(reopened.blobs().has(&gone_hash).unwrap());
+    assert_eq!(reopened.collect_blobs().unwrap(), 0, "the drawing is still in the log");
+    assert!(reopened.blobs().has(&orphan).unwrap());
+    assert!(reopened.blobs().has(&drawn).unwrap());
 }

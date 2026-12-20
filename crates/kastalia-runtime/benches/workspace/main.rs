@@ -143,6 +143,13 @@ fn open(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("workspace");
     group.sample_size(10);
     group.bench_function("open", |bencher| bencher.iter(|| black_box(open_at(&location))));
+    group.bench_function("open_collect", |bencher| {
+        bencher.iter(|| {
+            let workspace = Workspace::open(&location).expect("open workspace");
+            black_box(workspace.collect_blobs().expect("collect blobs"));
+            workspace.close().expect("close workspace");
+        })
+    });
     group.finish();
 }
 

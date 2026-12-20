@@ -66,6 +66,7 @@ pub trait Gate: Send + Sync + 'static {
 pub struct Caller {
     /// Tells this caller's presence apart from others', such as a device id.
     pub id: String,
+    pub account: String,
     pub name: String,
     pub role: Role,
 }
@@ -252,13 +253,16 @@ impl SyncService for HostService {
     async fn hello(&self, request: Request<pb::HelloRequest>) -> Result<Response<pb::HelloResponse>, Status> {
         let graph = request.get_ref().graph.clone();
         let (found, caller) = self.admit(&request, &graph, Role::Viewer)?;
-        let head = found.read_log(Log::head).await?;
-        Ok(Response::new(pb::HelloResponse {
+        let (head, generation) = found.read_log(|log| Ok((log.head()?, log.generation()?))).await?;
+        let mut response = Response::new(pb::HelloResponse {
             role: role_to_pb(Some(caller.role)) as i32,
             head,
             host_name: self.host_name(),
             graph_name: found.hosted.name.clone(),
-        }))
+        });
+        response.metadata_mut().insert("kastalia-account", caller.account.parse().map_err(internal)?);
+        response.metadata_mut().insert("kastalia-generation", generation.parse().map_err(internal)?);
+        Ok(response)
     }
 
     async fn join(&self, _: Request<pb::JoinRequest>) -> Result<Response<pb::JoinResponse>, Status> {
@@ -283,8 +287,9 @@ impl SyncService for HostService {
         let mut envelopes: Vec<Envelope> = Vec::new();
         for envelope in request.into_inner().ops {
             let mut envelope = envelope_from_pb(envelope).ok_or_else(|| Status::invalid_argument("malformed operation"))?;
-            // The Host Knows Who Pushed, So People Are Named by Their Joined Name; Agents Keep Theirs.
-            if !envelope.actor.starts_with("agent:") {
+            // The uploader is authenticated. Keep existing peer and agent display labels
+            // across hops. Neither label is an identity or a grant of access.
+            if !envelope.actor.starts_with("agent:") && !envelope.actor.starts_with("peer:") {
                 envelope.actor = format!("peer:{name}");
             }
             envelope.server_seq = None;
@@ -293,13 +298,25 @@ impl SyncService for HostService {
         if envelopes.is_empty() {
             return Ok(Response::new(pb::PushResponse::default()));
         }
+        let hashes: std::collections::BTreeSet<_> = envelopes.iter().flat_map(|e| kastalia_storage::sync::blob_hashes(&e.op)).collect();
+        if !hashes.is_empty() {
+            let files = found.blobs.clone();
+            tokio::task::spawn_blocking(move || {
+                for hash in hashes {
+                    files.get(&hash).map_err(|_| Status::failed_precondition(format!("Missing file {hash}")))?;
+                }
+                Ok::<_, Status>(())
+            })
+            .await
+            .map_err(internal)??;
+        }
         let acks = found
             .run(Access::Write, move |graph| {
                 let workspace = graph.workspace_mut()?;
-                workspace.apply_remote(&envelopes)?;
+                workspace.apply_remote(None, &envelopes)?;
                 let mut acks = Vec::with_capacity(envelopes.len());
                 for envelope in &envelopes {
-                    let Some(seq) = workspace.store().sequence_of(envelope.device, envelope.counter)? else { continue };
+                    let Some(seq) = workspace.store().sequence_of(None, envelope.device, envelope.counter)? else { continue };
                     acks.push(pb::Ack {
                         device: envelope.device.to_string(),
                         counter: envelope.counter,

@@ -27,7 +27,8 @@ use sha2::{Digest, Sha256};
 
 // Local Imports
 use super::fixture_graph::{BORROWING, CODE, CONTENTS, DELETED, FILE, JOURNAL, LINKS, MATH, OWNERSHIP, RUST, TASK, TYPST, property, write};
-use kastalia_domain::{EditBlock, NodeId, PropertyKind};
+use kastalia_domain::merge::{Field, Hlc};
+use kastalia_domain::{EditBlock, NodeId, Op, PropertyKind, SetText};
 use kastalia_storage::schema::{MINIMUM, VERSION};
 use kastalia_storage::{Cause, Context, Store};
 
@@ -244,7 +245,113 @@ fn migration_recovers_unlogged_rows_and_missing_log_entries() {
         let store = Store::open(&path).unwrap();
         assert_recorded(&store);
         assert_eq!(store.graph(), &store.merge().projection().graph);
-        assert!(!store.unsent(100).unwrap().is_empty());
+        assert!(!store.unsent(1, 100).unwrap().is_empty());
+        drop(store);
+        assert_writable(&path, TASK);
+    }
+}
+
+#[test]
+fn pre_log_dates_and_surviving_writes() {
+    let (_dir, path) = copy(&database(6).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let created = 1_500_000_000_000_i64;
+    let updated = created + 200;
+    for id in [OWNERSHIP, BORROWING, CODE, TYPST] {
+        assert_eq!(db.execute("DELETE FROM changes WHERE node=?1 AND op='create'", [id.to_string()]).unwrap(), 1);
+        db.execute("UPDATE nodes SET created_at=?2,updated_at=?3 WHERE id=?1", rusqlite::params![id.to_string(), created, updated])
+            .unwrap();
+    }
+    // A surviving logged edit is newer than the stale materialized text.
+    db.execute("UPDATE blocks SET content='old text' WHERE id=?1", [OWNERSHIP.to_string()]).unwrap();
+    // The attachment predates logging. The other block still has its actual text and fold.
+    db.execute("DELETE FROM changes WHERE op='file'", []).unwrap();
+    let fold: i64 = db.query_row("SELECT hlc FROM changes WHERE node=?1 AND op='fold'", [OWNERSHIP.to_string()], |r| r.get(0)).unwrap();
+    let logged: i64 =
+        db.query_row("SELECT hlc >> 16 FROM changes WHERE node=?1 AND op='create'", [LINKS.to_string()], |r| r.get(0)).unwrap();
+    db.execute("UPDATE nodes SET created_at=?1 WHERE id=?2", rusqlite::params![logged - 2, LINKS.to_string()]).unwrap();
+    drop(db);
+
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        assert_recorded(&store);
+        let view = store.merge().projection();
+        assert_eq!(&view.graph, store.graph());
+        for id in [OWNERSHIP, BORROWING, CODE, TYPST] {
+            assert_eq!(store.stamp(id).created_at, created);
+            assert_eq!(store.stamp(id), view.stamps[&id]);
+        }
+        assert_eq!(store.stamp(BORROWING).updated_at, updated);
+        assert_eq!(store.stamp(CODE).updated_at, updated);
+        assert_eq!(store.stamp(OWNERSHIP).updated_at, fold >> 16);
+        assert_eq!(store.merge().ledger()[&Field::Fold(OWNERSHIP)].hlc.packed(), fold);
+        assert_eq!(store.stamp(TYPST).updated_at, store.stamp(MATH).updated_at);
+        assert_eq!(store.stamp(LINKS).created_at, logged);
+    }
+}
+
+#[test]
+fn pre_log_birth_yields_to_an_offline_write_across_independent_upgrades() {
+    let (_dir, path) = copy(&database(6).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("DELETE FROM changes WHERE node=?1", [BORROWING.to_string()]).unwrap();
+    db.execute("UPDATE nodes SET created_at=1000,updated_at=3000 WHERE id=?1", [BORROWING.to_string()]).unwrap();
+    drop(db);
+    let (_other, other) = copy(&path);
+    let mut a = Store::open(&path).unwrap();
+    let mut b = Store::open(&other).unwrap();
+    let birth = Field::Birth(BORROWING);
+    assert_ne!(a.merge().ledger()[&birth].device, b.merge().ledger()[&birth].device);
+    // This predates the attachment and both upgrades, but postdates the original birth.
+    let offline = kastalia_storage::Envelope {
+        device: NodeId::generate(),
+        counter: 1,
+        hlc: Hlc::pack(2000, 0).unwrap().packed(),
+        at: 2000,
+        actor: "local".into(),
+        cause: "edit".into(),
+        edit: "edit_block".into(),
+        batch: 1,
+        op: kastalia_storage::store::encode_op(&Op::Text(SetText { node: BORROWING, text: "offline".into() })),
+        server_seq: None,
+    };
+    let receive = |store: &mut Store, rows: &[kastalia_storage::Envelope]| {
+        let batch = store.prepare_remote(None, rows, kastalia_storage::store::now()).unwrap();
+        let graph = store.merge().projection().graph;
+        store.persist(&graph, &batch).unwrap();
+    };
+    receive(&mut a, &[offline]);
+    assert_eq!(a.merge().row(BORROWING).unwrap().0.content, "offline");
+    receive(&mut b, &a.unsent(1, 1000).unwrap());
+    receive(&mut a, &b.unsent(1, 1000).unwrap());
+    drop((a, b));
+    let a = Store::open(&path).unwrap();
+    let b = Store::open(&other).unwrap();
+    assert_eq!(a.graph(), b.graph());
+    assert_eq!(a.merge().ledger(), b.merge().ledger());
+    assert_eq!(a.graph().node(BORROWING).unwrap().content, "offline");
+    assert_eq!(a.graph().node(BORROWING).unwrap().files[0].id, FILE);
+    assert_eq!(a.stamp(BORROWING), b.stamp(BORROWING));
+    assert_eq!(a.stamp(BORROWING).created_at, 1000);
+    assert_eq!(a.stamp(BORROWING).updated_at, 3000);
+}
+
+#[test]
+fn invalid_legacy_dates_do_not_exhaust_or_reuse_clocks() {
+    for date in [i64::MIN, 0, i64::MAX] {
+        let (_dir, path) = copy(&database(6).unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("DELETE FROM changes", []).unwrap();
+        db.execute("UPDATE nodes SET created_at=?1,updated_at=?1", [date]).unwrap();
+        drop(db);
+        let store = Store::open(&path).unwrap();
+        assert_recorded(&store);
+        let mut stamps = std::collections::BTreeSet::new();
+        for row in store.changes_since(0).unwrap() {
+            assert!(stamps.insert((row.device, row.hlc)));
+            let clock = Hlc::from_packed(row.hlc).unwrap();
+            assert_eq!(clock.physical_ms(), 0);
+        }
         drop(store);
         assert_writable(&path, TASK);
     }
@@ -272,8 +379,14 @@ fn migration_preserves_legacy_redo() {
         rusqlite::params![device.to_string(), OWNERSHIP.to_string()],
     )
     .unwrap();
+    // Require a correction after the delete, even though the old dates predate it.
+    let created: i64 =
+        db.query_row("SELECT min(hlc) >> 16 FROM changes WHERE node=?1 AND op='create'", [OWNERSHIP.to_string()], |r| r.get(0)).unwrap();
+    db.execute("UPDATE nodes SET created_at=?2, updated_at=?2 WHERE id=?1", rusqlite::params![OWNERSHIP.to_string(), created]).unwrap();
     drop(db);
     let store = Store::open(&path).unwrap();
+    assert_eq!(store.stamp(OWNERSHIP).created_at, created);
+    assert!(store.merge().ledger()[&Field::Deleted(OWNERSHIP)].hlc.physical_ms() > created);
     assert_recorded(&store);
     assert_eq!(store.graph(), &store.merge().projection().graph);
     let changes = store.changes_since(0).unwrap();
@@ -297,7 +410,7 @@ fn snapshot_repairs_are_unique_and_stay_private_when_copied() {
     let private = |path: &Path| {
         let store = Store::open(path).unwrap();
         assert_recorded(&store);
-        assert!(store.unsent(100).unwrap().is_empty());
+        assert!(store.unsent(1, 100).unwrap().is_empty());
         let repair = store.changes_since(0).unwrap().into_iter().find(|r| r.edit == "migration").unwrap();
         assert_ne!(repair.device, store.device_id());
         repair.device
@@ -321,20 +434,29 @@ fn migration_keeps_snapshot_private_until_originals_replace_it() {
     drop(db);
     let mut client = Store::open(&client_path).unwrap();
     assert_recorded(&client);
-    assert!(client.unsent(100).unwrap().is_empty());
-    assert_eq!(client.cursor().unwrap(), 0);
+    assert!(client.unsent(1, 100).unwrap().is_empty());
+    assert_eq!(client.cursor(1).unwrap(), 0);
     let mut host = Store::open(&host_path).unwrap();
     host.start_hosting().unwrap();
-    let originals = host.sequenced_after(0, 1000).unwrap();
-    let batch = client.prepare_remote(&originals, kastalia_storage::store::now()).unwrap();
+    let originals = host.sequenced_after(None, 0, 1000).unwrap();
+    // Reset a partly received snapshot without exposing provisional rows or
+    // forgetting the cut at which the server originals must replace them.
+    client.connected(1, "old", host.head(), "editor", "old").unwrap();
+    let partial = client.prepare_remote(Some(1), &originals[..1], kastalia_storage::store::now()).unwrap();
+    client.persist(&client.merge().projection().graph, &partial).unwrap();
+    assert_eq!(client.cursor(1).unwrap(), 1);
+    assert!(client.connected(1, "new", host.head(), "editor", "new").unwrap());
+    assert_eq!(client.cursor(1).unwrap(), 0);
+    assert_eq!(client.unsent(1, 100).unwrap().len(), 1);
+    let batch = client.prepare_remote(Some(1), &originals, kastalia_storage::store::now()).unwrap();
     let graph = client.merge().projection().graph;
     client.persist(&graph, &batch).unwrap();
     drop(client);
     let client = Store::open(&client_path).unwrap();
     assert_eq!(client.graph(), host.graph());
     assert_eq!(client.merge().ledger(), host.merge().ledger());
-    assert_eq!(client.cursor().unwrap(), host.head());
-    assert!(client.unsent(100).unwrap().is_empty());
+    assert_eq!(client.cursor(1).unwrap(), host.head());
+    assert!(client.unsent(1, 100).unwrap().is_empty());
 }
 
 #[test]
@@ -362,15 +484,22 @@ fn legacy_subtree_boundaries_and_receipts_survive_migration() {
         assert_eq!(&view.graph, store.graph());
         assert_eq!(view.deleted_with[&BORROWING], OWNERSHIP, "a hidden child is not independently deleted");
         assert_eq!(view.deleted_with[&DELETED], DELETED);
-        assert_eq!(store.sequenced_after(0, 2).unwrap().len(), 2);
+        assert_eq!(store.sequenced_after((!store.is_hosting()).then_some(1), 0, 2).unwrap().len(), 2);
         if host {
             let head = store.start_hosting().unwrap();
             assert_eq!(head, store.last_change().unwrap());
             assert_eq!(head, store.start_hosting().unwrap());
         } else {
-            assert_eq!(store.cursor().unwrap(), 2);
-            assert_eq!(store.sync_value("remote_role").unwrap().as_deref(), Some("editor"));
-            assert_eq!(store.unsent(1000).unwrap().len() as i64, store.last_change().unwrap() - 2);
+            assert_eq!(store.cursor(1).unwrap(), 2);
+            assert_eq!(store.link_role(1).unwrap(), "editor");
+            let links = store.reconcile_links(&[("other", "a"), ("example", "b")]).unwrap();
+            assert_eq!(links[1], 1);
+            assert_eq!(store.cursor(links[0]).unwrap(), 0);
+            let order = store.reconcile_links(&[("example", "c"), ("example", "b"), ("other", "a")]).unwrap();
+            assert_eq!(order[1..], [1, links[0]]);
+            assert_eq!(store.cursor(order[0]).unwrap(), 0);
+            assert_eq!(store.cursor(order[1]).unwrap(), 2);
+            assert_eq!(store.unsent(1, 1000).unwrap().len() as i64, store.last_change().unwrap() - 2);
         }
         drop(store);
         assert_eq!(Store::open(&path).unwrap().graph(), &view.graph);
@@ -390,7 +519,7 @@ fn restored_host_numbers_its_own_receipts_from_one() {
     let mut restored = Store::open(&target).unwrap();
     assert!(!restored.is_hosting());
     assert_eq!(restored.start_hosting().unwrap(), count);
-    assert_eq!(restored.sequenced_after(0, 1).unwrap()[0].server_seq, Some(1));
+    assert_eq!(restored.sequenced_after(None, 0, 1).unwrap()[0].server_seq, Some(1));
 }
 
 #[test]

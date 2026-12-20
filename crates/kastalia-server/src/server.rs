@@ -611,6 +611,7 @@ impl Gate for Members {
         let role = self.control.lock().expect("control lock").role(&graph.to_string(), &session.account.id);
         let role = role.map_err(|error| Status::unavailable(format!("the server cannot check access right now: {error}")))?;
         Ok(role.map(|role| Caller {
+            account: session.account.id.clone(),
             id: session.device.id.clone(),
             name: session.account.name.clone(),
             role,

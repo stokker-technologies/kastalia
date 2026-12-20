@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 // Third Party Imports
 use gpui_kit::{Context, Task, Window};
 use kastalia_engine::Host;
-use kastalia_engine::sync::{Presence, Replica, ReplicaOptions, Role, ServerAddress, Status, replica};
+use kastalia_engine::sync::{Presence, Replica, ReplicaOptions, Role, ServerAddress, Status};
 use kastalia_server::SharedGraph;
 use kastalia_transport::web::tunnel_url;
 use kastalia_transport::{Options, Peer, Serving, load_key};
@@ -54,19 +54,20 @@ pub(crate) struct Peers {
     /// The open graph's id while this PC shares it.
     pub(crate) hosting: Option<kastalia_domain::NodeId>,
 
-    /// The open graph's replica while it follows a server.
-    pub(crate) replica: Option<Replica>,
-
-    /// The replica's latest status.
-    pub(crate) status: Option<Status>,
-
-    /// The role the server grants this device on the open graph.
-    pub(crate) role: Option<Role>,
+    links: Vec<Following>,
 
     /// Who else is here now, by device.
     pub(crate) here: Vec<Presence>,
 
     tasks: Vec<Task<()>>,
+}
+
+struct Following {
+    id: i64,
+    remote: kastalia_registry::Remote,
+    role: Option<Role>,
+    status: Status,
+    replica: Option<Replica>,
 }
 
 /// This PC's server, reachable from anywhere through iroh while it shares a graph.
@@ -83,9 +84,7 @@ impl Peers {
     pub(crate) fn stop(&mut self) {
         self.shared = None;
         self.hosting = None;
-        self.replica = None;
-        self.status = None;
-        self.role = None;
+        self.links.clear();
         self.here.clear();
         self.tasks.clear();
     }
@@ -102,12 +101,19 @@ impl Peers {
 
     /// Whether the open graph has company: shared from here, or followed on a server.
     pub(crate) fn is_shared(&self) -> bool {
-        self.hosting.is_some() || self.replica.is_some()
+        self.hosting.is_some() || !self.links.is_empty()
     }
 
     /// Whether this device may only read the open graph.
     pub(crate) fn read_only(&self) -> bool {
-        self.role == Some(Role::Viewer)
+        !self.links.is_empty() && self.links.iter().all(|link| link.role == Some(Role::Viewer))
+    }
+
+    pub(crate) fn describe(&self, remote: &kastalia_registry::Remote) -> Option<String> {
+        self.links
+            .iter()
+            .find(|link| link.remote.url == remote.url && link.remote.account == remote.account)
+            .map(|link| link.status.describe())
     }
 }
 
@@ -118,18 +124,60 @@ impl Outliner {
         if cfg!(test) || std::env::var_os(DISABLE).is_some() {
             return;
         }
-        let store = self.workspace.store();
-        if store.is_hosting() {
+        if self.workspace.store().is_hosting() {
             self.host_open_graph(window, cx);
-        } else if let Some(url) = replica::server_url(store) {
-            // A server graph whose remote was disconnected stays local, with its changes kept.
-            if !crate::connect::has_server_remote(self) {
+            return;
+        }
+        let Some(graph) = self.registry.get(&self.graph_name).cloned() else { return };
+        let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return };
+        if graph.path != database {
+            return;
+        }
+        let id = self.workspace.store().graph_id();
+        let remotes: Vec<_> = graph.remotes.iter().filter(|r| r.is_server()).collect();
+        let entries: Vec<_> = remotes.iter().map(|r| (r.url.as_str(), r.account.as_str())).collect();
+        let links = match self.workspace.store_mut().reconcile_links(&entries) {
+            Ok(links) => links,
+            Err(error) => {
+                self.status = Some(error.to_string().into());
                 return;
             }
-            match crate::connect::server_token(self) {
-                Some((_, token)) => self.follow(ServerAddress { url, token }, window, cx),
-                None => self.status = Some("Sign in to this graph's server again: use File > Add Server….".into()),
+        };
+        if links.is_empty() {
+            return;
+        }
+        let host = self.pump_sync_jobs(window, cx);
+        let addresses: Vec<_> =
+            remotes.iter().map(|r| crate::connect::server_token(self, r).map(|(url, token)| ServerAddress { url, token })).collect();
+        for ((remote, link), address) in remotes.into_iter().zip(links).zip(&addresses) {
+            if self.peers.links.iter().any(|l| l.id == link) {
+                continue;
             }
+            let role = self.workspace.store().link_role(link).ok().as_deref().and_then(Role::parse);
+            let mut following = Following {
+                id: link,
+                role,
+                remote: remote.clone(),
+                replica: None,
+                status: Status::SignIn,
+            };
+            if !remote.graph.is_empty() && remote.graph != id.to_string() {
+                following.status = Status::Refused {
+                    reason: "The graph ID does not match.".into(),
+                };
+            } else if let Some(server) = address {
+                let sources = addresses.iter().flatten().filter(|a| a.url != server.url || a.token != server.token).cloned().collect();
+                let options = ReplicaOptions {
+                    check_interval: None,
+                    graph: id,
+                    server: server.clone(),
+                    database: database.clone(),
+                    link,
+                    sources,
+                };
+                self.follow(&mut following, host.clone(), options, cx);
+            }
+            self.peers.links.push(following);
         }
     }
 
@@ -220,30 +268,21 @@ impl Outliner {
     }
 
     /// Follows the open graph on its server.
-    fn follow(&mut self, server: ServerAddress, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.workspace.store();
-        let host_name = store.sync_value(replica::HOST_NAME_KEY).ok().flatten().unwrap_or_default();
-        self.peers.role = store.sync_value(replica::ROLE_KEY).ok().flatten().as_deref().and_then(Role::parse);
-        let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return };
-        let options = ReplicaOptions {
-            graph: store.graph_id(),
-            server,
-            database,
-        };
-        let host_queue = self.pump_sync_jobs(window, cx);
+    fn follow(&mut self, following: &mut Following, host_queue: Host, options: ReplicaOptions, cx: &mut Context<Self>) {
+        let link = options.link;
         let Ok(runtime) = runtime() else { return };
         let replica = {
             let _guard = runtime.enter();
-            Replica::start(host_queue, options, &host_name)
+            Replica::start(host_queue, options, following.remote.host())
         };
         let mut status = replica.status();
         let mut presence = replica.presence();
-        self.peers.status = Some(status.borrow().clone());
-        self.peers.replica = Some(replica);
+        following.status = status.borrow().clone();
+        following.replica = Some(replica);
         self.peers.tasks.push(cx.spawn(async move |this, cx| {
             while status.changed().await.is_ok() {
                 let now = status.borrow_and_update().clone();
-                if this.update(cx, |this, cx| this.on_status(now, cx)).is_err() {
+                if this.update(cx, |this, cx| this.on_status(link, now, cx)).is_err() {
                     break;
                 }
             }
@@ -270,13 +309,14 @@ impl Outliner {
         host
     }
 
-    fn on_status(&mut self, status: Status, cx: &mut Context<Self>) {
-        if let Status::Online { role, .. } = &status {
-            self.peers.role = Some(*role);
-            let _ = self.workspace.store_mut().set_sync_value(replica::ROLE_KEY, role.as_str());
+    fn on_status(&mut self, id: i64, status: Status, cx: &mut Context<Self>) {
+        if let Some(link) = self.peers.links.iter_mut().find(|l| l.id == id) {
+            if let Status::Online { role, .. } = &status {
+                link.role = Some(*role);
+            }
+            link.status = status;
+            cx.notify();
         }
-        self.peers.status = Some(status);
-        cx.notify();
     }
 
     fn on_presence(&mut self, presence: Presence, cx: &mut Context<Self>) {
@@ -300,9 +340,10 @@ impl Outliner {
         let page = self.shown_page();
         let block = self.editing;
         let page = page.or_else(|| block.and_then(|block| self.workspace.read(|graph| graph.page_of(block))));
-        if let Some(replica) = &self.peers.replica {
+        for replica in self.peers.links.iter().filter_map(|l| l.replica.as_ref()) {
             replica.present(page, block);
-        } else if let Some(graph) = self.peers.hosting
+        }
+        if let Some(graph) = self.peers.hosting
             && let Ok(embedded) = embedded(&self.data_dir, &self.library())
         {
             embedded.server.sync().present_local(graph, &self.display_name(), page, block);
@@ -329,7 +370,17 @@ impl Outliner {
                 others => format!("Shared · {others} Others Here"),
             });
         }
-        self.peers.status.as_ref().map(Status::describe)
+        match self.peers.links.as_slice() {
+            [] => None,
+            [link] => Some(link.status.describe()),
+            links => Some(
+                links
+                    .iter()
+                    .map(|link| format!("{} ({}): {}", link.remote.host(), link.remote.who(), link.status.describe()))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            ),
+        }
     }
 }
 
