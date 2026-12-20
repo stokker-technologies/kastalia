@@ -282,6 +282,8 @@ pub struct Outliner {
 
     /// Open time logs, the Tasks view's filter, and the ticker that repaints running clocks.
     pub(crate) tasks: crate::tasks::Tasks,
+    /// The Tasks view's query line, which narrows the tasks its status chips list.
+    pub(crate) task_filter: Entity<InputState>,
     _ticker: Task<()>,
 
     /// True while the window is full screen because a whiteboard or a diagram asked for it.
@@ -385,6 +387,8 @@ impl Outliner {
         };
         let new_property = cx.new(|cx| InputState::new(window, cx).placeholder("Add a property as key: value, or tags: a, b"));
         let page_list = crate::page_list::PageList::new(window, cx);
+        let task_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, Self::on_editor),
             cx.subscribe_in(&code, window, Self::on_code),
@@ -398,6 +402,7 @@ impl Outliner {
             cx.subscribe_in(&title_input, window, Self::on_title_input),
             cx.subscribe_in(&new_property, window, Self::on_new_property),
             cx.subscribe_in(&page_list.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
+            cx.subscribe_in(&task_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&server.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
@@ -498,6 +503,7 @@ impl Outliner {
             title_input,
             new_property,
             page_list,
+            task_filter,
             focus,
             menu_bar: None,
             status,
@@ -2443,6 +2449,58 @@ pub(crate) mod tests {
             outliner.update(cx, |this, cx| this.page_list.filter.update(cx, |input, cx| input.set_value("Page 0999", window, cx)));
         });
         outliner.read_with(cx, |this, cx| assert_eq!(this.page_rows(cx).1.len(), 1));
+    }
+
+    #[gpui_kit::test]
+    fn the_tasks_view_and_all_pages_filter_with_the_query_language(cx: &mut TestAppContext) {
+        use kastalia_domain::task::Status;
+        let (window, outliner) = open(cx);
+        let (first, second) = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let first = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "Ship the release #work".into(),
+                })
+                .unwrap();
+            let second = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(notes, 1, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block: second,
+                    parent: notes,
+                    order,
+                    content: "Water the plants".into(),
+                })
+                .unwrap();
+            (first, second)
+        });
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.set_task_status(first, Some(Status::Todo), window, cx);
+                this.set_task_status(second, Some(Status::Todo), window, cx);
+            })
+        });
+        let narrowed = |text: &'static str, cx: &mut TestAppContext| {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| this.task_filter.update(cx, |input, cx| input.set_value(text, window, cx)))
+            });
+            outliner.read_with(cx, |this, cx| this.task_query(cx))
+        };
+        let (work, problem) = narrowed("#work", cx);
+        assert_eq!(problem, None);
+        assert_eq!(work.unwrap().into_iter().collect::<Vec<_>>(), [first]);
+        let (plants, _) = narrowed("plants", cx);
+        assert!(plants.unwrap().contains(&second));
+        assert!(narrowed("status in (todo", cx).1.is_some(), "an unclosed list is an error");
+        assert_eq!(narrowed("", cx).0, None);
+
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Pages, window, cx)));
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| this.page_list.filter.update(cx, |input, cx| input.set_value("note", window, cx)));
+        });
+        outliner.read_with(cx, |this, cx| assert_eq!(this.page_rows(cx).1.len(), 1, "only Notes holds the word"));
     }
 
     #[gpui_kit::test]

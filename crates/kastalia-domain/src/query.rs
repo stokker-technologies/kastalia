@@ -365,7 +365,7 @@ impl Field {
             "updated" | "updated-at" => Self::Updated,
             "tags" | "tag" => Self::Tags,
             "kind" => Self::Kind,
-            _ => Self::Property(word.to_owned()),
+            _ => Self::Property(word.to_lowercase()),
         }
     }
 
@@ -539,6 +539,9 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     at: usize,
     problems: Vec<Problem>,
+    /// Reading a filter line: terms side by side or split by commas all must hold, and a bare word
+    /// finds titles holding it.
+    filter: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -549,6 +552,19 @@ impl<'a> Parser<'a> {
             tokens,
             at: 0,
             problems: Vec::new(),
+            filter: false,
+        }
+    }
+
+    /// Whether the next token can start another term of a filter line.
+    fn starts_term(&self) -> bool {
+        match self.peek() {
+            None => false,
+            Some(token) => match token.kind {
+                TokenKind::Close => false,
+                TokenKind::Word => self.word().is_some_and(|word| !CLAUSES.contains(&word.as_str()) && word != "or"),
+                _ => true,
+            },
         }
     }
 
@@ -610,6 +626,12 @@ impl<'a> Parser<'a> {
 
     fn parse(mut self) -> Parsed {
         let mut statement = Statement::default();
+        if self.filter && self.peek().is_some() && !self.at_clause() && !self.word().is_some_and(|word| VIEWS.contains(&word.as_str())) {
+            match self.expr(false) {
+                Ok(expr) => statement.filter = Some(expr),
+                Err(failure) => self.fail(failure),
+            }
+        }
         if let Some(word) = self.word()
             && VIEWS.contains(&word.as_str())
         {
@@ -806,8 +828,15 @@ impl<'a> Parser<'a> {
 
     fn and(&mut self, from: bool) -> Result<Expr, Failure> {
         let mut all = vec![self.not(from)?];
-        while self.is_word("and") {
-            self.next();
+        loop {
+            if self.is_word("and") {
+                self.next();
+            } else if self.filter && self.peek().is_some_and(|token| token.kind == TokenKind::Comma) {
+                self.next();
+                continue;
+            } else if !(self.filter && self.starts_term()) {
+                break;
+            }
             all.push(self.not(from)?);
         }
         Ok(if all.len() == 1 { all.pop().unwrap() } else { Expr::And(all) })
@@ -847,6 +876,11 @@ impl<'a> Parser<'a> {
                 self.next();
                 Ok(Expr::Contains(unquote(text)))
             }
+            // A Filter Line Finds Numbers and Dates in Titles, Like Words.
+            TokenKind::Number | TokenKind::Date if self.filter => {
+                self.next();
+                Ok(Expr::Contains(text.to_owned()))
+            }
             TokenKind::Word => {
                 let word = text.to_ascii_lowercase();
                 if word == "contains" && self.peek_at(1).is_some_and(|next| next.kind == TokenKind::Open) {
@@ -867,6 +901,14 @@ impl<'a> Parser<'a> {
                     if from || !comparing {
                         self.next();
                         return Ok(Expr::Source(source));
+                    }
+                }
+                if self.filter && !from {
+                    let condition =
+                        self.peek_at(1).is_some_and(|next| next.kind == TokenKind::Operator) || self.word_at(1).as_deref() == Some("in");
+                    if !condition {
+                        self.next();
+                        return Ok(Expr::Contains(text.to_owned()));
                     }
                 }
                 if from {
@@ -890,8 +932,21 @@ impl<'a> Parser<'a> {
         let Some(next) = self.peek().cloned() else { return Ok(Expr::Exists(field)) };
         if next.kind == TokenKind::Operator {
             self.next();
+            // `key:` With Nothing After It Asks Only That the Property Is Set.
+            if self.text_of(&next) == ":" {
+                let bare = match self.peek() {
+                    None => true,
+                    Some(token) => {
+                        matches!(token.kind, TokenKind::Comma | TokenKind::Close)
+                            || self.word().is_some_and(|word| CLAUSES.contains(&word.as_str()) || ["and", "or"].contains(&word.as_str()))
+                    }
+                };
+                if bare {
+                    return Ok(Expr::Exists(field));
+                }
+            }
             let op = match self.text_of(&next) {
-                "=" | "==" => Op::Eq,
+                "=" | "==" | ":" => Op::Eq,
                 "!=" | "<>" => Op::Ne,
                 "<" => Op::Lt,
                 "<=" => Op::Le,
@@ -1000,6 +1055,18 @@ pub fn parse(text: &str) -> Parsed {
     Parser::new(text).parse()
 }
 
+/// Reads a one-line filter, as All Pages and the Tasks view take: a `where` condition without the
+/// word, whose terms all must hold when set side by side or split by commas, where `key:` asks only
+/// that a property is set and a bare word finds titles holding it. Clauses may follow, and a line
+/// that starts with a view or clause word is a whole query.
+///
+/// `#book rating >= 4, "dune" sort rating desc`
+pub fn filter(text: &str) -> Parsed {
+    let mut parser = Parser::new(text);
+    parser.filter = true;
+    parser.parse()
+}
+
 /// Splits a query's text into tokens, comments included, covering every non-space character.
 pub fn tokens(text: &str) -> Vec<Token> {
     let mut out = Vec::new();
@@ -1068,7 +1135,7 @@ pub fn tokens(text: &str) -> Vec<Token> {
                 "<=" | ">=" | "!=" | "<>" | "==" => (TokenKind::Operator, 2),
                 ".." => (TokenKind::Range, 2),
                 _ => match c {
-                    '=' | '<' | '>' => (TokenKind::Operator, 1),
+                    '=' | '<' | '>' | ':' => (TokenKind::Operator, 1),
                     ',' => (TokenKind::Comma, 1),
                     '(' => (TokenKind::Open, 1),
                     ')' => (TokenKind::Close, 1),
@@ -1522,5 +1589,38 @@ mod tests {
         let parsed = parse("  // just a comment\n");
         assert!(parsed.problems.is_empty());
         assert_eq!(parsed.statement, Statement::default());
+    }
+
+    #[test]
+    fn filter_lines_read_side_by_side_terms() {
+        let parsed = filter("#book Rating: 5, status:, dune  messiah sort rating desc");
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        let property = |key: &str| Spanned {
+            value: Field::Property(key.into()),
+            span: 0..0,
+        };
+        let Some(Expr::And(terms)) = &parsed.statement.filter else { panic!("{:?}", parsed.statement.filter) };
+        assert_eq!(terms.len(), 5);
+        assert_eq!(terms[0], Expr::Tag("book".into()));
+        assert!(
+            matches!(&terms[1], Expr::Compare { field, op: Op::Eq, value: Value::Number(_) } if field.value == property("rating").value)
+        );
+        assert!(matches!(&terms[2], Expr::Exists(field) if field.value == property("status").value));
+        assert_eq!(terms[3..], [Expr::Contains("dune".into()), Expr::Contains("messiah".into())]);
+        assert_eq!(parsed.statement.sort.len(), 1);
+        assert_eq!(filter("  ").statement, Statement::default());
+        let whole = filter("from journals where status = todo");
+        assert!(whole.problems.is_empty(), "{:?}", whole.problems);
+        assert_eq!(whole.statement.from, Some(Expr::Source(Source::Journals)));
+        assert!(matches!(&filter("Page 0999").statement.filter, Some(Expr::And(terms)) if terms[1] == Expr::Contains("0999".into())));
+        let either = filter("status in (todo, doing) or #urgent");
+        assert!(matches!(either.statement.filter, Some(Expr::Or(_))), "{:?}", either.statement.filter);
+    }
+
+    #[test]
+    fn a_colon_compares_like_equals() {
+        let parsed = parse("where status: todo");
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        assert!(matches!(parsed.statement.filter, Some(Expr::Compare { op: Op::Eq, .. })));
     }
 }

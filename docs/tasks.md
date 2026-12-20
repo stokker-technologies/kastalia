@@ -96,7 +96,8 @@ deterministic, as undo, redo and sync require.
   Done and Canceled tasks fade.
 - Go > Tasks (Alt+6), also in the sidebar, lists tasks across the graph grouped by status, active
   ones first, then open, done and canceled, each in the graph's order, filtered by Open, a built-in
-  status or All. Edit Statuses… there (and in the marker menu) edits the graph's list. Each task is its own block, editable in place, under its page's title.
+  status or All, and narrowed by a query line in the one-line form of the [query language](queries.md)
+  (`#project priority: high deadline <= today+7d`). Edit Statuses… there (and in the marker menu) edits the graph's list. Each task is its own block, editable in place, under its page's title.
 
 ## Import
 

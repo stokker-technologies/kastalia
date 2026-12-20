@@ -41,7 +41,9 @@ use crate::page::column;
 use crate::theme::{MONO, Palette, line_px, ui};
 use crate::views::{empty, heading};
 use kastalia_domain::NodeId;
+use kastalia_domain::query;
 use kastalia_domain::task::{self, Clock, DEADLINE, Priority, SCHEDULED, Status, Task, Workflow, format_duration};
+use kastalia_runtime::QueryScope;
 use kastalia_runtime::workspace::LOCAL;
 
 /* === Constants === */
@@ -419,12 +421,14 @@ impl Outliner {
     pub(crate) fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let filter = self.tasks.filter;
+        let (narrowed, problem) = self.task_query(cx);
         let tasks = self.workspace.read(|graph| {
             let workflow = graph.workflow();
             let mut tasks: Vec<((u8, usize), String, Listed)> = graph
                 .tasks()
                 .into_iter()
                 .filter(|(_, task)| filter.admits(task.status))
+                .filter(|(id, _)| narrowed.as_ref().is_none_or(|narrowed| narrowed.contains(id)))
                 .map(|(id, task)| {
                     // Active First, Then Open, Done and Canceled; Each in the Graph's Status Order, Then Outline Order.
                     let rank = match task.status {
@@ -455,7 +459,7 @@ impl Outliner {
             .child(
                 h_stack()
                     .gap_1p5()
-                    .pb_6()
+                    .pb_3()
                     .children(Filter::ALL.into_iter().map(|option| {
                         let active = option == filter;
                         div()
@@ -482,7 +486,11 @@ impl Outliner {
                             .on_click(cx.listener(|this, _, window, cx| this.open_statuses(window, cx))),
                     ),
             )
-            .when(groups.is_empty(), |view| {
+            .child(div().pb_2().child(Input::new(&self.task_filter).small().cleanable(true).text_size(ui(13.))))
+            .when_some(problem, |view, problem| view.child(div().pb_2().text_size(ui(12.)).text_color(palette.danger).child(problem)))
+            .child(div().pb_4())
+            .when(groups.is_empty() && narrowed.is_some(), |view| view.child(empty("No task matches the filter.", &palette)))
+            .when(groups.is_empty() && narrowed.is_none(), |view| {
                 view.child(empty("Type TODO at the start of a block, or press Ctrl+Enter while editing one, to make it a task.", &palette))
             })
             .children(groups.into_iter().map(|(name, items)| {
@@ -505,6 +513,30 @@ impl Outliner {
                         .child(self.render_block(id, 0, cx))
                 }))
             }))
+    }
+
+    /// The tasks the Tasks view's query line admits, or none when the line is empty, and the line's
+    /// first error. The line is the query language's one-line form, run as a `tasks` query.
+    pub(crate) fn task_query(&self, cx: &App) -> (Option<HashSet<NodeId>>, Option<String>) {
+        let text = self.task_filter.read(cx).value();
+        if text.trim().is_empty() {
+            return (None, None);
+        }
+        let parsed = query::filter(&text);
+        let problem = parsed.problems.iter().find(|problem| !problem.warning).map(|problem| match &problem.hint {
+            Some(hint) => format!("{} {hint}", problem.message),
+            None => problem.message.clone(),
+        });
+        let statement = query::Statement {
+            view: query::View::Tasks,
+            ..parsed.statement
+        };
+        let scope = QueryScope {
+            rows: self.workspace.read(|graph| graph.tasks().len()) + 1,
+            ..QueryScope::now()
+        };
+        let found = self.workspace.run_query(&statement, scope).map(|results| results.rows).unwrap_or_default();
+        (Some(found.into_iter().map(|row| row.id).collect()), problem)
     }
 
     /// Asks for the graph's task statuses as a list, then saves them.

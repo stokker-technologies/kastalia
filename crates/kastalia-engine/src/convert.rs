@@ -47,6 +47,35 @@ use crate::model::{
 /* === Public Functions === */
 
 /// Parses a page, block or file id sent by a client.
+/// A query's results as the graph service sends them.
+pub fn query_results(results: &kastalia_runtime::QueryResults) -> pb::RunQueryResponse {
+    pb::RunQueryResponse {
+        columns: results
+            .columns
+            .iter()
+            .map(|column| pb::QueryColumn {
+                field: column.field.value.name().to_owned(),
+                label: column.label.clone().unwrap_or_else(|| column.field.value.label()),
+            })
+            .collect(),
+        rows: results
+            .rows
+            .iter()
+            .map(|row| pb::QueryRow {
+                id: row.id.to_string(),
+                kind: match row.kind {
+                    kastalia_domain::Kind::Page => pb::NodeKind::Page,
+                    kastalia_domain::Kind::Block => pb::NodeKind::Block,
+                } as i32,
+                page: row.page.map(|page| page.to_string()).unwrap_or_default(),
+                group: row.group.clone(),
+                cells: row.values.iter().map(|text| pb::QueryCell { text: text.clone() }).collect(),
+            })
+            .collect(),
+        more: results.more,
+    }
+}
+
 pub fn id(text: &str) -> Result<NodeId> {
     NodeId::parse(text.trim()).ok_or_else(|| Error::Invalid(format!("{text:?} is not an id")))
 }

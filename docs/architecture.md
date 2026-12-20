@@ -156,8 +156,9 @@ the same operations; the store keeps them in memory beside its mirror and rolls 
 their page. `Graph::query` selects pages or blocks by tags (all must match), attribute conditions
 (present, or equal ignoring case; a page link also matches its page's title) and time bounds, and
 sorts by label, a time or an attribute (numbers numerically, missing values last). The workspace's
-`metadata` and `query` supply the times. All Pages reads its filter line as `#tag`, `key: value`,
-`key:` and title words, shows each `key` as a column, and sorts by a click on Title, Updated,
+`metadata` and `query` supply the times. All Pages reads its filter line in the one-line form of
+the [query language](queries.md) (`#tag`, `key: value`, `key:`, `rating >= 4`, title words), lists
+the pages it selects, shows each property it names as a column, and sorts by a click on Title, Updated,
 Created or a property column, showing the namespace tree only while no filter or sort is set; the page header shows the description and the page's tags, and the
 property line takes `tags: a, b` and `description: …`.
 

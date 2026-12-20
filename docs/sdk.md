@@ -64,6 +64,7 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Graph | `GetGraph` (id, path, principal, read-only, last change) |
 | Pages | `ListPages`, `GetPage` (by title, id or identifier), `QueryPages`, `GetTree`, `ListJournals`, `ListFavorites` |
 | Blocks | `GetBlock`, `ListChildren`, `QueryBlocks` |
+| Queries | `RunQuery` (a query in Kastalia's [query language](queries.md); columns, rows with each cell as text, `more`) |
 | Search and links | `Search` (pages first, then blocks), `ListTags`, `ListTagged`, `ListBacklinks`, `ListUnlinkedReferences`, `ListReferences` |
 | Tasks | `ListTasks` (optionally by status), `SetTaskStatus` (starts or stops the caller's time log entry; see [tasks](tasks.md)) |
 | Files | `ReadFile` (bytes by hash) |
@@ -78,6 +79,11 @@ dokime use: `identifier`, `label` and `description` (pages only), `tags`, `attri
 optionally a value), created and updated bounds, a `QuerySort` (label, created, updated or an
 attribute), `descending` and `limit`. The Rust SDK sends `NodeQuery` as is; the Python SDK takes
 keyword arguments (`graph.query_pages(tags=["book"], attributes={"rating": None}, sort="rating")`).
+
+`RunQuery` takes the same text a query block holds, with an optional `today` for relative dates and
+a row `limit` (1000 when 0); a query that does not read fails with `INVALID_ARGUMENT`, naming each
+problem's line and column. The Rust SDK's `Client::query(text)` and the Python SDK's
+`graph.query(text)` return the response (`graph.query("table title, rating\nfrom #book\nsort rating desc")`).
 
 Positions are `first`, `last`, an index, or `before`/`after` a sibling. Property values reuse the
 storage format's `kastalia.model.v1.PropertyValue` (text, number, checkbox, date, node, clock). Errors map

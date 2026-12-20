@@ -42,6 +42,6 @@ pub use kastalia_protocol::Endpoint;
 pub use kastalia_protocol::graph::v1 as proto;
 pub use kastalia_protocol::graph::v1::{
     AttributeCondition, Backlinks, Block, BlockInfo, Change, ChangeCause, File, GraphInfo, Hit, Metadata, NodeKind, NodeQuery, OpKind,
-    Page, PageInfo, QuerySort, Tag, TaskStatus,
+    Page, PageInfo, QueryCell, QueryColumn, QueryRow, QuerySort, RunQueryResponse, Tag, TaskStatus,
 };
 pub use kastalia_protocol::model::v1::{Clock, Date, PropertyValue};

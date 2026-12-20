@@ -40,13 +40,30 @@ The parser recovers clause by clause, so a mistake underlines only its own words
 (`unknown property 'statsu', did you mean 'status'?`) while the rest still runs. Editing the block
 offers completions for clause words, fields, `#tags` and `[[pages]]`.
 
+## Filter Lines
+
+All Pages and the Tasks view take a one-line form of the language: a `where` condition without the
+word. Terms set side by side or split by commas must all hold, `key:` asks only that a property is
+set, `key: value` compares like `=`, and a bare word, number or quoted phrase finds titles holding
+it. Clauses can follow (`#book rating >= 4 sort rating desc`), and a line that starts with a view or
+clause word is a whole query. All Pages lists the pages it selects, with a column per property it
+names; the Tasks view lists the tasks it selects under the status chips. A `:` compares like `=` in
+query blocks too.
+
+## Graph Service, SDKs and MCP
+
+`RunQuery` on the graph service runs a query's text over the served graph and returns the table's
+columns and one row per match (id, kind, page, group, each cell as text); the Rust and Python SDKs
+call it as `query`, and the MCP server offers it as the `query` tool, so agents read the graph in
+the same language people write. See [SDKs](sdk.md) and [MCP](mcp.md).
+
 ## Engine
 
 `kastalia_domain::query` parses, highlights and checks the text. `kastalia_storage::query` compiles
 a statement to one SQL statement over four temporary views (`query_nodes`, `query_properties`,
 `query_tags`, `query_links`), which keep the schema unchanged and give the compiler a stable
 contract. The most selective condition drives the scan and the rest run as indexed `EXISTS`
-lookups. `Workspace::run_query` resolves page names and aliases and orders unsorted results in
+lookups. `kastalia_runtime::run_query` (behind `Workspace::run_query` and the engine's `Graph::run_query`) resolves page names and aliases and orders unsorted results in
 outline order. The app re-runs a query only while it is on screen and after a save that changed
 the graph, and caches the answer by text, graph revision and day.
 

@@ -31,6 +31,74 @@ pub struct QueryPagesResponse {
     #[prost(message, repeated, tag = "1")]
     pub pages: ::prost::alloc::vec::Vec<PageInfo>,
 }
+/// Asks to run a query in Kastalia's query language, such as
+/// "table title, status\nwhere status in (todo, doing)\nsort priority desc".
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RunQueryRequest {
+    /// The query text: a view line (list, table cols, tasks), then from, where, group by, sort and limit.
+    #[prost(string, tag = "1")]
+    pub text: ::prost::alloc::string::String,
+    /// The day relative dates such as today+7d count from; the server's local day when unset.
+    #[prost(message, optional, tag = "2")]
+    pub today: ::core::option::Option<crate::model::v1::Date>,
+    /// At most this many rows when the query sets no lower limit; 1000 when 0.
+    #[prost(uint32, tag = "3")]
+    pub limit: u32,
+}
+/// What a query found.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RunQueryResponse {
+    /// The table's columns, in order; empty for list and tasks views.
+    #[prost(message, repeated, tag = "1")]
+    pub columns: ::prost::alloc::vec::Vec<QueryColumn>,
+    /// The matching pages and blocks, in the query's order.
+    #[prost(message, repeated, tag = "2")]
+    pub rows: ::prost::alloc::vec::Vec<QueryRow>,
+    /// Whether more nodes matched than the limit let through.
+    #[prost(bool, tag = "3")]
+    pub more: bool,
+}
+/// One column of a table query.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryColumn {
+    /// The field as written in the query, such as status or title.
+    #[prost(string, tag = "1")]
+    pub field: ::prost::alloc::string::String,
+    /// The heading, from `as "..."` or the field's name in Title Case.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+}
+/// One result of a query.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct QueryRow {
+    /// The page's or block's id.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// Whether the row is a page or a block.
+    #[prost(enumeration = "NodeKind", tag = "2")]
+    pub kind: i32,
+    /// The page the node is on; a page is on itself.
+    #[prost(string, tag = "3")]
+    pub page: ::prost::alloc::string::String,
+    /// The group heading, when the query groups.
+    #[prost(string, optional, tag = "4")]
+    pub group: ::core::option::Option<::prost::alloc::string::String>,
+    /// One cell per column.
+    #[prost(message, repeated, tag = "5")]
+    pub cells: ::prost::alloc::vec::Vec<QueryCell>,
+}
+/// One cell of a query row.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryCell {
+    /// The value as text, such as a title, a status or a date; unset when the node has none.
+    #[prost(string, optional, tag = "1")]
+    pub text: ::core::option::Option<::prost::alloc::string::String>,
+}
 /// Asks for the blocks a query selects.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1404,6 +1472,31 @@ pub mod graph_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Runs a query in Kastalia's query language, as a query block holds it.
+        pub async fn run_query(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RunQueryRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RunQueryResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/RunQuery",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "RunQuery"));
+            self.inner.unary(req, path, codec).await
+        }
         /// Reads a page with its whole outline.
         pub async fn get_tree(
             &mut self,
@@ -2339,6 +2432,14 @@ pub mod graph_service_server {
             tonic::Response<super::QueryBlocksResponse>,
             tonic::Status,
         >;
+        /// Runs a query in Kastalia's query language, as a query block holds it.
+        async fn run_query(
+            &self,
+            request: tonic::Request<super::RunQueryRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RunQueryResponse>,
+            tonic::Status,
+        >;
         /// Reads a page with its whole outline.
         async fn get_tree(
             &self,
@@ -2890,6 +2991,51 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = QueryBlocksSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/RunQuery" => {
+                    #[allow(non_camel_case_types)]
+                    struct RunQuerySvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::RunQueryRequest>
+                    for RunQuerySvc<T> {
+                        type Response = super::RunQueryResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RunQueryRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::run_query(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RunQuerySvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

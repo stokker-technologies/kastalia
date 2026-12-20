@@ -23,7 +23,7 @@ pub use harmos_runtime::state::Reversals;
 pub use kastalia_blobs::{BlobStore, Folder, Memory};
 pub use kastalia_storage::backup;
 pub use kastalia_storage::query::{Results as QueryResults, Row as QueryRow};
-pub use workspace::{Applied, BLOB_TRASH_KEPT, LOCAL, QueryScope, SYNC, UPKEEP, Workspace, files_folder, mime};
+pub use workspace::{Applied, BLOB_TRASH_KEPT, LOCAL, QueryScope, SYNC, UPKEEP, Workspace, files_folder, mime, run_query};
 
 /* === Imports === */
 

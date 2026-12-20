@@ -95,6 +95,10 @@ pub struct Scope<'a> {
     pub block: Option<NodeId>,
 
     pub resolve: Option<Resolve<'a>>,
+
+    /// The most rows a query without a lower limit returns, at most [`MAX_ROWS`] for a block on a
+    /// page; lists such as All Pages ask for more.
+    pub rows: usize,
 }
 
 /// What a query found.
@@ -103,7 +107,7 @@ pub struct Results {
     /// The table's columns, or none for a list.
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
-    /// Whether more nodes matched than the rows hold: the query's limit, or [`MAX_ROWS`], cut them.
+    /// Whether more nodes matched than the rows hold: the query's limit, or the scope's, cut them.
     pub more: bool,
 }
 
@@ -144,6 +148,7 @@ impl<'a> Scope<'a> {
             page: None,
             block: None,
             resolve: None,
+            rows: MAX_ROWS,
         }
     }
 }
@@ -171,7 +176,7 @@ impl Store {
         filter.conditions(statement);
         let mut order = Builder::new(scope);
         order.order(statement);
-        let limit = statement.limit.unwrap_or(MAX_ROWS).min(MAX_ROWS);
+        let limit = statement.limit.unwrap_or(scope.rows).min(scope.rows);
         // One Row Past the Limit Says Whether More Matched, Without Counting Them All.
         let sql = format!("{}{} ORDER BY {} LIMIT {}", select.sql, filter.sql, order.sql, limit + 1);
         let params: Vec<&Sql> = select.params.iter().chain(&filter.params).chain(&order.params).collect();

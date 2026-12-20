@@ -122,7 +122,7 @@ async fn read_only_servers_offer_only_reading_tools() {
     let reader = served.agent(Scope::Read).await;
     let all = writer.tools().await;
     let reading = reader.tools().await;
-    assert_eq!(all.len(), 23);
+    assert_eq!(all.len(), 24);
     assert_eq!(
         reading,
         [
@@ -136,6 +136,7 @@ async fn read_only_servers_offer_only_reading_tools() {
             "list_pages",
             "list_tags",
             "list_tasks",
+            "query",
             "search"
         ]
     );
@@ -239,6 +240,17 @@ async fn agents_tag_describe_and_query_pages() {
     let newest = agent.ok("list_pages", json!({ "sort": "created_at", "descending": true, "created_after": "2000-01-01" })).await;
     assert_eq!(ids(&newest), [iliad.clone(), odyssey.clone()]);
     assert!(agent.call("list_pages", json!({ "updated_after": "yesterday" })).await.is_err());
+
+    let table = agent.ok("query", json!({ "query": "table title, rating\nfrom #epic and pages\nsort rating desc" })).await;
+    assert_eq!(table["columns"], json!(["title", "rating"]));
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), [iliad.as_str(), odyssey.as_str()]);
+    assert_eq!(rows[0]["values"]["title"], "Iliad");
+    assert_eq!(rows[0]["kind"], "page");
+    let blocks = agent.ok("query", json!({ "query": "list\nfrom #epic and blocks" })).await;
+    assert_eq!(blocks["rows"].as_array().unwrap().len(), 1, "{blocks}");
+    let broken = agent.call("query", json!({ "query": "table title\nwher rating > 3" })).await;
+    assert!(broken.is_err(), "{broken:?}");
 
     let tagged = agent.ok("get_tagged", json!({ "tag": "epic" })).await;
     assert_eq!(tagged["pages"].as_array().unwrap().len(), 2);
