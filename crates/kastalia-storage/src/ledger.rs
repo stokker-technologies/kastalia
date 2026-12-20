@@ -86,7 +86,17 @@ fn candidates(db: &Connection) -> Result<Vec<(Version, Op)>> {
     Ok(ops)
 }
 
+/// Reads the ledger, the movements and their tail in one snapshot: another connection can commit
+/// between separate statements, and a tail row missing from the history would not restore. A
+/// savepoint opens a read transaction on its own and nests inside one the caller already holds.
 pub(crate) fn restore(db: &Connection, clock: Hlc, now: i64) -> Result<Merge> {
+    db.execute_batch("SAVEPOINT restore_merge")?;
+    let merge = read_merge(db, clock, now);
+    db.execute_batch("RELEASE restore_merge")?;
+    merge
+}
+
+fn read_merge(db: &Connection, clock: Hlc, now: i64) -> Result<Merge> {
     let mut fields = Vec::new();
     let mut statement = db.prepare("SELECT entity,field,key,member,hlc,device,counter FROM ledger")?;
     let mut rows = statement.query([])?;
