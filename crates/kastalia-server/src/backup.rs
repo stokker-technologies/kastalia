@@ -261,8 +261,12 @@ impl Store {
             Self::Folder(root) => {
                 let path = root.join(name);
                 let partial = path.with_extension("partial");
-                fs::write(&partial, bytes)?;
-                File::open(&partial)?.sync_all()?;
+                // Synced through the handle that wrote it: Windows refuses to flush a file
+                // opened only for reading.
+                let mut file = File::create(&partial)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                drop(file);
                 fs::rename(partial, path)?;
             }
             Self::S3(bucket) => {
