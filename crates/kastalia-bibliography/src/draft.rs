@@ -94,7 +94,7 @@ impl Draft {
     /// Reports all invalid fields together. A journal is the parent of its articles.
     pub fn entry(&self) -> Result<Entry, Vec<FieldError>> {
         let mut errors = Vec::new();
-        let mut entry = Entry::new(&self.key, self.kind);
+        let mut entry = hayagriva::Entry::new(&self.key, self.kind);
         if !valid_key(&self.key) {
             errors.push(FieldError {
                 field: Field::Key,
@@ -156,7 +156,7 @@ impl Draft {
                 EntryType::Web => EntryType::Web,
                 _ => EntryType::Misc,
             };
-            let mut container = Entry::new(&self.key, kind);
+            let mut container = hayagriva::Entry::new(&self.key, kind);
             container.set_title(title);
             parent = Some(container);
         }
@@ -187,7 +187,7 @@ impl Draft {
         if let Some(parent) = parent {
             entry.set_parents(vec![parent]);
         }
-        if errors.is_empty() { Ok(entry) } else { Err(errors) }
+        if errors.is_empty() { Ok(entry.into()) } else { Err(errors) }
     }
 }
 

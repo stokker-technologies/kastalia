@@ -294,9 +294,11 @@ libraries and finally the template. A missing template leaves the default in for
 
 The [bibliography](typst.md#bibliography) is the effective project's `bibliography.yml`.
 `kastalia-bibliography` uses Hayagriva for parsing, serialization and CSL formatting.
-The overlay caches a parsed snapshot and reports bad entries separately. The snippet
-cache combines a fingerprint of the other project files with the subset selected from
-the block's Typst syntax tree. Only that subset enters the worker. A hidden Typst
+The background project pass parses the effective file and indexes each entry's
+original YAML and fingerprint. The project fingerprint distinguishes personal and
+graph copies even when their bytes match. Snippet cache lookups use cached citation
+targets and the fingerprints of the referenced entries and other project files.
+Only the blocking render path selects the original YAML for the worker. A hidden Typst
 bibliography supplies citations without adding a reference list.
 
 The editor passes the displayed snapshot and validated entries to `Task::add_sources`.

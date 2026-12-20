@@ -70,7 +70,7 @@ pub struct Project {
     #[serde(skip)]
     personal_sources: bool,
     #[serde(skip)]
-    bibliography: std::sync::OnceLock<Bibliography>,
+    bibliography: std::sync::Arc<Bibliography>,
     #[serde(skip)]
     pub skipped: Vec<String>,
 }
@@ -185,16 +185,31 @@ impl Project {
             hash.update(path.as_bytes());
         }
         let snippet_fingerprint = hash.clone().finalize().into();
-        if let Some(bytes) = files.get(BIBLIOGRAPHY) {
+        let bibliography = if let Some(bytes) = files.get(BIBLIOGRAPHY) {
             hash.update(BIBLIOGRAPHY);
+            hash.update([u8::from(personal_sources)]);
             hash.update(bytes);
-        }
+            match std::str::from_utf8(bytes) {
+                Ok(text) => Bibliography::read(text),
+                Err(e) => {
+                    let mut result = Bibliography::default();
+                    result.problems.push(Problem {
+                        key: None,
+                        line: None,
+                        message: e.to_string(),
+                    });
+                    result
+                }
+            }
+        } else {
+            Bibliography::default()
+        };
         Ok(Self {
             files,
             templates,
             snippet_fingerprint,
             personal_sources,
-            bibliography: Default::default(),
+            bibliography: bibliography.into(),
             fingerprint: hash.finalize().into(),
             skipped,
         })
@@ -215,21 +230,7 @@ impl Project {
 
     /// The effective sources, parsed once per overlay.
     pub fn bibliography(&self) -> &Bibliography {
-        self.bibliography.get_or_init(|| {
-            let Some(bytes) = self.files.get(BIBLIOGRAPHY) else { return Bibliography::default() };
-            match std::str::from_utf8(bytes) {
-                Ok(text) => Bibliography::read(text),
-                Err(e) => {
-                    let mut result = Bibliography::default();
-                    result.problems.push(Problem {
-                        key: None,
-                        line: None,
-                        message: e.to_string(),
-                    });
-                    result
-                }
-            }
-        })
+        &self.bibliography
     }
 
     /// Whether adding a graph bibliography would shadow the user's file.
@@ -597,6 +598,30 @@ mod tests {
             assert_ne!(folder_for(Path::new(other)), folder_for(Path::new("notes.sqlite")));
             assert_ne!(state_for(Path::new(other)), state_for(Path::new("notes.sqlite")));
         }
+    }
+
+    #[test]
+    fn overlay_has_parsed_the_sources_before_the_first_lookup() {
+        let graph = Folder {
+            files: Files::from([(BIBLIOGRAPHY.into(), b"book: {type: Book}".to_vec())]),
+            ..Folder::default()
+        };
+        let mut snapshot = Project::overlay(Folder::default(), graph).unwrap();
+        snapshot.files.clear();
+        assert!(snapshot.bibliography().get("book").is_some());
+    }
+
+    #[test]
+    fn identical_graph_copy_changes_the_bibliography_origin() {
+        let sources = || Folder {
+            files: Files::from([(BIBLIOGRAPHY.into(), b"book: {type: Book}".to_vec())]),
+            ..Folder::default()
+        };
+        let personal = Project::overlay(sources(), Folder::default()).unwrap();
+        let shared = Project::overlay(sources(), sources()).unwrap();
+        assert_eq!(personal.files(), shared.files());
+        assert!(personal.personal_sources() && !shared.personal_sources());
+        assert_ne!(personal.fingerprint(), shared.fingerprint());
     }
 
     #[test]

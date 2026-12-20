@@ -105,7 +105,7 @@ impl Bibliography {
         let mut driver = BibliographyDriver::new();
         let citationberg::Style::Independent(style) = style.get() else { return result };
         for (index, cite) in citations.iter().enumerate() {
-            let Some(entry) = self.library.get(cite.key) else { continue };
+            let Some(entry) = self.get(cite.key) else { continue };
             let locator = cite.supplement.map(|text| SpecificLocator(Locator::Custom, LocatorPayload::Str(text)));
             let purpose = match cite.form {
                 Form::Normal => None,
@@ -114,7 +114,7 @@ impl Bibliography {
                 Form::Year => Some(CitePurpose::Year),
                 Form::Author => Some(CitePurpose::Author),
             };
-            let item = CitationItem::new(entry, locator, None, false, purpose);
+            let item = CitationItem::new(&entry.inner, locator, None, false, purpose);
             positions.push(index);
             driver.citation(CitationRequest::new(vec![item], &style, None, &LOCALES, Some(positions.len())));
         }
@@ -174,10 +174,7 @@ mod tests {
 
     fn sources() -> Bibliography {
         let yaml = "a: {type: book, title: Dawn, author: Adams, date: 1982, url: 'https://example.org'}\nb: {type: book, title: Dusk, author: Brown, date: 2001}";
-        Bibliography {
-            library: hayagriva::io::from_yaml_str(yaml).unwrap(),
-            ..Bibliography::default()
-        }
+        Bibliography::read(yaml)
     }
 
     fn text(runs: &[Run]) -> String {

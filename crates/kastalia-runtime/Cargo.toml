@@ -48,6 +48,7 @@ thiserror = { workspace = true, default-features = true }
 time = { workspace = true }
 
 # Serialization
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Configuration

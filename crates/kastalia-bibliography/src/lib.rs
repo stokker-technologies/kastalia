@@ -20,20 +20,33 @@ mod yaml;
 
 pub use citation::{Citation, Cited, DEFAULT_STYLE, Form, Reference, Run, Style};
 pub use draft::{Draft, Field, FieldError, suggest_key};
-pub use hayagriva::{Entry, types::EntryType};
+pub use hayagriva::types::EntryType;
 pub use snippet::cited_keys;
 pub use yaml::{Added, append, merge};
 
 /* === Imports === */
 
+use std::collections::{HashMap, HashSet};
+
 use hayagriva::{Library, io};
+use sha2::{Digest, Sha256};
 
 /* === Structs === */
 
 #[derive(Clone, Debug, Default)]
 pub struct Bibliography {
     pub problems: Vec<Problem>,
-    library: Library,
+    entries: Vec<Entry>,
+    index: HashMap<String, usize>,
+}
+
+/// A native entry with the original mapping when it came from YAML.
+/// Keep the parsed fields immutable so they cannot diverge from the text.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    inner: hayagriva::Entry,
+    source: Option<String>,
+    fingerprint: [u8; 32],
 }
 
 /// A one-based source location when the parser can identify one.
@@ -68,22 +81,63 @@ pub enum Error {
 
 /* === Implementations === */
 
+impl Entry {
+    pub fn new(key: &str, kind: EntryType) -> Self {
+        hayagriva::Entry::new(key, kind).into()
+    }
+
+    fn with_source(inner: hayagriva::Entry, source: Option<String>) -> Self {
+        let fingerprint = source.as_deref().map(|text| Sha256::digest(text).into()).unwrap_or_default();
+        Self { inner, source, fingerprint }
+    }
+}
+
+impl From<hayagriva::Entry> for Entry {
+    fn from(inner: hayagriva::Entry) -> Self {
+        Self::with_source(inner, None)
+    }
+}
+
+impl std::ops::Deref for Entry {
+    type Target = hayagriva::Entry;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
 impl Bibliography {
+    fn push(&mut self, entry: hayagriva::Entry, source: &str) {
+        self.index.insert(entry.key().to_owned(), self.entries.len());
+        self.entries.push(Entry::with_source(entry, Some(source.to_owned())));
+    }
+
+    /// Hash of the written entry, computed once while loading the project.
+    pub fn fingerprint(&self, key: &str) -> Option<[u8; 32]> {
+        self.get(key).map(|entry| entry.fingerprint)
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.library.keys()
+        self.entries.iter().map(|entry| entry.key())
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.library.iter()
+        self.entries.iter()
     }
 
     pub fn get(&self, key: &str) -> Option<&Entry> {
-        self.library.get(key)
+        self.index.get(key).map(|&index| &self.entries[index])
     }
 
     /// Just the literal citations in a Typst block, excluding local labels.
     pub fn for_snippet(&self, source: &str) -> Result<Option<String>, Error> {
-        if self.library.iter().next().is_none() {
+        if self.entries.is_empty() {
             return Ok(None);
         }
         self.subset(cited_keys(source).iter().map(String::as_str))
@@ -91,13 +145,21 @@ impl Bibliography {
 
     /// One native Hayagriva document for Typst.
     pub fn yaml(&self) -> Result<String, Error> {
-        write(&self.library)
+        Ok(self.subset(self.keys())?.unwrap_or_else(|| "{}\n".into()))
     }
 
     /// Just the known keys in a snippet, without duplicates.
     pub fn subset<'a>(&self, keys: impl IntoIterator<Item = &'a str>) -> Result<Option<String>, Error> {
-        let entries: Library = keys.into_iter().filter_map(|key| self.library.get(key).cloned()).collect();
-        (!entries.is_empty()).then(|| write(&entries)).transpose()
+        let mut text = String::new();
+        let mut seen = HashSet::new();
+        for key in keys {
+            if seen.insert(key)
+                && let Some(entry) = self.get(key)
+            {
+                yaml::join(&mut text, entry.source.as_deref().expect("bibliography entries have source text"));
+            }
+        }
+        Ok((!text.is_empty()).then_some(text))
     }
 }
 
@@ -112,6 +174,9 @@ pub fn valid_key(key: &str) -> bool {
 
 /// A single-entry Hayagriva map.
 pub fn entry_yaml(entry: &Entry) -> Result<String, Error> {
+    if let Some(source) = &entry.source {
+        return Ok(source.clone());
+    }
     let mut library = Library::new();
     library.push(entry);
     write(&library)
@@ -120,31 +185,38 @@ pub fn entry_yaml(entry: &Entry) -> Result<String, Error> {
 /// Reads a file's text given its name or extension. BibLaTeX errors carry byte spans.
 pub fn import(name: &str, text: &str) -> Result<Import, Error> {
     let extension = name.rsplit('.').next().unwrap_or_default();
-    let library = match extension.to_ascii_lowercase().as_str() {
-        "yaml" | "yml" => yaml::parse(text)?,
-        "bib" => io::from_biblatex_str(text).map_err(|errors| {
-            let messages = errors
-                .iter()
-                .map(|error| {
-                    let start = match error {
-                        io::BibLaTeXError::Parse(e) => e.span.start,
-                        io::BibLaTeXError::Type(e) => e.span.start,
-                    };
-                    if let Some(prefix) = text.as_bytes().get(..start) {
-                        let line = 1 + prefix.iter().filter(|&&byte| byte == b'\n').count();
-                        format!("line {line}: {error}")
-                    } else {
-                        error.to_string()
-                    }
-                })
-                .collect::<Vec<_>>();
-            Error::Parse(messages.join("\n"))
-        })?,
+    let entries: Vec<Entry> = match extension.to_ascii_lowercase().as_str() {
+        "yaml" | "yml" => yaml::read_entries(text)?,
+        "bib" => io::from_biblatex_str(text)
+            .map_err(|errors| {
+                let messages = errors
+                    .iter()
+                    .map(|error| {
+                        let start = match error {
+                            io::BibLaTeXError::Parse(e) => e.span.start,
+                            io::BibLaTeXError::Type(e) => e.span.start,
+                        };
+                        if let Some(prefix) = text.as_bytes().get(..start) {
+                            let line = 1 + prefix.iter().filter(|&&byte| byte == b'\n').count();
+                            format!("line {line}: {error}")
+                        } else {
+                            error.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                Error::Parse(messages.join("\n"))
+            })?
+            .into_iter()
+            .map(Entry::from)
+            .collect(),
         _ => return Err(Error::Format),
     };
+    if entries.iter().any(|entry| entry.key().is_empty()) {
+        return Err(Error::Parse("empty bibliography key".into()));
+    }
     Ok(Import {
-        explicit: library.keys().filter(|key| !valid_key(key)).map(str::to_owned).collect(),
-        entries: library.into_iter().collect(),
+        explicit: entries.iter().map(|entry| entry.key()).filter(|key| !valid_key(key)).map(str::to_owned).collect(),
+        entries,
     })
 }
 

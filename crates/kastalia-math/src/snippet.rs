@@ -80,7 +80,7 @@ const FONTS: &[&[u8]] = &[
 
 /* === Type Aliases === */
 
-type Selections = HashMap<([u8; 32], String), Option<Arc<str>>>;
+type Selections = HashMap<String, Arc<[String]>>;
 
 /* === Structs === */
 
@@ -136,7 +136,7 @@ pub struct Limited;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     project: Option<[u8; 32]>,
-    bibliography: Option<Arc<str>>,
+    bibliography: Vec<[u8; 32]>,
     source: String,
     size: u32,
     scale: u32,
@@ -272,18 +272,22 @@ impl Snippets {
 
     /// The answer for `request` if one is kept, without asking a worker.
     pub fn cached<'a>(&self, request: impl Into<Job<'a>>) -> Option<Arc<Result<Snippet>>> {
-        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&self.key(request.into())).cloned()
+        let job = request.into();
+        let keys = self.selection(job, false)?;
+        let key = Self::key(job, &keys);
+        self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&key).cloned()
     }
 
     /// The snippet for `request`, from memory or a worker. Blocks while a worker typesets, so call
     /// it off the UI thread.
     pub fn get<'a>(&self, request: impl Into<Job<'a>>) -> Arc<Result<Snippet>> {
         let request = request.into();
-        let key = self.key(request);
+        let keys = self.selection(request, true).expect("selection populated");
+        let key = Self::key(request, &keys);
         if let Some(answer) = self.memory.lock().unwrap_or_else(|poison| poison.into_inner()).get(&key).cloned() {
             return answer;
         }
-        let answer = Arc::new(self.ask(request, key.bibliography.as_deref()));
+        let answer = Arc::new(self.ask(request, &keys));
         let mut memory = self.memory.lock().unwrap_or_else(|poison| poison.into_inner());
         if memory.len() >= CACHE_LIMIT {
             memory.clear();
@@ -292,13 +296,15 @@ impl Snippets {
         answer
     }
 
-    fn ask(&self, job: Job<'_>, bibliography: Option<&str>) -> Result<Snippet> {
+    fn ask(&self, job: Job<'_>, keys: &[String]) -> Result<Snippet> {
         // Preserve the JSON Protocol for Standalone Snippets.
         let input = if let Some(project) = job.project {
             let mut input = vec![0];
             let selected;
             let project = if project.files().contains_key(BIBLIOGRAPHY) {
-                selected = project.for_snippet(bibliography);
+                let bibliography =
+                    project.bibliography().subset(keys.iter().map(String::as_str)).map_err(|e| Error::Worker(e.to_string()))?;
+                selected = project.for_snippet(bibliography.as_deref());
                 &selected
             } else {
                 project
@@ -315,18 +321,31 @@ impl Snippets {
         read_snippet(output)
     }
 
-    fn key(&self, job: Job<'_>) -> Key {
+    // Only the blocking path parses Typst. The UI uses the cached targets
+    // and the per-entry fingerprints computed in the project pass.
+    fn selection(&self, job: Job<'_>, populate: bool) -> Option<Arc<[String]>> {
+        if !job.project.is_some_and(|p| p.files().contains_key(BIBLIOGRAPHY)) {
+            return Some(Arc::default());
+        }
+        let source = &job.request.source;
+        if let Some(keys) = self.selections.lock().unwrap_or_else(|e| e.into_inner()).get(source) {
+            return Some(keys.clone());
+        }
+        if !populate {
+            return None;
+        }
+        let keys: Arc<[String]> = cited_keys(source).into();
+        let mut cache = self.selections.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(source.clone(), keys.clone());
+        Some(keys)
+    }
+
+    fn key(job: Job<'_>, keys: &[String]) -> Key {
         let request = job.request;
-        let bibliography = job.project.filter(|p| p.files().contains_key(BIBLIOGRAPHY)).and_then(|p| {
-            let mut cache = self.selections.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= CACHE_LIMIT {
-                cache.clear();
-            }
-            cache
-                .entry((p.fingerprint(), request.source.clone()))
-                .or_insert_with(|| p.bibliography().for_snippet(&request.source).ok().flatten().map(Arc::from))
-                .clone()
-        });
+        let bibliography = keys.iter().filter_map(|key| job.project?.bibliography().fingerprint(key)).collect();
         Key {
             project: job.project.map(Project::snippet_fingerprint),
             bibliography,
@@ -764,6 +783,33 @@ mod tests {
         Limited::give(600);
         assert!(Limited::take(900));
         LIMIT.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn cold_lookup_does_not_build_a_selection() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(BIBLIOGRAPHY), "a: {type: Book}").unwrap();
+        let project = Project::load(&tmp.path().join("user"), tmp.path()).unwrap();
+        assert!(service.cached(request("@a").with_project(&project)).is_none());
+        assert!(service.selections.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn changing_the_written_author_invalidates_the_snippet() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        let load = |author| {
+            let text = format!("acme: {{type: Book, date: 2020, author: {author}}}");
+            std::fs::write(tmp.path().join(BIBLIOGRAPHY), text).unwrap();
+            Project::load(&tmp.path().join("user"), tmp.path()).unwrap()
+        };
+        let block = request("@acme");
+        let organization = load("{name: \"Acme, Inc.\"}");
+        let rendered = service.get(block.with_project(&organization));
+        let scalar = load("\"Acme, Inc.\"");
+        assert!(service.cached(block.with_project(&scalar)).is_none());
+        assert!(rendered.as_ref().as_ref().unwrap().rgba != service.get(block.with_project(&scalar)).as_ref().as_ref().unwrap().rgba);
     }
 
     #[test]

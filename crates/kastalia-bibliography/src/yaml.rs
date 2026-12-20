@@ -11,11 +11,11 @@
 
 /* === Imports === */
 
-use hayagriva::{Entry, Library, io};
+use hayagriva::{Library, io};
 use std::collections::{BTreeMap, HashSet};
 use yaml_rust::parser::{Event, Parser};
 
-use crate::{Bibliography, Error, Problem, entry_yaml};
+use crate::{Bibliography, Entry, Error, Problem, entry_yaml};
 
 /* === Structs === */
 
@@ -38,8 +38,11 @@ struct Part<'a> {
 impl Bibliography {
     /// Read a single document. Keep the first usable definition of each key.
     pub fn read(text: &str) -> Self {
-        let error = match parse(text) {
-            Ok(library) => return Self { library, problems: Vec::new() },
+        let error = match read_entries(text) {
+            Ok(entries) => {
+                let index = entries.iter().enumerate().map(|(i, entry)| (entry.key().to_owned(), i)).collect();
+                return Self { entries, index, problems: Vec::new() };
+            }
             Err(e) => e,
         };
         let mut result = Self::default();
@@ -53,14 +56,18 @@ impl Bibliography {
                     message,
                 })
             };
+            if key.is_empty() {
+                problem(part.line, "empty bibliography key".into());
+                continue;
+            }
             if !seen.insert(key.clone()) {
                 problem(part.line, format!("duplicate key {key}"));
             }
             match io::from_yaml_str(part.text) {
                 Ok(entries) => {
                     for entry in entries {
-                        if result.library.get(entry.key()).is_none() {
-                            result.library.push(&entry);
+                        if entry.key() == key && result.get(&key).is_none() {
+                            result.push(entry, part.text);
                         }
                     }
                 }
@@ -68,7 +75,7 @@ impl Bibliography {
             }
         }
         if result.problems.is_empty() {
-            let line = io::from_yaml_str(text).unwrap_err().location().map(|loc| loc.line());
+            let line = io::from_yaml_str(text).err().and_then(|e| e.location().map(|loc| loc.line()));
             result.problems.push(Problem {
                 key: None,
                 line,
@@ -88,8 +95,11 @@ pub fn append(text: &str, entries: impl IntoIterator<Item = Entry>) -> Result<(S
     let mut report = Added::default();
     for entry in entries {
         let key = entry.key().to_owned();
+        if key.is_empty() {
+            return Err(Error::Write("empty bibliography key".into()));
+        }
         match library.get(&key) {
-            Some(old) if old == &entry => report.identical.push(key),
+            Some(old) if old == &entry.inner => report.identical.push(key),
             Some(_) => report.refused.push(key),
             None => {
                 join(&mut updated, &entry_yaml(&entry)?);
@@ -116,8 +126,9 @@ pub fn merge(base: Option<&[u8]>, ours: Option<&[u8]>, theirs: Option<&[u8]>) ->
 
     // Appends preserve even comments between the last entry and the new keys.
     if let (Some(a), Some(b)) = (ours.strip_prefix(base), theirs.strip_prefix(base))
-        && left.keys().count() > original.keys().count()
-        && right.keys().count() > original.keys().count()
+        && (base.is_empty() || base.ends_with('\n') || [a, b].iter().all(|tail| tail.starts_with('\n') || tail.starts_with("\r\n")))
+        && left.len() > original.len()
+        && right.len() > original.len()
     {
         for text in [a, b] {
             if !text.trim().is_empty() && parse(text).ok()?.keys().any(|key| original.get(key).is_some()) {
@@ -127,6 +138,7 @@ pub fn merge(base: Option<&[u8]>, ours: Option<&[u8]>, theirs: Option<&[u8]>) ->
         let mut combined = theirs.to_owned();
         join(&mut combined, a);
         if let Ok(all) = parse(&combined)
+            && all.keys().all(|key| left.get(key).is_some() || right.get(key).is_some())
             && left.iter().chain(right.iter()).all(|entry| all.get(entry.key()) == Some(entry))
         {
             return Some(combined.into_bytes());
@@ -169,10 +181,26 @@ pub(crate) fn parse(text: &str) -> Result<Library, Error> {
     if text.lines().all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')) {
         return Ok(Library::new());
     }
-    io::from_yaml_str(text).map_err(|e| Error::Parse(e.to_string()))
+    let library = io::from_yaml_str(text).map_err(|e| Error::Parse(e.to_string()))?;
+    if library.get("").is_some() {
+        let line = parts(text).into_iter().find(|part| part.key.is_empty()).map(|part| format!(" at line {}", part.line));
+        return Err(Error::Parse(format!("empty bibliography key{}", line.unwrap_or_default())));
+    }
+    Ok(library)
 }
 
-fn join(out: &mut String, more: &str) {
+/// Retain the original mapping. Hayagriva's serializer can change the
+/// interpretation of a name containing a comma.
+pub(crate) fn read_entries(text: &str) -> Result<Vec<Entry>, Error> {
+    let library = parse(text)?;
+    let parts = parts(text);
+    if !library.keys().eq(parts.iter().map(|part| part.key.as_str())) {
+        return Err(Error::Parse("cannot isolate bibliography entries in this YAML document".into()));
+    }
+    Ok(library.into_iter().zip(parts).map(|(entry, part)| Entry::with_source(entry, Some(part.text.to_owned()))).collect())
+}
+
+pub(crate) fn join(out: &mut String, more: &str) {
     if !out.is_empty() && !out.ends_with('\n') && !more.starts_with('\n') {
         out.push('\n');
     }
@@ -213,6 +241,8 @@ fn parts(text: &str) -> Vec<Part<'_>> {
     let mut starts = Vec::new();
     let mut chars = text.char_indices();
     let mut consumed = 0;
+    let mut flow = false;
+    let mut end = text.len();
     loop {
         let Ok((event, mark)) = parser.next() else {
             // A syntax error can stop the event stream before the next entry.
@@ -236,9 +266,23 @@ fn parts(text: &str) -> Vec<Part<'_>> {
             break;
         };
         match event {
-            Event::StreamEnd | Event::DocumentEnd => break,
+            Event::StreamEnd => break,
+            Event::DocumentEnd => {
+                if !flow && let Some((offset, '.')) = text.char_indices().nth(mark.index()) {
+                    end = offset;
+                }
+                break;
+            }
+            Event::MappingEnd if depth == 1 && flow => {
+                if let Some((offset, _)) = text.char_indices().nth(mark.index()) {
+                    end = offset;
+                }
+                break;
+            }
             Event::MappingStart(_) | Event::SequenceStart(_) => {
-                if depth == 1 {
+                if depth == 0 {
+                    flow = text.chars().nth(mark.index()) == Some('{');
+                } else if depth == 1 {
                     key = !key;
                 }
                 depth += 1;
@@ -257,13 +301,11 @@ fn parts(text: &str) -> Vec<Part<'_>> {
             _ => {}
         }
     }
-    let mut end = text.len();
     let mut result = Vec::new();
-    let flow = text.trim_start().starts_with('{');
     for (start, line, key) in starts.into_iter().rev() {
         let mut raw = &text[start..end];
         if flow {
-            raw = raw.trim_end().strip_suffix(if end == text.len() { '}' } else { ',' }).unwrap_or(raw);
+            raw = raw.trim_end().strip_suffix(',').unwrap_or(raw);
         }
         result.push(Part { key, line, text: raw });
         end = start;
@@ -293,11 +335,52 @@ mod tests {
     #[test]
     fn append_preserves_bytes_and_reports_collisions() {
         let old = "# hand edited\r\nz: {type: Book}   # keep\r\na: {type: Web}";
-        let (text, report) = append(old, parse("z: {type: Book}\na: {type: Book}\nb: {type: Book}").unwrap()).unwrap();
+        let (text, report) = append(old, read_entries("z: {type: Book}\na: {type: Book}\nb: {type: Book}").unwrap()).unwrap();
         assert!(text.starts_with(old));
         assert_eq!(report.added, ["b"]);
         assert_eq!(report.identical, ["z"]);
         assert_eq!(report.refused, ["a"]);
+    }
+
+    #[test]
+    fn never_splice_a_continued_comment_into_a_live_entry() {
+        let base = "a: {type: Book}\n# ";
+        let ours = format!("{base}draft: {{type: Book}}\nb: {{type: Book}}\n");
+        let theirs = format!("{base}\nc: {{type: Book}}\n");
+        for (left, right) in [(&ours, &theirs), (&theirs, &ours)] {
+            if let Some(bytes) = merge(Some(base.as_bytes()), Some(left.as_bytes()), Some(right.as_bytes())) {
+                let text = std::str::from_utf8(&bytes).unwrap();
+                assert!(text.contains("# draft:"));
+                let entries = parse(text).unwrap();
+                assert_eq!(entries.len(), 3);
+                assert!(entries.get("draft").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn imported_and_cited_organization_keeps_its_written_name() {
+        let text = "acme: {type: Book, author: {name: \"Acme, Inc.\"}}\n";
+        let bib = Bibliography::read(text);
+        assert_eq!(bib.for_snippet("@acme @acme").unwrap().as_deref(), Some(text));
+        let wrapped = format!("# sources\n{{other: {{type: Web}}, {}}} # end\n", text.trim_end());
+        let flow = Bibliography::read(&wrapped);
+        assert_eq!(flow.for_snippet("@acme").unwrap().as_deref(), Some(text.trim_end()));
+        let entries = crate::import("sources.yml", text).unwrap().entries;
+        let (updated, _) = append("# keep\n", entries).unwrap();
+        assert_eq!(updated, format!("# keep\n{text}"));
+    }
+
+    #[test]
+    fn empty_keys_are_not_typst_sources() {
+        let text = "ok: {type: Web}\n\"\": {type: Book}\n";
+        assert!(crate::import("sources.yml", text).is_err());
+        let bib = Bibliography::read(text);
+        assert_eq!(bib.keys().collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(bib.problems[0].line, Some(2));
+        assert_eq!(bib.problems[0].key.as_deref(), Some(""));
+        assert!(append("", [Entry::new("", crate::EntryType::Book)]).is_err());
+        assert!(append(text, []).is_err());
     }
 
     #[test]

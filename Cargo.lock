@@ -6215,6 +6215,7 @@ name = "kastalia-bibliography"
 version = "0.1.8"
 dependencies = [
  "hayagriva",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "typst-syntax",
  "yaml-rust",
@@ -6489,6 +6490,7 @@ dependencies = [
  "kastalia-typst",
  "notify 8.2.2",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

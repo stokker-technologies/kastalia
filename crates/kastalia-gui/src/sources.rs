@@ -66,8 +66,10 @@ pub struct SourceForm {
     /// The chosen row of [`KINDS`].
     kind: usize,
 
-    /// What to do with the person's own sources, once they say; see [`PersonalSources`].
+    /// What to do with the person's own sources, once they say; see [`PersonalSources`]. The
+    /// choice holds for their sources as they were when it was made.
     personal: PersonalSources,
+    consented: Option<Vec<u8>>,
 
     /// Problems beside the input they are about, and the one that is about no input.
     errors: Vec<(Slot, String)>,
@@ -161,6 +163,7 @@ impl SourceForm {
             inputs: inputs.into(),
             kind: 0,
             personal: PersonalSources::Ask,
+            consented: None,
             errors: Vec::new(),
             error: None,
             busy: false,
@@ -238,6 +241,7 @@ impl Outliner {
         }
         let form = &mut self.source_form;
         (form.kind, form.personal, form.busy) = (0, PersonalSources::Ask, false);
+        form.consented = None;
         form.errors.clear();
         form.error = None;
         let outliner = cx.entity().downgrade();
@@ -295,7 +299,7 @@ impl Outliner {
             ))
             .children(COMMON.iter().chain(slots).map(|slot| form.render_field(*slot, kind, &palette)))
             .child(form.render_field(Slot::Key, kind, &palette))
-            .when(!suggested.is_empty(), |body| body.child(note(format!("Cite it as @{suggested}"), &palette)))
+            .when(!suggested.is_empty(), |body| body.child(note(format!("Cite it as {}", citation(&suggested)), &palette)))
             .when(self.typst.project.personal_sources(), |body| body.child(self.render_personal_choice(&outliner, &palette)))
             .when_some(form.error.clone(), |body, error| body.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
             .into_any_element()
@@ -309,6 +313,7 @@ impl Outliner {
                 outliner
                     .update(cx, |this, cx| {
                         this.source_form.personal = value;
+                        this.source_form.consented = personal_file(&this.typst.project);
                         cx.notify();
                     })
                     .ok();
@@ -350,6 +355,7 @@ impl Outliner {
 
     /// Asks for a `.bib`, `.yml` or `.yaml` file and adds its sources.
     fn import_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.workspace.path().map(std::path::Path::to_path_buf);
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -367,6 +373,8 @@ impl Outliner {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| match read {
+                // The Sources Were Chosen for the Graph Open Then, and Go Nowhere Else.
+                _ if this.workspace.path() != graph.as_deref() => {}
                 Ok(import) if import.entries.is_empty() => this.source_failed("This file has no sources.".into(), cx),
                 Ok(import) => this.add_sources(import.entries, window, cx),
                 Err(error) => this.source_failed(error, cx),
@@ -392,6 +400,10 @@ impl Outliner {
             Ok(project) => project,
             Err(error) => return self.source_failed(error, cx),
         };
+        if project.personal_sources() && personal_file(&project) != self.source_form.consented {
+            self.source_form.personal = PersonalSources::Ask;
+            return self.source_failed("Your own sources changed since you chose. Choose again.".into(), cx);
+        }
         let task = match self.workspace.prepare_project(&user, self.read_only()) {
             Ok(task) => task,
             Err(error) => return self.source_failed(error.to_string(), cx),
@@ -448,9 +460,22 @@ fn note(text: String, palette: &Palette) -> Div {
     div().text_size(ui(12.)).text_color(palette.faint).child(text)
 }
 
+/// How `key` is cited in a block.
+fn citation(key: &str) -> String {
+    match kastalia_bibliography::valid_key(key) {
+        true => format!("#cite(<{key}>)"),
+        false => format!("#cite(label({key:?}))"),
+    }
+}
+
+/// The person's own bibliography as it reads now, when it is the one in effect.
+fn personal_file(project: &kastalia_typst::Project) -> Option<Vec<u8>> {
+    project.personal_sources().then(|| project.files().get(kastalia_typst::BIBLIOGRAPHY).cloned()).flatten()
+}
+
 /// What was added, or why the dialog stays open: a key another source has.
 fn summary(added: &Added) -> Result<String, String> {
-    let cited = |keys: &[String]| keys.iter().map(|key| format!("@{key}")).collect::<Vec<_>>().join(", ");
+    let cited = |keys: &[String]| keys.iter().map(|key| citation(key)).collect::<Vec<_>>().join(", ");
     let mut said = match added.added.as_slice() {
         [] => String::new(),
         keys if keys.len() <= 3 => format!("Added {}. ", cited(keys)),
@@ -532,7 +557,7 @@ mod tests {
             identical: Vec::new(),
             refused: vec!["b2".into()],
         };
-        assert_eq!(summary(&added).unwrap_err(), "Added @a1. Not added, because another source already has the key: @b2.");
+        assert_eq!(summary(&added).unwrap_err(), "Added #cite(<a1>). Not added, because another source already has the key: #cite(<b2>).");
         assert_eq!(summary(&Added::default()).unwrap(), "The bibliography already has this.");
     }
 }

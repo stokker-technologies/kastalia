@@ -33,23 +33,11 @@ const HOLDING: &str = ".kastalia-displaced-";
 
 type Base = BTreeMap<String, String>;
 type Publications = BTreeMap<String, i64>;
-type Restores = BTreeMap<String, Option<String>>;
+type Restores = BTreeMap<String, Restore>;
 
 /// Path, common ancestor, local bytes and graph bytes. None means absence on that side.
 /// Return merged bytes to publish, or None for the normal conflict-copy policy.
 pub type Merge<'a> = dyn Fn(&str, Option<&[u8]>, Option<&[u8]>, Option<&[u8]>) -> Option<Vec<u8>> + 'a;
-
-/* === Enums === */
-
-/// What to do when a new graph file would hide an existing personal bibliography.
-/// Only offer Copy after explaining that the graph's other members will receive the file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PersonalSources {
-    #[default]
-    Ask,
-    Copy,
-    StartEmpty,
-}
 
 /* === Structs === */
 
@@ -109,6 +97,27 @@ pub struct Prepared {
 pub(crate) struct Backoff {
     failures: u32,
     retry: Option<Instant>,
+}
+
+/* === Enums === */
+
+/// What to do when a new graph file would hide an existing personal bibliography.
+/// Only offer Copy after explaining that the graph's other members will receive the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PersonalSources {
+    #[default]
+    Ask,
+    Copy,
+    StartEmpty,
+}
+
+/// A merge installs local changes on top of the remote version. A retry must
+/// compare those bytes against that version, even if the graph has moved on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Restore {
+    Merged { installed: String, remote: Option<String> },
+    Remote(Option<String>),
 }
 
 /* === Implementations === */
@@ -370,17 +379,23 @@ impl Task {
         // until a scan can distinguish those bytes from a later local edit.
         let mut deferred = Restores::new();
         if disk.exists {
-            for (name, hash) in &receipts {
+            for (name, receipt) in &receipts {
                 if bad.contains(name) {
-                    deferred.insert(name.clone(), hash.clone());
-                } else if !self.deleted && disk.files.get(name).map(|data| kastalia_blobs::hash(data)) == *hash {
-                    match hash {
-                        Some(key) => {
-                            base.insert(name.clone(), key.clone());
-                        }
-                        None => {
-                            base.remove(name);
-                        }
+                    deferred.insert(name.clone(), receipt.clone());
+                    continue;
+                }
+                let (installed, remote) = match receipt {
+                    Restore::Remote(hash) => (hash.as_ref(), hash),
+                    Restore::Merged { installed, remote } => (Some(installed), remote),
+                };
+                if !self.deleted && disk.files.get(name).map(|data| kastalia_blobs::hash(data)).as_ref() == installed {
+                    if matches!(receipt, Restore::Merged { .. }) {
+                        published.remove(name);
+                    }
+                    if let Some(key) = remote {
+                        base.insert(name.clone(), key.clone());
+                    } else {
+                        base.remove(name);
                     }
                 }
             }
@@ -402,17 +417,18 @@ impl Task {
                 2
             }
         });
-        let intents: Restores = ordered
+        let mut intents: Restores = ordered
             .iter()
             .filter(|name| !bad.contains(*name) && project::allowed(name))
             .filter_map(|name| {
                 let hash = remote.get(name).map(|f| &f.hash);
-                (base.get(name) != hash).then(|| (name.clone(), hash.cloned()))
+                (base.get(name) != hash).then(|| (name.clone(), Restore::Remote(hash.cloned())))
             })
             .chain(deferred.clone())
             .collect();
         // Keep uncommitted local publications out of the recovery record.
         let before_installs = base.clone();
+        let prior_publications = published.clone();
         let mut installing = false;
         let mut disk_sizes: BTreeMap<_, _> = disk.files.iter().map(|(name, bytes)| (name.clone(), bytes.len() as u64)).collect();
         for name in ordered {
@@ -492,7 +508,7 @@ impl Task {
                     let mut common = old.cloned();
                     // A previous local commit advanced our base before the devices
                     // exchanged writes. Recover the actual fork before merging.
-                    if bibliography && let (Some(&counter), Some(winner)) = (previous.1.get(&name), self.bibliography_version) {
+                    if bibliography && let (Some(&counter), Some(winner)) = (prior_publications.get(&name), self.bibliography_version) {
                         use kastalia_storage::{FileHistory, Log};
                         match Log::open(&self.database)?.file_history(file_id(owner, &name), (self.device, counter), winner)? {
                             FileHistory::Observed => {}
@@ -538,8 +554,17 @@ impl Task {
                     {
                         report.conflicts.push(conflict(root, &name, content)?);
                     }
-                    if !installing {
-                        save_intent(&self, &mut state_stamp, &before_installs, &previous.1, &intents)?;
+                    if let Some(content) = &merged {
+                        intents.insert(
+                            name.clone(),
+                            Restore::Merged {
+                                installed: kastalia_blobs::hash(content),
+                                remote: hash.cloned(),
+                            },
+                        );
+                    }
+                    if !installing || merged.is_some() {
+                        save_intent(&self, &mut state_stamp, &before_installs, &prior_publications, &intents)?;
                         installing = true;
                     }
                     if !install(root, &name, ours, replacement, &mut report)? {
@@ -587,7 +612,7 @@ impl Task {
             }
             if hash != old
                 && !incorporated
-                && let Some(counter) = previous.1.get(&name)
+                && let Some(counter) = prior_publications.get(&name)
             {
                 if published.get(&name) == Some(counter) {
                     published.remove(&name);
@@ -824,7 +849,9 @@ fn collect_displaced(
             let actual = project::read_file(&saved, MAX_BYTES)?;
             // A pending replacement and an empty destination mean the process
             // may have stopped after the rename. Recover before inferring deletions.
-            if (interrupted || matches!(receipts.get(&name), Some(Some(_)))) && !root.join(&name).try_exists()? {
+            if (interrupted || matches!(receipts.get(&name), Some(Restore::Remote(Some(_)) | Restore::Merged { .. })))
+                && !root.join(&name).try_exists()?
+            {
                 if interrupted && !receipts.contains_key(&name) || files.iter().any(|file| file.name == name) {
                     recover(root, &name, &project::destination(root, &name)?, &actual, report)?;
                 } else {
@@ -1034,6 +1061,43 @@ mod tests {
         assert_eq!(ws.sync_project(&tmp.path().join("user"), false).unwrap().restored, [project::LIB]);
         assert_eq!(fs::read(root.join(project::LIB)).unwrap(), bytes);
         assert_eq!(ws.revision(), rev);
+    }
+
+    #[test]
+    fn rejected_merge_does_not_republish_withdrawn_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("graph.db");
+        let user = tmp.path().join("user");
+        let root = tmp.path().join("typst");
+        let path = root.join(project::BIBLIOGRAPHY);
+        fs::create_dir(&root).unwrap();
+        let base = "a: {type: Book}\n";
+        fs::write(&path, base).unwrap();
+        let mut ws = Workspace::open(&db).unwrap();
+        ws.sync_project(&user, false).unwrap();
+        let owner = NodeId::project(ws.store().graph_id());
+        let task = ws.prepare_project(&user, false).unwrap();
+        let set = |text: &str| {
+            let file = task.project_file(owner, project::BIBLIOGRAPHY, text.as_bytes()).unwrap();
+            Op::File(SetFile {
+                node: owner,
+                file: file.id,
+                entry: Some(file),
+            })
+        };
+        let local = format!("{base}b: {{type: Web}}\n");
+        fs::write(&path, &local).unwrap();
+        ws.apply_project(&[set(&format!("{base}c: {{type: Book}}\n"))]).unwrap();
+        let plan = ws.prepare_project(&user, false).unwrap().run().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("c:"));
+        ws.apply_project(&[set(base)]).unwrap();
+        assert!(ws.commit_project(plan).unwrap().is_none());
+        ws.close().unwrap();
+        let mut ws = Workspace::open(db).unwrap();
+        let report = ws.sync_project(&user, false).unwrap();
+        assert_eq!(report.published, [project::BIBLIOGRAPHY]);
+        assert_eq!(fs::read_to_string(path).unwrap(), local);
+        assert!(report.conflicts.is_empty());
     }
 
     #[test]
