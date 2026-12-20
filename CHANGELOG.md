@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.7] - 2026-12-20
+
+
+### Added
+
+- Separate servers from graphs, publish local graphs and rename graphs (#173)
+- #time timestamps in block text (#176)
+- Error cards for broken blocks, and every file a block shown as a gallery (#174)
+- Order-independent merge rules with a convergence harness (#177)
+- Decode and play local audio files (#178)
+- Track position, seek, and change volume and speed (#179)
+- Schema 7 and order-independent sync in the workspace (#180)
+- Link timestamps to recordings, and add /audio, /video and /timestamp (#181)
+- Sync one graph with several servers (#182)
+- Play audio recordings in the page (#184)
+- Play timestamps, insert the current time and remember playback (#185)
+
+
+### Changed
+
+- Design order-independent sync across several servers (#175)
+- **Breaking:** Upgrade notes for schema 7 (#183): opening a graph upgrades it to schema 7 after writing a backup, and older builds can't open it, so sync every device first, then upgrade the app and the server together. Delete Everywhere is hidden for graphs on several servers
+- Linux AAC needs GStreamer plugins, and building needs mise install first (#186)
+
+
+### Fixed
+
+- Let Manage Graphs remove the open graph (#171)
+- Restore the merge state from one snapshot (#187)
+
 ## [0.1.6] - 2026-12-19
 
 
