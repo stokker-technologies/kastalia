@@ -31,6 +31,7 @@ mod app;
 mod backups;
 mod blockref;
 mod board;
+mod builtin;
 mod clipboard;
 mod code;
 mod complete;

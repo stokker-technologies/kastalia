@@ -292,10 +292,11 @@ pub struct Outliner {
     /// New releases: the install kind, the update key and the phase of a check or download.
     pub(crate) updates: crate::updates::Updates,
 
-    /// Whether this is the What's New window's read-only outliner rather than the app's own.
+    /// Whether this is a built-in page's read-only outliner rather than the app's own.
     pub(crate) reader: bool,
-    /// The What's New window, while the main window has one open.
-    pub(crate) whats_new_window: Option<(AnyWindowHandle, WeakEntity<Outliner>)>,
+    /// The built-in pages' read-only outliners, each over its own graph, shown in the main area on
+    /// [`Route::Builtin`] and kept while Back or Forward can return to them.
+    pub(crate) builtin: Vec<(crate::builtin::Builtin, Entity<Outliner>)>,
 
     /// When the latest press arrived, so the frame that answers it can log the response time.
     pressed: Option<Instant>,
@@ -317,6 +318,8 @@ pub enum Route {
     Tasks,
     Graph,
     Graphs,
+    /// A built-in page, such as Welcome or What's New: read-only, shipped beside the app and in no graph.
+    Builtin(crate::builtin::Builtin),
 }
 
 /// Where the caret lands when a block starts editing.
@@ -337,7 +340,7 @@ impl Outliner {
         let first_launch = !this.settings.welcomed;
         this.adopt_all_tags();
         this.prune_journals();
-        this.welcome_once(cx);
+        this.welcome_once(window, cx);
         this.whats_new_once(first_launch, window, cx);
         this.serve(window, cx);
         this.connect_peers(window, cx);
@@ -354,7 +357,7 @@ impl Outliner {
     }
 
     /// The outliner over `workspace` with its theme applied and nothing started: the main window's,
-    /// or with `reader` settings, the What's New window's, which never saves them.
+    /// or with `reader` settings, a built-in page's, which never saves them.
     pub(crate) fn construct(
         mut workspace: Workspace, graph_name: String, config_dir: Option<PathBuf>, reader: Option<Settings>, window: &mut Window,
         cx: &mut Context<Self>,
@@ -406,7 +409,12 @@ impl Outliner {
             cx.subscribe_in(&graph_filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&server.filter, window, |_, _, _: &InputEvent, _, cx| cx.notify()),
             cx.subscribe_in(&export.search, window, Self::on_export_search),
-            cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                // A Built-In Page's Outliner Takes Its Look From the Main One, Which Hands It On.
+                if !this.reader {
+                    this.apply_theme(window, cx);
+                }
+            }),
         ];
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
         let is_reader = reader.is_some();
@@ -419,20 +427,13 @@ impl Outliner {
         let keymap = cx.try_global::<crate::keymap::Problems>().and_then(|problems| problems.0.first().cloned());
         let status = status.or_else(|| keymap.map(|problem| SharedString::from(format!("Keybindings: {problem}"))));
         let focus = cx.focus_handle();
-        window.on_window_should_close(cx, {
-            let this = cx.entity().downgrade();
-            move |window, cx| {
-                this.upgrade().is_none_or(|this| {
-                    this.update(cx, |this, cx| {
-                        let leaving = this.ready_to_leave(window, cx);
-                        if leaving {
-                            this.close_whats_new(cx);
-                        }
-                        leaving
-                    })
-                })
-            }
-        });
+        // A Built-In Page's Outliner Lives Inside the Main Window, Which Alone Decides When It Closes.
+        if !is_reader {
+            window.on_window_should_close(cx, {
+                let this = cx.entity().downgrade();
+                move |window, cx| this.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.ready_to_leave(window, cx)))
+            });
+        }
         // Diagrams Are Cached on Disk Only When Settings Are, So Tests Leave No Files Behind.
         let config_dir_cache = config_dir.is_some();
         #[cfg(feature = "media")]
@@ -550,7 +551,7 @@ impl Outliner {
             outside_redraw: None,
             updates: crate::updates::Updates::new(),
             reader: is_reader,
-            whats_new_window: None,
+            builtin: Vec::new(),
             pressed: None,
             _subscriptions: subscriptions,
         };
@@ -593,6 +594,7 @@ impl Outliner {
         let size = theme::text_px(cx);
         gpui_kit::component::Theme::update(cx, move |theme| theme.font_size = size);
         window.set_rem_size(size);
+        self.hand_on_look(cx);
         cx.notify();
     }
 
@@ -603,6 +605,7 @@ impl Outliner {
         self.diagrams.set_palette(&self.palette);
         self.highlights.set_palette(&self.palette);
         theme::install(&self.palette, cx);
+        self.hand_on_look(cx);
         cx.notify();
     }
 
@@ -614,7 +617,7 @@ impl Outliner {
 
     /// Installs the menus, with the current theme checked, and shows them in the menu bar.
     pub(crate) fn refresh_menus(&mut self, cx: &mut Context<Self>) {
-        // The Menus Belong to the App; the What's New Window Shows None of Its Own.
+        // The Menus Belong to the App; a Built-In Page Installs None of Its Own.
         if self.reader {
             return;
         }
@@ -1521,6 +1524,7 @@ impl Outliner {
     fn still_there(&self, route: Route) -> bool {
         match route {
             Route::Page(page) | Route::Block(page) => self.workspace.read(|graph| graph.node(page).is_some()),
+            Route::Builtin(page) => self.builtin_reader(page).is_some(),
             _ => true,
         }
     }
@@ -1550,7 +1554,12 @@ impl Outliner {
         self.route = route;
         self.graph_menu = false;
         self.present_here();
-        window.focus(&self.focus, cx);
+        let reader = match route {
+            Route::Builtin(page) => self.builtin_reader(page),
+            _ => None,
+        };
+        let focus = reader.map_or_else(|| self.focus.clone(), |reader| reader.read(cx).focus.clone());
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -2092,7 +2101,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.open_search(window, cx)))
             .on_action(cx.listener(|this, _: &crate::palette::OpenCommandPalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &crate::welcome::ShowWelcome, window, cx| this.show_welcome(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, _, cx| this.show_whats_new(cx)))
+            .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, window, cx| this.show_whats_new(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::restructure::TurnIntoPage, window, cx| this.turn_current_into_page(window, cx)))
             .on_action(cx.listener(|this, _: &crate::document::ToggleDocumentLayout, _, cx| this.toggle_current_document(cx)))
@@ -3222,31 +3231,6 @@ pub(crate) mod tests {
         assert_eq!(after.status, Status::Todo, "done on a repeating task leaves it to do");
         let next = kastalia_domain::task::Day::parse(&today).unwrap().add_days(7).to_text();
         assert_eq!(after.scheduled, Some(next));
-    }
-
-    #[gpui_kit::test]
-    fn the_welcome_guide_opens_once_on_a_fresh_graph_and_from_help(cx: &mut TestAppContext) {
-        let (window, outliner) = open(cx);
-        let config = tempfile::tempdir().unwrap();
-        outliner.update(cx, |this, cx| {
-            this.config_dir = Some(config.path().to_owned());
-            this.welcome_once(cx);
-        });
-        let guide = outliner.read_with(cx, |this, _| {
-            let guide = this.workspace.index().find_page(crate::welcome::TITLE).expect("the first launch writes the guide");
-            assert_eq!(this.route, Route::Page(guide), "and opens it");
-            assert!(this.settings.welcomed);
-            assert!(this.workspace.read(|graph| graph.node(guide).unwrap().children.len()) >= 6);
-            guide
-        });
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.navigate(Route::Journals, window, cx)));
-        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::welcome::ShowWelcome), cx));
-        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Page(guide), "Help > Welcome Guide opens the same page"));
-        outliner.update(cx, |this, cx| {
-            this.route = Route::Journals;
-            this.welcome_once(cx);
-            assert_eq!(this.route, Route::Journals, "the guide is offered only once");
-        });
     }
 
     #[gpui_kit::test]

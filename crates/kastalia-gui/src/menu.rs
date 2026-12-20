@@ -190,7 +190,7 @@ impl Menus {
             ]),
             Menu::new("Help").items([
                 MenuItem::action("Command Palette…", crate::palette::OpenCommandPalette),
-                MenuItem::action("Welcome Guide", crate::welcome::ShowWelcome),
+                MenuItem::action(crate::welcome::TITLE, crate::welcome::ShowWelcome),
                 MenuItem::action("What's New", crate::whats_new::ShowWhatsNew),
                 MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
