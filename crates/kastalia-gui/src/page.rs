@@ -503,6 +503,7 @@ impl Outliner {
     /// One block shown inside `hosts`: the embeds and reference lists it is drawn in, outermost
     /// first. A block shown in two places edits only where it was clicked.
     pub(crate) fn render_block_in(&self, id: NodeId, depth: usize, hosts: &[NodeId], cx: &mut Context<Self>) -> AnyElement {
+        let outliner = cx.entity().downgrade();
         let host = hosts.last().copied();
         let editing = self.editing == Some(id) && self.edit_host == host;
         // Markup Is Laid Out Inside the Read, So the Text Is Never Copied Out of the Graph.
@@ -659,7 +660,7 @@ impl Outliner {
                             .cursor_grab()
                             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                             .on_click(zoom)
-                            .context_menu(move |popup, _, _| crate::blockref::bullet_menu(popup, id))
+                            .context_menu(move |popup, _, _| crate::blockref::bullet_menu(popup, id, outliner.clone()))
                             .into_any_element()
                     }),
             )

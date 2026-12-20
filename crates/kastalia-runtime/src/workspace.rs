@@ -605,6 +605,31 @@ impl Workspace {
         Ok(rename)
     }
 
+    /// Turns `block` into a page: the page its text names, created when no page has the title (with
+    /// the pages above a namespaced title), takes the block's children, and the block becomes a link
+    /// to it. Returns the page. Creating pages above a new namespaced title is its own undo step.
+    pub fn block_to_page(&mut self, block: NodeId) -> Result<NodeId> {
+        let principal = self.actor.clone();
+        let title = self
+            .read(|graph| kastalia_domain::restructure::title_of(graph, block))
+            .ok_or(Error::Refused(kastalia_domain::Error::EmptyTitle))?;
+        let mut target = self.read(|graph| graph.find_page(&title));
+        if target.is_none() && namespace::parts(&title).is_some() {
+            target = Some(self.ensure_path(&principal, &title)?);
+        }
+        let (page, empty) = (self.allocate(), self.allocate());
+        let (patch, page) = self.read(|graph| kastalia_domain::restructure::block_to_page(graph, block, &title, target, page, empty))?;
+        self.apply_as(&principal, patch)?;
+        Ok(page)
+    }
+
+    /// Merges page `from` into page `into`: its blocks move to the end of `into`, its title becomes an
+    /// alias of `into` so links to it still arrive, and `from` is deleted, all as one undoable step.
+    pub fn merge_pages(&mut self, from: NodeId, into: NodeId) -> Result<()> {
+        let patch = self.read(|graph| kastalia_domain::restructure::merge_pages(graph, from, into))?;
+        self.apply(patch)
+    }
+
     /// Gives every page still named by a whole namespaced title, as graphs from before page names
     /// and imports have them, its own name and files it under the pages its title names, creating
     /// the ones missing: a page named `Projects/Acme` becomes `Acme` under `Projects`. A page filed

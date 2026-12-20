@@ -247,13 +247,18 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// The menu on a block's bullet: copying a reference to the block or an embed of it.
-pub fn bullet_menu(popup: PopupMenu, block: NodeId) -> PopupMenu {
+/// The menu on a block's bullet: copying a reference to the block or an embed of it, and turning
+/// the block into a page.
+pub fn bullet_menu(popup: PopupMenu, block: NodeId, outliner: WeakEntity<crate::app::Outliner>) -> PopupMenu {
     popup
         .item(PopupMenuItem::new("Copy Block Ref").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(markup::block_ref(block)));
         }))
         .item(PopupMenuItem::new("Copy Block Embed").on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(markup::block_embed(block)));
+        }))
+        .separator()
+        .item(PopupMenuItem::new("Turn Into Page").on_click(move |_, window, cx| {
+            outliner.update(cx, |this, cx| this.turn_into_page(block, window, cx)).ok();
         }))
 }

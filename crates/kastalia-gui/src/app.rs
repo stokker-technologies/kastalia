@@ -2059,6 +2059,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &crate::welcome::ShowWelcome, window, cx| this.show_welcome(window, cx)))
             .on_action(cx.listener(|this, _: &crate::whats_new::ShowWhatsNew, _, cx| this.show_whats_new(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::restructure::TurnIntoPage, window, cx| this.turn_current_into_page(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::CollapseBlock, window, cx| this.fold_current(true, window, cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ExpandBlock, window, cx| this.fold_current(false, window, cx)))
@@ -2806,6 +2807,52 @@ pub(crate) mod tests {
             assert_eq!(this.remind("2026-12-21", 9, cx).len(), 1, "and again the next day");
             this.set_reminders(false, cx);
             assert!(this.remind("2026-12-22", 9, cx).is_empty(), "off means off");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_block_turns_into_a_page_and_pages_merge_in_one_undo_each(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (notes, first, child) = outliner.update(cx, |this, _| {
+            let notes = this.workspace.page("Notes").unwrap();
+            let first = this.workspace.read(|graph| graph.node(notes).unwrap().children[0]);
+            this.workspace
+                .apply(EditBlock {
+                    block: first,
+                    content: "Trip to Rome".into(),
+                })
+                .unwrap();
+            let child = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(first, 0, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block: child,
+                    parent: first,
+                    order,
+                    content: "book flights".into(),
+                })
+                .unwrap();
+            (notes, first, child)
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.turn_into_page(first, window, cx)));
+        let rome = outliner.read_with(cx, |this, _| {
+            let rome = this.workspace.index().find_page("Trip to Rome").expect("the block's text names the new page");
+            this.workspace.read(|graph| {
+                assert_eq!(graph.node(first).unwrap().content, "[[Trip to Rome]]");
+                assert_eq!(graph.node(rome).unwrap().children, [child], "the children move to the page");
+            });
+            rome
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::app::UndoEdit), cx));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.index().find_page("Trip to Rome").is_none(), "one undo takes it back");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().children.clone()), [child]);
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::app::RedoEdit), cx));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.merge_page(rome, "Notes", window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.index().find_page("Trip to Rome"), Some(notes), "the merged title is now an alias");
+            assert!(this.workspace.read(|graph| graph.node(notes).unwrap().children.contains(&child)));
         });
     }
 

@@ -128,6 +128,13 @@ page, and its linked references and reference count include links written with a
 own title always wins over another page's alias. Markdown import reads Logseq's `alias::` and
 Obsidian's `aliases` into it.
 
+`kastalia_domain::restructure` reshapes pages as one `Patch` of plain operations each, so one undo
+takes it back and sync sees ordinary moves. Turn Into Page (a bullet's menu, Edit > Turn Block Into
+Page) makes the page the block's text names, or uses the existing one, moves the block's children to
+the end of it and leaves the block as a link to it. Merge Into Page… (the page menu) moves a page's
+blocks to the end of another page, adds its title and aliases to that page's aliases so links keep
+arriving, and deletes it. An empty block alone on the receiving page gives way to the moved blocks.
+
 ## Metadata
 
 Pages and blocks describe themselves in the shape Harmos' `Metadata` and dokime use, so All Pages,

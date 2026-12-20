@@ -68,6 +68,7 @@ mod publish;
 mod registry;
 mod reminders;
 mod rename;
+mod restructure;
 mod search;
 mod security;
 mod selection;

@@ -84,6 +84,9 @@ pub enum Error {
 
     #[error("the template {0:?} has no blocks to insert")]
     EmptyTemplate(String),
+
+    #[error("page {0} cannot be merged into itself or take a block that is already on it")]
+    SamePage(NodeId),
 }
 
 /* === Traits === */
