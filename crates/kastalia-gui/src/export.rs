@@ -13,9 +13,9 @@
 // dialog. It lists the pages as their tree, then the journals, with the open page and the pages
 // filed under it ticked; ticking a page ticks its branch. The ticked pages export as one PDF in
 // tree order, each page's children after it. The dialog also picks the format, then asks where
-// to save; the template is the one chosen in Settings. D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
-// outlined, because D2 must never run in the app's process. Templates are `.typ` files or folders
-// in the config directory's `templates` folder.
+// to save; the template is the Typst folder's `template.typ` (see `typst_folder`). D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
+// outlined, because D2 must never run in the app's process. The PDF is
+// compiled in a worker too.
 
 /* === Modules === */
 
@@ -42,13 +42,9 @@ use crate::system;
 use crate::theme::{Palette, ui};
 use kastalia_domain::NodeId;
 use kastalia_domain::namespace::Hierarchy;
-use kastalia_export::{Diagram, Diagrams, Exporter, Prepared, Standard, Template};
+use kastalia_export::{Diagram, Diagrams, Exporter, Prepared, Standard};
 
 /* === Constants === */
-
-/// The template written next to the user's templates as a starting point. Its `.sample` extension
-/// keeps it out of the list until it is copied to a `.typ` file.
-const EXAMPLE: &str = include_str!("../../../docs/templates/example.typ");
 
 /// Pages listed at once; typing narrows the list.
 const LISTED: usize = 200;
@@ -404,9 +400,13 @@ impl Outliner {
         self.export.busy = true;
         self.export.error = None;
         cx.notify();
-        let template = self.export_template_path(ids.first().copied());
+        // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
+        let project = self.typst.project.clone();
+        let checked = project.clone();
         let drawing =
-            cx.background_spawn(async move { (draw_diagrams(&service, &sources, &theme), check_snippets(&typst, snippet_sources)) });
+            cx.background_spawn(
+                async move { (draw_diagrams(&service, &sources, &theme), check_snippets(&typst, &checked, snippet_sources)) },
+            );
         cx.spawn_in(window, async move |this, cx| {
             let ((diagrams, undrawn), snippets) = drawing.await;
             let Ok((prepared, title)) = this.update(cx, |this, _| {
@@ -423,12 +423,8 @@ impl Outliner {
             let target = path.clone();
             let written = cx
                 .background_spawn(async move {
-                    let template = match template? {
-                        Some(path) => Template::load(&path).map_err(|error| error.to_string())?,
-                        None => Template::default(),
-                    };
                     let (prepared, blobs) = prepared.map_err(|error| error.to_string())?;
-                    let pdf = Exporter::new().export(&prepared.read_images(blobs.as_ref()), &template, standard);
+                    let pdf = Exporter::new().export_project(&prepared.read_images(blobs.as_ref()), &project, standard);
                     std::fs::write(&target, pdf.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
                 })
                 .await;
@@ -462,27 +458,6 @@ impl Outliner {
         }
     }
 
-    /// Where the template for exporting `page` is: the page's own choice in Page Settings, else the
-    /// one chosen in Settings, or `None` for the built-in one. The template is read from disk at
-    /// each export, so edits apply at once.
-    fn export_template_path(&self, page: Option<NodeId>) -> Result<Option<PathBuf>, String> {
-        let own = page.and_then(|page| self.page_export_template(page));
-        let name = match own.as_deref() {
-            Some(kastalia_domain::layout::BUILT_IN_TEMPLATE) => return Ok(None),
-            Some(name) => name,
-            None => match &self.settings.export_template {
-                Some(name) => name.as_str(),
-                None => return Ok(None),
-            },
-        };
-        let found =
-            self.templates_dir().and_then(|dir| kastalia_export::template::discover(&dir).into_iter().find(|(found, _)| found == name));
-        let Some((_, path)) = found else {
-            return Err(format!("the export template {name} is no longer in the templates folder; choose another in Settings"));
-        };
-        Ok(Some(path))
-    }
-
     /// The export template `page` chose for itself, if any.
     pub(crate) fn page_export_template(&self, page: NodeId) -> Option<String> {
         self.workspace.read(|graph| {
@@ -490,48 +465,9 @@ impl Outliner {
             Some(property.value.trim().to_owned()).filter(|name| !name.is_empty())
         })
     }
-
-    /// Where export templates live: the config directory's `templates` folder.
-    pub(crate) fn templates_dir(&self) -> Option<PathBuf> {
-        self.config_dir.as_ref().map(|dir| dir.join("templates"))
-    }
-
-    /// The names of the templates in the templates folder, sorted.
-    pub(crate) fn export_templates(&self) -> Vec<String> {
-        self.templates_dir()
-            .map(|dir| kastalia_export::template::discover(&dir).into_iter().map(|(name, _)| name).collect())
-            .unwrap_or_default()
-    }
-
-    /// Chooses the export template; `None` is the built-in one.
-    pub(crate) fn set_export_template(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        self.settings.export_template = name;
-        self.save_settings();
-        cx.notify();
-    }
-
-    /// Opens the templates folder in the system's file manager, creating it with the example first.
-    pub(crate) fn open_templates_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(dir) = self.templates_dir() else { return };
-        if let Err(error) = prepare_templates(&dir) {
-            self.status = Some(format!("Cannot create {}: {error}", dir.display()).into());
-            cx.notify();
-            return;
-        }
-        cx.open_with_system(&dir);
-    }
 }
 
 /* === Public Functions === */
-
-/// Creates the templates folder with the example template, when it does not exist yet.
-pub(crate) fn prepare_templates(dir: &Path) -> std::io::Result<()> {
-    if dir.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("example.typ.sample"), EXAMPLE)
-}
 
 /* === Private Functions === */
 
@@ -621,7 +557,9 @@ fn blocks(count: usize) -> String {
 /// a source that does not draw is left out, to be printed as code, and counted.
 /// The Typst snippets among `sources` that typeset in the sandbox within its limits, so the export
 /// may run them; the rest print as their source.
-fn check_snippets(service: &kastalia_math::snippet::Snippets, sources: Vec<String>) -> kastalia_export::Snippets {
+fn check_snippets(
+    service: &kastalia_math::snippet::Snippets, project: &kastalia_typst::Project, sources: Vec<String>,
+) -> kastalia_export::Snippets {
     sources
         .into_iter()
         .filter(|source| {
@@ -631,7 +569,7 @@ fn check_snippets(service: &kastalia_math::snippet::Snippets, sources: Vec<Strin
                 scale: 1.,
                 ink: [0, 0, 0, 255],
             };
-            let typeset = service.get(&request).is_ok();
+            let typeset = service.get(crate::snippet::job(&request, project)).is_ok();
             if !typeset {
                 tracing::warn!(%source, "a Typst snippet does not typeset, so the export prints its source");
             }

@@ -75,10 +75,13 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, BTreeSet<String>>,
 
-    /// The PDF export template, by name, from the config directory's `templates` folder; none is the
-    /// built-in one.
+    /// The PDF template chosen before templates moved to the `typst` folder, until it is copied there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_template: Option<String>,
+
+    /// The editor Typst folders open in.
+    #[serde(skip_serializing_if = "TypstEditor::is_default")]
+    pub typst_editor: TypstEditor,
 
     /// Player controls and local listening history.
     #[serde(skip_serializing_if = "Playback::is_default")]
@@ -212,6 +215,17 @@ pub enum Panel {
     Outline,
 }
 
+/// An editor that can open a Typst folder.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TypstEditor {
+    /// What the system opens folders with.
+    #[default]
+    System,
+    Zed,
+    VsCode,
+}
+
 /* === Traits === */
 
 /* === Implementations === */
@@ -231,6 +245,22 @@ impl Panel {
 
     fn is_default(&self) -> bool {
         *self == Panel::default()
+    }
+}
+
+impl TypstEditor {
+    pub const ALL: [Self; 3] = [Self::System, Self::Zed, Self::VsCode];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::System => "System Default",
+            Self::Zed => "Zed",
+            Self::VsCode => "VS Code",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

@@ -3,7 +3,13 @@
 Edit a graph's Typst files in your usual editor. For a graph in its own folder, open
 `typst/` beside `graph.db`. A loose database such as `notes.db` uses `notes.typst/`.
 To share defaults across your graphs on this device, use the `typst/` folder beside
-`settings.toml`. Both folders can be absent. Creating a starter project writes only missing
+`settings.toml`.
+
+In the app, **Graph > Open Typst Folder** opens the graph's folder and **Graph > Open My Typst
+Folder** the one for every graph. Both write missing starter files first. **Settings > Typst** picks
+the editor they open in: the system default, Zed or VS Code. A saved file is typeset again at once.
+
+Both folders can be absent. Creating a starter project writes only missing
 copies of `typst.toml` and `lib.typ`.
 
 ## Files
@@ -30,6 +36,20 @@ override a module imported by the user library. Typst modules have their own sco
 a dependency explicitly inside a module that uses it. A template can use
 `#import "/lib.typ": *` to access the effective library. The manifest does not install a package.
 
+## Built-in Helpers
+
+Every snippet and PDF worker serves the same [built-in module](../crates/kastalia-typst/src/kastalia.typ)
+at `/kastalia.typ`, even without a project. PDF exports import it automatically. In a snippet
+or a project module such as `anki.typ`, import the helpers where you use them.
+
+```typst
+#import "/kastalia.typ": *
+#let card(body) = reference(body)
+```
+
+The root path is reserved. Both user and graph copies of `kastalia.typ` at the root are
+skipped and reported. A file such as `modules/kastalia.typ` remains an ordinary module.
+
 For the Anki integration, use the same `Project::load(user, graph)` snapshot, resolve
 `ANKI` in `Project::files()`, and send the snapshot to a bounded worker. Use the content
 fingerprint in cache keys. Reload on changes to either folder. The project loader never
@@ -45,7 +65,7 @@ Review files before trusting a workspace in an external editor.
 Use up to 256 files and 64 MiB per tree and in the combined project. The permitted extensions
 are `.typ`, `.toml`, `.yaml`, `.yml`, `.bib`, `.csl`, `.json`, `.csv`, `.txt`, `.md`, `.markdown`,
 `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`, `.tif`, `.tiff`, `.ttf`, `.otf` and `.ttc`.
-The renderer reserves `/kastalia.typ`. Paths may use up to 4096 UTF-8 bytes and each name up to 255. Hidden names beginning
+Paths may use up to 4096 UTF-8 bytes and each name up to 255. Hidden names beginning
 with a dot, links, junctions, nonportable names and case collisions are skipped and reported.
 Use slash-separated relative paths. A leading slash in Typst code refers to the virtual root.
 

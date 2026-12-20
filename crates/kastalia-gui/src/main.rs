@@ -96,6 +96,7 @@ mod tasks;
 mod templates;
 mod text;
 mod theme;
+mod typst_folder;
 mod unused;
 mod updates;
 mod views;
@@ -216,6 +217,9 @@ fn main() -> ExitCode {
     }
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_math::snippet::WORKER_FLAG) {
         return kastalia_math::snippet::serve();
+    }
+    if let Some(code) = kastalia_export::worker::dispatch() {
+        return code;
     }
     if std::env::args_os().nth(1).is_some_and(|argument| argument == IMPORT_FLAG) {
         let mut arguments = std::env::args_os().skip(2).map(PathBuf::from);

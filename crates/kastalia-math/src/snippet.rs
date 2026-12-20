@@ -14,7 +14,7 @@
 // `Snippets` hands each to a worker, the app's own executable started with `WORKER_FLAG`, which
 // answers with an image or with Typst's message, and is stopped if it runs past `TIME_LIMIT`. The
 // worker arms [`Limited`], the app's global allocator, so an allocation past `MEMORY_LIMIT` fails
-// and ends it. Its world can read only the supplied project, with no packages or clock.
+// and ends it. Its world can read only the built-in helpers and supplied project, with no packages or clock.
 // The cache key includes the project fingerprint, source, size, scale and ink.
 
 /* === Modules === */
@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // Third Party Imports
-use kastalia_typst::Project;
+use kastalia_typst::{HELPERS, HELPERS_PATH, Project};
 use serde::{Deserialize, Serialize};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
@@ -137,9 +137,9 @@ struct Key {
     ink: [u8; 4],
 }
 
-/// The worker's answer, before the pixels.
+/// The header for a snippet reply. Only this reply kind carries RGBA pixels.
 #[derive(Debug, Serialize, Deserialize)]
-enum Header {
+enum SnippetHeader {
     Snippet { width: f32, height: f32, baseline: f32, pixel_width: u32, pixel_height: u32 },
     Invalid(String),
 }
@@ -294,7 +294,7 @@ impl Snippets {
         let output = output.as_slice();
         #[cfg(test)]
         let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default();
-        read_answer(output)
+        read_snippet(output)
     }
 }
 
@@ -349,6 +349,9 @@ impl World for Sheet<'_> {
             return Err(FileError::AccessDenied);
         }
         let path = id.vpath().get_without_slash();
+        if path == HELPERS_PATH {
+            return Ok(Bytes::new(HELPERS.as_bytes()));
+        }
         self.project.and_then(|p| p.files().get(path)).map(|data| Bytes::new(data.clone())).ok_or(FileError::AccessDenied)
     }
 
@@ -409,21 +412,27 @@ pub fn serve() -> std::process::ExitCode {
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return std::process::ExitCode::FAILURE;
     }
-    let job = match input.strip_prefix(&[0]) {
-        Some(binary) => bincode::deserialize::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
-        None => serde_json::from_slice::<Request>(&input).ok().map(|request| (request, None)),
-    };
-    let Some((request, project)) = job else { return std::process::ExitCode::FAILURE };
-    drop(input);
-    let answer = write_answer(&typeset(Job {
-        request: &request,
-        project: project.as_ref(),
-    }));
+    let Some(answer) = answer(input) else { return std::process::ExitCode::FAILURE };
     let mut stdout = std::io::stdout().lock();
     match stdout.write_all(&answer).and_then(|_| stdout.flush()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(_) => std::process::ExitCode::FAILURE,
     }
+}
+
+/* === Private Functions === */
+
+/// Dispatch the request before choosing the reply format.
+fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
+    let (request, project) = match input.strip_prefix(&[0]) {
+        Some(binary) => bincode::deserialize::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
+        None => serde_json::from_slice::<Request>(&input).ok().map(|request| (request, None)),
+    }?;
+    drop(input);
+    Some(write_snippet(&typeset(Job {
+        request: &request,
+        project: project.as_ref(),
+    })))
 }
 
 /// Typesets `request` in this process. Snippets may run Typst code, so only the worker calls this;
@@ -504,8 +513,6 @@ fn typeset<'a>(job: impl Into<Job<'a>>) -> Result<Snippet> {
     })
 }
 
-/* === Private Functions === */
-
 /// The Typst document for one snippet: a page that fits it, with no margin or fill, its text in
 /// the app's font, size and ink, so it sits in a line of block text.
 fn document(request: &Request) -> String {
@@ -522,10 +529,24 @@ fn document(request: &Request) -> String {
     )
 }
 
-fn write_answer(answer: &Result<Snippet>) -> Vec<u8> {
+/// Each reply kind defines its own JSON header and may append a binary payload.
+fn write_frame(header: &impl Serialize, payload: &[u8]) -> Vec<u8> {
+    let mut out = serde_json::to_vec(header).unwrap_or_default();
+    out.push(b'\n');
+    out.extend_from_slice(payload);
+    out
+}
+
+fn read_frame<'a, H: Deserialize<'a>>(output: &'a [u8]) -> Result<(H, &'a [u8])> {
+    let newline = output.iter().position(|&byte| byte == b'\n').ok_or(Error::Stopped)?;
+    let header = serde_json::from_slice(&output[..newline]).map_err(|_| Error::Stopped)?;
+    Ok((header, &output[newline + 1..]))
+}
+
+fn write_snippet(answer: &Result<Snippet>) -> Vec<u8> {
     let (header, pixels) = match answer {
         Ok(snippet) => (
-            Header::Snippet {
+            SnippetHeader::Snippet {
                 width: snippet.width,
                 height: snippet.height,
                 baseline: snippet.baseline,
@@ -534,28 +555,23 @@ fn write_answer(answer: &Result<Snippet>) -> Vec<u8> {
             },
             snippet.rgba.as_slice(),
         ),
-        Err(error) => (Header::Invalid(error.to_string()), &[][..]),
+        Err(error) => (SnippetHeader::Invalid(error.to_string()), &[][..]),
     };
-    let mut out = serde_json::to_vec(&header).unwrap_or_default();
-    out.push(b'\n');
-    out.extend_from_slice(pixels);
-    out
+    write_frame(&header, pixels)
 }
 
-fn read_answer(output: &[u8]) -> Result<Snippet> {
-    let newline = output.iter().position(|&byte| byte == b'\n').ok_or(Error::Stopped)?;
-    let header: Header = serde_json::from_slice(&output[..newline]).map_err(|_| Error::Stopped)?;
-    let pixels = &output[newline + 1..];
+fn read_snippet(output: &[u8]) -> Result<Snippet> {
+    let (header, pixels) = read_frame(output)?;
     match header {
-        Header::Invalid(message) => Err(Error::Typst(message)),
-        Header::Snippet {
+        SnippetHeader::Invalid(message) => Err(Error::Typst(message)),
+        SnippetHeader::Snippet {
             width,
             height,
             baseline,
             pixel_width,
             pixel_height,
         } => {
-            if pixels.len() != pixel_width as usize * pixel_height as usize * 4 {
+            if (pixel_width as usize).checked_mul(pixel_height as usize).and_then(|count| count.checked_mul(4)) != Some(pixels.len()) {
                 return Err(Error::Stopped);
             }
             Ok(Snippet {
@@ -595,14 +611,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn project_worker() {
-        let service = Snippets::with_worker(vec![
+    fn worker() -> Snippets {
+        Snippets::with_worker(vec![
             std::env::current_exe().unwrap(),
             "--exact".into(),
             "snippet::tests::child".into(),
             "--nocapture".into(),
-        ]);
+        ])
+    }
+
+    #[test]
+    fn helpers_are_available_with_and_without_a_project() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("kastalia.typ"), "#panic()").unwrap();
+        std::fs::write(root.join("anki.typ"), "#import \"/kastalia.typ\": *\n#let card(body) = reference(body)").unwrap();
+        let project = Project::load(&root.join("user"), root).unwrap();
+        assert_eq!(project.skipped, ["kastalia.typ"]);
+        let block = request("#import \"anki.typ\": card\n#card[Notes]");
+        let card = service.get(block.with_project(&project));
+        let direct = service.get(&request("#import \"/kastalia.typ\": *\n#reference[Notes]"));
+        assert_eq!(card.as_ref().as_ref().unwrap(), direct.as_ref().as_ref().unwrap());
+    }
+
+    #[test]
+    fn project_worker() {
+        let service = worker();
         let tmp = tempfile::tempdir().unwrap();
         let user = tmp.path().join("user");
         let graph = tmp.path().join("graph");
@@ -666,9 +701,18 @@ mod tests {
     #[::core::prelude::v1::test]
     fn answers_survive_the_trip_from_the_worker() {
         let snippet = typeset(&request("#underline[x]")).unwrap();
-        assert_eq!(read_answer(&write_answer(&Ok(snippet.clone()))), Ok(snippet));
-        assert_eq!(read_answer(&write_answer(&Err(Error::Typst("bad".into())))), Err(Error::Typst("bad".into())));
-        assert_eq!(read_answer(b"garbage"), Err(Error::Stopped));
+        assert_eq!(read_snippet(&write_snippet(&Ok(snippet.clone()))), Ok(snippet));
+        assert_eq!(read_snippet(&write_snippet(&Err(Error::Typst("bad".into())))), Err(Error::Typst("bad".into())));
+        assert_eq!(read_snippet(b"garbage"), Err(Error::Stopped));
+    }
+
+    #[test]
+    fn a_reply_can_carry_structured_data_without_pixels() {
+        let frame = write_frame(&["one", "two\nlines"], &[]);
+        let (items, payload) = read_frame::<Vec<String>>(&frame).unwrap();
+        assert_eq!(items, ["one", "two\nlines"]);
+        assert!(payload.is_empty());
+        assert_eq!(read_snippet(&frame), Err(Error::Stopped));
     }
 
     #[::core::prelude::v1::test]

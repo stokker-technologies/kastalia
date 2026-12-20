@@ -39,7 +39,7 @@ use gpui_kit::*;
 
 use crate::app::{Outliner, Route};
 use crate::components::{h_stack, v_stack};
-use crate::settings::Choice;
+use crate::settings::{Choice, TypstEditor};
 use crate::sidebar::NAVIGATION;
 use crate::theme::{MONO, Palette, ui};
 
@@ -176,13 +176,13 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                let [appearance, editor_page, sidebar_page, pdf_export, graphs, server, security, updates] = pages(&entity, window, cx);
+                let [appearance, editor_page, sidebar_page, typst_page, graphs, server, security, updates] = pages(&entity, window, cx);
                 Settings::new("settings")
                     .state(&state)
                     .sidebar_width(sidebar)
                     .with_group_variant(GroupBoxVariant::Outline)
                     .section(SettingSection::new("General").page(appearance).page(editor_page).page(sidebar_page))
-                    .section(SettingSection::new("Content").page(pdf_export))
+                    .section(SettingSection::new("Content").page(typst_page))
                     .section(SettingSection::new("System").page(graphs).page(server).page(security).page(updates))
                     .into_any_element()
             }
@@ -206,7 +206,7 @@ fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [Setti
         appearance(entity),
         editor(entity),
         sidebar(entity),
-        pdf_export(entity, cx),
+        typst(entity),
         graphs(entity),
         crate::server_settings::settings_page(entity, cx),
         crate::security::settings_page(entity, window, cx),
@@ -472,51 +472,55 @@ fn sidebar(entity: &Entity<Outliner>) -> SettingPage {
         .group(SettingGroup::new().title("Right Sidebar").item(right.item()))
 }
 
-/// PDF Export: the template exports use, and the folder templates are kept in.
-fn pdf_export(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
-    let this = entity.read(cx);
-    let missing = this.settings.export_template.clone().filter(|name| !this.export_templates().contains(name));
-    let description = match missing {
-        Some(name) => format!("The template {name} is no longer in the templates folder, so exports fail until another is chosen."),
-        None => "The Typst template PDF exports are set in.".to_owned(),
-    };
-    let template = {
+/// Typst: the editor Typst folders open in, and the folders themselves.
+fn typst(entity: &Entity<Outliner>) -> SettingPage {
+    let editor = {
         let outliner = entity.downgrade();
-        Row::new("Export Template", move |_, cx| {
+        Row::new("Open Typst Files In", move |_, cx| {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
-            let this = entity.read(cx);
-            let current = this.settings.export_template.clone();
-            let choices = std::iter::once(("Default".to_owned(), None))
-                .chain(this.export_templates().into_iter().map(|name| (name.clone(), Some(name))))
-                .map(|(name, choice)| {
-                    let (outliner, checked) = (entity.downgrade(), choice == current);
+            let current = entity.read(cx).settings.typst_editor;
+            let choices = TypstEditor::ALL
+                .map(|choice| {
+                    let outliner = entity.downgrade();
                     let pick: Pick = Rc::new(move |_, cx| {
-                        let choice = choice.clone();
-                        outliner.update(cx, |this, cx| this.set_export_template(choice, cx)).ok();
+                        outliner.update(cx, |this, cx| this.set_typst_editor(choice, cx)).ok();
                     });
-                    (name, checked, pick)
+                    (choice.title().to_owned(), choice == current, pick)
                 })
-                .collect();
-            dropdown("export-template", choices).into_any_element()
+                .into();
+            dropdown("typst-editor", choices).into_any_element()
         })
-        .description(description)
-        .keywords(["pdf"])
+        .description("The editor the folders below open in.")
+        .keywords(["editor", "zed", "vs code", "vscode"])
         .resets(
-            reader(entity, false, |this, _| this.settings.export_template.is_some()),
-            writer(entity, |this, _, cx| this.set_export_template(None, cx)),
+            reader(entity, false, |this, _| this.settings.typst_editor != TypstEditor::default()),
+            writer(entity, |this, _, cx| this.set_typst_editor(TypstEditor::default(), cx)),
         )
     };
-    let folder = {
+    let folder = |title, id: &'static str, description, open: fn(&mut Outliner, &mut Context<Outliner>)| {
         let outliner = entity.downgrade();
-        Row::new("Templates Folder", move |_, _| {
+        Row::new(title, move |_, _| {
             let outliner = outliner.clone();
-            Button::new("open-templates").label("Open Folder").small().outline().on_click(move |_, _, cx| {
-                outliner.update(cx, |this, cx| this.open_templates_folder(cx)).ok();
+            Button::new(id).label("Open Folder").small().outline().on_click(move |_, _, cx| {
+                outliner.update(cx, open).ok();
             })
         })
-        .description("Typst files, or folders with a template.typ, in this folder are listed as templates.")
+        .description(description)
+        .keywords(["pdf", "template", "lib.typ"])
     };
-    page("PDF Export").group(SettingGroup::new().item(template.item()).item(folder.item()))
+    let graph = folder(
+        "This Graph's Typst Folder",
+        "open-graph-typst",
+        "lib.typ is imported into every block and template.typ sets PDF exports. Syncs with the graph.",
+        Outliner::open_typst_folder,
+    );
+    let user = folder(
+        "My Typst Folder",
+        "open-user-typst",
+        "The same files for all your graphs on this device. A graph's own files win.",
+        Outliner::open_user_typst_folder,
+    );
+    page("Typst").group(SettingGroup::new().item(editor.item()).item(graph.item()).item(user.item()))
 }
 
 /// Graphs: a way to Manage Graphs, where each graph's settings live.

@@ -41,6 +41,10 @@ pub const TEMPLATE: &str = "template.typ";
 pub const BIBLIOGRAPHY: &str = "bibliography.yml";
 pub const ANKI: &str = "anki.typ";
 
+/// Reserved at the virtual root in every worker, including requests without a project.
+pub const HELPERS_PATH: &str = "kastalia.typ";
+pub const HELPERS: &str = include_str!("kastalia.typ");
+
 const MAX_PATH_BYTES: usize = 4096;
 const MANIFEST: &str = "[package]\nname = \"kastalia\"\nversion = \"0.1.0\"\nentrypoint = \"lib.typ\"\n";
 const START: &str = "// Definitions here are available in blocks and PDF exports.\n// #let accent(body) = text(fill: blue, body)\n";
@@ -178,7 +182,7 @@ pub fn scaffold(root: &Path) -> Result<()> {
 pub fn allowed(name: &str) -> bool {
     name.len() <= MAX_PATH_BYTES
         && name.split('/').all(component)
-        && !name.eq_ignore_ascii_case("kastalia.typ")
+        && !name.eq_ignore_ascii_case(HELPERS_PATH)
         && name.rsplit('/').next().and_then(|part| part.rsplit_once('.')).is_some_and(|(_, ext)| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
@@ -395,6 +399,8 @@ mod tests {
             "a.typ.",
             "a.typ ",
             ".vscode/tasks.json",
+            "kastalia.typ",
+            "KASTALIA.TYP",
             "a/.b/x.csv",
             "x.cmd",
             "a.exe",
@@ -402,7 +408,7 @@ mod tests {
         ] {
             assert!(!allowed(name), "{name:?}");
         }
-        for name in ["lib.typ", "data/a.YML", "A/Été.ttf", "styles/ieee.csl", "refs.bib", "chart.svg"] {
+        for name in ["lib.typ", "modules/kastalia.typ", "data/a.YML", "A/Été.ttf", "styles/ieee.csl", "refs.bib", "chart.svg"] {
             assert!(allowed(name), "{name}");
         }
         assert_eq!(collisions(["A/foo.typ", "a/bar.typ", "c.typ", "C.TYP", "c.md"]).len(), 4);

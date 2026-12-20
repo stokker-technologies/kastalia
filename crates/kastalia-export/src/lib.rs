@@ -38,6 +38,7 @@ use std::collections::HashMap;
 // Third Party Imports
 use kastalia_blobs::BlobStore;
 use kastalia_domain::{Graph, NodeId};
+use kastalia_typst::{HELPERS, HELPERS_PATH};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Duration, Smart};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
@@ -61,9 +62,6 @@ const FONTS: [&[u8]; 5] = [
     include_bytes!("../../../assets/fonts/roboto-mono.ttf"),
     include_bytes!("../../../assets/fonts/newcm-math.otf"),
 ];
-
-/// The built-in helpers and default page style every export imports before its template.
-const HELPERS: &str = include_str!("kastalia.typ");
 
 /// The document of a figure: one page the size of the picture, with no margin.
 const FIGURE: &str = "#set page(width: auto, height: auto, margin: 0pt)\n#image(\"/figure.svg\")\n";
@@ -193,10 +191,8 @@ impl Compiler {
     /// drawing. Text in `svg` must already be outlines: the page brings no fonts for it.
     pub fn figure(&self, svg: &str, standard: Standard) -> Result<Vec<u8>> {
         let figure = path_id("/figure.svg");
-        let assets = Assets {
-            files: HashMap::from([(figure, Bytes::new(svg.as_bytes().to_vec()))]),
-            ..Assets::default()
-        };
+        let mut assets = Assets::new(&Template::default())?;
+        assets.files.insert(figure, Bytes::new(svg.as_bytes().to_vec()));
         let sheet = Sheet {
             exporter: self,
             source: Source::new(main_id(), FIGURE.to_owned()),
@@ -267,10 +263,11 @@ impl Prepared {
 impl Assets {
     /// The helpers and `template`'s files, served where the document imports them.
     fn new(template: &Template) -> Result<Self> {
-        let helpers = path_id("/kastalia.typ");
+        let helpers = path_id(HELPERS_PATH);
         let entry = path_id(&format!("/{}", template::ENTRY));
         let mut assets = Self {
             sources: HashMap::from([(helpers, Source::new(helpers, HELPERS.to_owned())), (entry, Source::new(entry, String::new()))]),
+            files: HashMap::from([(helpers, Bytes::new(HELPERS.as_bytes()))]),
             ..Self::default()
         };
         for (path, bytes) in &template.files {
@@ -395,6 +392,16 @@ mod tests {
     use super::*;
     use kastalia_blobs::Memory;
     use kastalia_domain::{File, Node, Property, PropertyKind};
+
+    #[test]
+    fn template_cannot_replace_the_built_in_helpers() {
+        let mut template = Template::default();
+        template.files.insert("kastalia.typ".into(), b"#panic()".to_vec());
+        let assets = Assets::new(&template).unwrap();
+        let id = path_id("/kastalia.typ");
+        assert_eq!(assets.sources[&id].text(), HELPERS);
+        assert_eq!(assets.files[&id].as_slice(), HELPERS.as_bytes());
+    }
 
     #[test]
     fn carrier_is_never_an_export_page() {

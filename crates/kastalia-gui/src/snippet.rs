@@ -34,7 +34,8 @@ use image::{Frame, RgbaImage};
 use crate::app::Outliner;
 use crate::math::Shown;
 use crate::theme::TEXT_SIZE;
-use kastalia_math::snippet::Request;
+use kastalia_math::snippet::{Job, Request};
+use kastalia_typst::Project;
 
 /* === Constants === */
 
@@ -54,6 +55,9 @@ const IMAGE_LIMIT: usize = 512;
 /// The snippets of the open window, at its scale and text zoom.
 pub struct Snippets {
     service: Arc<kastalia_math::snippet::Snippets>,
+
+    /// The Typst files every snippet is typeset with.
+    project: RefCell<Arc<Project>>,
     scale: Cell<f32>,
     zoom: Cell<f32>,
 
@@ -98,6 +102,7 @@ impl Snippets {
     pub fn with_service(service: kastalia_math::snippet::Snippets) -> Self {
         Self {
             service: Arc::new(service),
+            project: RefCell::default(),
             scale: Cell::new(1.),
             zoom: Cell::new(1.),
             generation: Cell::new(0),
@@ -113,6 +118,14 @@ impl Snippets {
         if scale != self.scale.get() || zoom != self.zoom.get() {
             self.scale.set(scale);
             self.zoom.set(zoom);
+            self.retire();
+        }
+    }
+
+    /// Typesets with the Typst files of `project` from now on, every snippet on screen again.
+    pub fn set_project(&self, project: Arc<Project>) {
+        if project.fingerprint() != self.project.borrow().fingerprint() {
+            self.project.replace(project);
             self.retire();
         }
     }
@@ -141,7 +154,7 @@ impl Snippets {
             ink: key.ink,
         };
         // An Answer the Service Already Holds Needs No Worker.
-        if let Some(answer) = self.service.cached(&request) {
+        if let Some(answer) = self.service.cached(job(&request, &self.project.borrow())) {
             let state = state_of(&answer);
             self.states.borrow_mut().insert(key, state.clone());
             return state;
@@ -171,8 +184,8 @@ impl Snippets {
             }
             self.states.borrow_mut().insert(key.clone(), State::Pending);
             self.in_flight.set(self.in_flight.get() + 1);
-            let (service, generation) = (self.service.clone(), self.generation.get());
-            let typesetting = cx.background_spawn(async move { state_of(&service.get(&request)) });
+            let (service, generation, project) = (self.service.clone(), self.generation.get(), self.project.borrow().clone());
+            let typesetting = cx.background_spawn(async move { state_of(&service.get(job(&request, &project))) });
             cx.spawn(async move |this, cx| {
                 let state = typesetting.await;
                 this.update(cx, |this, cx| {
@@ -209,6 +222,11 @@ impl Snippets {
 }
 
 /* === Public Functions === */
+
+/// `request` with the project's files, or on its own when the project has none.
+pub fn job<'a>(request: &'a Request, project: &'a Project) -> Job<'a> {
+    if project.files().is_empty() { Job::from(request) } else { request.with_project(project) }
+}
 
 /* === Private Functions === */
 
