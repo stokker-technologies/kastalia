@@ -76,7 +76,9 @@ have ordered children, a collapsed flag and typed properties. Journal pages carr
 `YYYYMMDD` key. Node ids are UUIDv7. References are parsed from block content, so
 backlinks are derived, not stored as edits. A node can carry attached files: rows with the SHA-256
 of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
-then commits the row as an `AttachFile` edit, so undo detaches it and redo finds the bytes again.
+then adds one child block per file in a single undoable `InsertFiles` edit. Each block holds
+its file row and a `file` fence with a `source blob:<sha-256>` line. Audio and video recordings
+use the same format. The matching row's media type identifies a recording.
 
 A named page can be filed under another through its `parent` page property, which
 `kastalia_domain::namespace` reads as a tree for All Pages, the path above a page's title and its
@@ -439,12 +441,17 @@ incrementally as it edits; blocks at rest are highlighted once per language, tex
 cached (`Highlights`), and blocks over 64 KB stay plain.
 
 Typing `/` at the start of a block or after a space opens the slash palette: Diagrams (D2
-Diagram, Drawing), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File),
+Diagram, Drawing), Insert (Code Block, Math, Page Reference, Tag, Today, Tomorrow, Yesterday, File,
+Audio, Video, Insert Timestamp),
 Format (Strong, Emphasis, Raw) and Templates (Make Template, then one command per template). Each command has a kebab-case id, such as `/d2-diagram`,
 `/code-block` or `/page-ref`, shown beside its Title Case label. Letters after the slash filter by
 id, then by words in the id or label, then by aliases such as `bold`, then by letters in order. Up and Down move, Enter or Tab
 insert, and Escape closes it and keeps the slash. A command replaces the slash and its filter, so
 undoing the typing takes it back.
+
+`/file` accepts any file. `/audio` and `/video` keep files of the requested type in selection
+order and report skipped files. The extension determines the type, so Ogg and M4A count as
+audio and MP4 as video. `/timestamp` writes `#time()` with the caret inside the parentheses.
 
 Graphs are registered in `graphs.toml` in the config directory, in `kastalia-registry`: each has a
 name, its database path and an optional remote of URL, account and password or token, and one graph

@@ -87,7 +87,7 @@ every day, pages linked by `[[links]]`, `#tags` and block references, tasks, and
 - **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
 - **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with variables such as `<% today %>`.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.
-- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`.
+- **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`. Use `/audio` or `/video` to add recordings and `/timestamp` to insert `#time()`.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
 - **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
   follow the system, plus your own TOML or JSON themes.

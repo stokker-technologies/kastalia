@@ -27,7 +27,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
-use crate::app::{AttachToBlock, Outliner};
+use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::{MONO, ui};
 use kastalia_domain::NodeId;
@@ -94,6 +94,14 @@ pub enum Group {
     Templates,
 }
 
+/// The files accepted by an attachment command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Any,
+    Audio,
+    Video,
+}
+
 /// What a command does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -107,7 +115,7 @@ pub enum Action {
     Journal(i8),
 
     /// Opens the file picker to attach files to the block.
-    Attach,
+    Attach(FileKind),
 
     /// Writes an empty drawing and opens it for drawing.
     Drawing,
@@ -257,7 +265,17 @@ impl Default for Commands {
                 command("today", "Today", Group::Insert, &["date", "now", "journal"], "[[Today]]", Action::Journal(0)),
                 command("tomorrow", "Tomorrow", Group::Insert, &["date"], "[[Tomorrow]]", Action::Journal(1)),
                 command("yesterday", "Yesterday", Group::Insert, &["date"], "[[Yesterday]]", Action::Journal(-1)),
-                command("file", "File", Group::Insert, &["attach", "attachment", "upload", "image"], "Attach a File", Action::Attach),
+                command(
+                    "file",
+                    "File",
+                    Group::Insert,
+                    &["attach", "attachment", "upload", "image"],
+                    "Attach a File",
+                    Action::Attach(FileKind::Any),
+                ),
+                command("audio", "Audio", Group::Insert, &["recording", "sound"], "Add a Recording", Action::Attach(FileKind::Audio)),
+                command("video", "Video", Group::Insert, &["movie", "film"], "Add a Video", Action::Attach(FileKind::Video)),
+                command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", wrap("#time(", ")")),
                 command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
                 command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
                 command("raw", "Raw", Group::Format, &["inline code", "monospace", "verbatim"], "` … `", wrap("`", "`")),
@@ -383,7 +401,7 @@ impl Outliner {
                 let length = link.len();
                 (link, length)
             }
-            Action::Attach | Action::Task(_) | Action::MakeTemplate | Action::Template(_) | Action::Prefix(_) => (String::new(), 0),
+            Action::Attach(_) | Action::Task(_) | Action::MakeTemplate | Action::Template(_) | Action::Prefix(_) => (String::new(), 0),
             Action::Drawing => {
                 let fence = kastalia_ink::Drawing::new().fence();
                 let length = fence.len();
@@ -399,8 +417,8 @@ impl Outliner {
         if let Action::Prefix(prefix) = command.action {
             self.set_prefix(prefix, window, cx);
         }
-        if command.action == Action::Attach {
-            window.dispatch_action(Box::new(AttachToBlock), cx);
+        if let Action::Attach(kind) = command.action {
+            self.pick_files(kind, window, cx);
         }
         if let Action::Task(status) = command.action
             && let Some(block) = self.editing
@@ -586,6 +604,15 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn filters_rank_names_then_words_then_aliases_then_letters() {
+        for (name, queries) in [
+            ("Audio", ["audio", "recording", "sound"]),
+            ("Video", ["video", "movie", "film"]),
+            ("Insert Timestamp", ["timestamp", "time", "timecode"]),
+        ] {
+            for query in queries {
+                assert_eq!(names(query)[0], name);
+            }
+        }
         assert_eq!(names("d2")[0], "D2 Diagram");
         assert_eq!(names("ref")[0], "Page Reference");
         assert_eq!(names("bold"), vec!["Strong"]);

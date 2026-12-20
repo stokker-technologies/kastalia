@@ -329,6 +329,11 @@ That span counts as a block reference for backlinks, import id rewriting and Mar
 Markdown preserves the call. Invalid times, other arguments and trailing content brackets leave
 the call to Typst. Bare times, escaped hashes, raw text, math and fences hold no timestamps.
 
+An explicit reference names an audio or video file block on any page. If the target is missing
+or is not a recording, the timestamp stays unbound. Without a reference, the closest enclosing
+recording wins. Otherwise the timestamp uses the last recording before its block in depth-first
+page order, including folded branches and skipping deleted blocks.
+
 **Tags and Typst calls.** In Typst, `#` enters code mode. Kastalia block text is notes, and tags are
 the main way an outliner files them, so the character after the name decides. A bare tag is
 letters and digits only, at least one of them a letter (`#rust`, `#café`, `#v2`): the first other

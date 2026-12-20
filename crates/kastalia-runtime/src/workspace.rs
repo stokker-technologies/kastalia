@@ -1011,7 +1011,17 @@ pub fn mime(name: &str) -> &'static str {
         "zip" => "application/zip",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
-        "mp4" => "video/mp4",
+        "flac" => "audio/flac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "m4a" => "audio/mp4",
+        "aac" | "adts" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mkv" => "video/matroska",
+        "ogv" => "video/ogg",
+        "avi" => "video/x-msvideo",
+        "mpeg" | "mpg" => "video/mpeg",
         "webm" => "video/webm",
         _ => "application/octet-stream",
     }
@@ -1192,6 +1202,31 @@ fn snake(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_types_follow_the_extension() {
+        for (extensions, expected) in [
+            ("mp3", "audio/mpeg"),
+            ("wav", "audio/wav"),
+            ("flac", "audio/flac"),
+            ("ogg oga", "audio/ogg"),
+            ("opus", "audio/opus"),
+            ("m4a", "audio/mp4"),
+            ("aac adts", "audio/aac"),
+            ("mp4 m4v", "video/mp4"),
+            ("mov", "video/quicktime"),
+            ("mkv", "video/matroska"),
+            ("ogv", "video/ogg"),
+            ("avi", "video/x-msvideo"),
+            ("mpeg mpg", "video/mpeg"),
+            ("webm", "video/webm"),
+            ("unknown", "application/octet-stream"),
+        ] {
+            for extension in extensions.split_whitespace() {
+                assert_eq!(mime(&format!("take.1.{}", extension.to_uppercase())), expected, "{extension}");
+            }
+        }
+    }
 
     #[test]
     fn today_is_created_once() {

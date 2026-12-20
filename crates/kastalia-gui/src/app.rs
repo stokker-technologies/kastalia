@@ -43,6 +43,7 @@ use crate::menu::{
     ToggleRightSidebar,
 };
 use crate::settings::{self, Choice, Panel, Settings};
+use crate::slash::FileKind;
 use crate::system::{self, Opening};
 use crate::theme::{self, Named, Palette};
 use kastalia_domain::graph::FAVORITE;
@@ -953,17 +954,29 @@ impl Outliner {
 
     /// Ctrl+Shift+A: picks files to attach to the block being edited.
     fn on_attach(&mut self, _: &AttachToBlock, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_files(FileKind::Any, window, cx);
+    }
+
+    /// Opens the file picker for the block being edited.
+    pub(crate) fn pick_files(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.editing else { return };
-        self.commit_text(window, cx);
+        let prompt = match kind {
+            FileKind::Any => {
+                self.commit_text(window, cx);
+                "Attach Files"
+            }
+            FileKind::Audio => "Add Audio Files",
+            FileKind::Video => "Add Video Files",
+        };
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach Files".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update_in(cx, |this, window, cx| this.attach_paths(block, &paths, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.attach_picks(block, &paths, kind, window, cx)).ok();
         })
         .detach();
     }
@@ -973,20 +986,49 @@ impl Outliner {
     /// Adds the files at `paths` as file blocks under `block`, in one undoable edit, and reports how
     /// many came in. Several files show as a gallery.
     pub(crate) fn attach_paths(&mut self, block: NodeId, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_text(window, cx);
-        let files: Vec<&PathBuf> = paths.iter().filter(|path| path.is_file()).collect();
+        self.attach_picks(block, paths, FileKind::Any, window, cx);
+    }
+
+    /// Keeps matching files in picker order. The native picker has no type filter.
+    fn attach_picks(&mut self, block: NodeId, paths: &[PathBuf], kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
+        let prefix = match kind {
+            FileKind::Any => "",
+            FileKind::Audio => "audio/",
+            FileKind::Video => "video/",
+        };
+        let mut skipped = false;
+        let mut files = Vec::new();
+        for path in paths.iter().filter(|path| path.is_file()) {
+            if kind == FileKind::Any
+                || path.file_name().is_some_and(|name| kastalia_runtime::mime(&name.to_string_lossy()).starts_with(prefix))
+            {
+                files.push(path);
+            } else {
+                skipped = true;
+            }
+        }
+        let hint = "Files of other types were skipped. Use File (/file) to add them.";
         if files.is_empty() {
-            self.inform("Folders are not added; drop the files in them instead.".to_owned());
+            self.inform(if skipped {
+                format!("No files were added. {hint}")
+            } else {
+                "Folders are not added; drop the files in them instead.".to_owned()
+            });
             return cx.notify();
         }
+        self.commit_text(window, cx);
         let added = self.workspace.add_file_paths(block, &files).map(|blocks| blocks.len());
         let Some(added) = self.report(added) else { return cx.notify() };
         self.collapse_open(block);
-        self.inform(match (added, files.len() < paths.len()) {
-            (1, false) => "Added 1 file.".to_owned(),
-            (count, false) => format!("Added {count} files."),
-            (count, true) => format!("Added {count} files; folders are not added."),
-        });
+        let noun = if added == 1 { "file" } else { "files" };
+        let mut message = format!("Added {added} {noun}.");
+        if skipped {
+            message.push(' ');
+            message.push_str(hint);
+        } else if files.len() < paths.len() {
+            message.push_str(" Folders are not added.");
+        }
+        self.inform(message);
         cx.notify();
     }
 
@@ -2006,6 +2048,7 @@ fn infer_kind(value: &str) -> PropertyKind {
 mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
     use super::{Outliner, Route, Workspace, key};
+    use crate::slash::FileKind;
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::component::setting::SelectIndex;
@@ -3398,6 +3441,52 @@ mod tests {
             assert_eq!(this.editing, None);
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```rust\nlet x = 1;\n```");
         });
+    }
+
+    #[gpui_kit::test]
+    fn timestamp_leaves_the_caret_inside_the_call(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let block = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(block)), cx));
+        act(window, cx, |window, cx| window.input("/timestamp", cx));
+        act(window, cx, |window, cx| window.press("enter", cx));
+        act(window, cx, |window, cx| window.input("12:34", cx));
+        outliner.read_with(cx, |this, cx| assert_eq!(this.editor.read(cx).value().as_ref(), "#time(12:34)"));
+    }
+
+    #[gpui_kit::test]
+    fn recording_picks_keep_their_order_and_undo_together(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let folder = tempfile::tempdir().unwrap();
+        let paths: Vec<_> =
+            ["one.OGG", "two.mp4", "three.png", "four.flac", "five.mov"].iter().map(|name| folder.path().join(name)).collect();
+        for path in &paths {
+            std::fs::write(path, path.to_string_lossy().as_bytes()).unwrap();
+        }
+        let block = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        for (kind, expected, wrong) in [(FileKind::Audio, ["one.OGG", "four.flac"], 1), (FileKind::Video, ["two.mp4", "five.mov"], 0)] {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    this.attach_picks(block, &paths, kind, window, cx);
+                    assert!(this.notice.as_ref().unwrap().contains("File (/file)"));
+                    this.attach_picks(block, std::slice::from_ref(&paths[wrong]), kind, window, cx);
+                    assert!(this.notice.as_ref().unwrap().contains("No files were added."));
+                    this.workspace.read(|graph| {
+                        let names: Vec<_> =
+                            graph.node(block).unwrap().children.iter().map(|id| graph.node(*id).unwrap().files[0].name.as_str()).collect();
+                        assert_eq!(names, expected);
+                    });
+                    this.history(true, window, cx);
+                    assert!(this.workspace.read(|graph| graph.node(block).unwrap().children.is_empty()));
+                })
+            });
+        }
     }
 
     #[gpui_kit::test]
