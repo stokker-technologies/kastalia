@@ -124,6 +124,7 @@ impl Menus {
                 Menu::new("Backups")
                     .items([MenuItem::action("Restore From Backup…", RestoreBackup), MenuItem::action("Show Backups Folder", ShowBackups)]),
             ),
+            MenuItem::action("Unused Files…", crate::unused::ShowUnusedFiles),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
         ]);

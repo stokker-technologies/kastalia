@@ -839,6 +839,18 @@ impl Workspace {
         Ok(removed)
     }
 
+    /// Deletes for good the bytes of the files no live page uses ([`kastalia_domain::file_block::unused`]),
+    /// emptying the blob trash with them, and returns how many files went. Undoing the delete of a block
+    /// that held one brings the block back with a missing file.
+    pub fn purge_unused(&self) -> Result<usize> {
+        let unused = self.read(kastalia_domain::file_block::unused);
+        for entry in &unused {
+            self.blobs.remove(&entry.file.hash)?;
+        }
+        self.blobs.purge(std::time::Duration::ZERO)?;
+        Ok(unused.len())
+    }
+
     /// Writes the file's bytes into `folder` under its own name, never over an existing file: a taken
     /// name gets ` (1)`, ` (2)` and so on before its extension. Returns the path written.
     pub fn export(&self, file: &File, folder: &Path) -> Result<PathBuf> {
