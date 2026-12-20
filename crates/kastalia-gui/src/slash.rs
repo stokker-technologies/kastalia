@@ -227,7 +227,7 @@ impl Default for Commands {
                     "```query … ```",
                     wrap("```query\ntable title, status\nwhere ", "\n```"),
                 ),
-                command("todo", "Todo", Group::Tasks, &["task", "later", "checkbox"], "Make a Task", Action::Task(Some(Status::Todo))),
+                command("todo", "To-Do", Group::Tasks, &["task", "later", "checkbox"], "Make a Task", Action::Task(Some(Status::Todo))),
                 command(
                     "doing",
                     "Doing",
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(names("ref")[0], "Page Reference");
         assert_eq!(names("bold"), vec!["Strong"]);
         assert_eq!(names("dgm"), vec!["D2 Diagram"]);
-        assert_eq!(names("t")[..3], ["Todo", "Tag", "Today"]);
+        assert_eq!(names("t")[..3], ["To-Do", "Tag", "Today"]);
         assert_eq!(names("timer"), vec!["Doing"]);
         assert_eq!(names("").len(), Commands::default().matching("").len());
         assert!(names("zzz").is_empty());
