@@ -165,6 +165,8 @@ impl Outliner {
             (editor.value().to_string(), editor.cursor())
         };
         self.typed_len = value.len();
+        self.mark_calls(cx);
+        self.close_call_docs(cx);
         let fenced = fence(&value);
         let in_fence = fenced.is_some();
         self.follow_slash(&value, cursor.min(value.len()), in_fence);
