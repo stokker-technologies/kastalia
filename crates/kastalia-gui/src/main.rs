@@ -65,6 +65,7 @@ mod peers;
 mod preview;
 mod problem;
 mod publish;
+mod query;
 mod registry;
 mod reminders;
 mod rename;

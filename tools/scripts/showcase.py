@@ -136,6 +136,9 @@ SCENES = (
         ("@pdf",),
     ),
     Scene("telemetry", page("Telemetry")),
+    # A table query and a list query, then the table query edited: its source above, live results below.
+    Scene("queries", page("Open Work")),
+    Scene("query-editing", (*page("Open Work"), "click 700 280", "wait 800"), ("key escape",)),
     Scene("tag", page("book")),
     Scene("tasks", ("key escape", "key alt-6")),
     Scene("pages", ("key escape", "key alt-2")),
@@ -232,7 +235,7 @@ class Profile:
         choice = f'{{ named = "{theme}" }}' if theme else '"system"'
         allowed = ", ".join(f'"{agent}"' for agent in agents)
         (self.folder / "settings.toml").write_text(
-            f'theme = {choice}\nwelcomed = true\npanel = "agent-edits"\n\n[agents]\n{GRAPH} = [{allowed}]\n\n'
+            f'theme = {choice}\nwelcomed = true\nwhats_new = "{version()}"\npanel = "agent-edits"\n\n[agents]\n{GRAPH} = [{allowed}]\n\n'
             "[updates]\nautomatic = false\n",
             encoding="utf-8",
         )
@@ -291,6 +294,12 @@ def screenshots(arguments: argparse.Namespace) -> None:
             profile.settings(THEMES[theme], agents=(AGENT,))
             profile.seed(executable, reset=True)
             photograph(executable, mcp, profile, scenes, theme, output)
+
+
+def version() -> str:
+    """The workspace version, which the What's New window counts as already seen."""
+    found = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)
+    return found.group(1) if found else ""
 
 
 # === Driving the App === #

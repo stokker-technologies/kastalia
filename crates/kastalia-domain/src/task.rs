@@ -413,6 +413,11 @@ impl Day {
         }
     }
 
+    /// Days since 1970-01-01.
+    pub fn ordinal_days(self) -> i64 {
+        self.ordinal()
+    }
+
     /// Days since 1970-01-01, counted on the proleptic Gregorian calendar in 400-year eras.
     fn ordinal(self) -> i64 {
         let year = i64::from(self.year) - i64::from(self.month <= 2);
