@@ -178,6 +178,7 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
         string(first_title),
         properties(first)
     );
+    let labels = kastalia_domain::label::labels(graph);
     for (index, (node, depth, title)) in pages.iter().enumerate() {
         if index > 0 {
             let _ = writeln!(
@@ -190,6 +191,7 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
         }
         let mut writer = Writer {
             graph,
+            labels: &labels,
             diagrams,
             snippets,
             embedding: Vec::new(),
@@ -292,6 +294,9 @@ pub fn snippet_source(inline: &Inline) -> Option<String> {
 /// What writing the blocks of a document reads.
 struct Writer<'a> {
     graph: &'a Graph,
+
+    /// Every label of the graph with the block it names.
+    labels: &'a HashMap<String, NodeId>,
     diagrams: &'a Diagrams,
     snippets: &'a Snippets,
 
@@ -323,6 +328,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
     if let Some(embed) = markup::embed(&node.content) {
         let targets: Vec<NodeId> = match embed {
             Embed::Block(target) => graph.node(target).map(|_| vec![target]).unwrap_or_default(),
+            Embed::Label(name) => {
+                writer.labels.get(&name).filter(|target| graph.node(**target).is_some()).map(|target| vec![*target]).unwrap_or_default()
+            }
             Embed::Page(title) => {
                 graph.find_page(&title).and_then(|page| graph.node(page)).map(|page| page.children.clone()).unwrap_or_default()
             }
@@ -367,8 +375,16 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                         let _ = write!(out.source, "#{}", string(&format!("{number}. ")));
                     }
                     for mut inline in parse(&node.content) {
-                        if let InlineKind::BlockRef(target) = inline.kind {
-                            inline.text = graph.ref_text(target).unwrap_or_else(|| "Missing Block".to_owned());
+                        let labelled = |name: &str| writer.labels.get(name).copied();
+                        match &inline.kind {
+                            InlineKind::BlockRef(target) => {
+                                inline.text = graph.ref_text_by(*target, &labelled).unwrap_or_else(|| "Missing Block".to_owned());
+                            }
+                            InlineKind::Label { name, custom: false } => {
+                                let text = labelled(name).and_then(|target| graph.ref_text_by(target, &labelled));
+                                inline.text = text.unwrap_or_else(|| "Missing Block".to_owned());
+                            }
+                            _ => {}
                         }
                         self::inline(&inline, snippets, out);
                     }
@@ -555,7 +571,7 @@ fn inline(inline: &Inline, snippets: &Snippets, out: &mut Document) {
             InlineKind::Reference { kind: ReferenceKind::Tag, .. } => format!("tag({})", string(line)),
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
             InlineKind::Url(url) | InlineKind::Link(url) => format!("link({}, {})", string(url), string(line)),
-            InlineKind::BlockRef(_) => format!("reference({})", string(line)),
+            InlineKind::BlockRef(_) | InlineKind::Label { .. } => format!("reference({})", string(line)),
             InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } | InlineKind::Variable(_) => string(line),
         };
         let style = inline.style;
@@ -650,7 +666,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn references_show_their_text_and_embeds_their_blocks() {
-        use kastalia_domain::Node;
+        use kastalia_domain::{Node, label};
         let mut graph = Graph::default();
         let add = |graph: &mut Graph, node: Node| {
             let id = NodeId::generate();
@@ -663,15 +679,16 @@ mod tests {
         let page = add(&mut graph, Node::page("Notes", None));
         let target = add(&mut graph, Node::block(page, "The *decision*"));
         add(&mut graph, Node::block(target, "Its reason"));
-        add(&mut graph, Node::block(page, format!("Quote: {}", markup::block_ref(target))));
-        let embed = add(&mut graph, Node::block(page, markup::block_embed(target)));
-        let looped = add(&mut graph, Node::block(page, String::new()));
-        graph.nodes.get_mut(&looped).unwrap().content = markup::block_embed(looped);
-        add(&mut graph, Node::block(page, markup::timestamp(42_500, Some(target))));
+        graph.nodes.get_mut(&target).unwrap().properties.insert(label::LABEL.into(), label::set(target, "decision").value.unwrap());
+        add(&mut graph, Node::block(page, format!("Quote: {} and {}", markup::block_ref("decision"), markup::id_ref(target))));
+        let embed = add(&mut graph, Node::block(page, markup::block_embed("decision")));
+        let looped = add(&mut graph, Node::block(page, markup::block_embed("looped")));
+        graph.nodes.get_mut(&looped).unwrap().properties.insert(label::LABEL.into(), label::set(looped, "looped").value.unwrap());
+        add(&mut graph, Node::block(page, markup::timestamp(42_500, Some("decision"))));
         assert!(snippet_sources_of(&graph, &[page]).is_empty());
         let source = write(&graph, page).unwrap().source;
         assert!(source.contains("\"0:42.500\""), "{source}");
-        assert!(source.contains("#reference(\"The decision\")"), "{source}");
+        assert_eq!(source.matches("#reference(\"The decision\")").count(), 2, "{source}");
         assert_eq!(source.matches("Its reason").count(), 2, "the embed writes the block's children too");
         assert!(!source.contains(&embed.to_string()));
     }

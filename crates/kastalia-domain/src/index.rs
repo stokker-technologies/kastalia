@@ -46,6 +46,9 @@ struct Entry {
 
     /// The blocks the text references by id, embeds included.
     blocks: Vec<NodeId>,
+
+    /// The labels the text references, embeds and timestamps included.
+    labels: Vec<String>,
 }
 
 /// References and page titles of a graph, kept in step with it by [`Index::update`].
@@ -58,6 +61,11 @@ pub struct Index {
 
     /// Blocks referencing each block by its id.
     referrers: HashMap<NodeId, BTreeSet<NodeId>>,
+
+    /// Blocks referencing each label, and the blocks carrying each label with each block's own.
+    label_referrers: HashMap<String, BTreeSet<NodeId>>,
+    labelled: HashMap<String, BTreeSet<NodeId>>,
+    labels: HashMap<NodeId, String>,
 
     /// Pages by normalized title, and each page's key, to update it on a rename.
     pages: HashMap<String, BTreeSet<NodeId>>,
@@ -260,8 +268,18 @@ impl Index {
                                 let title = title.trim();
                                 entry.references.push((normalize(title), title.to_owned(), kind));
                             }
-                            markup::InlineKind::BlockRef(target) | markup::InlineKind::Timestamp { target: Some(target), .. } => {
+                            markup::InlineKind::BlockRef(target)
+                            | markup::InlineKind::Timestamp {
+                                target: Some(markup::Target::Id(target)), ..
+                            } => {
                                 entry.blocks.push(target);
+                            }
+                            markup::InlineKind::Label { name, .. }
+                            | markup::InlineKind::Timestamp {
+                                target: Some(markup::Target::Label(name)),
+                                ..
+                            } => {
+                                entry.labels.push(name);
                             }
                             _ => {}
                         }
@@ -272,6 +290,13 @@ impl Index {
                     }
                     for target in &entry.blocks {
                         self.referrers.entry(*target).or_default().insert(id);
+                    }
+                    for name in &entry.labels {
+                        self.label_referrers.entry(name.clone()).or_default().insert(id);
+                    }
+                    if let Some(name) = crate::label::label_of(node) {
+                        self.labelled.entry(name.to_owned()).or_default().insert(id);
+                        self.labels.insert(id, name.to_owned());
                     }
                     self.entries.insert(id, entry);
                 }
@@ -296,7 +321,23 @@ impl Index {
                 }
             }
         }
+        if let Some(name) = self.labels.remove(&id)
+            && let Some(blocks) = self.labelled.get_mut(&name)
+        {
+            blocks.remove(&id);
+            if blocks.is_empty() {
+                self.labelled.remove(&name);
+            }
+        }
         if let Some(entry) = self.entries.remove(&id) {
+            for name in &entry.labels {
+                if let Some(blocks) = self.label_referrers.get_mut(name) {
+                    blocks.remove(&id);
+                    if blocks.is_empty() {
+                        self.label_referrers.remove(name);
+                    }
+                }
+            }
             for target in entry.blocks {
                 if let Some(blocks) = self.referrers.get_mut(&target) {
                     blocks.remove(&id);
@@ -373,18 +414,50 @@ impl Index {
         self.targeting(page).len()
     }
 
-    /// How many blocks reference block `block` by its id, embeds included.
-    pub fn block_reference_count(&self, block: NodeId) -> usize {
-        self.referrers.get(&block).map_or(0, BTreeSet::len)
+    /// The block labelled `name`. Two blocks given one label, as two devices can offline, both keep
+    /// it, and it names the one with the lower id, the earlier made, so every device agrees.
+    pub fn labelled(&self, name: &str) -> Option<NodeId> {
+        self.labelled.get(name)?.first().copied()
     }
 
-    /// The live blocks that reference block `block` by its id, embeds included, grouped by page in
-    /// page order, each group in outline order. Unlike page backlinks, blocks on the same page count.
+    /// The label block `block` carries.
+    pub fn label_of(&self, block: NodeId) -> Option<&str> {
+        self.labels.get(&block).map(String::as_str)
+    }
+
+    /// Whether a block carries the label `name`.
+    pub fn label_taken(&self, name: &str) -> bool {
+        self.labelled.contains_key(name)
+    }
+
+    /// Whether `block` carries a label that another, earlier block also carries, so references go
+    /// to that block instead.
+    pub fn label_shadowed(&self, block: NodeId) -> bool {
+        self.label_of(block).is_some_and(|name| self.labelled(name) != Some(block))
+    }
+
+    /// The blocks that reference `block`, by its id or by the label that names it.
+    fn referencing(&self, block: NodeId) -> BTreeSet<NodeId> {
+        let mut out: BTreeSet<NodeId> = self.referrers.get(&block).cloned().unwrap_or_default();
+        if let Some(name) = self.label_of(block).filter(|name| self.labelled(name) == Some(block)) {
+            out.extend(self.label_referrers.get(name).into_iter().flatten().copied());
+        }
+        out
+    }
+
+    /// How many blocks reference block `block`, by its label or its id, embeds included.
+    pub fn block_reference_count(&self, block: NodeId) -> usize {
+        self.referencing(block).len()
+    }
+
+    /// The live blocks that reference block `block`, by its label or its id, embeds included,
+    /// grouped by page in page order, each group in outline order. Unlike page backlinks, blocks on
+    /// the same page count.
     pub fn block_referrers(&self, graph: &Graph, block: NodeId) -> Vec<(NodeId, Vec<NodeId>)> {
         if graph.is_project(block) {
             return Vec::new();
         }
-        let referrers = self.referrers.get(&block).into_iter().flatten().copied().filter(|id| graph.node(*id).is_some());
+        let referrers = self.referencing(block).into_iter().filter(|id| graph.node(*id).is_some());
         group(graph, NodeId::default(), referrers)
     }
 
@@ -610,7 +683,7 @@ mod tests {
         let (target, block) = (children[0], children[1]);
         Edit::from(EditBlock {
             block,
-            content: markup::timestamp(42, Some(target)),
+            content: format!("#time(0:42, {})", markup::id_ref(target)),
         })
         .commit_to(&mut fixture.graph)
         .unwrap();
@@ -626,7 +699,7 @@ mod tests {
         let same_page = fixture.graph.node(first).unwrap().children[1];
         let other = fixture.graph.node(second).unwrap().children[0];
         assert_eq!(index.block_reference_count(target), 0);
-        for (block, content) in [(same_page, markup::block_ref(target)), (other, markup::block_embed(target))] {
+        for (block, content) in [(same_page, markup::id_ref(target)), (other, format!("{{{{embed {}}}}}", markup::id_ref(target)))] {
             Edit::from(EditBlock { block, content }).commit_to(&mut fixture.graph).unwrap();
             index.update(&fixture.graph, [block]);
         }

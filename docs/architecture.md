@@ -171,23 +171,29 @@ property line takes `tags: a, b` and `description: …`.
 variables (`#today`, `#page.title`), and
 Typst function calls, a name directly followed by `[` or `(`. Strike, underline, highlight,
 coloured text, links, quotes and sub and superscripts are read into run styles. A valid
-`#time(12:34)` or `#time(12:34, ((uuid)))` becomes a timestamp with a millisecond position and
-an optional block id. The app and PDF show its compact label. Markdown keeps the call as written.
-The explicit id is a block reference for backlinks, import and export. Any other call
+`#time(12:34)` or `#time(12:34, <label>)` becomes a timestamp with a millisecond position and
+an optional block target (`markup::Target`, a label or, in older text, an id). The app and PDF show its compact label. Markdown keeps the call as written.
+The explicit target is a block reference for backlinks, import and export. Any other call
 is a `Typst` run of its source, which the app typesets in the sandbox (see [Math](#math)). A
 block opening with `= ` is a heading and with `+ ` a numbered item (`markup::prefix`). `\#`
 writes a literal hash. [Storage](storage.md#inline-markup) lists the forms and explains the choice.
 
-Blocks reference other blocks by id as Logseq writes it: `((id))` shows the referenced block's text
-(`Graph::ref_text`), and a block whose whole text is `{{embed ((id))}}` or `{{embed [[Page]]}}` shows
-the block with its children, or the page's blocks, in place. The braces are markers, so the reference
-inside reads like any other: a page embed is a link, renames rewrite it, and a block embed counts as a
-reference to its block. References are text, so they undo, sync and import like any other edit, and
-the `Index` keeps the blocks referencing each block (`block_referrers`), which the app shows as a count
-beside the block and the graph service lists as `ListBlockReferences`. Imports rewrite Logseq's
-`((uuid))` and its database's block links to the imported blocks' ids; Markdown export keeps the
-syntax and writes `id::` on referenced blocks so Logseq finds them, and PDF export writes the
-referenced text and the embedded blocks.
+Blocks reference other blocks as Typst references labelled elements: a referenced block carries a
+readable label in its `label` property (`kastalia_domain::label`), `@label` shows its text
+(`Graph::ref_text`) and `@label[text]` the text given, and a block whose whole text is
+`#embed(<label>)` or `#embed("Page")` shows the block with its children, or the page's blocks, in
+place. A page embed is a link, so renames rewrite it, and a block embed counts as a reference to its
+block. The label is made from the block's words the first time it is referenced (`label::ensure`,
+`Workspace::ensure_label`: the app's Copy Reference, `((` completion and timestamps) and renaming it
+rewrites the references (`Workspace::rename_label`). The parser only reads names; the `Index` maps
+labels to blocks (lowest id wins on a clash, `label_shadowed` marks the other) and keeps the blocks
+referencing each block by label or by an older `((id))` (`block_referrers`), which the app shows as
+a count beside the block and the graph service lists as `ListBlockReferences`. References are text,
+so they undo, sync and import like any other edit. `label::to_labels` converts id references to
+labels: once on opening an older graph (`Workspace::upgrade_block_refs`, after a backup) and after
+imports, which first rewrite Logseq's `((uuid))` and its database's block links to the imported
+blocks' ids. Markdown export writes the ids back (`label::to_ids`) with `id::` on referenced blocks
+so Logseq finds them, and PDF export writes the referenced text and the embedded blocks.
 
 A block whose text opens with ```` ``` ```` is a fenced raw block, as Typst writes them:
 `markup::fence` reads its language from the first line and its body up to a closing fence,

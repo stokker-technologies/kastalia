@@ -117,7 +117,8 @@ impl Outliner {
     pub(crate) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let preview = self.link_preview.as_ref().filter(|preview| preview.shown)?;
         let palette = self.palette;
-        let page = self.workspace.index().find_page(&preview.title);
+        let index = self.workspace.index();
+        let page = index.find_page(&preview.title);
         let (title, blocks) = match page {
             Some(page) => self.workspace.read(|graph| {
                 let title = graph.node(page).map(|_| graph.display_title(page)).unwrap_or_else(|| preview.title.clone());
@@ -127,7 +128,7 @@ impl Outliner {
                     .filter_map(|(id, depth)| Some((id, depth, &graph.node(id)?.content)))
                     .filter(|(_, _, content)| !content.trim().is_empty())
                     .take(BLOCKS)
-                    .map(|(id, depth, content)| (id, depth, text::Rendered::new(content, &palette, &|target| graph.ref_text(target))))
+                    .map(|(id, depth, content)| (id, depth, text::Rendered::new(content, &palette, &text::resolver(graph, index))))
                     .collect();
                 (title, blocks)
             }),

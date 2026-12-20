@@ -213,6 +213,8 @@ pub fn apply(workspace: &mut Workspace, origin: &str, outline: &Outline) -> Resu
     }
     // Namespaced Titles Come Over Flat; Filing Them Under Their Parents Is One More Undoable Step.
     workspace.arrange_namespaces()?;
+    // Blocks Come Over Referencing Each Other by Id; Giving Them Labels Is One More Undoable Step.
+    workspace.label_references()?;
     Ok(report)
 }
 
@@ -318,7 +320,7 @@ pub(crate) fn relink(content: &str, sources: &HashMap<u128, NodeId>) -> String {
     let mut out = content.to_owned();
     for reference in kastalia_domain::markup::block_refs(content).into_iter().rev() {
         if let Some(id) = sources.get(&reference.id.0) {
-            out.replace_range(reference.span, &kastalia_domain::markup::block_ref(*id));
+            out.replace_range(reference.span, &kastalia_domain::markup::id_ref(*id));
         }
     }
     out

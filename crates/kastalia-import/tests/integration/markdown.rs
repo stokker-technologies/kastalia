@@ -85,8 +85,9 @@ fn block_references_and_embeds_point_at_the_imported_blocks() {
     assert!(!graph.node(decision).unwrap().properties.contains_key("id"), "Logseq's id is bookkeeping");
     let project = graph.node(graph.find_page("Project").unwrap()).unwrap();
     let content = |index: usize| graph.node(project.children[index]).unwrap().content.clone();
-    assert_eq!(content(0), format!("As decided: (({decision}))"));
-    assert_eq!(kastalia_domain::markup::embed(&content(1)), Some(kastalia_domain::markup::Embed::Block(decision)));
+    assert_eq!(content(0), "As decided: @use-sqlite", "a reference names the imported block by its label");
+    assert_eq!(workspace.index().labelled("use-sqlite"), Some(decision));
+    assert_eq!(kastalia_domain::markup::embed(&content(1)), Some(kastalia_domain::markup::Embed::Label("use-sqlite".into())));
     assert_eq!(content(2), "gone ((00000000-0000-4000-8000-000000000000))", "a reference to a block not imported stays");
     assert_eq!(graph.ref_text(decision).as_deref(), Some("Use SQLite"));
     assert_eq!(workspace.index().block_reference_count(decision), 2);
@@ -125,7 +126,8 @@ fn the_showcase_graph_imports_whole() {
     let graph = workspace.read(kastalia_domain::Graph::clone);
     let telemetry = graph.node(graph.find_page("Projects/Parnassus Stations/Telemetry").unwrap()).unwrap();
     let first = graph.node(telemetry.children[0]).unwrap();
-    let decision = kastalia_domain::markup::block_refs(&first.content)[0].id;
+    let (label, _) = kastalia_domain::markup::label_refs(&first.content).into_iter().next().expect("a reference by label");
+    let decision = workspace.index().labelled(&label).unwrap();
     assert!(!first.content.contains("6a2f8c10-"), "references point at the imported blocks: {}", first.content);
     assert!(graph.ref_text(decision).is_some_and(|text| text.contains("24-byte frames")));
 }

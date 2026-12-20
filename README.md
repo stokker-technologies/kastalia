@@ -83,7 +83,7 @@ every day, pages linked by `[[links]]`, `#tags` and block references, tasks, and
 
 - **Outliner**: Create, edit, split, merge, indent, outdent, reorder and collapse blocks.
 - **Pages and Journals**: Named pages, and a continuous scroll of daily journal pages.
-- **Links, Tags and References**: `[[Page]]` links pages and each page lists its linked and unlinked references; `#tag` tags a block or page, and each tag has a page listing everything tagged with it; `((block))` shows another block's text live and `{{embed ((block))}}` embeds it, editable in place.
+- **Links, Tags and References**: `[[Page]]` links pages and each page lists its linked and unlinked references; `#tag` tags a block or page, and each tag has a page listing everything tagged with it; `@label` shows another block's text live (hover a bullet to see its label, right-click to copy a reference) and `#embed(<label>)` embeds it, editable in place.
 - **Tasks**: `TODO`, `DOING`, `DONE` and `CANCELED` tasks with priorities, scheduled dates, deadlines, repeats and a time log that runs while a task is Doing; Go > Tasks lists them across the graph.
 - **Namespaces and Templates**: `Projects/Parnassus` pages nest under their parent; any block or page can become a `/template` with Typst variables such as `#today`.
 - **Navigation**: Favorites, recent pages, all pages, tags, properties and a graph view, with a right sidebar for side-by-side pages.

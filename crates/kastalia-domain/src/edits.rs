@@ -120,6 +120,7 @@ edits! {
     CollapseBlocks,
     InsertFiles,
     Publish,
+    Relabel,
 }
 
 /* === Type Aliases === */
@@ -205,6 +206,15 @@ pub struct DeleteBlocks {
 #[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ConvertTags {
     pub tags: Vec<SetProperty>,
+    pub blocks: Vec<EditBlock>,
+}
+
+/// Gives blocks labels and rewrites the blocks that reference them, as one step: see
+/// [`crate::label::to_labels`] and [`crate::label::rename`]. Each change in `labels` sets a block's
+/// `label` property.
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Relabel {
+    pub labels: Vec<SetProperty>,
     pub blocks: Vec<EditBlock>,
 }
 
@@ -1113,6 +1123,25 @@ impl Lower for ConvertTags {
 
     fn ops(&self) -> Vec<Op> {
         let mut ops: Vec<Op> = self.tags.iter().flat_map(Lower::ops).collect();
+        ops.extend(self.blocks.iter().flat_map(Lower::ops));
+        ops
+    }
+}
+
+impl Lower for Relabel {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        for label in &self.labels {
+            graph.require_block(label.node)?;
+            if label.key != crate::label::LABEL {
+                return Err(Error::InvalidLabel(label.key.clone()));
+            }
+            label.check(graph)?;
+        }
+        self.blocks.iter().try_for_each(|block| block.check(graph))
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops: Vec<Op> = self.labels.iter().flat_map(Lower::ops).collect();
         ops.extend(self.blocks.iter().flat_map(Lower::ops));
         ops
     }

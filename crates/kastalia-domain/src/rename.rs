@@ -111,6 +111,7 @@ pub fn rewrite(text: &str, renamed: &HashMap<String, String>) -> Option<String> 
         let Some(new) = renamed.get(&normalize(&reference.title)) else { continue };
         let source = &text[reference.span.clone()];
         let written = match reference.kind {
+            ReferenceKind::Link if source.starts_with("#embed(") => markup::page_embed(new),
             ReferenceKind::Link => format!("[[{new}]]"),
             ReferenceKind::Tag => markup::tag_markup(new),
         };
@@ -170,6 +171,7 @@ mod tests {
         assert_eq!(graph.page_title(child), "Project/notes");
         let (_, links) = page(&mut graph, "Today", "see [[project]], #Project and #tag(\"Project\"); also `[[Project]]`");
         let (_, nested) = page(&mut graph, "Plan", "read [[Project/Notes]] then [[Projects]]");
+        let (_, embed) = page(&mut graph, "Board", "#embed(\"Project\")");
         Edit::from(SetProperty {
             node: nested,
             key: "tags/project".into(),
@@ -188,6 +190,7 @@ mod tests {
         assert_eq!(graph.page_title(child), "Big Project/notes");
         assert_eq!(text(&graph, links), "see [[Big Project]], #tag(\"Big Project\") and #tag(\"Big Project\"); also `[[Project]]`");
         assert_eq!(text(&graph, nested), "read [[Big Project/notes]] then [[Projects]]");
+        assert_eq!(text(&graph, embed), "#embed(\"Big Project\")", "a page embed stays an embed");
         let node = graph.node(nested).unwrap();
         assert_eq!(node.properties.get("tags/big project").map(|property| property.value.as_str()), Some("Big Project"));
         assert!(!node.properties.contains_key("tags/project"));

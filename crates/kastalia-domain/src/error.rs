@@ -46,6 +46,9 @@ pub enum Error {
     #[error("node {0} is not a block")]
     NotABlock(NodeId),
 
+    #[error("{0:?} cannot be a label, or another block carries it: a label is letters, digits, '-', '_', '.' and ':', with a letter")]
+    InvalidLabel(String),
+
     #[error("node {0} is not a page")]
     NotAPage(NodeId),
 
