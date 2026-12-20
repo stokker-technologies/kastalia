@@ -218,7 +218,6 @@ minimum-system-version = "11.0"
 
 [package.metadata.packager.deb]
 section = "editors"
-recommends = ["gstreamer1.0-plugins-good", "gstreamer1.0-libav"]
 depends = [
   "libasound2 | libasound2t64",
   "libfontconfig1",
