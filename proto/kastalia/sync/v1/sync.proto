@@ -168,7 +168,7 @@ message PresentResponse {}
 message GetBlobRequest {
   // The graph's id.
   string graph = 1;
-  // The file's content hash.
+  // The file's content hash, or its locator in an end-to-end encrypted graph.
   string hash = 2;
 }
 
@@ -184,11 +184,14 @@ message PutBlobRequest {
   string graph = 1;
   // The bytes; the host stores them under their hash.
   bytes data = 2;
+  // In an end-to-end encrypted graph, the sealed file's locator, which the host stores it under
+  // instead; a file already stored under it is kept.
+  string locator = 3;
 }
 
 // Where the host stored a file.
 message PutBlobResponse {
-  // The file's content hash.
+  // The file's content hash, or the locator it was stored under.
   string hash = 1;
 }
 

@@ -595,7 +595,7 @@ fn claim_device(connection: &Connection) -> Result<()> {
 /// What tells one database file from a copy of it: the file's device and inode on Unix, and its
 /// path and creation time elsewhere. A copy, a restore or a sync by another machine is a new file,
 /// while edits, WAL checkpoints and reopening keep the same one.
-fn file_identity(path: &Path) -> Option<String> {
+pub(crate) fn file_identity(path: &Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
     {

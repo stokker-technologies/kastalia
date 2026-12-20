@@ -126,6 +126,17 @@ pub fn peek(sealed: &[u8]) -> Result<(Kind, u32)> {
     Ok((Kind::from_byte(sealed[1])?, u32::from_be_bytes(sealed[2..6].try_into().expect("four bytes"))))
 }
 
+/// What a device signs for sealed bytes: the clear header and the sealed bytes, so a signature
+/// cannot be moved to another operation, device or graph.
+pub fn signing_message(header: &Header<'_>, sealed: &[u8]) -> Vec<u8> {
+    let mut out = b"kastalia envelope signature v1".to_vec();
+    for field in [header.graph.as_bytes(), header.id.as_bytes(), header.device.as_bytes(), header.clock, sealed] {
+        out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        out.extend_from_slice(field);
+    }
+    out
+}
+
 /// Opens bytes made by [`seal`]; `keys` are the graph keys the reader holds, any epoch.
 pub fn open(keys: &[GraphKey], kind: Kind, header: &Header<'_>, sealed: &[u8]) -> Result<Vec<u8>> {
     let (found, epoch) = peek(sealed)?;

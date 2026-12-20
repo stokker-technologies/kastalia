@@ -27,6 +27,7 @@ publish.workspace = true
 [dependencies]
 # Local
 kastalia-blobs = { workspace = true }
+kastalia-crypto = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-protocol = { workspace = true }
 kastalia-runtime = { workspace = true }

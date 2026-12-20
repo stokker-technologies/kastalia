@@ -39,16 +39,30 @@ Sign-in through an OIDC provider and pushing accounts from another service come 
 
 ## Graphs
 
-Each graph has one owner account on this server and lives at `graphs/<id>/graph.db` with its
-files beside it. Owners and editors can push. Viewers receive changes without uploading.
-The server numbers each accepted operation once and checks that referenced files are present.
+Each graph has one owner account on this server and is end-to-end encrypted: it lives at
+`graphs/<id>/relay.db`, a log of sealed, signed operations the server cannot open, with sealed
+files in `graphs/<id>/sealed/` under locators only members can compute. Owners and editors can
+push. Viewers receive changes without uploading. The server numbers each accepted operation once,
+checks its device signature and refuses anything unsealed; it cannot check the operations
+themselves, so members' devices do. See [End-to-End Encryption](sync.md#end-to-end-encryption).
+
+The server keeps each account's public keys, wrapped copies of its account key and the graph keys
+sealed to each member. A device registers its account and enrolls its signing key when it first
+syncs. The first device of an owner makes the graph's key, and any device that may edit shares it
+with members who joined since. A member without a key waits until such a device comes online.
+
+A folder from before end-to-end encryption still holds a plaintext `graph.db`. The server no
+longer opens it: the graph starts an empty log under a new generation, and members' devices upload
+their copies again, sealed. Delete the old `graph.db` once they have.
 
 In Graphs, Publish adds the same graph to another server, including its history and files.
 While the graph is open this device relays changes between its linked servers. Signing in
 alone does not link graphs. Disconnect stops one link and keeps the local copy.
 
-The sync service returns the authenticated account and hosting database's device ID in
-`kastalia-account` and `kastalia-generation` response metadata on Hello. The replica checks
+The sync service returns the authenticated account and the log's generation in
+`kastalia-account` and `kastalia-generation` response metadata on Hello, and
+`kastalia-encryption: sealed` for an encrypted graph. A copied or restored `relay.db` takes a new
+generation. The replica checks
 them before using its cursor. If the database identity changes or the receipt log
 moves backwards on the same graph and account, the replica clears that link's
 receipts and refusals, reads from zero and offers any missing originals. Other
@@ -110,8 +124,8 @@ docker exec kastalia kastalia-server pair <account id>      # signs a device in 
 ### Backups
 
 The server backs itself up once `KASTALIA_BACKUP_RECIPIENTS` is set. Each run takes consistent
-snapshots of `control.db` and every graph's `graph.db` (`VACUUM INTO`, while the server runs),
-seals them to the recipients and writes them to the target, with each attached file uploaded once.
+snapshots of `control.db` and every graph's `relay.db` (`VACUUM INTO`, while the server runs),
+seals them to the recipients and writes them to the target, with each stored file uploaded once.
 The server holds only public keys, so neither it nor the bucket can read the backups.
 
 ```sh
@@ -138,5 +152,5 @@ manifest before it lands.
 
 ## Exactly One Process per Volume
 
-Each graph is opened for writing by one process, which holds `graph.db.lock`. Run one replica per
-volume; a second server on the same volume cannot open the graphs.
+Each graph's log is written by one process. Run one replica per volume; two servers writing the
+same `relay.db` would number operations twice.

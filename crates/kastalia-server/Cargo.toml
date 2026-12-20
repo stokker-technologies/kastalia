@@ -65,6 +65,7 @@ rusqlite = { workspace = true }
 
 # Async
 tokio = { workspace = true, features = ["macros", "net", "signal", "time", "fs"] }
+tokio-stream = { workspace = true }
 tokio-util = { workspace = true }
 
 # Networking

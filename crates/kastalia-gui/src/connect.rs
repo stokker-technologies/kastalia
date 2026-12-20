@@ -27,10 +27,12 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use kastalia_engine::sync::{ServerAddress, join_server};
+use kastalia_engine::sync::sealed::{open_sign_in, seal_for_sign_in, sign_in_request};
+use kastalia_engine::sync::{Identity, ServerAddress, join_server};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
 use kastalia_registry::{Auth, Remote, Saved, Server};
 use kastalia_transport::web::{TUNNEL, Transport, server_transport};
+use std::sync::Arc;
 
 // Local Imports
 use crate::app::Outliner;
@@ -184,6 +186,28 @@ impl Outliner {
             name: server.name.clone(),
             server: server.label().to_owned(),
         })
+    }
+
+    /// The account and device keys this device holds for `account` on `url`, made on first use and
+    /// kept in the keychain. A device approved elsewhere holds the key it was handed.
+    pub(crate) fn identity_for(&self, url: &str, account: &str) -> Result<Arc<Identity>, String> {
+        let key = identity_key(url, account);
+        if let Some(stored) = self.secrets.get(&key) {
+            let bytes: Option<Vec<u8>> =
+                (0..stored.len()).step_by(2).map(|at| stored.get(at..at + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok())).collect();
+            if let Some(identity) = bytes.and_then(|bytes| Identity::from_bytes(&bytes).ok()) {
+                return Ok(Arc::new(identity));
+            }
+        }
+        let identity = Identity::generate().map_err(|error| error.to_string())?;
+        self.store_identity(url, account, &identity)?;
+        Ok(Arc::new(identity))
+    }
+
+    /// Keeps `identity` as this device's keys for `account` on `url`.
+    pub(crate) fn store_identity(&self, url: &str, account: &str, identity: &Identity) -> Result<(), String> {
+        let hex: String = identity.to_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+        self.secrets.set(&identity_key(url, account), &hex).map(drop).map_err(|error| format!("Cannot keep the encryption key: {error}"))
     }
 
     /// Makes `url` and `account` the server Add Graph lists, and lists its graphs.
@@ -429,13 +453,21 @@ impl Outliner {
         self.server.waiting += 1;
         let waiting = self.server.waiting;
         let device_name = self.device_name();
+        let (request_secret, request_key) = match sign_in_request() {
+            Ok(pair) => pair,
+            Err(error) => return self.server_fail(format!("Cannot make a sign-in key: {error}"), cx),
+        };
+        let request_secret = *request_secret;
         let begin = {
             let url = url.clone();
             async move {
                 let mut client = accounts(&url, "")?;
                 let info = client.get_server_info(pb::GetServerInfoRequest {}).await.map_err(status)?.into_inner();
-                let begun =
-                    client.begin_sign_in(pb::BeginSignInRequest { device_name, ..Default::default() }).await.map_err(status)?.into_inner();
+                let request = pb::BeginSignInRequest {
+                    device_name,
+                    request_key: request_key.to_vec(),
+                };
+                let begun = client.begin_sign_in(request).await.map_err(status)?.into_inner();
                 Ok((info.name, begun))
             }
         };
@@ -447,12 +479,16 @@ impl Outliner {
                 format!("On a device already signed in to {server}, open Settings > Server and approve this code under Approve a Device:"),
                 begun.user_code.clone(),
             ));
-            this.server_poll(url, server, begun, waiting, window, cx);
+            this.server_poll(url, server, begun, request_secret, waiting, window, cx);
         });
     }
 
+    /// Waits for another device to approve this one. The approval carries the account key, sealed
+    /// to `request_secret`'s public half, which this device keeps with a device key of its own.
+    #[allow(clippy::too_many_arguments)]
     fn server_poll(
-        &mut self, url: String, server: String, begun: pb::BeginSignInResponse, waiting: u64, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, url: String, server: String, begun: pb::BeginSignInResponse, request_secret: [u8; 32], waiting: u64,
+        window: &mut Window, cx: &mut Context<Self>,
     ) {
         let Ok(runtime) = crate::service::runtime() else { return };
         let interval = Duration::from_secs(u64::from(begun.interval.max(1)));
@@ -467,7 +503,13 @@ impl Outliner {
                     .into_inner();
                 match pb::SignInState::try_from(answer.state).unwrap_or_default() {
                     pb::SignInState::Pending => {}
-                    pb::SignInState::Approved => return session(url, server, answer.signed_in.ok_or("The server signed nobody in.")?),
+                    pb::SignInState::Approved => {
+                        let identity = match answer.sealed_account_key.is_empty() {
+                            true => None,
+                            false => Some(open_sign_in(&request_secret, &answer.sealed_account_key).map_err(|error| error.to_string())?),
+                        };
+                        return Ok((session(url, server, answer.signed_in.ok_or("The server signed nobody in.")?)?, identity));
+                    }
                     pb::SignInState::Denied => return Err("The other device declined.".to_owned()),
                     _ => return Err("The code expired; try again.".to_owned()),
                 }
@@ -481,7 +523,14 @@ impl Outliner {
                 }
                 this.server.shown = None;
                 match outcome {
-                    Ok(session) => this.server_signed_in(session, window, cx),
+                    Ok((session, identity)) => {
+                        if let Some(identity) = identity
+                            && let Err(error) = this.store_identity(&session.url, &session.account, &identity)
+                        {
+                            return this.server_fail(error, cx);
+                        }
+                        this.server_signed_in(session, window, cx);
+                    }
                     Err(error) => this.server_fail(error, cx),
                 }
             })
@@ -646,8 +695,9 @@ impl Outliner {
             url: session.url.clone(),
             token: session.token.clone(),
         };
+        let identity = self.identity_for(&session.url, &session.account).ok();
         // The Join's Own Failure Comes Back as a Value, So the Graph Leaves `joining` Either Way.
-        let joining = async move { Ok(join_server(&server, graph, &folder).await.map_err(|error| error.to_string())) };
+        let joining = async move { Ok(join_server(&server, graph, &folder, identity).await.map_err(|error| error.to_string())) };
         let finish =
             move |this: &mut Self, joined: Result<kastalia_engine::sync::Joined, String>, window: &mut Window, cx: &mut Context<Self>| {
                 this.server.joining.remove(&id);
@@ -769,12 +819,22 @@ impl Outliner {
         if user_code.is_empty() {
             return self.server_fail("Enter the code the other device shows.".into(), cx);
         }
+        let identity = match self.identity_for(url, account) {
+            Ok(identity) => identity,
+            Err(error) => return self.server_fail(error, cx),
+        };
         let approving = async move {
             let mut client = accounts(&session.url, &session.token)?;
+            // The Approval Hands the New Device This Account's Key, Sealed So Only It Opens It.
+            let waiting = client.get_sign_in(pb::GetSignInRequest { user_code: user_code.clone() }).await.map_err(status)?.into_inner();
+            let sealed_account_key = match waiting.request_key.is_empty() {
+                true => Vec::new(),
+                false => seal_for_sign_in(&identity, &waiting.request_key).map_err(|error| error.to_string())?,
+            };
             let request = pb::ApproveSignInRequest {
                 user_code,
                 approve: true,
-                ..Default::default()
+                sealed_account_key,
             };
             Ok(client.approve_sign_in(request).await.map_err(status)?.into_inner().device_name)
         };
@@ -944,6 +1004,11 @@ pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Tr
     })
     .map_err(|error| error.to_string())?;
     Ok(AccountServiceClient::with_origin(transport, origin))
+}
+
+/// The keychain entry that holds this device's account and device keys for an account.
+fn identity_key(url: &str, account: &str) -> String {
+    format!("identity|{url}|{account}")
 }
 
 fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<ServerSession, String> {

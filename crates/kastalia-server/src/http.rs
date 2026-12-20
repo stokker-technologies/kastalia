@@ -48,7 +48,7 @@ impl Server {
         });
         // gRPC-Web Wraps Only the Services: It Refuses Every Other HTTP/1 Request.
         let services = self
-            .sync()
+            .sync_router()
             .routes()
             .add_service(AccountServiceServer::new(Accounts::new(self.clone())))
             .into_axum_router()

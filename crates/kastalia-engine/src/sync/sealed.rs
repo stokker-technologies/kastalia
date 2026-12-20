@@ -1,0 +1,454 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// End-to-end encryption on the replica's side. A server that relays a graph stores only what a
+// [`Sealer`] made: each operation sealed under the graph key with its clear routing fields as
+// associated data and signed by the device, and each attached file sealed under a key derived from
+// the graph key and the file's hash, stored under a locator only members can compute.
+//
+// [`Identity`] is what a device holds for an account: the account key, which opens graph keys, and
+// the device's signing key. [`fetch_keys`] finds a graph's keys for a session, the replica's own and
+// those the server keeps sealed to the account, and [`share_keys`] seals them to the members.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::BTreeMap;
+use std::fmt;
+
+// Third Party Imports
+use kastalia_crypto::envelope::{self, Header, Kind};
+use kastalia_crypto::{AccountKey, DeviceKey, DevicePublic, GraphKey, Key, Signature, blob, seal};
+use kastalia_protocol::Message as _;
+use kastalia_protocol::server::v1::{self as server_pb, account_service_client::AccountServiceClient};
+use kastalia_protocol::sync::v1 as pb;
+use kastalia_transport::MAX_MESSAGE;
+use kastalia_transport::web::{ServerAddress, server_transport};
+
+// Local Imports
+use crate::error::{Error, Result};
+use crate::sync::convert::envelope_to_pb;
+use kastalia_domain::NodeId;
+use kastalia_storage::Envelope;
+
+/* === Constants === */
+
+/// The response header a host sets when it relays sealed operations only.
+pub const ENCRYPTION_HEADER: &str = "kastalia-encryption";
+
+/// The value of [`ENCRYPTION_HEADER`] for a host that stores only sealed operations.
+pub const SEALED: &str = "sealed";
+
+/// The context the account key is sealed to a waiting device under when another device approves it.
+const SIGN_IN_CONTEXT: &[u8] = b"kastalia sign-in v1";
+
+/// The context a graph key is sealed to an account under, beside the graph id.
+const GRAPH_KEY_CONTEXT: &[u8] = b"kastalia graph key v1 ";
+
+/* === Structs === */
+
+/// What a device holds for one account: the account key and the device's own signing key.
+pub struct Identity {
+    pub account: AccountKey,
+    pub device: DeviceKey,
+}
+
+/// Seals and opens one graph's operations and files with every key epoch the replica holds.
+pub struct Sealer {
+    graph: String,
+
+    /// Every epoch held, by epoch; the newest seals.
+    keys: Vec<GraphKey>,
+    device: DeviceKey,
+}
+
+/* === Implementations === */
+
+impl Identity {
+    /// A new account key and device key.
+    pub fn generate() -> Result<Self> {
+        Ok(Self {
+            account: AccountKey::generate().map_err(crypto)?,
+            device: DeviceKey::generate().map_err(crypto)?,
+        })
+    }
+
+    /// The account seed then the device seed, 64 bytes, for a keychain.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        [self.account.seed().as_bytes().as_slice(), self.device.seed().as_bytes()].concat()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != 64 {
+            return Err(Error::Invalid("an identity is 64 bytes".into()));
+        }
+        Ok(Self {
+            account: AccountKey::from_seed(Key::from_slice(&bytes[..32]).map_err(crypto)?),
+            device: DeviceKey::from_seed(Key::from_slice(&bytes[32..]).map_err(crypto)?),
+        })
+    }
+
+    /// The same account with a new device key, for a device that received the account key.
+    pub fn with_new_device(account: AccountKey) -> Result<Self> {
+        Ok(Self {
+            account,
+            device: DeviceKey::generate().map_err(crypto)?,
+        })
+    }
+}
+
+/// A one-time key pair a device asks to be approved with: the secret it keeps and the public half
+/// it sends.
+pub use kastalia_crypto::seal::request_key as sign_in_request;
+
+/// The account key of `identity` sealed to a waiting device's one-time `request_key`, for
+/// approving its sign-in.
+pub fn seal_for_sign_in(identity: &Identity, request_key: &[u8]) -> Result<Vec<u8>> {
+    let recipient: [u8; 32] = request_key.try_into().map_err(|_| Error::Invalid("the waiting device sent no key".into()))?;
+    seal::seal_to(&recipient, identity.account.seed().as_bytes(), SIGN_IN_CONTEXT).map_err(crypto)
+}
+
+/// The identity a device approved elsewhere holds: the account key it received, opened with its
+/// one-time `request_secret`, and a device key of its own.
+pub fn open_sign_in(request_secret: &[u8; 32], sealed: &[u8]) -> Result<Identity> {
+    let seed = seal::open(request_secret, sealed, SIGN_IN_CONTEXT).map_err(crypto)?;
+    Identity::with_new_device(AccountKey::from_seed(Key::from_slice(&seed).map_err(crypto)?))
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Identity").field("account", &self.account.public()).finish_non_exhaustive()
+    }
+}
+
+impl Sealer {
+    /// A sealer for `graph` with `keys`, which must not be empty, signing as `device`.
+    pub fn new(graph: NodeId, keys: Vec<GraphKey>, device: &DeviceKey) -> Result<Self> {
+        if keys.is_empty() {
+            return Err(Error::Invalid("a sealer needs a graph key".into()));
+        }
+        let mut keys = keys;
+        keys.sort_by_key(|key| key.epoch);
+        keys.dedup_by_key(|key| key.epoch);
+        Ok(Self {
+            graph: graph.to_string(),
+            keys,
+            device: device.clone(),
+        })
+    }
+
+    fn current(&self) -> &GraphKey {
+        self.keys.last().expect("a sealer holds a key")
+    }
+
+    /// The message for `envelope` as a relay stores it: its routing fields in clear, the rest
+    /// sealed under the newest key and signed by this device.
+    pub fn seal(&self, envelope: &Envelope) -> Result<pb::Envelope> {
+        let mut inner = envelope_to_pb(envelope);
+        inner.seq = 0;
+        let (device, id, clock) = (envelope.device.to_string(), envelope.counter.to_string(), envelope.hlc.to_be_bytes());
+        let header = Header {
+            graph: &self.graph,
+            id: &id,
+            device: &device,
+            clock: &clock,
+        };
+        let key = self.current();
+        let sealed = envelope::seal(key, Kind::Operation, &header, &inner.encode_to_vec()).map_err(crypto)?;
+        let signature = self.device.sign(&envelope::signing_message(&header, &sealed));
+        Ok(pb::Envelope {
+            device,
+            counter: envelope.counter,
+            hlc: envelope.hlc,
+            epoch: key.epoch,
+            sealed,
+            signature: signature.0.to_vec(),
+            signer: self.device.public().0.to_vec(),
+            ..pb::Envelope::default()
+        })
+    }
+
+    /// The operation a relayed message carries, with the relay's sequence number. Refuses a
+    /// message whose signature or seal does not check out, or whose inner fields differ from its
+    /// clear ones.
+    pub fn open(&self, message: pb::Envelope) -> Result<pb::Envelope> {
+        let malformed = || Error::Sync("the server sent an operation that does not open".into());
+        let id = message.counter.to_string();
+        let clock = message.hlc.to_be_bytes();
+        let header = Header {
+            graph: &self.graph,
+            id: &id,
+            device: &message.device,
+            clock: &clock,
+        };
+        let signer = DevicePublic(message.signer.as_slice().try_into().map_err(|_| malformed())?);
+        let signature = Signature::from_slice(&message.signature).map_err(|_| malformed())?;
+        signer.verify(&envelope::signing_message(&header, &message.sealed), &signature).map_err(|_| malformed())?;
+        let plain = envelope::open(&self.keys, Kind::Operation, &header, &message.sealed).map_err(|_| malformed())?;
+        let mut inner = pb::Envelope::decode(plain.as_slice()).map_err(|_| malformed())?;
+        if inner.device != message.device || inner.counter != message.counter || inner.hlc != message.hlc {
+            return Err(malformed());
+        }
+        inner.seq = message.seq;
+        Ok(inner)
+    }
+
+    /// Where the file with content hash `hash` is stored, and its sealed bytes, under the newest key.
+    pub fn seal_file(&self, hash: &str, data: &[u8]) -> Result<(String, Vec<u8>)> {
+        let digest = hash_bytes(hash)?;
+        let key = self.current();
+        let sealed = blob::seal(&blob::BlobKey::new(key, &digest).map_err(crypto)?, data).map_err(crypto)?;
+        Ok((blob::locator(key, &digest), sealed))
+    }
+
+    /// The places the file with content hash `hash` may be stored, newest key first, with the epoch
+    /// each belongs to.
+    pub fn file_locators(&self, hash: &str) -> Result<Vec<(u32, String)>> {
+        let digest = hash_bytes(hash)?;
+        Ok(self.keys.iter().rev().map(|key| (key.epoch, blob::locator(key, &digest))).collect())
+    }
+
+    /// Opens a file sealed under `epoch` whose content hash is `hash`.
+    pub fn open_file(&self, epoch: u32, hash: &str, sealed: &[u8]) -> Result<Vec<u8>> {
+        let digest = hash_bytes(hash)?;
+        let key = self.keys.iter().find(|key| key.epoch == epoch).ok_or_else(|| Error::Sync("no key for this file".into()))?;
+        blob::open(&blob::BlobKey::new(key, &digest).map_err(crypto)?, sealed).map_err(crypto)
+    }
+
+    /// The newest key epoch.
+    pub fn epoch(&self) -> u32 {
+        self.current().epoch
+    }
+
+    /// Every key held, oldest first.
+    pub fn keys(&self) -> &[GraphKey] {
+        &self.keys
+    }
+
+    /// Every key held, as a replica's database stores them.
+    pub fn stored_keys(&self) -> Vec<(u32, Vec<u8>)> {
+        keys_to_store(&self.keys)
+    }
+}
+
+impl fmt::Debug for Sealer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Sealer").field("graph", &self.graph).field("epoch", &self.epoch()).finish_non_exhaustive()
+    }
+}
+
+/* === Public Functions === */
+
+/// Makes sure `server` knows `identity`'s account and the calling device: records the account's
+/// public keys if it has none and enrolls the device's signing key. Refuses an account whose
+/// server-side keys differ, which means this device holds another account key.
+pub async fn register(server: &ServerAddress, identity: &Identity) -> Result<()> {
+    let mut accounts = account_client(server)?;
+    let public = identity.account.public();
+    let keys = server_pb::AccountPublicKeys {
+        exchange: public.exchange.to_vec(),
+        signing: public.signing.to_vec(),
+    };
+    let stored = accounts.get_account_keys(server_pb::GetAccountKeysRequest {}).await.map_err(status)?.into_inner();
+    match stored.public_keys {
+        Some(stored) if stored != keys => {
+            return Err(Error::Denied(
+                "This device holds a different account key than the server. Approve it from a device you use.".into(),
+            ));
+        }
+        Some(_) => {}
+        None => {
+            let request = server_pb::SetAccountKeysRequest {
+                public_keys: Some(keys),
+                wrapped: Vec::new(),
+            };
+            accounts.set_account_keys(request).await.map_err(status)?;
+        }
+    }
+    let device = accounts.who_am_i(server_pb::WhoAmIRequest {}).await.map_err(status)?.into_inner().device;
+    let signing = identity.device.public();
+    let enrollment = identity.account.sign(&kastalia_crypto::enrollment(&device, &signing));
+    let request = server_pb::EnrollDeviceRequest {
+        signing_key: signing.0.to_vec(),
+        enrollment: enrollment.0.to_vec(),
+    };
+    accounts.enroll_device(request).await.map_err(status)?;
+    Ok(())
+}
+
+/// The keys of `graph` the account `identity` holds on `server`, merged with the replica's own
+/// `held` keys; every epoch, newest last. A copy that does not open is skipped.
+pub async fn fetch_keys(server: &ServerAddress, identity: &Identity, graph: NodeId, held: Vec<GraphKey>) -> Result<Vec<GraphKey>> {
+    let mut accounts = account_client(server)?;
+    let id = graph.to_string();
+    let context = graph_key_context(&id);
+    let mut keys: BTreeMap<u32, GraphKey> = held.into_iter().map(|key| (key.epoch, key)).collect();
+    let stored = accounts.get_graph_keys(server_pb::GetGraphKeysRequest { graph: id }).await.map_err(status)?.into_inner().keys;
+    for copy in stored {
+        if let Ok(key) = identity.account.open(&copy.wrapped, &context).and_then(|bytes| GraphKey::from_bytes(&bytes))
+            && key.epoch == copy.epoch
+        {
+            keys.entry(key.epoch).or_insert(key);
+        }
+    }
+    Ok(keys.into_values().collect())
+}
+
+/// Seals every key in `keys` to each member of `graph` on `server` who has public keys. The server
+/// keeps the first copy of each, so sending one it has is harmless.
+pub async fn share_keys(server: &ServerAddress, graph: NodeId, keys: &[GraphKey]) -> Result<()> {
+    let mut accounts = account_client(server)?;
+    let id = graph.to_string();
+    let context = graph_key_context(&id);
+    let members = accounts.get_member_keys(server_pb::GetMemberKeysRequest { graph: id.clone() }).await.map_err(status)?.into_inner();
+    let mut copies = Vec::new();
+    for member in members.members {
+        let Some(public) = member.public_keys else { continue };
+        let Ok(exchange) = <[u8; 32]>::try_from(public.exchange.as_slice()) else { continue };
+        for key in keys {
+            copies.push(server_pb::WrappedGraphKey {
+                account: member.account.clone(),
+                epoch: key.epoch,
+                wrapped: seal::seal_to(&exchange, &key.to_bytes(), &context).map_err(crypto)?,
+            });
+        }
+    }
+    if !copies.is_empty() {
+        accounts.put_graph_keys(server_pb::PutGraphKeysRequest { graph: id, keys: copies }).await.map_err(status)?;
+    }
+    Ok(())
+}
+
+/// A graph's first key. Its epoch is random, below 2^31 so rotations count up from it: copies
+/// of one graph started apart, on servers that never met, then get keys a device that bridges them
+/// can hold side by side.
+pub fn first_key() -> Result<GraphKey> {
+    let random = Key::random().map_err(crypto)?;
+    let bytes: [u8; 4] = random.as_bytes()[..4].try_into().expect("four bytes");
+    GraphKey::generate((u32::from_be_bytes(bytes) >> 1).max(1)).map_err(crypto)
+}
+
+/// The graph keys a replica keeps, as stored in its database.
+pub fn keys_from_store(stored: Vec<(u32, Vec<u8>)>) -> Vec<GraphKey> {
+    stored.into_iter().filter_map(|(epoch, key)| Some(GraphKey { epoch, key: Key::from_slice(&key).ok()? })).collect()
+}
+
+/// The graph keys as a replica's database stores them.
+pub fn keys_to_store(keys: &[GraphKey]) -> Vec<(u32, Vec<u8>)> {
+    keys.iter().map(|key| (key.epoch, key.key.as_bytes().to_vec())).collect()
+}
+
+/* === Private Functions === */
+
+fn account_client(server: &ServerAddress) -> Result<AccountServiceClient<kastalia_transport::web::Transport>> {
+    let (transport, origin) = server_transport(server).map_err(|error| Error::Invalid(error.to_string()))?;
+    Ok(AccountServiceClient::with_origin(transport, origin).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
+}
+
+fn graph_key_context(graph: &str) -> Vec<u8> {
+    [GRAPH_KEY_CONTEXT, graph.as_bytes()].concat()
+}
+
+fn hash_bytes(hash: &str) -> Result<Vec<u8>> {
+    if hash.len() != 64 {
+        return Err(Error::Invalid("not a content hash".into()));
+    }
+    (0..64)
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hash[at..at + 2], 16).map_err(|_| Error::Invalid("not a content hash".into())))
+        .collect()
+}
+
+fn crypto(error: kastalia_crypto::Error) -> Error {
+    Error::Sync(format!("encryption: {error}"))
+}
+
+fn status(status: tonic::Status) -> Error {
+    match status.code() {
+        tonic::Code::Unauthenticated => Error::SignIn,
+        tonic::Code::PermissionDenied | tonic::Code::NotFound => Error::Denied(status.message().to_owned()),
+        _ => Error::Sync(status.message().to_owned()),
+    }
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope() -> Envelope {
+        Envelope {
+            device: NodeId::generate(),
+            counter: 7,
+            hlc: 42,
+            at: 1,
+            actor: "peer:Ana".into(),
+            cause: "edit".into(),
+            edit: "insert_block".into(),
+            batch: 7,
+            op: kastalia_protocol::model::v1::Op::default(),
+            server_seq: None,
+        }
+    }
+
+    #[test]
+    fn a_sealed_operation_opens_only_unchanged_and_with_the_key() {
+        let graph = NodeId::generate();
+        let device = DeviceKey::generate().unwrap();
+        let first = GraphKey::generate(1).unwrap();
+        let sealer = Sealer::new(graph, vec![first.clone()], &device).unwrap();
+        let original = envelope();
+        let mut message = sealer.seal(&original).unwrap();
+        assert!(message.op.is_none() && message.actor.is_empty(), "nothing but routing fields travels in clear");
+        message.seq = 9;
+        let opened = sealer.open(message.clone()).unwrap();
+        assert_eq!((opened.actor.as_str(), opened.edit.as_str(), opened.seq), ("peer:Ana", "insert_block", 9));
+
+        // A Later Epoch Still Opens the Old One; Tampering, Another Graph or a Missing Key Do Not.
+        let later = Sealer::new(graph, vec![first.clone(), first.rotate().unwrap()], &device).unwrap();
+        assert!(later.open(message.clone()).is_ok());
+        assert_eq!(later.seal(&original).unwrap().epoch, 2);
+        let mut moved = message.clone();
+        moved.counter = 8;
+        assert!(sealer.open(moved).is_err());
+        let mut flipped = message.clone();
+        *flipped.sealed.last_mut().unwrap() ^= 1;
+        assert!(sealer.open(flipped).is_err());
+        assert!(Sealer::new(NodeId::generate(), vec![first], &device).unwrap().open(message.clone()).is_err());
+        let stranger = Sealer::new(graph, vec![GraphKey::generate(1).unwrap()], &device).unwrap();
+        assert!(stranger.open(message).is_err());
+    }
+
+    #[test]
+    fn a_file_is_found_and_opened_by_its_hash() {
+        let graph = NodeId::generate();
+        let device = DeviceKey::generate().unwrap();
+        let first = GraphKey::generate(1).unwrap();
+        let data = b"a picture".to_vec();
+        let hash = kastalia_blobs::hash(&data);
+        let old = Sealer::new(graph, vec![first.clone()], &device).unwrap();
+        let (locator, sealed) = old.seal_file(&hash, &data).unwrap();
+        assert_eq!(old.seal_file(&hash, &data).unwrap(), (locator.clone(), sealed.clone()), "one file seals the same way");
+        let new = Sealer::new(graph, vec![first.clone(), first.rotate().unwrap()], &device).unwrap();
+        let places = new.file_locators(&hash).unwrap();
+        assert_eq!(places.len(), 2);
+        assert_eq!(places[1], (1, locator));
+        assert_eq!(new.open_file(1, &hash, &sealed).unwrap(), data);
+        assert!(new.open_file(2, &hash, &sealed).is_err());
+    }
+
+    #[test]
+    fn an_identity_round_trips_through_its_bytes() {
+        let identity = Identity::generate().unwrap();
+        let back = Identity::from_bytes(&identity.to_bytes()).unwrap();
+        assert_eq!(back.account.public(), identity.account.public());
+        assert_eq!(back.device.public(), identity.device.public());
+    }
+}

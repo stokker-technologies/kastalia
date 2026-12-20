@@ -7,18 +7,18 @@
  * ***
  */
 
-// The server's state: the account database, the hosted graphs and the sync service that serves
+// The server's state: the account database, the graphs it relays and the sync service that serves
 // them. The account database decides who may open each graph: its owner, and the accounts it is
-// shared with, each with a role. Graphs live in the graph library, one folder each.
+// shared with, each with a role. Relayed graphs live in the graph library, one folder each, as a
+// log of sealed operations the server cannot open; graphs shared from the app's PC stay where the
+// app keeps them.
 
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Third Party Imports
 use tokio_util::sync::CancellationToken;
@@ -28,13 +28,15 @@ use tonic::Status;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::graphs::GraphRoutes;
+use crate::relay::{Relays, SyncRouter};
 use crate::secret;
 use kastalia_domain::NodeId;
+use kastalia_engine::Host;
 use kastalia_engine::sync::{Caller, Gate, HostService, Hosted};
-use kastalia_engine::{Graph, Host};
 use kastalia_runtime::files_folder;
 use kastalia_storage::Role;
 use kastalia_storage::control::{Account, CodeKind, Control, Device, GraphRecord, Member, Person, Share};
+use kastalia_storage::relay::Relay;
 
 /* === Constants === */
 
@@ -85,15 +87,12 @@ struct Shared {
     config: Config,
     control: Arc<Mutex<Control>>,
     sync: HostService,
+    relays: Relays,
     graphs: GraphRoutes,
     agents: Arc<Agents>,
 
     /// Cancelled when the server stops serving, which ends agents' open MCP sessions.
     stop: CancellationToken,
-
-    /// The job queue to each hosted graph's owner thread, and the thread, which ends and lets go of
-    /// the graph once every queue to it is dropped.
-    hosts: Mutex<HashMap<String, (Host, JoinHandle<Graph<'static>>)>>,
 }
 
 /// Admits signed-in accounts to the graphs they own or that are shared with them.
@@ -153,11 +152,11 @@ impl Server {
         let server = Self {
             shared: Arc::new(Shared {
                 sync: HostService::new(&config.name, Members { control: Arc::clone(&control) }),
+                relays: Relays::new(&config.name, Arc::clone(&control), Members { control: Arc::clone(&control) }),
                 control,
                 graphs: GraphRoutes::default(),
                 agents,
                 stop: CancellationToken::new(),
-                hosts: Mutex::new(HashMap::new()),
                 config,
             }),
         };
@@ -169,7 +168,7 @@ impl Server {
             return Ok(server);
         }
         let records = server.control().graphs(None, None, usize::MAX)?;
-        for (record, _) in records {
+        for (record, _) in records.into_iter().filter(|(record, _)| server.owns_folder(record)) {
             if let Err(error) = server.host(&record) {
                 tracing::error!(graph = %record.id, %error, "cannot open a hosted graph; it stays offline");
             }
@@ -190,9 +189,17 @@ impl Server {
         &self.shared.config
     }
 
-    /// The sync service, which serves shared graphs to the devices that follow them.
+    /// The host service, which serves graphs shared from the app's PC to the devices that follow them.
     pub fn sync(&self) -> &HostService {
         &self.shared.sync
+    }
+
+    /// The sync service the server answers: relayed graphs and graphs shared from this PC.
+    pub(crate) fn sync_router(&self) -> SyncRouter {
+        SyncRouter {
+            host: self.shared.sync.clone(),
+            relays: self.shared.relays.clone(),
+        }
     }
 
     pub(crate) fn agents(&self) -> &Arc<Agents> {
@@ -316,15 +323,12 @@ impl Server {
         }
     }
 
-    /// Makes a new graph in `staging` that sequences its log; returns its id.
+    /// Makes a new, empty relayed graph in `staging`; returns its id.
     fn make_graph(&self, staging: &Path, id: Option<NodeId>) -> Result<String> {
-        let mut graph = Graph::create(staging)?;
-        let workspace = graph.workspace_mut()?;
-        if let Some(id) = id {
-            workspace.store_mut().adopt_graph_id(id)?;
-        }
-        workspace.start_hosting()?;
-        Ok(graph.id().to_string())
+        let id = id.unwrap_or_else(NodeId::generate).to_string();
+        std::fs::create_dir_all(staging)?;
+        drop(Relay::open(staging.join(kastalia_storage::relay::FILE), &id)?);
+        Ok(id)
     }
 
     /// The account of the person whose PC runs this server, made on first use. It owns the graphs
@@ -486,18 +490,10 @@ impl Server {
         if let Some(graph) = NodeId::parse(id) {
             self.shared.sync.unshare(graph);
         }
-        let removed = self.shared.hosts.lock().expect("hosts lock").remove(id);
-        match removed {
-            // Streams Still Following the Graph Can Hold It, So the Call Does Not Wait for Them.
-            Some((host, thread)) => {
-                let server = self.clone();
-                after_release(host, thread, move || {
-                    if let Err(error) = server.retire(&record) {
-                        tracing::error!(graph = %record.id, %error, "cannot move a deleted graph aside; the next start retries");
-                    }
-                })?;
-            }
-            None => self.retire(&record)?,
+        self.shared.relays.close(id);
+        // Streams Still Following the Graph Can Hold Its Log Open a Moment; the Next Start Retries.
+        if let Err(error) = self.retire(&record) {
+            tracing::warn!(graph = %record.id, %error, "cannot move a deleted graph aside yet; the next start retries");
         }
         Ok(true)
     }
@@ -559,58 +555,24 @@ impl Server {
         !Path::new(&record.folder).is_absolute()
     }
 
-    /// Opens a recorded graph and serves it on the sync service.
+    /// Relays a recorded graph on the sync service. A folder from before end-to-end encryption
+    /// holds a plaintext graph the server no longer opens: its log starts empty, under a new
+    /// generation, so members upload their copies again, sealed.
     fn host(&self, record: &GraphRecord) -> Result<()> {
-        let id = NodeId::parse(&record.id).ok_or_else(|| Error::Invalid(format!("bad graph id {}", record.id)))?;
-        let folder = self.graph_folder(record);
-        let (host, thread) = Host::spawn(Graph::open(&folder)?)?;
-        let database = folder.join("graph.db");
-        self.shared.sync.share(Hosted {
-            id,
-            name: record.name.clone(),
-            files: files_folder(&database),
-            database,
-            host: host.clone(),
-        })?;
-        self.shared.hosts.lock().expect("hosts lock").insert(record.id.clone(), (host, thread));
-        Ok(())
+        NodeId::parse(&record.id).ok_or_else(|| Error::Invalid(format!("bad graph id {}", record.id)))?;
+        self.shared.relays.open(&record.id, &record.name, &self.graph_folder(record))
     }
 
-    /// Stops serving every graph, which ends their live streams, so a graceful shutdown is not held
-    /// open by devices that follow along.
+    /// Stops serving every relayed graph, which ends their live streams, so a graceful shutdown is
+    /// not held open by devices that follow along.
     pub(crate) fn stop_serving(&self) {
         self.shared.stop.cancel();
-        for id in self.shared.hosts.lock().expect("hosts lock").keys() {
-            if let Some(graph) = NodeId::parse(id) {
-                self.shared.sync.unshare(graph);
-            }
-        }
+        self.shared.relays.close_all();
     }
 
-    /// Closes every graph and waits up to `patience` for them all to let go of their files. Blocks.
-    pub fn close(&self, patience: Duration) {
+    /// Closes every relayed graph. Graphs shared from the app's PC belong to the app, which closes them.
+    pub fn close(&self, _patience: Duration) {
         self.stop_serving();
-        let hosts: Vec<_> = self.shared.hosts.lock().expect("hosts lock").drain().collect();
-        let (released, done) = mpsc::channel();
-        let mut busy = HashSet::new();
-        for (id, (host, thread)) in hosts {
-            let released = released.clone();
-            let answer = id.clone();
-            match after_release(host, thread, move || drop(released.send(answer))) {
-                Ok(()) => drop(busy.insert(id)),
-                Err(error) => tracing::warn!(graph = %id, %error, "cannot wait for a graph at shutdown"),
-            }
-        }
-        let deadline = Instant::now() + patience;
-        while !busy.is_empty() {
-            match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(id) => drop(busy.remove(&id)),
-                Err(_) => break,
-            }
-        }
-        for id in busy {
-            tracing::warn!(graph = %id, "a graph was still busy at shutdown");
-        }
     }
 }
 
@@ -642,17 +604,6 @@ pub fn now() -> i64 {
 }
 
 /* === Private Functions === */
-
-/// Drops this queue to a graph and runs `then` once its owner thread has ended, which happens when
-/// the graph's last queue is gone, on a thread of its own.
-fn after_release(host: Host, thread: JoinHandle<Graph<'static>>, then: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
-    drop(host);
-    std::thread::Builder::new().name("kastalia-release".into()).spawn(move || {
-        drop(thread.join());
-        then();
-    })?;
-    Ok(())
-}
 
 fn millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)

@@ -13,7 +13,9 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 // Third Party Imports
@@ -24,7 +26,7 @@ use tokio::sync::oneshot;
 
 // Local Imports
 use kastalia_engine::model::{NodeId, Position};
-use kastalia_engine::sync::{Replica, ReplicaOptions, Role, Status, follow_state, join_server, publishable_at, set_follow_state};
+use kastalia_engine::sync::{Identity, Replica, ReplicaOptions, Role, Status, follow_state, join_server, publishable_at, set_follow_state};
 use kastalia_engine::{Access, Graph, Host, Outcome};
 use kastalia_server::{Config, Server};
 
@@ -125,6 +127,20 @@ where
     }
 }
 
+/// The keys the device holding `token` uses: its account's key, the same on every device of the
+/// account as if approved from the first, and a device key of its own. `None` for a token the
+/// server does not know.
+async fn identity(url: &str, token: &str) -> Option<Arc<Identity>> {
+    static ACCOUNTS: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
+    let account = accounts(url, token).who_am_i(pb::WhoAmIRequest {}).await.ok()?.into_inner().account?.id;
+    let mut known = ACCOUNTS.lock().unwrap();
+    let seed =
+        known.get_or_insert_with(HashMap::new).entry(account).or_insert_with(|| Identity::generate().unwrap().to_bytes()[..32].to_vec());
+    let mut bytes = seed.clone();
+    bytes.extend_from_slice(&Identity::generate().unwrap().to_bytes()[32..]);
+    Some(Arc::new(Identity::from_bytes(&bytes).unwrap()))
+}
+
 /// Joins `graph` as the device holding `token` into `folder` and starts following it, as its owner.
 async fn follow(url: &str, token: &str, graph: NodeId, folder: &Path) -> (Host, Replica) {
     follow_as(url, token, graph, folder, Role::Owner).await
@@ -136,7 +152,8 @@ async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: R
         url: url.to_owned(),
         token: token.to_owned(),
     };
-    let joined = join_server(&server, graph, folder).await.unwrap();
+    let identity = identity(url, token).await;
+    let joined = join_server(&server, graph, folder, identity.clone()).await.unwrap();
     assert_eq!(joined.role, role);
     let path = folder.to_owned();
     let host = tokio::task::spawn_blocking(move || Host::spawn(Graph::open(path).unwrap()).unwrap().0).await.unwrap();
@@ -149,6 +166,7 @@ async fn follow_as(url: &str, token: &str, graph: NodeId, folder: &Path, role: R
             database: joined.database,
             link: joined.link,
             sources: vec![],
+            identity,
         },
         &joined.host_name,
     );
@@ -220,10 +238,10 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
         url: url.clone(),
         token: ana.token.clone(),
     };
-    let refused = join_server(&ana_server, id, &tempfile::tempdir().unwrap().path().join("Notes")).await;
+    let refused = join_server(&ana_server, id, &tempfile::tempdir().unwrap().path().join("Notes"), identity(&url, &ana.token).await).await;
     assert!(refused.is_err(), "another account cannot join the graph");
     let nobody = ServerAddress { url: url.clone(), token: String::new() };
-    assert!(join_server(&nobody, id, &tempfile::tempdir().unwrap().path().join("Notes")).await.is_err());
+    assert!(join_server(&nobody, id, &tempfile::tempdir().unwrap().path().join("Notes"), None).await.is_err());
 
     // A Device Signs In by Showing a Code the Laptop Approves, Which Seals the Account Key to It.
     let account_key = kastalia_crypto::AccountKey::generate().unwrap();
@@ -289,6 +307,7 @@ async fn the_owner_syncs_a_graph_between_two_devices_and_others_cannot_see_it() 
         },
         id,
         &again.path().join("Notes"),
+        identity(&url, &owner.token).await,
     )
     .await
     .unwrap();
@@ -345,6 +364,7 @@ async fn a_local_graph_published_to_a_server_keeps_its_id_and_uploads_its_pages(
             sources: vec![],
             server: server.clone(),
             database: database.clone(),
+            identity: identity(&url, &owner.token).await,
         },
         "server",
     );
@@ -579,7 +599,16 @@ async fn a_share_code_lets_someone_open_one_graph_with_its_role() {
         url: url.clone(),
         token: sam.token.clone(),
     };
-    assert!(join_server(&sam_server, id, &tempfile::tempdir().unwrap().path().join("Notes")).await.is_err());
+    assert!(
+        join_server(
+            &sam_server,
+            id,
+            &tempfile::tempdir().unwrap().path().join("Notes"),
+            identity(&sam_server.url, &sam_server.token).await
+        )
+        .await
+        .is_err()
+    );
     assert!(sam_client.list_graphs(pb::ListGraphsRequest::default()).await.unwrap().into_inner().graphs.is_empty());
 
     // The Owner Lists Everyone and Every Live Code Across Their Graphs, Withdraws the Code and Removes Ana.
@@ -702,7 +731,9 @@ async fn a_graph_shared_from_the_apps_server_syncs_through_a_tunnel_with_a_share
     // The Graph Stays Where It Was; Once It Is No Longer Shared, Ana Is Told So.
     assert!(!data.path().join("graphs").join(id.to_string()).exists(), "the server keeps no copy of its own");
     drop(shared);
-    let refused = join_server(&ServerAddress { url, token: ana.token }, id, &tempfile::tempdir().unwrap().path().join("Notes")).await;
+    let ana_keys = identity(&url, &ana.token).await;
+    let refused =
+        join_server(&ServerAddress { url, token: ana.token }, id, &tempfile::tempdir().unwrap().path().join("Notes"), ana_keys).await;
     assert!(refused.is_err(), "nobody reaches a graph its host stopped sharing");
 }
 
