@@ -44,6 +44,9 @@ pub enum Error {
     #[error("operation identity conflict for {0}:{1}")]
     Conflict(kastalia_domain::NodeId, i64),
 
+    #[error("Missing file {0}")]
+    MissingBlob(String),
+
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
 

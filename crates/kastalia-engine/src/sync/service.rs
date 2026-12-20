@@ -229,6 +229,9 @@ impl Graph {
             return Err(Status::resource_exhausted("the host is busy; try again shortly"));
         }
         match self.hosted.host.run(PRINCIPAL.to_owned(), access, call).await {
+            Some(Outcome::Ran(Err(crate::Error::Storage(error @ kastalia_storage::Error::MissingBlob(_))))) => {
+                Err(Status::failed_precondition(error.to_string()))
+            }
             Some(Outcome::Ran(result)) => result.map_err(internal),
             Some(Outcome::Declined) => Err(Status::unavailable("the host declined the call")),
             None => Err(Status::unavailable("the host closed the graph")),
@@ -299,21 +302,18 @@ impl SyncService for HostService {
             return Ok(Response::new(pb::PushResponse::default()));
         }
         let hashes: std::collections::BTreeSet<_> = envelopes.iter().flat_map(|e| kastalia_storage::sync::blob_hashes(&e.op)).collect();
-        if !hashes.is_empty() {
+        let missing = if hashes.is_empty() {
+            hashes
+        } else {
             let files = found.blobs.clone();
-            tokio::task::spawn_blocking(move || {
-                for hash in hashes {
-                    files.get(&hash).map_err(|_| Status::failed_precondition(format!("Missing file {hash}")))?;
-                }
-                Ok::<_, Status>(())
-            })
-            .await
-            .map_err(internal)??;
-        }
+            tokio::task::spawn_blocking(move || hashes.into_iter().filter(|hash| files.get(hash).is_err()).collect())
+                .await
+                .map_err(internal)?
+        };
         let acks = found
             .run(Access::Write, move |graph| {
                 let workspace = graph.workspace_mut()?;
-                workspace.apply_remote(None, &envelopes)?;
+                workspace.apply_remote_with_missing(None, &envelopes, kastalia_storage::store::now(), &missing)?;
                 let mut acks = Vec::with_capacity(envelopes.len());
                 for envelope in &envelopes {
                     let Some(seq) = workspace.store().sequence_of(None, envelope.device, envelope.counter)? else { continue };

@@ -121,11 +121,11 @@ use kastalia_runtime::Workspace;
 
 /* === Private Functions === */
 
-/// Collect bytes no graph row or retained operation references.
+/// Collect unused blobs after matching the registered links.
 fn collect(workspace: &Workspace) {
     match workspace.collect_blobs() {
         Ok(0) => {}
-        Ok(removed) => tracing::info!(removed, "deleted blobs no file uses"),
+        Ok(removed) => tracing::info!(removed, "moved unused blobs to trash"),
         Err(error) => tracing::warn!(%error, "cannot collect unused blobs"),
     }
 }
@@ -143,6 +143,9 @@ pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>)
     if let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty()) {
         std::fs::create_dir_all(directory).map_err(|source| Error::Directory { path: directory.to_owned(), source })?;
     }
+    // Explicit database paths and outline imports can also name a registered graph.
+    let registry = remotes.is_none().then(|| registry::load(&settings::config_dir()));
+    let remotes = remotes.or_else(|| registry.as_ref()?.find_path(&path).map(|graph| graph.remotes.as_slice()));
     let mut workspace = match remotes {
         None => Workspace::open(&path),
         Some(remotes) => {

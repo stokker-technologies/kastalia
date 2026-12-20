@@ -310,7 +310,8 @@ fn retained_file_history() {
     workspace.apply(EditBlock { block, content }).unwrap();
     workspace.close().unwrap();
 
-    let reopened = Workspace::open(&path).unwrap();
+    let links = [("first", "user"), ("second", "user")];
+    let reopened = Workspace::open_registered(&path, &links).unwrap();
     assert_eq!(reopened.collect_blobs().unwrap(), 1);
     assert!(!reopened.blobs().has(&orphan).unwrap());
     assert!(reopened.blobs().has(&gone_hash).unwrap(), "a new server needs the original put");
@@ -329,4 +330,71 @@ fn retained_file_history() {
     assert_eq!(reopened.collect_blobs().unwrap(), 0, "the drawing is still in the log");
     assert!(reopened.blobs().has(&orphan).unwrap());
     assert!(reopened.blobs().has(&drawn).unwrap());
+
+    reopened.apply(DeleteBlock { block }).unwrap();
+    reopened.close().unwrap();
+
+    let old = [&gone_hash, &drawn];
+    let collect = |links: &[(&str, &str)], removed| {
+        let ws = Workspace::open_registered(&path, links).unwrap();
+        assert_eq!(ws.collect_blobs().unwrap(), removed);
+        assert!(ws.blobs().has(&kept_hash).unwrap(), "hidden attachments remain current");
+        assert!(ws.blobs().has(&orphan).unwrap(), "hidden drawings remain current");
+        ws
+    };
+    let age = |ws: &Workspace| {
+        for hash in old {
+            assert!(!ws.blobs().has(hash).unwrap());
+            let trash = ws.blobs().local_path(hash).unwrap();
+            std::fs::File::options().write(true).open(trash).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        }
+    };
+    collect(&links[..1], 0).close().unwrap();
+    let local = collect(&[], 2);
+    age(&local);
+    local.close().unwrap();
+
+    // Reconciliation and restoration must both precede the purge, even past day 30.
+    let linked = collect(&links, 0);
+    for hash in old {
+        assert!(linked.blobs().has(hash).unwrap());
+    }
+    linked.close().unwrap();
+    let mut local = collect(&[], 2);
+    age(&local);
+    local.start_hosting().unwrap();
+    assert_eq!(local.collect_blobs().unwrap(), 0);
+    for hash in old {
+        assert!(local.blobs().has(hash).unwrap());
+    }
+    local.close().unwrap();
+    let mut host = collect(&[], 0);
+    host.stop_hosting().unwrap();
+    host.close().unwrap();
+    let local = collect(&[], 2);
+    age(&local);
+    local.close().unwrap();
+    let local = collect(&[], 0);
+    for hash in old {
+        assert!(local.blobs().get(hash).is_err(), "expired trash was purged");
+    }
+}
+
+#[test]
+fn deferred_attachment_survives_local_collection() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut ws = Workspace::open(&path).unwrap();
+    let page = ws.page("Deferred").unwrap();
+    let file = ws.attach(page, "later", b"deferred").unwrap();
+    let hash = ws.read(|graph| graph.node(page).unwrap().file(file).unwrap().hash.clone());
+    let mut future = ws.store().unsent(1, 100).unwrap().pop().unwrap();
+    ws.detach(page, file).unwrap();
+    future.device = NodeId::generate();
+    future.hlc = i64::MAX;
+    ws.apply_remote(None, &[future]).unwrap();
+    ws.close().unwrap();
+    let local = Workspace::open_registered(&path, &[]).unwrap();
+    assert_eq!(local.collect_blobs().unwrap(), 0);
+    assert!(local.blobs().has(&hash).unwrap());
 }

@@ -326,6 +326,7 @@ put on that link. Never turn it into a detach. Use filesystem storage or later p
 transfers. Allow lazy downloads for viewing, offline pins and eviction of replaceable cache
 entries. Keep the last local copy needed for relay. Garbage collection must account for
 retained operations, restores, snapshots and outstanding transfers.
+Files already freed before a graph gains its first link do not reach that server.
 
 ## End-to-End Encryption
 

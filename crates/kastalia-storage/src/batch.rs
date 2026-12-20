@@ -60,6 +60,21 @@ pub struct Batch {
 
 /* === Public Functions === */
 
+impl Envelope {
+    pub fn blob_superseded(&self, merge: &Merge, incoming: &[(Version, Op)]) -> bool {
+        let (Some(op), Ok(hlc)) = (decode_op(&self.op), Hlc::from_packed(self.hlc)) else { return false };
+        merge.blob_superseded(
+            Version {
+                hlc,
+                device: self.device,
+                counter: self.counter,
+            },
+            &op,
+            incoming,
+        )
+    }
+}
+
 impl Batch {
     /// A single visible scalar or an effective move within its page has the
     /// same result as publishing the resolved slots. Skipped moves never qualify.
@@ -139,6 +154,12 @@ impl Store {
     }
 
     pub fn prepare_remote(&mut self, link: Option<i64>, envelopes: &[Envelope], now: i64) -> Result<Batch> {
+        self.prepare_with_missing(link, envelopes, now, &BTreeSet::new())
+    }
+
+    pub fn prepare_with_missing(
+        &mut self, link: Option<i64>, envelopes: &[Envelope], now: i64, missing: &BTreeSet<String>,
+    ) -> Result<Batch> {
         let mut batch = Batch { link, ..Batch::default() };
         let limit = Hlc::pack(now.saturating_add(FUTURE_ALLOWANCE_MS), u16::MAX).map_or(i64::MAX, Hlc::packed);
         let ready = sync::due(&self.connection, limit)?;
@@ -201,6 +222,17 @@ impl Store {
                 ops.push((version, op));
             }
             batch.originals.push(e.clone());
+        }
+        // Only decoded, admitted writes may supersede a reference in this push.
+        // Check the entire batch before changing the merge or persisting a receipt.
+        if !missing.is_empty() {
+            for e in envelopes {
+                if let Some(hash) = sync::blob_hashes(&e.op).into_iter().find(|h| missing.contains(h))
+                    && !e.blob_superseded(&self.merge, &ops)
+                {
+                    return Err(Error::MissingBlob(hash));
+                }
+            }
         }
         // Superseded scalars need not be resident after reopen. The version index still
         // detects reuse of their stamps, even if the payload has left the merge cache.
