@@ -325,6 +325,131 @@ pub async fn share_keys(server: &ServerAddress, graph: NodeId, keys: &[GraphKey]
     Ok(())
 }
 
+/// The recovery method names the server keeps wrapped account keys under.
+pub const RECOVERY_PASSWORD: &str = "password";
+pub const RECOVERY_KIT: &str = "recovery_kit";
+pub const RECOVERY_PASSKEY: &str = "passkey";
+
+/// A way back into an account when every device is lost.
+pub enum Recovery {
+    /// A recovery password, through Argon2id with these costs.
+    Password(String, kastalia_crypto::unlock::Params),
+
+    /// A Recovery Kit's 24 words.
+    Kit(String),
+}
+
+impl Recovery {
+    /// The method the server keeps this one's wrapped copy under.
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::Password(..) => RECOVERY_PASSWORD,
+            Self::Kit(_) => RECOVERY_KIT,
+        }
+    }
+}
+
+/// The 24 words of a new Recovery Kit, to show once and print.
+pub fn new_recovery_kit() -> Result<String> {
+    Ok(kastalia_crypto::unlock::recovery_words(&Key::random().map_err(crypto)?))
+}
+
+/// The recovery methods `server` keeps a wrapped copy of the account key for.
+pub async fn recovery_methods(server: &ServerAddress) -> Result<Vec<String>> {
+    Ok(recovery_status(server).await?.methods)
+}
+
+/// What a server knows of an account's encryption: whether it has an account key yet, and which
+/// recovery methods hold a copy of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecoveryStatus {
+    /// Whether some device of the account made its key already; until then any device may.
+    pub registered: bool,
+    pub methods: Vec<String>,
+}
+
+pub async fn recovery_status(server: &ServerAddress) -> Result<RecoveryStatus> {
+    let stored = account_client(server)?.get_account_keys(server_pb::GetAccountKeysRequest {}).await.map_err(status)?.into_inner();
+    Ok(RecoveryStatus {
+        registered: stored.public_keys.is_some(),
+        methods: stored.wrapped.into_iter().map(|wrapped| wrapped.method).collect(),
+    })
+}
+
+/// Adds or replaces the copy of `identity`'s account key that `recovery` opens. A new Recovery Kit
+/// replaces the old one, which stops working.
+pub async fn add_recovery(server: &ServerAddress, identity: &Identity, recovery: Recovery) -> Result<()> {
+    let seed = Key::from_bytes(*identity.account.seed().as_bytes());
+    let method = recovery.method();
+    // Argon2id Takes About Half a Second on Purpose, So It Runs off the Async Workers.
+    let wrapped = tokio::task::spawn_blocking(move || {
+        let account = AccountKey::from_seed(seed);
+        match recovery {
+            Recovery::Password(password, params) => kastalia_crypto::unlock::wrap_with_password(&account, &password, params),
+            Recovery::Kit(words) => kastalia_crypto::unlock::wrap_with_secret(&account, &kastalia_crypto::unlock::recovery_secret(&words)?),
+        }
+    })
+    .await
+    .map_err(|error| Error::Sync(error.to_string()))?
+    .map_err(crypto)?;
+    let public = identity.account.public();
+    let request = server_pb::SetAccountKeysRequest {
+        public_keys: Some(server_pb::AccountPublicKeys {
+            exchange: public.exchange.to_vec(),
+            signing: public.signing.to_vec(),
+        }),
+        wrapped: vec![server_pb::WrappedAccountKey { method: method.to_owned(), wrapped }],
+    };
+    account_client(server)?.set_account_keys(request).await.map_err(status)?;
+    Ok(())
+}
+
+/// Removes the copy a recovery method opens. The last method cannot be removed, so the account
+/// always has a way back in.
+pub async fn remove_recovery(server: &ServerAddress, method: &str) -> Result<()> {
+    let methods = recovery_methods(server).await?;
+    if !methods.iter().any(|held| held == method) {
+        return Ok(());
+    }
+    if methods.len() == 1 {
+        return Err(Error::Denied("Add another recovery method before removing the last one.".into()));
+    }
+    let request = server_pb::DeleteAccountKeyRequest { method: method.to_owned() };
+    account_client(server)?.delete_account_key(request).await.map_err(status)?;
+    Ok(())
+}
+
+/// Opens the account key with `recovery` on a device that has none, such as after losing every
+/// other device, and gives this device its own new signing key. Fails when the server's public
+/// keys do not match what opened, so a server cannot hand over a key of its own making.
+pub async fn recover(server: &ServerAddress, recovery: Recovery) -> Result<Identity> {
+    let stored = account_client(server)?.get_account_keys(server_pb::GetAccountKeysRequest {}).await.map_err(status)?.into_inner();
+    let method = recovery.method();
+    let wrapped = stored
+        .wrapped
+        .into_iter()
+        .find(|wrapped| wrapped.method == method)
+        .ok_or_else(|| Error::Denied("This account has no such recovery method.".into()))?
+        .wrapped;
+    let account = tokio::task::spawn_blocking(move || match recovery {
+        Recovery::Password(password, _) => kastalia_crypto::unlock::unwrap_with_password(&wrapped, &password),
+        Recovery::Kit(words) => kastalia_crypto::unlock::unwrap_with_secret(&wrapped, &kastalia_crypto::unlock::recovery_secret(&words)?),
+    })
+    .await
+    .map_err(|error| Error::Sync(error.to_string()))?
+    .map_err(|error| match error {
+        kastalia_crypto::Error::Open => Error::Denied("That does not unlock this account.".into()),
+        kastalia_crypto::Error::Format(_) => Error::Denied("Those recovery words are not valid; check each word.".into()),
+        other => crypto(other),
+    })?;
+    let public = account.public();
+    let matches = stored.public_keys.is_some_and(|keys| keys.exchange == public.exchange && keys.signing == public.signing);
+    if !matches {
+        return Err(Error::Denied("The server's keys for this account do not match what was recovered.".into()));
+    }
+    Identity::with_new_device(account)
+}
+
 /// Seals `keys` to this device's own account, `account`, on `server`, so the account's other
 /// devices can open `graph` too. Any member may do this for itself, viewers included.
 pub async fn keep_keys(server: &ServerAddress, account: &str, identity: &Identity, graph: NodeId, keys: &[GraphKey]) -> Result<()> {

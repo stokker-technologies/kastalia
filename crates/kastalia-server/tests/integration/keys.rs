@@ -321,3 +321,50 @@ async fn a_share_link_carries_the_keys_so_the_owner_need_not_be_online() {
     };
     assert_eq!(ana_client.put_graph_keys(foreign).await.unwrap_err().code(), tonic::Code::PermissionDenied);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_method_brings_the_account_key_to_a_new_device() {
+    use kastalia_engine::sync::sealed::{self, Recovery};
+    let data = tempfile::tempdir().unwrap();
+    let (running, setup) = start(data.path()).await;
+    let url = running.url.clone();
+    let owner = redeem(&url, &setup, "Laptop").await;
+    let server = ServerAddress {
+        url: url.clone(),
+        token: owner.token.clone(),
+    };
+    let laptop = identity(&url, &owner.token).await.unwrap();
+    let cheap = || unlock::Params { memory_kib: 64, passes: 1, lanes: 1 };
+
+    // The Laptop Adds a Recovery Kit and a Password.
+    let words = sealed::new_recovery_kit().unwrap();
+    sealed::add_recovery(&server, &laptop, Recovery::Kit(words.clone())).await.unwrap();
+    assert!(sealed::remove_recovery(&server, sealed::RECOVERY_KIT).await.unwrap_err().to_string().contains("another"), "the last stays");
+    sealed::add_recovery(&server, &laptop, Recovery::Password("long enough secret".into(), cheap())).await.unwrap();
+    let mut methods = sealed::recovery_methods(&server).await.unwrap();
+    methods.sort();
+    assert_eq!(methods, [sealed::RECOVERY_PASSWORD, sealed::RECOVERY_KIT]);
+
+    // Every Device Is Lost; a New One Signs In With a Pairing Code and Recovers.
+    let paired = accounts(&url, &owner.token).create_pairing_code(pb::CreatePairingCodeRequest {}).await.unwrap().into_inner();
+    let phone = redeem(&url, &paired.code.unwrap().code, "Phone").await;
+    let phone_server = ServerAddress {
+        url: url.clone(),
+        token: phone.token.clone(),
+    };
+    assert!(sealed::recover(&phone_server, Recovery::Password("wrong".into(), cheap())).await.is_err());
+    assert!(sealed::recover(&phone_server, Recovery::Kit("abandon ability able".into())).await.is_err());
+    let recovered = sealed::recover(&phone_server, Recovery::Kit(words.to_uppercase())).await.unwrap();
+    assert_eq!(recovered.account.public(), laptop.account.public());
+    assert_ne!(recovered.device.public().0, laptop.device.public().0, "the new device signs with its own key");
+    let by_password = sealed::recover(&phone_server, Recovery::Password("long enough secret".into(), cheap())).await.unwrap();
+    assert_eq!(by_password.account.public(), laptop.account.public());
+    sealed::register(&phone_server, &recovered).await.unwrap();
+
+    // A New Kit Replaces the Old One, and Removing a Method Leaves the Other.
+    let fresh = sealed::new_recovery_kit().unwrap();
+    sealed::add_recovery(&phone_server, &recovered, Recovery::Kit(fresh.clone())).await.unwrap();
+    assert!(sealed::recover(&phone_server, Recovery::Kit(words)).await.is_err(), "the old kit stopped working");
+    sealed::remove_recovery(&phone_server, sealed::RECOVERY_PASSWORD).await.unwrap();
+    assert_eq!(sealed::recovery_methods(&phone_server).await.unwrap(), [sealed::RECOVERY_KIT]);
+}

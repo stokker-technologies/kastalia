@@ -129,6 +129,7 @@ pub struct Outliner {
 
     // The Server page of Settings: the server shown and its lists.
     pub(crate) server_settings: crate::server_settings::ServerSettings,
+    pub(crate) security: crate::security::SecurityState,
     // The Share dialog's fields.
     pub(crate) share: crate::share::ShareForm,
     // The Export PDF dialog's fields.
@@ -334,6 +335,7 @@ impl Outliner {
         let export = crate::export::ExportForm::new(window, cx);
         let server = crate::connect::ServerForm::new(window, cx);
         let server_settings = crate::server_settings::ServerSettings::new(window, cx);
+        let security = crate::security::SecurityState::new(window, cx);
         let data_dir = settings::data_dir();
         let (registry, secrets): (Registry, Box<dyn Secrets>) = match &config_dir {
             Some(dir) => (crate::registry::load(dir), Box::new(Keychain::default())),
@@ -394,6 +396,7 @@ impl Outliner {
             add_error: None,
             server,
             server_settings,
+            security,
             delete_confirm,
             removal: crate::graphs::Removal::default(),
             share,

@@ -113,3 +113,22 @@ fn fingerprints_are_six_groups_of_five_digits_and_order_matters() {
     assert!(print.split(' ').all(|group| group.len() == 5 && group.bytes().all(|byte| byte.is_ascii_digit())));
     assert_ne!(print, fingerprint(&[&b.signing, &a.signing]));
 }
+
+#[test]
+fn recovery_words_stand_for_the_kit_secret_and_catch_a_typo() {
+    let secret = Key::random().unwrap();
+    let words = unlock::recovery_words(&secret);
+    assert_eq!(words.split(' ').count(), 24);
+    let typed = format!("  {}\n", words.to_uppercase().replace(' ', "   "));
+    assert_eq!(unlock::recovery_secret(&typed).unwrap().as_bytes(), secret.as_bytes());
+    let mut swapped: Vec<&str> = words.split(' ').collect();
+    swapped.swap(0, 1);
+    let swapped = swapped.join(" ");
+    if swapped != words {
+        assert!(unlock::recovery_secret(&swapped).is_err() || unlock::recovery_secret(&swapped).unwrap().as_bytes() != secret.as_bytes());
+    }
+    assert!(unlock::recovery_secret("abandon abandon").is_err(), "twelve words or fewer are not a kit");
+    let account = AccountKey::generate().unwrap();
+    let wrapped = unlock::wrap_with_secret(&account, &unlock::recovery_secret(&words).unwrap()).unwrap();
+    assert_eq!(unlock::unwrap_with_secret(&wrapped, &secret).unwrap().public(), account.public());
+}

@@ -1,0 +1,428 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// Settings > Security: how each server account's end-to-end encryption key can be recovered.
+// Graphs on a server are sealed with keys only the account's devices hold, so losing every device
+// would lose the graphs. A recovery password or a Recovery Kit (24 words) each keep a wrapped copy
+// of the account key on the server, which only that password or those words open. The same page
+// unlocks a device that signed in without the key, and shows the key's fingerprint for comparing
+// in person.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
+
+// Third Party Imports
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::setting::{SettingGroup, SettingPage};
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use kastalia_crypto::unlock::Params;
+use kastalia_engine::sync::sealed::{self, RECOVERY_KIT, RECOVERY_PASSKEY, RECOVERY_PASSWORD, Recovery, RecoveryStatus};
+use kastalia_engine::sync::{Identity, ServerAddress};
+
+// Local Imports
+use crate::app::Outliner;
+use crate::components::{h_stack, v_stack};
+use crate::settings_dialog::{Row, page};
+use crate::theme::{MONO, Palette, ui};
+
+/* === Constants === */
+
+/// The shortest recovery password accepted: it guards every graph of the account.
+const MIN_PASSWORD: usize = 12;
+
+/* === Structs === */
+
+/// What the Security page shows and what its fields hold.
+pub(crate) struct SecurityState {
+    /// A new recovery password.
+    password: Entity<InputState>,
+
+    /// Recovery words or a password typed to unlock this device.
+    recover: Entity<InputState>,
+
+    /// What each account's server knows of its key, by url and account, once loaded.
+    methods: BTreeMap<(String, String), RecoveryStatus>,
+
+    /// The accounts whose methods were asked for, so a failed load is not retried every frame.
+    requested: BTreeSet<(String, String)>,
+
+    /// A Recovery Kit just made, shown until the page closes: its account and its words.
+    kit: Option<((String, String), String)>,
+
+    /// The last outcome to show, by account.
+    notes: BTreeMap<(String, String), String>,
+    busy: bool,
+}
+
+/* === Implementations === */
+
+impl SecurityState {
+    pub(crate) fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            password: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Recovery password")),
+            recover: cx.new(|cx| InputState::new(window, cx).placeholder("24 recovery words, or the recovery password")),
+            methods: BTreeMap::new(),
+            requested: BTreeSet::new(),
+            kit: None,
+            notes: BTreeMap::new(),
+            busy: false,
+        }
+    }
+}
+
+impl Outliner {
+    /// Loads the recovery methods of every signed-in account the page has not loaded yet.
+    pub(crate) fn load_security(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts: Vec<(String, String)> = self
+            .registry
+            .servers
+            .iter()
+            .map(|server| (server.url.clone(), server.account.clone()))
+            .filter(|key| !self.security.requested.contains(key))
+            .collect();
+        for (url, account) in accounts {
+            self.security.requested.insert((url.clone(), account.clone()));
+            self.security_refresh(&url, &account, window, cx);
+        }
+    }
+
+    fn security_refresh(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.security_server(url, account) else { return };
+        let key = (url.to_owned(), account.to_owned());
+        self.security_call(key.clone(), async move { sealed::recovery_status(&server).await }, window, cx, move |this, methods, _, _| {
+            this.security.methods.insert(key, methods);
+        });
+    }
+
+    /// Sets or replaces the account's recovery password.
+    fn security_set_password(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (url.to_owned(), account.to_owned());
+        let password = self.security.password.read(cx).value().to_string();
+        if password.chars().count() < MIN_PASSWORD {
+            self.security.notes.insert(key, format!("Use at least {MIN_PASSWORD} characters; a password manager can make one."));
+            return cx.notify();
+        }
+        let (Some(server), Some(identity)) = (self.security_server(url, account), self.security_identity(url, account)) else {
+            return self.security_locked(key, cx);
+        };
+        let adding = async move {
+            sealed::register(&server, &identity).await?;
+            sealed::add_recovery(&server, &identity, Recovery::Password(password, Params::default())).await
+        };
+        self.security_call(key.clone(), adding, window, cx, move |this, (), window, cx| {
+            this.security.password.update(cx, |input, cx| input.set_value("", window, cx));
+            this.security.notes.insert(key.clone(), "Recovery password saved. Keep it in your password manager.".into());
+            this.security_refresh(&key.0, &key.1, window, cx);
+        });
+    }
+
+    /// Makes a new Recovery Kit, replacing any old one, and shows its words once.
+    fn security_new_kit(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (url.to_owned(), account.to_owned());
+        let (Some(server), Some(identity)) = (self.security_server(url, account), self.security_identity(url, account)) else {
+            return self.security_locked(key, cx);
+        };
+        let words = match sealed::new_recovery_kit() {
+            Ok(words) => words,
+            Err(error) => {
+                self.security.notes.insert(key, error.to_string());
+                return cx.notify();
+            }
+        };
+        let shown = words.clone();
+        let adding = async move {
+            sealed::register(&server, &identity).await?;
+            sealed::add_recovery(&server, &identity, Recovery::Kit(words)).await
+        };
+        self.security_call(key.clone(), adding, window, cx, move |this, (), window, cx| {
+            this.security.kit = Some((key.clone(), shown));
+            this.security
+                .notes
+                .insert(key.clone(), "Write these words down or print them, and keep them offline. Any older kit no longer works.".into());
+            this.security_refresh(&key.0, &key.1, window, cx);
+        });
+    }
+
+    /// Removes a recovery method; the last one stays.
+    fn security_remove(&mut self, url: &str, account: &str, method: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (url.to_owned(), account.to_owned());
+        let Some(server) = self.security_server(url, account) else { return };
+        let removing = async move { sealed::remove_recovery(&server, method).await };
+        self.security_call(key.clone(), removing, window, cx, move |this, (), window, cx| {
+            if this.security.kit.as_ref().is_some_and(|(shown, _)| *shown == key && method == RECOVERY_KIT) {
+                this.security.kit = None;
+            }
+            this.security_refresh(&key.0, &key.1, window, cx);
+        });
+    }
+
+    /// Opens the account key with the typed recovery words or password, for a device that signed
+    /// in without it, then starts syncing the account's graphs.
+    fn security_unlock(&mut self, url: &str, account: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = (url.to_owned(), account.to_owned());
+        let Some(server) = self.security_server(url, account) else { return };
+        let typed = self.security.recover.read(cx).value().trim().to_owned();
+        if typed.is_empty() {
+            self.security.notes.insert(key, "Type the 24 words of a Recovery Kit, or the recovery password.".into());
+            return cx.notify();
+        }
+        // Twenty-Four Words From the Kit's List Are a Kit; Anything Else Is Tried as the Password.
+        let recovery = match kastalia_crypto::unlock::recovery_secret(&typed) {
+            Ok(_) => Recovery::Kit(typed),
+            Err(_) => Recovery::Password(typed, Params::default()),
+        };
+        let unlocking = async move {
+            let identity = sealed::recover(&server, recovery).await?;
+            sealed::register(&server, &identity).await?;
+            Ok::<_, kastalia_engine::Error>(identity)
+        };
+        self.security_call(key.clone(), unlocking, window, cx, move |this, identity: Identity, window, cx| {
+            this.security.recover.update(cx, |input, cx| input.set_value("", window, cx));
+            match this.store_identity(&key.0, &key.1, &identity) {
+                Ok(()) => {
+                    this.security.notes.insert(key.clone(), "This device is unlocked; its graphs sync again.".into());
+                    this.connect_peers(window, cx);
+                }
+                Err(error) => {
+                    this.security.notes.insert(key.clone(), error);
+                }
+            }
+        });
+    }
+
+    /// This device's keys for the account; made here when no device of the account has made any.
+    fn security_identity(&self, url: &str, account: &str) -> Option<Arc<Identity>> {
+        let key = (url.to_owned(), account.to_owned());
+        let registered = self.security.methods.get(&key).is_none_or(|status| status.registered);
+        match registered {
+            true => self.stored_identity(url, account),
+            false => self.identity_for(url, account).ok(),
+        }
+    }
+
+    fn security_locked(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        self.security
+            .notes
+            .insert(key, "This device has no key for the account yet. Approve it from another device, or unlock it below.".into());
+        cx.notify();
+    }
+
+    fn security_server(&self, url: &str, account: &str) -> Option<ServerAddress> {
+        self.account_session(url, account).map(|session| ServerAddress { url: session.url, token: session.token })
+    }
+
+    /// Runs `call` on the sync runtime and hands its value to `done`; a failure becomes the
+    /// account's note.
+    fn security_call<T: Send + 'static>(
+        &mut self, key: (String, String), call: impl Future<Output = kastalia_engine::Result<T>> + Send + 'static, window: &mut Window,
+        cx: &mut Context<Self>, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let running = match crate::service::runtime() {
+            Ok(runtime) => runtime.spawn(call),
+            Err(error) => {
+                self.security.notes.insert(key, error.to_string());
+                return cx.notify();
+            }
+        };
+        self.security.busy = true;
+        self.security.notes.remove(&key);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = running.await.map_err(|error| error.to_string()).and_then(|outcome| outcome.map_err(|error| error.to_string()));
+            this.update_in(cx, |this, window, cx| {
+                this.security.busy = false;
+                match outcome {
+                    Ok(value) => done(this, value, window, cx),
+                    Err(error) => {
+                        this.security.notes.insert(key, error);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/* === Public Functions === */
+
+/// The Security page: one group per signed-in server account.
+pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> SettingPage {
+    let this = entity.read(cx);
+    if this.registry.servers.iter().any(|server| !this.security.requested.contains(&(server.url.clone(), server.account.clone()))) {
+        let outliner = entity.downgrade();
+        window.defer(cx, move |window, cx| {
+            outliner.update(cx, |this, cx| this.load_security(window, cx)).ok();
+        });
+    }
+    let this = entity.read(cx);
+    let page = page("Security");
+    if this.registry.servers.is_empty() {
+        let none = Row::text("No Server Account")
+            .description("Graphs you keep only on this device are not encrypted by Kastalia; full-disk encryption covers them. Sign in to a server to set up recovery.")
+            .keywords(["encryption", "recovery", "end-to-end"]);
+        return page.group(SettingGroup::new().item(none.item()));
+    }
+    this.registry.servers.iter().fold(page, |page, server| {
+        let key = (server.url.clone(), server.account.clone());
+        page.group(account_group(entity, this, key, format!("{} · {}", server.label(), server.name)))
+    })
+}
+
+/* === Private Functions === */
+
+fn account_group(entity: &Entity<Outliner>, this: &Outliner, key: (String, String), title: String) -> SettingGroup {
+    let status = this.security.methods.get(&key).cloned();
+    let fresh = status.as_ref().is_some_and(|status| !status.registered);
+    let identity: Option<Arc<Identity>> = this.stored_identity(&key.0, &key.1);
+    let methods = status.map(|status| status.methods);
+    let note = this.security.notes.get(&key).cloned();
+    let busy = this.security.busy;
+    let has = |method: &str| methods.as_ref().is_some_and(|methods| methods.iter().any(|held| held == method));
+    let description = match (&identity, &methods) {
+        (None, _) if fresh => "No way back in yet: if you lose every device, these graphs are lost. Add a recovery method.".to_owned(),
+        (None, None) => "Loading…".to_owned(),
+        (None, _) => "This device has no encryption key for this account yet.".to_owned(),
+        (Some(_), None) => "Loading recovery methods…".to_owned(),
+        (Some(_), Some(methods)) if methods.is_empty() => {
+            "No way back in yet: if you lose every device, these graphs are lost. Add a recovery method.".to_owned()
+        }
+        (Some(_), Some(methods)) => {
+            format!("Recovery methods: {}.", methods.iter().map(|method| method_label(method)).collect::<Vec<_>>().join(", "))
+        }
+    };
+    let mut group = SettingGroup::new().title(title).description(note.unwrap_or(description));
+    if identity.is_none() && !fresh {
+        return group.item(unlock_row(entity, &key, busy).item());
+    }
+    if let Some(identity) = identity {
+        let public = identity.account.public();
+        let fingerprint = kastalia_crypto::fingerprint(&[&public.exchange, &public.signing]);
+        group = group.item(
+            Row::new("Encryption Fingerprint", move |_, cx| {
+                div().font_family(MONO).text_size(ui(12.)).text_color(Palette::get(cx).muted).child(fingerprint.clone())
+            })
+            .description("The same on every device of this account. Compare it in person to be sure nobody slipped in a key.")
+            .keywords(["fingerprint", "safety number", "verify", "encryption"])
+            .item(),
+        );
+    }
+    let password = {
+        let (outliner, key) = (entity.downgrade(), key.clone());
+        let held = has(RECOVERY_PASSWORD);
+        let input = this.security.password.clone();
+        Row::new("Recovery Password", move |_, _| {
+            let (set, remove) = ((outliner.clone(), key.clone()), (outliner.clone(), key.clone()));
+            h_stack()
+                .gap_2()
+                .child(div().w(ui(180.)).child(Input::new(&input).small()))
+                .child(
+                    Button::new("security-password")
+                        .label(if held { "Replace" } else { "Save" })
+                        .small()
+                        .outline()
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            let (outliner, (url, account)) = &set;
+                            outliner.update(cx, |this, cx| this.security_set_password(url, account, window, cx)).ok();
+                        }),
+                )
+                .when(held, |row| {
+                    row.child(Button::new("security-password-remove").label("Remove").small().ghost().disabled(busy).on_click(
+                        move |_, window, cx| {
+                            let (outliner, (url, account)) = &remove;
+                            outliner.update(cx, |this, cx| this.security_remove(url, account, RECOVERY_PASSWORD, window, cx)).ok();
+                        },
+                    ))
+                })
+                .into_any_element()
+        })
+        .description("Unlocks this account on a new device. Keep it in your password manager; nobody can reset it.")
+        .keywords(["password", "recovery", "argon2"])
+    };
+    let kit = {
+        let (outliner, key) = (entity.downgrade(), key.clone());
+        let held = has(RECOVERY_KIT);
+        let words = this.security.kit.as_ref().filter(|(shown, _)| *shown == key).map(|(_, words)| words.clone());
+        let copied = words.clone();
+        let row = Row::new("Recovery Kit", move |_, _| {
+            let (make, remove) = ((outliner.clone(), key.clone()), (outliner.clone(), key.clone()));
+            h_stack()
+                .gap_2()
+                .when_some(copied.clone(), |row, words| {
+                    row.child(
+                        Button::new("security-kit-copy")
+                            .label("Copy Words")
+                            .small()
+                            .outline()
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(words.clone()))),
+                    )
+                })
+                .child(
+                    Button::new("security-kit").label(if held { "New Kit" } else { "Make Kit" }).small().outline().disabled(busy).on_click(
+                        move |_, window, cx| {
+                            let (outliner, (url, account)) = &make;
+                            outliner.update(cx, |this, cx| this.security_new_kit(url, account, window, cx)).ok();
+                        },
+                    ),
+                )
+                .when(held, |row| {
+                    row.child(Button::new("security-kit-remove").label("Remove").small().ghost().disabled(busy).on_click(
+                        move |_, window, cx| {
+                            let (outliner, (url, account)) = &remove;
+                            outliner.update(cx, |this, cx| this.security_remove(url, account, RECOVERY_KIT, window, cx)).ok();
+                        },
+                    ))
+                })
+                .into_any_element()
+        })
+        .keywords(["recovery kit", "words", "mnemonic", "print", "paper"]);
+        match words {
+            Some(words) => row.description(format!("Your 24 words, shown once: {words}")),
+            None => row.description("24 words to print or write down and keep offline. A new kit replaces the old one."),
+        }
+    };
+    group.item(password.item()).item(kit.item())
+}
+
+/// For a device without the account key: recovery words or the password unlock it.
+fn unlock_row(entity: &Entity<Outliner>, key: &(String, String), busy: bool) -> Row {
+    let (outliner, key) = (entity.downgrade(), key.clone());
+    Row::new("Unlock This Device", move |_, cx| {
+        let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let input = entity.read(cx).security.recover.clone();
+        let (outliner, (url, account)) = (outliner.clone(), key.clone());
+        v_stack()
+            .gap_2()
+            .child(div().w(ui(280.)).child(Input::new(&input).small()))
+            .child(Button::new("security-unlock").label("Unlock").small().outline().disabled(busy).on_click(move |_, window, cx| {
+                outliner.update(cx, |this, cx| this.security_unlock(&url, &account, window, cx)).ok();
+            }))
+            .into_any_element()
+    })
+    .description("Approve this device from another of your devices in Settings > Server, or type the account's Recovery Kit words or recovery password.")
+    .keywords(["unlock", "recover", "recovery", "lost device"])
+}
+
+fn method_label(method: &str) -> &str {
+    match method {
+        RECOVERY_PASSWORD => "recovery password",
+        RECOVERY_KIT => "Recovery Kit",
+        RECOVERY_PASSKEY => "passkey",
+        other => other,
+    }
+}
