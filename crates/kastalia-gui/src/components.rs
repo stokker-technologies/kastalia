@@ -186,14 +186,6 @@ pub struct Card {
     children: Vec<AnyElement>,
 }
 
-/// One page property: its key in mono, its value, and a remove button on hover.
-#[derive(IntoElement)]
-pub struct PropertyRow {
-    name: SharedString,
-    value: SharedString,
-    on_remove: Handler,
-}
-
 /// One tab in a row of tabs, such as the right sidebar's panels or the Settings dialog's pages:
 /// its label, bold and on a plate when it is the active one.
 #[derive(IntoElement)]
@@ -655,41 +647,6 @@ impl RenderOnce for Card {
             .border_color(palette.rule)
             .child(h_stack().pb_1().child(title).children(self.action))
             .children(self.children)
-    }
-}
-
-impl PropertyRow {
-    pub fn new(
-        name: impl Into<SharedString>, value: impl Into<SharedString>, on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            value: value.into(),
-            on_remove: Rc::new(on_remove),
-        }
-    }
-}
-
-impl RenderOnce for PropertyRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let palette = Palette::get(cx);
-        let on_remove = self.on_remove;
-        h_stack()
-            .id(SharedString::from(format!("property-{}", self.name)))
-            .group("property")
-            .gap_3()
-            .text_size(ui(14.))
-            .child(div().w(px(120.)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(self.name))
-            .child(div().flex_1().child(self.value))
-            .child(
-                div()
-                    .id("remove")
-                    .cursor_pointer()
-                    .opacity(0.)
-                    .group_hover("property", |style| style.opacity(1.))
-                    .child(icon("x", palette.faint, 13.))
-                    .on_click(move |event, window, cx| on_remove(event, window, cx)),
-            )
     }
 }
 

@@ -47,9 +47,11 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Folds every open block with children on `page`, when Collapse Blocks by Default is on.
+    /// Folds every open block with children on `page`, when Collapse Blocks by Default is on, or
+    /// when the page's own setting says so.
     pub(crate) fn collapse_on_open(&mut self, page: NodeId) {
-        if !self.settings.editor.collapsed {
+        let own = self.workspace.read(|graph| graph.node(page).and_then(kastalia_domain::layout::collapse));
+        if !own.unwrap_or(self.settings.editor.collapsed) {
             return;
         }
         let blocks: Vec<NodeId> = self.workspace.read(|graph| {

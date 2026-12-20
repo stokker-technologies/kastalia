@@ -29,6 +29,36 @@ pub const LAYOUT: &str = "layout";
 /// The [`LAYOUT`] value for long-form pages.
 pub const DOCUMENT: &str = "document";
 
+/// The page property overriding the app's Collapse Blocks by Default for one page: [`COLLAPSED`]
+/// folds its blocks when it opens, [`EXPANDED`] never does, and none follows the app setting.
+pub const COLLAPSE: &str = "collapse";
+
+/// The [`COLLAPSE`] value that folds a page's blocks when it opens.
+pub const COLLAPSED: &str = "collapsed";
+
+/// The [`COLLAPSE`] value that leaves a page's blocks as they are when it opens.
+pub const EXPANDED: &str = "expanded";
+
+/// The page property naming the PDF export template for one page, instead of the app's.
+pub const EXPORT_TEMPLATE: &str = "export-template";
+
+/// The [`EXPORT_TEMPLATE`] value for the built-in template.
+pub const BUILT_IN_TEMPLATE: &str = "built-in";
+
+/// Whether `key` is a page setting the Page Settings dialog owns, rather than a free attribute.
+pub fn is_setting(key: &str) -> bool {
+    matches!(key, LAYOUT | COLLAPSE | EXPORT_TEMPLATE)
+}
+
+/// Whether `node`'s blocks fold when it opens: `Some` when the page says so, `None` to follow the app.
+pub fn collapse(node: &Node) -> Option<bool> {
+    match node.properties.get(COLLAPSE).map(|property| property.value.trim().to_ascii_lowercase()) {
+        Some(value) if value == COLLAPSED => Some(true),
+        Some(value) if value == EXPANDED => Some(false),
+        _ => None,
+    }
+}
+
 /* === Implementations === */
 
 impl Graph {

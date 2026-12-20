@@ -65,6 +65,7 @@ mod pack;
 mod page;
 mod page_list;
 mod page_menu;
+mod page_settings;
 mod palette;
 mod panels;
 mod peers;

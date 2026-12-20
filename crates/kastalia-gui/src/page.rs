@@ -35,23 +35,23 @@ use gpui_kit::*;
 // Local Imports
 use crate::agents::Identity;
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route, key};
-use crate::components::{
-    BlockRow, Card, Disclosure, INDENT, PropertyRow, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack,
-};
+use crate::components::{BlockRow, Card, Disclosure, INDENT, TEXT_OFFSET, ToolButton, crumb_separator, h_stack, icon, label, v_stack};
 use crate::dragdrop::{DraggedBlocks, drop_line};
 use crate::fenced::Fenced;
 use crate::math::Shown;
 use crate::page_list::tag_pill;
+use crate::page_settings::{Field, Section};
 use crate::problem::Problem;
 use crate::text::{self, Body, Hit, Rendered, Segment};
 use crate::theme::{LINE_HEIGHT, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
-use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
-use kastalia_domain::namespace::PARENT;
 use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
+
+/// How many attributes the summary under a page's title shows before `+N More`.
+const SUMMARY_ATTRIBUTES: usize = 4;
 
 /// The readable column width of a page.
 const COLUMN: f32 = 780.;
@@ -211,13 +211,12 @@ impl Outliner {
         let palette = self.palette;
         let shown = self.workspace.read(|graph| {
             let node = graph.node(page)?;
-            let properties: Vec<_> = node
-                .properties
-                .iter()
-                // The Parent Shows as the Path Above the Title; Description and Tags Show Under It.
-                .filter(|(key, _)| key.as_str() != FAVORITE && key.as_str() != PARENT && !metadata::is_reserved(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
+            // The Parent Shows as the Path Above the Title; Description, Tags and Attributes Under It.
+            let properties: Vec<(String, String)> = crate::page_settings::attributes(node)
+                .into_iter()
+                .map(|(key, property)| (key, crate::page_settings::shown_value(graph, &property)))
                 .collect();
+            let aliases = kastalia_domain::alias::aliases(node);
             let mut path = graph.page_path(page);
             path.pop();
             let description = node.properties.get(metadata::DESCRIPTION).map(|property| property.value.clone());
@@ -227,10 +226,11 @@ impl Outliner {
                 description,
                 metadata::tags(node),
                 properties,
+                aliases,
                 node.journal.is_some(),
             ))
         });
-        let Some((title, path, description, tags, properties, journal)) = shown else {
+        let Some((title, path, description, tags, properties, aliases, journal)) = shown else {
             return column().child("This page no longer exists.");
         };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
@@ -268,6 +268,16 @@ impl Outliner {
                                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(page, cx))),
                             )
                             .child(
+                                Button::new("page-settings")
+                                    .icon(Icon::empty().path("icons/settings.svg"))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Page Settings")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_page_settings(page, Section::General, None, window, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("page-more")
                                     .icon(Icon::empty().path("icons/ellipsis.svg"))
                                     .ghost()
@@ -286,7 +296,16 @@ impl Outliner {
                         .pb_2()
                         .text_size(ui(15.))
                         .text_color(palette.muted)
-                        .child(div().child(description))
+                        .child(
+                            div()
+                                .id("description-text")
+                                .when(!self.reader, |text| {
+                                    text.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_page_settings(page, Section::General, Some(Field::Description), window, cx)
+                                    }))
+                                })
+                                .child(description),
+                        )
                         .child(
                             div()
                                 .id("remove-description")
@@ -323,29 +342,54 @@ impl Outliner {
                         }))
                 })))
             })
-            .child(
-                v_stack()
-                    .pb_4()
-                    .gap_0p5()
-                    .children(properties.into_iter().map(|(name, property)| {
-                        let removed = name.clone();
-                        PropertyRow::new(
-                            name,
-                            property.value,
-                            cx.listener(move |this, _, _, cx| this.remove_property(page, removed.clone(), cx)),
-                        )
-                    }))
-                    .when(!self.reader, |properties| {
-                        properties.child(
-                            div().w(px(320.)).pt_1().child(Input::new(&self.new_property).small().appearance(false).text_size(ui(13.))),
-                        )
-                    }),
-            )
+            .when(!properties.is_empty() || !aliases.is_empty(), |page_column| {
+                page_column.child(self.render_summary(page, &aliases, properties, cx))
+            })
             .child(div().h_px().bg(palette.rule).mb_3())
             .child(self.render_outline(page, cx))
             .child(self.render_child_pages(page, cx))
             // A Built-In Page Is in No Graph, So Nothing Can Reference It.
             .when(!self.reader, |view| view.child(self.render_references(page, cx)))
+    }
+
+    /// The page's other names and first few attributes as quiet chips under its title; a click
+    /// opens Page Settings at them.
+    fn render_summary(
+        &self, page: NodeId, aliases: &[String], properties: Vec<(String, String)>, cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let palette = self.palette;
+        let reader = self.reader;
+        let hidden = properties.len().saturating_sub(SUMMARY_ATTRIBUTES);
+        let chip =
+            |id: SharedString, name: Option<String>, value: String, section: Section, field: Option<Field>, cx: &mut Context<Self>| {
+                h_stack()
+                    .id(id)
+                    .min_w_0()
+                    .max_w(ui(320.))
+                    .gap_1()
+                    .px_1p5()
+                    .rounded(px(2.))
+                    .bg(palette.rule.opacity(0.35))
+                    .text_size(ui(12.))
+                    .when_some(name, |chip, name| chip.child(div().flex_shrink_0().text_color(palette.faint).child(name)))
+                    .child(div().min_w_0().truncate().text_color(palette.muted).child(value))
+                    .when(!reader, |chip| {
+                        chip.cursor_pointer()
+                            .hover(|chip| chip.bg(palette.rule.opacity(0.7)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_page_settings(page, section, field, window, cx)))
+                    })
+            };
+        let mut chips = Vec::new();
+        if !aliases.is_empty() {
+            chips.push(chip("page-aliases".into(), Some("Also".into()), aliases.join(", "), Section::General, Some(Field::Aliases), cx));
+        }
+        for (name, value) in properties.into_iter().take(SUMMARY_ATTRIBUTES) {
+            chips.push(chip(SharedString::from(format!("page-attribute-{name}")), Some(name), value, Section::Attributes, None, cx));
+        }
+        if hidden > 0 {
+            chips.push(chip("page-attributes-more".into(), None, format!("+{hidden} More"), Section::Attributes, None, cx));
+        }
+        h_stack().flex_wrap().gap_1p5().pb_3().children(chips)
     }
 
     /// The pages above a namespaced page, outermost first, each a link, as `Projects / Acme`.

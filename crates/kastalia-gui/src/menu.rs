@@ -158,6 +158,7 @@ impl Menus {
                 MenuItem::action("Collapse All Blocks", CollapseAll),
                 MenuItem::action("Expand All Blocks", ExpandAll),
                 MenuItem::action("Document Layout", crate::document::ToggleDocumentLayout),
+                MenuItem::action("Page Settings…", crate::page_settings::OpenPageSettings),
                 MenuItem::separator(),
                 checked("Vim Mode", crate::vim::ToggleVimMode, vim),
                 MenuItem::separator(),
