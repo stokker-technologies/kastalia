@@ -72,10 +72,10 @@ const VARIABLES: &[&str] = &[
 
 /* === Structs === */
 
-/// One snippet of a snippets file.
+/// A slash command from a snippets file or an Anki note kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
-    /// Its name, the key it is written under.
+    /// Its display name, the entry key for a snippets file.
     pub name: String,
 
     /// The slash commands that insert it, first the one shown.
@@ -87,13 +87,13 @@ pub struct Snippet {
     pub description: Option<String>,
 }
 
-/// The snippets of both Typst folders and what kept any from loading.
+/// Slash commands and any problems loading them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snippets {
-    /// By name; a graph's snippet replaces the person's of the same name.
+    /// Snippets by name or Anki note kinds in declaration order.
     pub list: Vec<Snippet>,
 
-    /// Why a snippets file, or an entry of one, was not read.
+    /// Why a file or entry was not read.
     pub problems: Vec<String>,
 }
 

@@ -11,12 +11,14 @@
 
 /* === Modules === */
 
+mod cards;
 mod editor;
 mod snippets;
 mod watch;
 
 /* === Re-Exports === */
 
+pub use cards::{StartAnki, start_anki};
 pub use editor::{Editor, open};
 pub use snippets::{Expansion, SNIPPETS, SNIPPETS_START, Snippet, Snippets, expand};
 pub use watch::{Watch, watch};
@@ -90,6 +92,9 @@ pub struct Project {
     /// The slash snippets of both `snippets.json` files, which typesetting never reads.
     #[serde(skip)]
     snippets: Arc<Snippets>,
+
+    #[serde(skip)]
+    cards: Arc<Snippets>,
 }
 
 /// One side of the overlay. A missing directory differs from an empty directory.
@@ -216,6 +221,7 @@ impl Project {
             hash.update(bytes);
         }
         let project = Self {
+            cards: Arc::new(files.get(ANKI).map_or_else(Snippets::default, |bytes| cards::read(bytes))),
             files,
             templates,
             snippet_fingerprint,
@@ -242,6 +248,11 @@ impl Project {
     /// The slash snippets of the person's and the graph's `snippets.json`, the graph's winning by name.
     pub fn snippets(&self) -> &Snippets {
         &self.snippets
+    }
+
+    /// Slash commands for note kinds in the effective `anki.typ`, in declaration order.
+    pub fn cards(&self) -> &Snippets {
+        &self.cards
     }
 
     /// Named PDF templates and the winning entry path for each name.
