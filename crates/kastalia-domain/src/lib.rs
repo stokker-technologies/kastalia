@@ -27,6 +27,7 @@ pub mod metadata;
 pub mod namespace;
 pub mod order;
 pub mod outline;
+pub mod plugin;
 pub mod query;
 pub mod recording;
 pub mod rename;

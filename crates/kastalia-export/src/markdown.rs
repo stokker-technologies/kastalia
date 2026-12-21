@@ -381,7 +381,7 @@ fn block(graph: &Graph, id: NodeId, up: &str, referenced: &Referenced, assets: &
 /// to the task syntax, and page references are written as links.
 fn properties(graph: &Graph, node: &Node) -> Vec<(String, String)> {
     let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (key, property) in &node.properties {
+    for (key, property) in node.visible_properties() {
         let (base, member) = key.split_once('/').map_or((key.as_str(), None), |(base, member)| (base, Some(member)));
         if matches!(base, SCHEDULED | DEADLINE | LOGBOOK | REPEAT) {
             continue;
@@ -578,6 +578,27 @@ mod tests {
             "## Plan ~~old~~ **==key==** [see *it*](https://a.b) H<sub>2</sub>O `#box[x]`"
         );
         assert_eq!(to_markdown("+ first"), "1. first");
+    }
+
+    #[test]
+    fn plugin_properties_hidden() {
+        let mut graph = Graph::default();
+        let page = add(&mut graph, Node::page("Cards", None));
+        let block = add(&mut graph, Node::block(page, "question"));
+        for id in [page, block] {
+            graph.nodes.get_mut(&id).unwrap().properties.insert(
+                "plugin/org.notes.member".into(),
+                Property {
+                    kind: PropertyKind::Text,
+                    value: "secret".into(),
+                },
+            );
+        }
+        let bundle = self::page(&graph, page, "Cards.md").unwrap();
+        for output in [&bundle.files[0].1, &crate::document::write(&graph, page).unwrap().source] {
+            assert!(output.contains("question"));
+            assert!(!output.contains("secret") && !output.contains("plugin"));
+        }
     }
 
     #[test]

@@ -34,6 +34,7 @@ use kastalia_blobs::{BlobStore, Folder, Memory};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::merge::{Field, Version};
 use kastalia_domain::namespace;
+use kastalia_domain::plugin;
 use kastalia_domain::query;
 use kastalia_domain::task::Day;
 use kastalia_domain::{
@@ -58,7 +59,7 @@ pub const UPKEEP: &str = "upkeep";
 /// How many times closing asks Harmos to stop before reporting its error.
 const STOP_ATTEMPTS: usize = 3;
 
-/// Combined undo and redo budget across all principals in one open workspace.
+/// Undo plus redo steps per pool: one for the person and one shared by everyone else.
 const HISTORY_LIMIT: usize = 1024;
 
 /// How long a blob no graph row names waits in the blob store's trash before it is deleted for good.
@@ -102,6 +103,12 @@ struct Step {
 
 #[derive(Default)]
 struct History {
+    personal: Stacks,
+    external: Stacks,
+}
+
+#[derive(Default)]
+struct Stacks {
     undo: VecDeque<Step>,
     redo: VecDeque<Step>,
 }
@@ -148,9 +155,31 @@ pub struct Workspace {
 
 /* === Enums === */
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryPolicy {
+    Record,
+    Skip,
+}
+
 /* === Traits === */
 
 /* === Implementations === */
+
+impl History {
+    fn stacks(&self, principal: &str) -> &Stacks {
+        if principal == LOCAL { &self.personal } else { &self.external }
+    }
+
+    fn stacks_mut(&mut self, principal: &str) -> &mut Stacks {
+        if principal == LOCAL { &mut self.personal } else { &mut self.external }
+    }
+
+    fn guards(&self, field: &Field) -> bool {
+        [&self.personal, &self.external]
+            .into_iter()
+            .any(|stacks| stacks.undo.iter().chain(&stacks.redo).any(|step| step.change.guards.contains_key(field)))
+    }
+}
 
 impl Workspace {
     /// Opens the graph database at `path`, creating it when missing. Attached files are kept in the
@@ -306,25 +335,44 @@ impl Workspace {
             }
             edit.check(graph)
         })?;
-        let ops = edit.ops();
-        let inverse = self.local(principal, Cause::Edit, &snake(edit.name()), &ops, &BTreeMap::new())?;
-        if principal != SYNC && principal != UPKEEP && principal != crate::project::PRINCIPAL {
+        let policy = match principal {
+            SYNC | UPKEEP | crate::project::PRINCIPAL => HistoryPolicy::Skip,
+            _ => HistoryPolicy::Record,
+        };
+        self.commit(principal, &snake(edit.name()), &edit.ops(), policy)
+    }
+
+    /// Only the host supplies the package and local device. A principal string alone never authorizes a reserved patch.
+    pub fn set_own_properties(&mut self, scope: plugin::Scope<'_>, changes: &[plugin::Entry], expected_revision: u64) -> Result<u64> {
+        self.save_pending()?;
+        if expected_revision != self.revision {
+            return Err(Error::StaleRevision);
+        }
+        let patch = self.read(|graph| scope.patch(graph, changes))?;
+        self.commit(&scope.principal(), "set_own_properties", &patch.ops, HistoryPolicy::Skip)?;
+        Ok(self.revision)
+    }
+
+    fn commit(&mut self, principal: &str, name: &str, ops: &[Op], policy: HistoryPolicy) -> Result<()> {
+        let inverse = self.local(principal, Cause::Edit, name, ops, &BTreeMap::new(), policy)?;
+        if policy == HistoryPolicy::Record {
+            let history = self.history.stacks_mut(principal);
             let mut dropped = Vec::new();
-            self.history.redo.retain(|step| {
+            history.redo.retain(|step| {
                 if step.principal != principal {
                     return true;
                 }
                 dropped.extend(step.change.guards.keys().cloned());
                 false
             });
-            self.history.undo.push_back(Step {
+            history.undo.push_back(Step {
                 principal: principal.into(),
                 revision: self.revision,
                 change: inverse,
             });
-            if self.history.undo.len() + self.history.redo.len() > HISTORY_LIMIT {
-                let undo = &mut self.history.undo;
-                let redo = &mut self.history.redo;
+            if history.undo.len() + history.redo.len() > HISTORY_LIMIT {
+                let undo = &mut history.undo;
+                let redo = &mut history.redo;
                 let oldest = if redo.front().is_some_and(|r| r.revision < undo[0].revision) { redo } else { undo };
                 dropped.extend(oldest.pop_front().unwrap().change.guards.into_keys());
             }
@@ -336,9 +384,7 @@ impl Workspace {
     // An ownership alias exists solely to allow successive reversals of a field.
     fn forget_guards(&mut self, fields: impl IntoIterator<Item = Field>) {
         for field in fields {
-            if self.restored.contains_key(&field)
-                && !self.history.undo.iter().chain(&self.history.redo).any(|s| s.change.guards.contains_key(&field))
-            {
+            if self.restored.contains_key(&field) && !self.history.guards(&field) {
                 self.restored.remove(&field);
             }
         }
@@ -355,19 +401,20 @@ impl Workspace {
     /// Only the reconciler enters this path. A caller-supplied principal cannot grant access.
     pub(crate) fn apply_project(&mut self, ops: &[Op]) -> Result<()> {
         self.save_pending()?;
-        self.local(crate::project::PRINCIPAL, Cause::Edit, "typst", ops, &BTreeMap::new())?;
-        self.save_pending()
+        self.commit(crate::project::PRINCIPAL, "typst", ops, HistoryPolicy::Skip)
     }
 
-    fn local(&mut self, principal: &str, cause: Cause, edit: &str, ops: &[Op], restore: &BTreeMap<Field, Version>) -> Result<Compensation> {
-        let mut inverse = Compensation {
-            ops: self.read(|graph| invert(ops, graph)),
-            ..Compensation::default()
-        };
-        for op in ops {
-            let field = Field::target(op);
-            if let Some(owner) = self.owner(&field) {
-                inverse.previous.insert(field, owner);
+    fn local(
+        &mut self, principal: &str, cause: Cause, edit: &str, ops: &[Op], restore: &BTreeMap<Field, Version>, policy: HistoryPolicy,
+    ) -> Result<Compensation> {
+        let mut inverse = Compensation::default();
+        if policy == HistoryPolicy::Record {
+            inverse.ops = self.read(|graph| invert(ops, graph));
+            for op in ops {
+                let field = Field::target(op);
+                if let Some(owner) = self.owner(&field) {
+                    inverse.previous.insert(field, owner);
+                }
             }
         }
         let context = Context {
@@ -385,12 +432,16 @@ impl Workspace {
         }
         // An undo can still own a register after its node has been hidden by a peer.
         // Publish the resolved slot in that case so the write reaches the tombstone too.
-        let direct =
-            batch.direct_patch() && edit != "typst" && self.read(|graph| graph.project == Some(NodeId::project(self.store.graph_id())));
+        let direct = policy == HistoryPolicy::Record
+            && batch.direct_patch()
+            && self.read(|graph| graph.project == Some(NodeId::project(self.store.graph_id())));
         let edit = direct.then(|| Edit::Patch(kastalia_domain::Patch { ops: ops.to_vec() }));
         self.publish(batch, edit)?;
         for (field, version) in versions {
             self.restored.remove(&field);
+            if policy == HistoryPolicy::Skip {
+                continue;
+            }
             let target = restore.get(&field).copied().unwrap_or(version);
             if target != version {
                 self.restored.insert(field.clone(), (version, target));
@@ -428,7 +479,8 @@ impl Workspace {
         self.save_pending()?;
         self.conflicts.clear();
         let undo = cause == Cause::Undo;
-        let from = if undo { &self.history.undo } else { &self.history.redo };
+        let history = self.history.stacks(principal);
+        let from = if undo { &history.undo } else { &history.redo };
         let Some(index) = from.iter().rposition(|s| s.principal == principal) else { return Ok(false) };
         let mut change = from[index].change.clone();
         for (field, owner) in &change.guards {
@@ -438,8 +490,12 @@ impl Workspace {
         }
         change.ops.retain(|op| !self.conflicts.contains(&Field::target(op)));
         self.read(|graph| graph.check_user_ops(&change.ops))?;
-        let next = if change.ops.is_empty() { None } else { Some(self.local(principal, cause, "", &change.ops, &change.previous)?) };
-        let history = &mut self.history;
+        let next = if change.ops.is_empty() {
+            None
+        } else {
+            Some(self.local(principal, cause, "", &change.ops, &change.previous, HistoryPolicy::Record)?)
+        };
+        let history = self.history.stacks_mut(principal);
         let (from, to) = if undo { (&mut history.undo, &mut history.redo) } else { (&mut history.redo, &mut history.undo) };
         let removed = from.remove(index).unwrap();
         if let Some(change) = next {
@@ -548,9 +604,10 @@ impl Workspace {
     }
 
     pub fn reversals_of(&self, principal: &str) -> Result<Reversals> {
+        let history = self.history.stacks(principal);
         Ok(Reversals {
-            undoable: self.history.undo.iter().any(|step| step.principal == principal),
-            redoable: self.history.redo.iter().any(|step| step.principal == principal),
+            undoable: history.undo.iter().any(|step| step.principal == principal),
+            redoable: history.redo.iter().any(|step| step.principal == principal),
         })
     }
 
@@ -1402,19 +1459,77 @@ mod tests {
         for i in 1..=HISTORY_LIMIT {
             workspace.apply(edit(i)).unwrap();
         }
-        assert_eq!(workspace.history.undo.len(), HISTORY_LIMIT);
-        assert!(!workspace.reversals_of("first").unwrap().redoable);
-        assert!(workspace.history.redo.is_empty());
+        assert_eq!(workspace.history.personal.undo.len(), HISTORY_LIMIT);
+        assert!(workspace.reversals_of("first").unwrap().redoable);
+        assert!(workspace.history.personal.redo.is_empty());
         for _ in 0..HISTORY_LIMIT {
             assert!(workspace.undo().unwrap());
         }
         assert!(!workspace.undo().unwrap());
-        assert_eq!(workspace.history.redo.len(), HISTORY_LIMIT);
+        assert_eq!(workspace.history.personal.redo.len(), HISTORY_LIMIT);
         assert_eq!(workspace.read(|g| g.nodes[&block].content.clone()), "");
         assert!(workspace.redo().unwrap());
         workspace.apply(edit(42)).unwrap();
         assert!(!workspace.redo().unwrap());
         assert!(workspace.restored.is_empty());
+    }
+
+    #[test]
+    fn history_protects_guards() {
+        let mut workspace = Workspace::open_in_memory().unwrap();
+        let page = workspace.page("Personal").unwrap();
+        let block = workspace.read(|g| g.nodes[&page].children[0]);
+        let edit = |text: &str| kastalia_domain::EditBlock { block, content: text.into() };
+        workspace.apply(edit("mine")).unwrap();
+        workspace.apply_as("agent:a", edit("theirs")).unwrap();
+        assert!(workspace.undo_as("agent:a").unwrap());
+        // Evict the agent's redo. The personal undo still needs the restored owner.
+        for i in 0..HISTORY_LIMIT {
+            let actor = if i % 2 == 0 { "agent:b" } else { "agent:c" };
+            workspace.apply_as(actor, kastalia_domain::SetCollapsed { block, collapsed: i % 2 == 0 }).unwrap();
+        }
+        assert_eq!(workspace.history.external.undo.len(), HISTORY_LIMIT);
+        assert!(!workspace.redo_as("agent:a").unwrap());
+        assert!(workspace.undo().unwrap());
+        assert!(workspace.conflicts().is_empty());
+        assert_eq!(workspace.read(|g| g.nodes[&block].content.clone()), "");
+        workspace.apply_as("agent:c", edit("new")).unwrap();
+        assert!(workspace.redo().unwrap());
+        assert_eq!(workspace.conflicts().len(), 1);
+        assert_eq!(workspace.read(|g| g.nodes[&block].content.clone()), "new");
+        assert!(workspace.restored.is_empty());
+    }
+
+    #[test]
+    fn bookkeeping_skips_history() {
+        let mut workspace = Workspace::open_in_memory().unwrap();
+        let page = workspace.page("Notes").unwrap();
+        let block = workspace.read(|g| g.nodes[&page].children[0]);
+        workspace.apply(kastalia_domain::EditBlock { block, content: "mine".into() }).unwrap();
+        let device = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let scope = plugin::Scope::new("org.notes", device).unwrap();
+        let actor = scope.principal();
+        workspace.apply_as(&actor, kastalia_domain::SetCollapsed { block, collapsed: true }).unwrap();
+        workspace.undo_as(&actor).unwrap();
+        let revision = workspace.revision();
+        for i in 0..10_000 {
+            let entry = plugin::Entry {
+                block,
+                device: device.into(),
+                card: "id".into(),
+                value: Some(i.to_string()),
+            };
+            workspace.set_own_properties(scope, &[entry], workspace.revision()).unwrap();
+        }
+        assert_eq!(workspace.revision(), revision + 10_000);
+        assert_eq!(workspace.read(|g| scope.read(g, &[block])).unwrap()[0].value.as_deref(), Some("9999"));
+        assert!(!workspace.undo_as(&actor).unwrap());
+        assert!(workspace.redo_as(&actor).unwrap());
+        assert!(workspace.undo().unwrap());
+        assert_eq!(workspace.read(|g| g.nodes[&block].content.clone()), "");
+        assert!(workspace.undo().unwrap());
+        assert!(workspace.redo().unwrap());
+        assert_eq!(workspace.read(|g| scope.read(g, &[block])).unwrap()[0].value.as_deref(), Some("9999"));
     }
 
     #[test]

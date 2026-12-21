@@ -16,7 +16,7 @@
 //
 // - `query_nodes (id, kind, page, page_title, title, journal_day, created_at, updated_at)`: every live
 //   page and block. A page is its own `page`; a block's `title` is its text.
-// - `query_properties (node, key, member, type, value)`: every live property value as text, one row
+// - `query_properties (node, key, member, type, value)`: every visible property value as text, one row
 //   per member of a multi-valued property.
 // - `query_tags (node, tag)`: a node's normalized tags, from its `#tags` and its `tags` property.
 // - `query_links (node, target)`: the normalized titles a block links with `[[…]]`.
@@ -63,7 +63,7 @@ const VIEWS: &str = r"
         LEFT JOIN pages pp ON pp.id = coalesce(b.page, p.id)
         WHERE n.deleted_at IS NULL;
     CREATE TEMP VIEW IF NOT EXISTS query_properties (node, key, member, type, value) AS
-        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL;
+        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL AND lower(trim(key)) <> 'plugin';
     CREATE TEMP VIEW IF NOT EXISTS query_tags (node, tag) AS
         SELECT source, target_name FROM refs WHERE kind = 'tag'
         UNION ALL
@@ -213,8 +213,8 @@ impl Store {
     pub fn property_keys(&self) -> Result<Vec<String>> {
         self.ensure_query_views()?;
         let mut statement = self.connection.prepare(
-            "SELECT DISTINCT key FROM properties JOIN query_nodes ON id=node
-             WHERE page IS NOT ?1 AND value IS NOT NULL AND key NOT IN ('tags', 'tag', 'description') ORDER BY key",
+            "SELECT DISTINCT key FROM query_properties JOIN query_nodes ON id=node
+             WHERE page IS NOT ?1 AND key NOT IN ('tags', 'tag', 'description') ORDER BY key",
         )?;
         let keys = statement
             .query_map([NodeId::project(self.graph_id()).to_string()], |row| row.get(0))?

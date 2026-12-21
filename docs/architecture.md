@@ -39,7 +39,10 @@ package has its own minimal Harmos application because every guest publishes the
 same command operation. Its entry manager uses a private in-memory catalog and a
 local directory per snapshot. Kastalia restores the approved bytes and enablement
 on reopen. The workspace, graph database and undo stacks are independent of this
-lifecycle. Future graph writes must go through engine jobs and workspace edits.
+lifecycle. The engine exposes package-scoped block properties for future host jobs.
+Only the host supplies the package and device. The engine checks the package
+against the graph principal. The workspace validates all members and the
+expected revision before committing one batch under `plugin:<package-id>`.
 
 ## Audio
 
@@ -163,8 +166,14 @@ queries, the SDKs and MCP sort and filter the same fields (`kastalia_domain::met
 | `label` | the title | none: the text is the label |
 | `description` | the `description` property | none |
 | `tags` | the `tags` property's members | the `tags` property's members, then the `#tags` in its text |
-| `attributes` | every other property | every other property |
+| `attributes` | other visible properties | other visible properties |
 | `created_at` / `updated_at` | the node row's times; `updated_at` counts the page's blocks | the node row's times |
+
+The domain reserves the `plugin` key and its members. Generic edits, including imports
+and paste, cannot write or delete them. `Node::visible_properties` omits them from
+ordinary views, engine snapshots, copies and exports. The metadata index and SQLite
+query views also exclude them from filters, sorting and suggestions. Moves preserve
+the original node and its values. Full graph snapshots and sync retain all members.
 
 Description and tags are ordinary properties, so they undo, sync, import and migrate like any
 other and need no schema change. Times live in SQLite, not in the graph, so every replica applies
@@ -389,8 +398,12 @@ versions and applies the domain merge planner. Harmos commits a scalar `Edit::Pa
 resolved slots, so an outline reversal never passes through an intermediate cycle. The workspace
 keeps per-principal inverse operations and ownership guards. Undo and redo commit fresh
 compensations for fields still owned by that change. Redo restores a creation with an undelete.
-The workspace keeps at most 1,024 steps across undo and redo for all principals combined.
-It records attribution in the original operations and publishes resolved edits through the
+The person (`local`) has 1,024 steps across undo and redo. Other principals share a
+separate 1,024 steps, with undo and redo still scoped to the caller. Each pool evicts
+its oldest step first. The workspace keeps a restored field owner while a step in
+either pool still guards that field. Plugin bookkeeping skips both pools and leaves
+redo intact.
+The workspace records attribution in the original operations and publishes resolved edits through the
 unscoped Harmos state manager to avoid a second undo list. Remote changes never enter
 personal history.
 
@@ -422,7 +435,7 @@ ignoring case) and turns one into a `PasteBlocks` edit with `instantiate`: a pag
 its blocks, a block template its children, or itself when it has none. Inserted into an empty block,
 the first copied block fills it and its children go beneath it; the rest, or all of them when the
 block has text, follow it as siblings. Copies get fresh ids, keep their folds and properties, and
-drop the `template` name and time logs. `expand` fills variables in the copied text as it goes:
+drop plugin values, the `template` name and time logs. `expand` fills variables in the copied text as it goes:
 `#today`, `#yesterday` and `#tomorrow` link the journal day, `#time` is the local time, and
 `#page.title` (or `#page`) links the page; other Typst code stays as written. The runtime
 supplies their values (`journal::variables`), so the domain keeps no clock. Tasks inside a template

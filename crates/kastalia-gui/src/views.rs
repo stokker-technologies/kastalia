@@ -282,7 +282,7 @@ impl Outliner {
                 }
                 let page = graph.page_of(*id).and_then(|page| graph.node(page).is_some().then(|| (page, graph.display_title(page))));
                 // A Member of a Multi-Valued Property, Such as One Time Log Entry, Is Listed Under Its Key.
-                for (name, property) in &node.properties {
+                for (name, property) in node.visible_properties() {
                     let name = name.split_once('/').map_or(name.as_str(), |(key, _)| key);
                     keys.entry(name.to_owned()).or_default().push((*id, page.clone(), property.value.clone()));
                 }

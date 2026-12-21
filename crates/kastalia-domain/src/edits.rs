@@ -76,10 +76,7 @@ macro_rules! edits {
                 match self {
                     $(Self::$variant(value) => value.check(graph),)*
                 }?;
-                if graph.project.is_some() {
-                    graph.check_user_ops(&self.ops())?;
-                }
-                Ok(())
+                graph.check_user_ops(&self.ops())
             }
 
             fn apply(&self, graph: &mut Graph) {
@@ -575,6 +572,7 @@ impl Graph {
     pub fn check_user_ops(&self, ops: &[Op]) -> Result<(), Error> {
         for op in ops {
             let parent = match op {
+                Op::Value(set) if crate::plugin::reserved(&set.key) => return Err(Error::ReservedProperty),
                 Op::Create(create) => create.parent,
                 Op::Place(place) => Some(place.parent),
                 Op::Value(set) if set.key == crate::namespace::PARENT => set.value.as_ref().and_then(|p| NodeId::parse(&p.value)),

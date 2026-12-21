@@ -47,9 +47,14 @@ struct Agent {
 impl Served {
     /// The workspace drives its own runtime, so the graph opens on a plain thread.
     fn start() -> Self {
-        std::thread::spawn(|| {
+        Self::with_graph(|_| {})
+    }
+
+    fn with_graph(seed: impl FnOnce(&mut Graph<'_>) + Send + 'static) -> Self {
+        std::thread::spawn(move || {
             let folder = tempfile::tempdir().unwrap();
-            let graph = Graph::create(folder.path()).unwrap();
+            let mut graph = Graph::create(folder.path()).unwrap();
+            seed(&mut graph);
             let database = graph.path().unwrap().to_owned();
             let (host, _thread) = Host::spawn(graph).unwrap();
             let server = serve_graph(host, Some(&database), GraphOptions::default()).unwrap();
@@ -114,6 +119,39 @@ impl Agent {
 }
 
 /* === Tests === */
+
+#[tokio::test]
+async fn plugin_properties_private() {
+    use kastalia_engine::plugin::{Property, SetOwnPropertiesRequest};
+    let served = Served::with_graph(|graph| {
+        let page = graph.ensure_page("Cards").unwrap();
+        let block = graph.children(page).unwrap()[0].id;
+        graph.set_principal("plugin:org.notes");
+        let device = "a".repeat(32);
+        let entry = Property {
+            block: block.to_string(),
+            device_key: device.clone(),
+            card_key: "front".into(),
+            value: Some("secret".into()),
+        };
+        let expected_revision = graph.workspace_mut().unwrap().revision();
+        graph.set_own_properties("org.notes", &device, SetOwnPropertiesRequest { changes: vec![entry], expected_revision }).unwrap();
+    });
+    let agent = served.agent(Scope::Write).await;
+    let page = agent.ok("get_page", json!({"page":"Cards"})).await;
+    let block = &page["blocks"][0]["id"];
+    let view = agent.ok("get_block", json!({"id":block})).await;
+    let uri = format!("kastalia://page/{}", page["id"].as_str().unwrap());
+    let resource = agent.client.read_resource(ReadResourceRequestParams::new(uri)).await.unwrap();
+    for output in [page.to_string(), view.to_string(), format!("{resource:?}")] {
+        assert!(!output.contains("secret") && !output.contains("plugin/"));
+    }
+    let key = format!("plugin/org.notes.{}.front", "a".repeat(32));
+    for value in [json!("overwrite"), json!(null)] {
+        assert!(agent.call("set_property", json!({"node":block, "key":key, "value":value})).await.is_err());
+    }
+    assert!(agent.call("create_page", json!({"title":"Fake", "blocks":[{"content":"x","properties":{"plugin":"secret"}}]})).await.is_err());
+}
 
 #[tokio::test]
 async fn read_only_servers_offer_only_reading_tools() {

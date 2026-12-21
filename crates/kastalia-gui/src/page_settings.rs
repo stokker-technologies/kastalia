@@ -427,7 +427,7 @@ impl Outliner {
 /// The page's free attributes, by key: every property that is not shown elsewhere, such as the
 /// description, tags, aliases, the favourite star or a page setting, and not a multi-valued member.
 pub(crate) fn attributes(node: &kastalia_domain::graph::Node) -> Vec<(String, Property)> {
-    node.properties.iter().filter(|(key, _)| !is_hidden(key)).map(|(key, property)| (key.clone(), property.clone())).collect()
+    node.visible_properties().filter(|(key, _)| !is_hidden(key)).map(|(key, property)| (key.clone(), property.clone())).collect()
 }
 
 /// A property's value as a person reads and types it: a page's title rather than its id.

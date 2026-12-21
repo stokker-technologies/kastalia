@@ -201,10 +201,9 @@ fn template_name(node: &Node) -> Option<&str> {
     node.properties.get(TEMPLATE).map(|value| value.value.trim()).filter(|name| !name.is_empty())
 }
 
-/// A node's properties as a copy carries them: without the template name and time log.
+/// A node's properties as a copy carries them: without plugin values, the template name or time logs.
 fn copied_properties(node: &Node) -> Vec<Entry> {
-    node.properties
-        .iter()
+    node.visible_properties()
         .filter(|(key, _)| key.as_str() != TEMPLATE && !key.starts_with(&format!("{LOGBOOK}/")))
         .map(|(key, value)| Entry { key: key.clone(), value: value.clone() })
         .collect()
@@ -391,6 +390,27 @@ mod tests {
         assert_eq!(order, vec!["Agenda for [[Acme]]", "Notes", "after"]);
         commit(&mut graph, undo);
         assert_eq!(graph.nodes, before.nodes, "one undo takes the whole template back");
+    }
+
+    #[test]
+    fn copies_strip_bookkeeping() {
+        let mut graph = graph();
+        for id in [3, 4, 5] {
+            graph.nodes.get_mut(&NodeId(id)).unwrap().properties.insert("plugin/org.example.member".into(), text("hidden"));
+        }
+        for (target, content) in [(20, ""), (21, "after")] {
+            let paste = instantiate(&graph, NodeId(2), NodeId(target), content, &variables(), ids()).unwrap();
+            assert!(
+                paste.properties.iter().chain(paste.blocks.iter().flat_map(|b| &b.properties)).all(|e| !crate::plugin::reserved(&e.key))
+            );
+        }
+        let outline = crate::outline::of_blocks(&graph, &[NodeId(3)]);
+        let copied = crate::outline::write(&outline);
+        assert!(!copied.contains("hidden"));
+        let paste = crate::outline::paste(&graph, NodeId(20), "", "", &outline, ids()).unwrap();
+        commit(&mut graph, paste);
+        assert!(graph.node(NodeId(20)).unwrap().properties.is_empty());
+        assert!(graph.node(NodeId(3)).unwrap().properties.contains_key("plugin/org.example.member"));
     }
 
     #[test]
