@@ -3689,7 +3689,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| window.press("enter", cx));
         outliner.read_with(cx, |this, _| {
-            assert_ne!(this.editing, Some(first), "enter in the middle of the fence leaves it whole");
+            assert_eq!(this.editing, Some(first), "enter in the middle of the fence stays in the code box");
             assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "```d2\na -> b\nb -> c\n```");
         });
         act(window, cx, |window, cx| window.press("escape", cx));
