@@ -29,7 +29,7 @@ use gpui_kit::*;
 // Local Imports
 
 use crate::page_menu::MenuBuilder;
-use crate::theme::{MONO, Palette, SLAB, line_px, ui};
+use crate::theme::{Palette, line_px, mono_family, serif_family, ui};
 
 /* === Constants === */
 
@@ -591,7 +591,7 @@ impl RenderOnce for Disclosure {
             .gap_2()
             .cursor_pointer()
             .child(icon(if self.open { "chevron-down" } else { "chevron-right" }, palette.muted, 14.))
-            .child(div().font_family(SLAB).text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(self.text))
+            .child(div().font_family(serif_family()).text_size(ui(16.)).font_weight(FontWeight::MEDIUM).child(self.text))
             .when_some(self.on_click, |row, handler| row.on_click(move |event, window, cx| handler(event, window, cx)))
     }
 }
@@ -641,7 +641,7 @@ impl RenderOnce for Card {
             .id("title")
             .flex_1()
             .cursor_pointer()
-            .when(page, |title| title.font_family(SLAB).text_size(ui(self.title_size)).font_weight(FontWeight::SEMIBOLD))
+            .when(page, |title| title.font_family(serif_family()).text_size(ui(self.title_size)).font_weight(FontWeight::SEMIBOLD))
             .when(!page, |title| title.font_weight(FontWeight::MEDIUM).text_color(palette.link))
             .hover(move |title| if page { title.text_color(palette.link) } else { title.underline() })
             .child(self.title)
@@ -690,7 +690,7 @@ impl RenderOnce for Chip {
             .cursor_pointer()
             .hover(move |chip| chip.bg(palette.plate))
             .child(div().text_color(palette.bronze).child(self.text))
-            .child(div().font_family(MONO).text_xs().text_color(palette.faint).child(self.count.to_string()))
+            .child(div().font_family(mono_family()).text_xs().text_color(palette.faint).child(self.count.to_string()))
             .when_some(self.on_click, |chip, handler| chip.on_click(move |event, window, cx| handler(event, window, cx)))
     }
 }
@@ -755,7 +755,7 @@ impl RenderOnce for BlockError {
                                 .py_1p5()
                                 .rounded(px(3.))
                                 .bg(palette.plate)
-                                .font_family(MONO)
+                                .font_family(mono_family())
                                 .text_size(ui(12.))
                                 .text_color(palette.danger)
                                 .child(detail),

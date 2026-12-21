@@ -355,15 +355,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (source, target) = (folder.path().join("staged"), folder.path().join("app"));
         write(&source.join("kastalia.exe"), "new");
-        write(&source.join("theme/theme.toml"), "new theme");
+        write(&source.join("organization/organization.toml"), "new theme");
         write(&source.join("kastalia-update-helper.exe"), "helper");
         write(&target.join("kastalia.exe"), "old");
-        write(&target.join("theme/theme.toml"), "old theme");
+        write(&target.join("organization/organization.toml"), "old theme");
         write(&target.join("uninstall.exe"), "uninstaller");
 
         assert_eq!(swap(&source, &target).unwrap(), 3);
         assert_eq!(read(&target.join("kastalia.exe")), "new");
-        assert_eq!(read(&target.join("theme/theme.toml")), "new theme");
+        assert_eq!(read(&target.join("organization/organization.toml")), "new theme");
         assert_eq!(read(&target.join("kastalia-update-helper.exe")), "helper");
         assert_eq!(read(&target.join("uninstall.exe")), "uninstaller", "files the update does not carry stay");
         assert!(!target.join(BACKUP).exists());

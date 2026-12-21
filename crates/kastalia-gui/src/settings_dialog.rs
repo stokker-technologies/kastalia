@@ -41,7 +41,7 @@ use crate::app::{Outliner, Route};
 use crate::components::{h_stack, v_stack};
 use crate::settings::{CONTENT_WIDTH_RANGE, CONTENT_WIDTH_STEP, Choice, DEFAULT_CONTENT_WIDTH, TypstEditor};
 use crate::sidebar::NAVIGATION;
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 
 /* === Constants === */
 
@@ -201,7 +201,7 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
             None => div().into_any_element(),
         };
         dialog
-            .title(div().font_family(crate::theme::SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .title(div().font_family(crate::theme::serif_family()).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
             .w(width)
             .overlay(true)
             .overlay_closable(true)
@@ -232,7 +232,7 @@ fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [Setti
 /// A page under a large title, with a divider inset from both sides of the content column.
 pub(crate) fn page(title: &'static str) -> SettingPage {
     let mut header = StyleRefinement::default().mx_4().px_0().pt_5().pb_3().text_size(ui(20.)).font_weight(FontWeight::MEDIUM);
-    header = header.font_family(crate::theme::SLAB);
+    header = header.font_family(crate::theme::serif_family());
     SettingPage::new(title).resettable(false).header_style(&header)
 }
 
@@ -290,7 +290,7 @@ fn stepper(value: String, minus: Button, plus: Button, cx: &App) -> AnyElement {
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
         .child(button(minus, "minus"))
-        .child(div().min_w(ui(48.)).flex().justify_center().font_family(MONO).text_size(ui(13.)).child(value))
+        .child(div().min_w(ui(48.)).flex().justify_center().font_family(mono_family()).text_size(ui(13.)).child(value))
         .child(button(plus, "plus"))
         .into_any_element()
 }

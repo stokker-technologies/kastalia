@@ -544,7 +544,7 @@ unchanged.
 | `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
-| `pack` | The theme pack: finding the installed `theme/` folder, its name, logos and themes, and the compiled-in fallback |
+| `pack` | The organization pack: finding the installed `organization/` folder, its label, organization, logos, icon, themes, fonts, radii and update policy, and the compiled-in fallback |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
 | `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
 | `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
@@ -567,7 +567,7 @@ hold an image; a formula that does not typeset stays as styled source.
 Interface text is in Title Case: view and page headings, navigation and sidebar entries,
 buttons, menu items and file dialogs, such as "Graph View" or "Import Logseq Graph". Hints,
 placeholders and status messages are sentences, and user content is shown as written. The
-theme selector offers System, then the theme pack's themes (Light and Dark first), then the user's
+theme selector offers System, then the organization pack's themes (Light and Dark first), then the user's
 theme files, by their own names.
 
 An empty block among siblings is a spacer: it is stored like any block, has no references,
@@ -634,32 +634,68 @@ saves each change to `settings.toml` at once.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Kastalia` on
 Windows, `$XDG_CONFIG_HOME/kastalia` elsewhere, or `KASTALIA_CONFIG`). User themes are
-TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`. They come after the theme pack's themes, `base`
+TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`. They come after the organization pack's themes, `base`
 names the pack's light or dark theme, and a user theme with a pack theme's name replaces it.
 
-## Theme Pack
+## Organization Pack
 
-The theme pack is the app's look as data: `assets/theme` in the repository, installed beside the
-app as `theme/`, which is where users change it for everyone who runs that install.
+The organization pack is the app's look and display identity as data, in the shape of the
+organization packs of other Stokker desktop apps: `assets/organization` in the repository,
+installed beside the app as `organization/`, which is where an organization or a person changes it
+for everyone who runs that install. The pack carries nothing specific to any organization; the
+default one names Kastalia and the project.
 
 | Path | Holds |
 | --- | --- |
-| `theme.toml` | The manifest: the app's `name`, the `[themes]` `light` and `dark` files the System choice follows, and `[logos.<treatment>]` `on_light` and `on_dark` paths |
+| `organization.toml` | The manifest (below) |
 | `themes/` | Colour themes in the theme file format; every file is offered, the light and dark ones first |
 | `logos/` | Logos named `<treatment>-on-<surface>`: `transparent` has no background, `contained` sits on its own plate; the surface is what it is drawn on, not its ink. The PNGs are exports of the SVGs |
-| `icons/` | Sources of the operating system's app icon. Icons are baked into the executables and installers from `assets/icons` at build time, so the app does not read these |
+| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons` |
+| `fonts/` | Optional TTF, OTF or TTC faces the manifest's families name |
 
-`pack::locate` takes `KASTALIA_THEME`, else the first folder with a `theme.toml` among `theme`
-beside the executable (Windows installers and portable archives), `../Resources/theme` (macOS
-bundles) and `../lib/kastalia/theme` (deb, rpm and AppImage), and in debug builds the repository's
-`assets/theme`. The same pack is compiled in, and `Pack::load` falls back to it file by file, so a
-missing, unreadable or invalid file costs only that file and the status bar names it. `Pack::get`
-gives views the app's name, `palette(dark)` and `logo(treatment, dark)` as a GPUI image.
+| Manifest key | Effect |
+| --- | --- |
+| `[app] label` | The app's name in the sidebar, window title, menus, About dialog, prompts and installers |
+| `[app] title_template` | The window title; `{app}` is the label |
+| `[app.organization] name`, `unit`, `website` | "Provided by" in the About dialog, linked when `website` is `https://`; the installers' publisher. A pack under another label also says it is based on Kastalia |
+| `[app.artwork] application` | The 1024 px PNG app icon: the Linux window icon at run time, and every installer and executable icon when a build is branded with the pack |
+| `[app.logos.<treatment>] on_light`, `on_dark` | The logos the sidebar, About dialog and lock screen draw |
+| `[theme] light`, `dark` | The themes the System choice follows, also what `base` names in theme files |
+| `[theme.fonts] sans`, `serif`, `mono`, `files` | Families for interface and block text, headings and names, and code; `files` registers the pack's faces. Roboto, Roboto Slab and Roboto Mono are built in |
+| `[theme.corner_radii] base`, `lg` | Control and card radii in pixels, 0 to 24 |
+| `[updates] mode`, `feed` | `automatic`, `manual` or `disabled`, and the release feed (see [Updates](updates.md)) |
+| `[installer] header_image`, `sidebar_image` | BMP images for the Windows setup's header (150 x 57) and Welcome and Finish pages (164 x 314) |
+
+`pack::locate` takes `KASTALIA_ORGANIZATION`, else the first folder with an `organization.toml`
+among `organization` beside the executable (Windows installers and portable archives),
+`../Resources/organization` (macOS bundles) and `../lib/kastalia/organization` (deb, rpm and
+AppImage), and in debug builds the repository's `assets/organization`. The default pack is compiled
+in, and `Pack::load` falls back to it key by key and file by file, so a missing, unreadable or
+invalid file costs only that file and the status bar names it. Paths stay inside the pack: absolute
+paths, `..` and links that lead out are refused. `Pack::get` gives views the label, title,
+organization, `palette(dark)`, `logo(treatment, dark)`, families and radii; `pack::label` and
+`pack::update_policy` read the installed manifest where no `App` exists yet, such as menus and the
+launch-time update install.
+
+What the pack cannot change is the executable's identity: its identifier, binary name, data and
+settings folders, `kastalia://` links and the update signing key stay compiled in, as do the
+Typst and PDF export fonts.
+
+### Branded Builds
+
+`mise run package --organization <folder>` builds installers that carry another pack. The script
+checks the pack (a label, an `application` PNG, BMP installer images, paths inside the pack, no
+links), copies it to `target/organization/pack` and makes the app icons from its artwork with
+`tools/scripts/icons.py`. The build then takes the pack's label as the product name of every
+installer and of the Windows executable's version resource, its organization as the publisher and
+company, its icons everywhere the default ones go, and its installer images in the Windows setup.
+A branded pack that does not set `[updates] mode` ships with `mode = "disabled"`, because the
+project's releases would replace the organization's build with the default one; an organization
+that runs its own feed sets `mode` and `feed`, and signs its releases with its own key through
+`KASTALIA_UPDATE_KEY` at build time.
 
 Installers own the installed pack, so reinstalling or updating restores the shipped files; themes
-meant to survive updates belong in the settings folder's `themes`. The format takes its shape, a
-manifest with logos by treatment and surface beside the theme files, from organization packs in
-other desktop apps, and carries nothing specific to any organization.
+meant to survive updates belong in the settings folder's `themes`.
 
 ## Next Steps
 

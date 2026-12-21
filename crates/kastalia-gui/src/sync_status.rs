@@ -70,7 +70,7 @@ pub(crate) fn section(title: Option<String>, status: &Status, stats: &Stats, rol
         "Last Synced",
         match stats.synced_at {
             Some(at) => format!("{} ({})", ago(now, at), clock(at)),
-            None => format!("Not yet since {} opened", crate::product!()),
+            None => format!("Not yet since {} opened", crate::pack::label()),
         },
     ));
     if let Some(at) = stats.connected_at {
@@ -130,7 +130,7 @@ pub(crate) fn render(report: &SyncReport, palette: &Palette) -> AnyElement {
                         .child(div().max_w(ui(320.)).child(value.clone()))
                 }))
         }))
-        .child(div().text_color(palette.muted).child(format!("Counts since {} opened.", crate::product!())))
+        .child(div().text_color(palette.muted).child(format!("Counts since {} opened.", crate::pack::label())))
         .into_any_element()
 }
 

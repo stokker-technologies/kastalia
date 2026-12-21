@@ -9,7 +9,7 @@
 
 // Built-in pages: Kastalia pages that ship with the app instead of living in a graph, such as Welcome
 // to Kastalia and What's New. Each is an outline folder in `assets/`, which installers put beside the
-// app next to the theme pack, so nothing of them lands in the person's data.
+// app next to the organization pack, so nothing of them lands in the person's data.
 //
 // A built-in page opens in the main window's content area, like All Pages, so Back returns to where
 // the person was. It is an outliner of its own, read-only, over a graph built afresh from its folder
@@ -83,7 +83,7 @@ impl Builtin {
     }
 
     /// The installed folder: the page's variable, else the first of its folder beside the executable,
-    /// in the bundle's `Resources` or in `lib/kastalia`, as the theme pack. Debug builds then try the
+    /// in the bundle's `Resources` or in `lib/kastalia`, as the organization pack. Debug builds then try the
     /// repository's.
     pub fn locate(self) -> Option<PathBuf> {
         if let Some(path) = std::env::var_os(self.variable()) {
@@ -159,7 +159,7 @@ impl Outliner {
             .track_focus(&self.focus)
             .bg(palette.ground)
             .text_color(palette.ink)
-            .font_family(theme::SANS)
+            .font_family(theme::sans_family())
             .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body))
             .children(self.render_diagram_board(cx))
             .children(self.render_image_board(cx))

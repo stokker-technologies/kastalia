@@ -42,7 +42,7 @@ use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::{Shown, State};
 use crate::figure::{align_menu, figure_menu, justify};
-use crate::theme::{MONO, line_px, text_px, ui, zoom};
+use crate::theme::{line_px, mono_family, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
 use kastalia_domain::markup::fence;
@@ -499,10 +499,12 @@ fn code_box(body: String, language: String, styles: crate::syntax::Styles, cx: &
         .gap_1()
         .rounded_lg()
         .bg(palette.plate)
-        .when(!language.is_empty(), |code| code.child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(language)))
+        .when(!language.is_empty(), |code| {
+            code.child(div().font_family(mono_family()).text_size(ui(11.)).text_color(palette.faint).child(language))
+        })
         .child(
             div()
-                .font_family(MONO)
+                .font_family(mono_family())
                 .text_size(text_px(cx) * 0.9)
                 .line_height(line_px(cx))
                 .text_color(palette.ink)

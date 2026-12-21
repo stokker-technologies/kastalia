@@ -107,7 +107,7 @@ impl Outliner {
         if self.config_dir.is_some() {
             cx.background_executor()
                 .spawn(async move {
-                    let shown = notify_rust::Notification::new().appname(crate::product!()).summary(&summary).body(&body).show();
+                    let shown = notify_rust::Notification::new().appname(crate::pack::label()).summary(&summary).body(&body).show();
                     if let Err(error) = shown {
                         tracing::warn!(%error, "cannot show the task reminder");
                     }

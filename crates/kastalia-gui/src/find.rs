@@ -36,7 +36,7 @@ use regex::{NoExpand, Regex, RegexBuilder};
 // Local Imports
 use crate::app::{Caret, JOURNAL_DAYS, Outliner, Route};
 use crate::components::{ToolButton, h_stack, icon};
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 use kastalia_domain::{EditBlock, EditBlocks, Graph, NodeId};
 
 /* === Constants === */
@@ -454,7 +454,7 @@ impl Outliner {
                                 .id("find-count")
                                 .w(ui(96.))
                                 .text_center()
-                                .font_family(MONO)
+                                .font_family(mono_family())
                                 .text_size(ui(11.))
                                 .text_color(if error.is_some() { palette.danger } else { palette.muted })
                                 .child(count),

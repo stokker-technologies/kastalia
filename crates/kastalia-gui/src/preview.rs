@@ -28,7 +28,7 @@ use gpui_kit::*;
 use crate::app::Outliner;
 use crate::components::{h_stack, icon, v_stack};
 use crate::text;
-use crate::theme::{SLAB, ui};
+use crate::theme::{serif_family, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -200,7 +200,7 @@ impl Outliner {
                                 .gap_2()
                                 .pb_1()
                                 .child(icon("file-text", palette.muted, 14.))
-                                .child(div().font_family(SLAB).text_size(ui(16.)).font_weight(FontWeight::SEMIBOLD).child(title)),
+                                .child(div().font_family(serif_family()).text_size(ui(16.)).font_weight(FontWeight::SEMIBOLD).child(title)),
                         )
                         .children(blocks.into_iter().map(|(id, depth, content)| {
                             h_stack()

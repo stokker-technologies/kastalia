@@ -24,7 +24,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::components::{h_stack, label, v_stack};
 use crate::keymap::{Shortcut, Shortcuts};
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 
 /* === Constants === */
 
@@ -76,7 +76,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
                             .hover(|row| row.bg(palette.plate))
                             .text_size(ui(13.5))
                             .child(div().flex_1().min_w_0().truncate().child(command))
-                            .child(div().font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(keys))
+                            .child(div().font_family(mono_family()).text_size(ui(12.5)).text_color(palette.muted).child(keys))
                     }))
                 })
             }))

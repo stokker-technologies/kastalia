@@ -43,7 +43,7 @@ use crate::page_list::tag_pill;
 use crate::page_settings::{Field, Section};
 use crate::problem::Problem;
 use crate::text::{self, Body, Hit, Rendered, Segment};
-use crate::theme::{LINE_HEIGHT, SANS, SLAB, TEXT_SIZE, line_px, text_px, ui, zoom};
+use crate::theme::{LINE_HEIGHT, TEXT_SIZE, line_px, sans_family, serif_family, text_px, ui, zoom};
 use kastalia_domain::markup::{self, PrefixKind};
 use kastalia_domain::metadata;
 use kastalia_domain::{File, NodeId};
@@ -522,7 +522,7 @@ impl Outliner {
                     div()
                         .id("title")
                         .pb_3()
-                        .font_family(SLAB)
+                        .font_family(serif_family())
                         .text_size(ui(26.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
@@ -843,7 +843,7 @@ impl Outliner {
                 // So a Formula Sits as Far Above the Row's Bottom as the Text's Baseline Does.
                 let (size, line) = (TEXT_SIZE * zoom(cx) * scale, LINE_HEIGHT * zoom(cx) * scale);
                 let system = cx.text_system();
-                let font_id = system.resolve_font(&font(SANS));
+                let font_id = system.resolve_font(&font(sans_family()));
                 let (ascent, descent) = (system.ascent(font_id, px(size)), system.descent(font_id, px(size)));
                 // Line Layout Centres Ascent Plus Descent in the Line; Some Platforms Report Descent as Negative.
                 let below = (line - f32::from(ascent) - f32::from(descent).abs()) / 2. + f32::from(descent).abs();
@@ -1069,7 +1069,7 @@ impl AtRest {
 /// An agent's badge: its initials on its colour.
 /// A page title's type: the slab face, large and semibold.
 fn title_style<E: Styled>(element: E) -> E {
-    element.font_family(SLAB).text_size(ui(34.)).line_height(ui(44.)).font_weight(FontWeight::SEMIBOLD)
+    element.font_family(serif_family()).text_size(ui(34.)).line_height(ui(44.)).font_weight(FontWeight::SEMIBOLD)
 }
 
 pub fn agent_badge(identity: &Identity) -> Div {

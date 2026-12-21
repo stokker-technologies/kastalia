@@ -8,7 +8,7 @@
  */
 
 // App lock: when on, Kastalia starts locked and locks again after it is left idle, or as soon as
-// its window loses focus. A locked window shows only the theme pack's logo, the graph's name and
+// its window loses focus. A locked window shows only the organization pack's logo, the graph's name and
 // an Unlock button; nothing else is drawn, so nothing can be read or edited. It unlocks with the
 // system's own prompt (Windows Hello, Touch ID, or the account password) where Kastalia can show
 // one, or with a PIN kept for this app only. Sync and agents keep working while it is locked.
@@ -33,7 +33,7 @@ use kastalia_crypto::unlock::Params;
 use crate::app::Outliner;
 use crate::components::v_stack;
 use crate::settings::{AppLock, Unlock};
-use crate::theme::{SLAB, ui};
+use crate::theme::{serif_family, ui};
 
 /* === Constants === */
 
@@ -233,7 +233,7 @@ impl Outliner {
             .bg(palette.ground)
             .text_color(palette.ink)
             .children(logo.map(|logo| img(logo).size(px(64.))))
-            .child(div().font_family(SLAB).text_size(ui(22.)).child(self.graph_name.clone()))
+            .child(div().font_family(serif_family()).text_size(ui(22.)).child(self.graph_name.clone()))
             .child(div().text_size(ui(13.)).text_color(palette.muted).child(format!("{} is locked.", pack.name())))
             .when(pin, |screen| screen.child(div().w(ui(220.)).child(Input::new(&self.lock.pin))))
             .child(

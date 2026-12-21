@@ -35,7 +35,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner, key};
 use crate::components::{Card, h_stack, icon, v_stack};
-use crate::theme::{MONO, line_px, text_px, ui};
+use crate::theme::{line_px, mono_family, text_px, ui};
 use kastalia_domain::markup::{self, Embed};
 use kastalia_domain::{Kind, NodeId};
 
@@ -159,7 +159,7 @@ impl Outliner {
             .px_1p5()
             .rounded(px(8.))
             .bg(if open { palette.accent.opacity(0.18) } else { palette.plate })
-            .font_family(MONO)
+            .font_family(mono_family())
             .text_size(ui(11.))
             .text_color(if open { palette.ink } else { palette.muted })
             .cursor_pointer()

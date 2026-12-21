@@ -90,8 +90,10 @@ every day, pages linked by `[[links]]`, `#tags` and block references, tasks, and
 - **Recordings**: Play audio in a file block, seek, adjust speed and volume, and keep listening while browsing other pages. Drag to preview a time and release to seek. Arrow keys on the focused sliders move five seconds or adjust volume by five percentage points. Click the name in the bottom player to return to the block. Click a timestamp to play from that point. Kastalia remembers your speed, volume and listening positions on this device. Turn off Remember Positions in Settings > Appearance > Playback to clear them. Video opens in your system player.
 - **Slash Commands**: Type `/` to insert a diagram, code, math, a link, a date or a file from a filtered list of kebab-case commands such as `/d2-diagram` and `/code-block`. Use `/audio` or `/video` to add recordings and `/timestamp` to insert the current time, or `#time()` if no recording is loaded.
 - **Undo and Redo**: Every structural and text edit enters a managed history from [Harmos](https://github.com/stokker-technologies/harmos).
-- **Themes**: a theme pack installed beside the app with its name, logos and light and dark themes that
-  follow the system, plus your own TOML or JSON themes.
+- **Themes and Branding**: an organization pack installed beside the app gives it its name, logos,
+  app icon, light and dark themes that follow the system, fonts, corner radii and update policy;
+  `mise run package --organization <folder>` builds installers branded with another pack. Add your
+  own TOML or JSON themes on top.
 - **Local Storage**: Each graph is one SQLite database, updated after every accepted edit, with a change log; switch between graphs from the sidebar.
 - **Import**: File > Import brings in a Logseq DB graph, a Logseq file graph, an Obsidian vault or any folder of Markdown notes, with tasks, references and attached files; File > Export writes Markdown that Logseq and Obsidian open.
 

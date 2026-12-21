@@ -7,10 +7,13 @@
  * ***
  */
 
-// The theme pack: a folder with a `theme.toml` manifest that names the app, its logos and the light
-// and dark themes, plus any further colour themes in `themes/`. Installers put `assets/theme` beside
-// the app as `theme/`, which is the source of truth users edit; the same pack is also compiled in, so
-// a missing or broken file falls back to the default one by one and the app always starts.
+// The organization pack: a folder with an `organization.toml` manifest that gives the app its display
+// identity (name, window title, the organization that provides it), its logos and app icon, the light
+// and dark themes plus any further colour themes in `themes/`, its fonts and corner radii, and how it
+// updates. Installers put `assets/organization` (or the pack an organization builds with) beside the
+// app as `organization/`, which is the source of truth users edit; the default pack is also compiled
+// in, so a missing or broken file falls back to the default one by one and the app always starts.
+// The executable's identity (identifier, data folders, link scheme, update key) stays compiled in.
 
 /* === Modules === */
 
@@ -19,9 +22,10 @@
 /* === Imports === */
 
 // Standard Library Imports
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // Third Party Imports
 use gpui_kit::*;
@@ -33,21 +37,27 @@ use crate::theme::{self, Named, Palette};
 /* === Constants === */
 
 /// The folder name of an installed pack, beside the app or in its resources.
-const FOLDER: &str = "theme";
+const FOLDER: &str = "organization";
 
 /// The manifest's file name in a pack.
-const MANIFEST: &str = "theme.toml";
+const MANIFEST: &str = "organization.toml";
+
+/// The variable that names another pack folder, as for trying a pack before building with it.
+const VARIABLE: &str = "KASTALIA_ORGANIZATION";
 
 /// The default pack, compiled in: the manifest, the light and dark themes and the declared logos.
 const EMBEDDED: &[(&str, &[u8])] = &[
-    ("theme.toml", include_bytes!("../../../assets/theme/theme.toml")),
-    ("themes/light.toml", include_bytes!("../../../assets/theme/themes/light.toml")),
-    ("themes/dark.toml", include_bytes!("../../../assets/theme/themes/dark.toml")),
-    ("logos/transparent-on-light.svg", include_bytes!("../../../assets/theme/logos/transparent-on-light.svg")),
-    ("logos/transparent-on-dark.svg", include_bytes!("../../../assets/theme/logos/transparent-on-dark.svg")),
-    ("logos/contained-on-light.svg", include_bytes!("../../../assets/theme/logos/contained-on-light.svg")),
-    ("logos/contained-on-dark.svg", include_bytes!("../../../assets/theme/logos/contained-on-dark.svg")),
+    ("organization.toml", include_bytes!("../../../assets/organization/organization.toml")),
+    ("themes/light.toml", include_bytes!("../../../assets/organization/themes/light.toml")),
+    ("themes/dark.toml", include_bytes!("../../../assets/organization/themes/dark.toml")),
+    ("logos/transparent-on-light.svg", include_bytes!("../../../assets/organization/logos/transparent-on-light.svg")),
+    ("logos/transparent-on-dark.svg", include_bytes!("../../../assets/organization/logos/transparent-on-dark.svg")),
+    ("logos/contained-on-light.svg", include_bytes!("../../../assets/organization/logos/contained-on-light.svg")),
+    ("logos/contained-on-dark.svg", include_bytes!("../../../assets/organization/logos/contained-on-dark.svg")),
 ];
+
+/// The largest font file a pack may bring, so a wrong path cannot load a huge file into the text system.
+const FONT_LIMIT: u64 = 32 * 1024 * 1024;
 
 /* === Macros === */
 
@@ -55,7 +65,7 @@ const EMBEDDED: &[(&str, &[u8])] = &[
 
 /* === Structs === */
 
-/// A loaded theme pack. Cheap to clone; [`Pack::get`] reads the one [`install`] set.
+/// A loaded organization pack. Cheap to clone; [`Pack::get`] reads the one [`install`] set.
 #[derive(Clone)]
 pub struct Pack(Arc<Inner>);
 
@@ -63,6 +73,8 @@ struct Inner {
     // The folder it was read from; `None` when only the compiled-in pack was used.
     root: Option<PathBuf>,
     name: SharedString,
+    title: SharedString,
+    organization: Option<Organization>,
     light: Palette,
     dark: Palette,
     // The pack's themes in menu order: light, dark, then the others by file name.
@@ -71,17 +83,89 @@ struct Inner {
     logos: [[Option<Arc<Image>>; 2]; 2],
     // SVG logos drawn at exact device pixels, by treatment row, surface and size.
     rasters: Mutex<HashMap<(usize, bool, u32), Arc<RenderImage>>>,
+    // The installed app icon's PNG master, when the installed pack declares one that reads.
+    icon: Option<Vec<u8>>,
+    families: Families,
+    // Font files the pack brings, registered with the text system by `install`.
+    fonts: Vec<Vec<u8>>,
+    radii: Radii,
+    // The policy the pack read; the running app reads the installed one through `policy`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    updates: UpdatePolicy,
     problems: Vec<String>,
 }
 
-/// The manifest, `theme.toml`.
+/// Who provides this build, as the About dialog names it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Organization {
+    pub name: String,
+
+    #[serde(default)]
+    pub unit: Option<String>,
+
+    #[serde(default)]
+    pub website: Option<String>,
+}
+
+/// The font families interface, heading and code text use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Families {
+    pub sans: String,
+    pub serif: String,
+    pub mono: String,
+}
+
+/// Corner radii of controls, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Radii {
+    /// Buttons, inputs and other small controls.
+    pub base: f32,
+
+    /// Cards, popovers and dialogs.
+    pub lg: f32,
+}
+
+/// How this build updates, as the pack sets it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePolicy {
+    #[serde(default)]
+    pub mode: UpdateMode,
+
+    /// The release feed, when not the project's own.
+    #[serde(default)]
+    pub feed: Option<String>,
+}
+
+/// The manifest, `organization.toml`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    name: Option<String>,
+    #[serde(default)]
+    app: AppSection,
 
     #[serde(default)]
-    themes: Themes,
+    theme: ThemeSection,
+
+    #[serde(default)]
+    updates: Option<UpdatePolicy>,
+
+    // Read by the packaging script only; declared so the app accepts it.
+    #[serde(default)]
+    #[allow(dead_code, reason = "installer artwork is read by tools/scripts/package.py")]
+    installer: Option<Installer>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppSection {
+    label: Option<String>,
+    title_template: Option<String>,
+    organization: Option<Organization>,
+
+    #[serde(default)]
+    artwork: Artwork,
 
     #[serde(default)]
     logos: Logos,
@@ -89,9 +173,47 @@ struct Manifest {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Themes {
+struct Artwork {
+    application: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeSection {
     light: Option<String>,
     dark: Option<String>,
+
+    #[serde(default)]
+    fonts: Fonts,
+
+    #[serde(default)]
+    corner_radii: CornerRadii,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fonts {
+    sans: Option<String>,
+    serif: Option<String>,
+    mono: Option<String>,
+
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CornerRadii {
+    base: Option<f32>,
+    lg: Option<f32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code, reason = "installer artwork is read by tools/scripts/package.py")]
+struct Installer {
+    header_image: Option<String>,
+    sidebar_image: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -124,6 +246,21 @@ pub enum Treatment {
     Contained,
 }
 
+/// When the app looks for updates.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateMode {
+    /// Checks at launch and every hour, and stages new releases in the background.
+    #[default]
+    Automatic,
+
+    /// Checks only when asked.
+    Manual,
+
+    /// Never checks or installs updates.
+    Disabled,
+}
+
 /* === Traits === */
 
 /* === Implementations === */
@@ -153,10 +290,11 @@ impl Pack {
             None => embedded_manifest(),
         };
         let fallback = embedded_manifest();
-        let light_path = manifest.themes.light.or(fallback.themes.light).unwrap_or_default();
-        let dark_path = manifest.themes.dark.or(fallback.themes.dark).unwrap_or_default();
-        let light = source.theme(&light_path, "themes/light.toml", Palette::light(), Palette::dark(), &mut problems);
-        let dark = source.theme(&dark_path, "themes/dark.toml", Palette::light(), Palette::dark(), &mut problems);
+        let (app, theme, fallback_app, fallback_theme) = (manifest.app, manifest.theme, fallback.app, fallback.theme);
+        let light_path = theme.light.clone().or(fallback_theme.light).unwrap_or_default();
+        let dark_path = theme.dark.clone().or(fallback_theme.dark).unwrap_or_default();
+        let light = source.theme(theme.light.as_deref(), "themes/light.toml", Palette::light(), Palette::dark(), &mut problems);
+        let dark = source.theme(theme.dark.as_deref(), "themes/dark.toml", Palette::light(), Palette::dark(), &mut problems);
         let mut themes = vec![light.clone(), dark.clone()];
         if let Some(root) = root {
             let skip = [root.join(&light_path), root.join(&dark_path)];
@@ -169,23 +307,52 @@ impl Pack {
         };
         let logos = [
             [
-                logo(manifest.logos.transparent.on_light, fallback.logos.transparent.on_light),
-                logo(manifest.logos.transparent.on_dark, fallback.logos.transparent.on_dark),
+                logo(app.logos.transparent.on_light, fallback_app.logos.transparent.on_light),
+                logo(app.logos.transparent.on_dark, fallback_app.logos.transparent.on_dark),
             ],
             [
-                logo(manifest.logos.contained.on_light, fallback.logos.contained.on_light),
-                logo(manifest.logos.contained.on_dark, fallback.logos.contained.on_dark),
+                logo(app.logos.contained.on_light, fallback_app.logos.contained.on_light),
+                logo(app.logos.contained.on_dark, fallback_app.logos.contained.on_dark),
             ],
         ];
-        let name = manifest.name.or(fallback.name).unwrap_or_else(|| crate::product!().to_owned());
+        let icon = app.artwork.application.as_deref().and_then(|relative| {
+            let bytes = source.installed(relative, &mut problems)?;
+            let png = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).is_ok();
+            png.then_some(bytes).or_else(|| {
+                problems.push(format!("{}: the application artwork must be a PNG", source.show(relative)));
+                None
+            })
+        });
+        let name = nonempty(app.label).or(fallback_app.label).unwrap_or_else(|| crate::product!().to_owned());
+        let title = nonempty(app.title_template).unwrap_or_else(|| "{app}".to_owned()).replace("{app}", &name);
+        let families = Families {
+            sans: nonempty(theme.fonts.sans).or(fallback_theme.fonts.sans).unwrap_or_else(|| theme::SANS.to_owned()),
+            serif: nonempty(theme.fonts.serif).or(fallback_theme.fonts.serif).unwrap_or_else(|| theme::SLAB.to_owned()),
+            mono: nonempty(theme.fonts.mono).or(fallback_theme.fonts.mono).unwrap_or_else(|| theme::MONO.to_owned()),
+        };
+        let fonts = theme.fonts.files.iter().filter_map(|relative| source.font(relative, &mut problems)).collect();
+        let radius = |value: Option<f32>, default: Option<f32>| {
+            value.filter(|value| value.is_finite() && (0. ..=24.).contains(value)).or(default).unwrap_or(2.)
+        };
+        let radii = Radii {
+            base: radius(theme.corner_radii.base, fallback_theme.corner_radii.base),
+            lg: radius(theme.corner_radii.lg, fallback_theme.corner_radii.lg),
+        };
         Self(Arc::new(Inner {
             root: root.map(Path::to_path_buf),
             name: name.into(),
+            title: title.into(),
+            organization: app.organization.filter(|organization| !organization.name.trim().is_empty()),
             light: light.palette,
             dark: dark.palette,
             themes,
             logos,
             rasters: Mutex::default(),
+            icon,
+            families,
+            fonts,
+            radii,
+            updates: manifest.updates.unwrap_or_default(),
             problems,
         }))
     }
@@ -198,6 +365,38 @@ impl Pack {
     /// The app's name as the pack gives it.
     pub fn name(&self) -> SharedString {
         self.0.name.clone()
+    }
+
+    /// The window title: the pack's template with the app's name filled in.
+    pub fn title(&self) -> SharedString {
+        self.0.title.clone()
+    }
+
+    /// The organization that provides this build, if the pack names one.
+    pub fn organization(&self) -> Option<&Organization> {
+        self.0.organization.as_ref()
+    }
+
+    /// The installed pack's app icon as PNG bytes, when it declares one; the compiled-in icon
+    /// otherwise stands, since installers bake it into the executable.
+    pub fn icon(&self) -> Option<&[u8]> {
+        self.0.icon.as_deref()
+    }
+
+    /// The font families interface, heading and code text use.
+    pub fn families(&self) -> &Families {
+        &self.0.families
+    }
+
+    /// Corner radii of controls.
+    pub fn radii(&self) -> Radii {
+        self.0.radii
+    }
+
+    /// How this build updates.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn updates(&self) -> &UpdatePolicy {
+        &self.0.updates
     }
 
     /// The palette the System choice uses in light or dark appearance.
@@ -268,10 +467,18 @@ impl Source<'_> {
         self.root.map_or_else(|| relative.to_owned(), |root| root.join(relative).display().to_string())
     }
 
-    /// The installed file's bytes, reporting a declared file that cannot be read.
+    /// The installed file's bytes, reporting a declared file that cannot be read or that lies outside
+    /// the pack.
     fn installed(&self, relative: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
         let root = self.root?;
-        match std::fs::read(root.join(relative)) {
+        let path = match inside(root, relative) {
+            Ok(path) => path,
+            Err(error) => {
+                problems.push(format!("{}: {error}", self.show(relative)));
+                return None;
+            }
+        };
+        match std::fs::read(path) {
             Ok(bytes) => Some(bytes),
             Err(error) => {
                 problems.push(format!("{}: {error}", self.show(relative)));
@@ -280,14 +487,32 @@ impl Source<'_> {
         }
     }
 
+    /// A font file the pack brings; there is no compiled-in one to fall back to.
+    fn font(&self, relative: &str, problems: &mut Vec<String>) -> Option<Vec<u8>> {
+        if !matches!(extension(relative).to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc") {
+            problems.push(format!("{}: fonts must be TTF, OTF or TTC files", self.show(relative)));
+            return None;
+        }
+        if let Some(root) = self.root
+            && let Ok(path) = inside(root, relative)
+            && std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > FONT_LIMIT)
+        {
+            problems.push(format!("{}: larger than {} MiB", self.show(relative), FONT_LIMIT / 1024 / 1024));
+            return None;
+        }
+        self.installed(relative, problems)
+    }
+
     fn text(&self, relative: &str, problems: &mut Vec<String>) -> Option<String> {
         let bytes = self.installed(relative, problems)?;
         String::from_utf8(bytes).map_err(|_| problems.push(format!("{}: not UTF-8", self.show(relative)))).ok()
     }
 
-    /// The theme at `relative`, or the compiled-in one at `default`.
-    fn theme(&self, relative: &str, default: &str, light: Palette, dark: Palette, problems: &mut Vec<String>) -> Named {
-        if let Some(text) = self.text(relative, problems) {
+    /// The theme the pack declares at `declared`, or the compiled-in one at `default`.
+    fn theme(&self, declared: Option<&str>, default: &str, light: Palette, dark: Palette, problems: &mut Vec<String>) -> Named {
+        if let Some(relative) = declared
+            && let Some(text) = self.text(relative, problems)
+        {
             match theme::parse(&text, extension(relative), light, dark) {
                 Ok(named) => return named,
                 Err(error) => problems.push(format!("{}: {error}", self.show(relative))),
@@ -321,27 +546,57 @@ pub fn install(cx: &mut App) -> Vec<String> {
     let root = locate();
     let pack = Pack::load(root.as_deref());
     match pack.root() {
-        Some(root) => tracing::info!(root = %root.display(), "theme pack"),
-        None => tracing::info!("theme pack: compiled in"),
+        Some(root) => tracing::info!(root = %root.display(), "organization pack"),
+        None => tracing::info!("organization pack: compiled in"),
     }
-    let problems = pack.problems().to_vec();
+    let mut problems = pack.problems().to_vec();
+    if !pack.0.fonts.is_empty() {
+        let fonts = pack.0.fonts.iter().map(|bytes| Cow::Owned(bytes.clone())).collect();
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            problems.push(format!("cannot load the pack's fonts: {error}"));
+        }
+    }
+    theme::set_families(pack.families().clone());
     for problem in &problems {
-        tracing::warn!(%problem, "theme pack");
+        tracing::warn!(%problem, "organization pack");
     }
     cx.set_global(pack);
     problems
 }
 
-/// The installed pack's folder: `KASTALIA_THEME`, else the first of `theme` beside the executable
+/// The app's name from the installed pack, for text built where no `App` is at hand, such as menus,
+/// and before any window exists, as when a staged update names its uninstall entry at launch.
+pub fn label() -> &'static str {
+    static LABEL: OnceLock<&'static str> = OnceLock::new();
+    LABEL.get_or_init(|| {
+        let label = nonempty(installed_manifest().app.label).unwrap_or_else(|| crate::product!().to_owned());
+        Box::leak(label.into_boxed_str())
+    })
+}
+
+/// The update policy of the installed pack, read before any window or `App` exists, as when a
+/// staged update is installed at launch.
+pub fn update_policy() -> &'static UpdatePolicy {
+    static POLICY: OnceLock<UpdatePolicy> = OnceLock::new();
+    POLICY.get_or_init(|| installed_manifest().updates.unwrap_or_default())
+}
+
+/// The installed pack's manifest, or the compiled-in one when there is none or it does not parse.
+fn installed_manifest() -> Manifest {
+    let text = locate().and_then(|root| inside(&root, MANIFEST).ok()).and_then(|path| std::fs::read_to_string(path).ok());
+    text.and_then(|text| toml::from_str::<Manifest>(&text).ok()).unwrap_or_else(embedded_manifest)
+}
+
+/// The installed pack's folder: `KASTALIA_ORGANIZATION`, else the first of `organization` beside the executable
 /// (Windows and portable archives), in the bundle's `Resources` (macOS) or in `lib/kastalia` beside
 /// its `bin` (deb, rpm and AppImage) that holds a manifest. Debug builds then try the repository's.
 pub fn locate() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("KASTALIA_THEME") {
+    if let Some(path) = std::env::var_os(VARIABLE) {
         return Some(PathBuf::from(path));
     }
     let exe = std::env::current_exe().ok()?;
     let candidates = exe.parent().map(candidates).unwrap_or_default();
-    let development = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/theme"));
+    let development = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(FOLDER));
     candidates.into_iter().chain(development).find(|path| path.join(MANIFEST).is_file())
 }
 
@@ -350,6 +605,28 @@ pub fn locate() -> Option<PathBuf> {
 /// Where installers put the pack, relative to the folder that holds the executable.
 fn candidates(bin: &Path) -> Vec<PathBuf> {
     vec![bin.join(FOLDER), bin.join("../Resources").join(FOLDER), bin.join("../lib/kastalia").join(FOLDER)]
+}
+
+/// `relative` under `root`, refused when it is absolute, climbs out with `..` or, through a link,
+/// resolves outside the pack.
+fn inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let path = Path::new(relative);
+    let plain = path.components().all(|component| matches!(component, Component::Normal(_)));
+    if relative.is_empty() || !plain || relative.contains(':') {
+        return Err("not a path inside the pack".to_owned());
+    }
+    let joined = root.join(path);
+    if let (Ok(base), Ok(resolved)) = (root.canonicalize(), joined.canonicalize())
+        && !resolved.starts_with(&base)
+    {
+        return Err("leads outside the pack".to_owned());
+    }
+    Ok(joined)
+}
+
+/// A string that is not blank.
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
 }
 
 fn embedded_manifest() -> Manifest {
@@ -388,6 +665,8 @@ mod tests {
         let pack = Pack::embedded();
         assert!(pack.problems().is_empty(), "{:?}", pack.problems());
         assert_eq!(pack.name(), "Kastalia");
+        assert_eq!(pack.title(), "Kastalia");
+        assert_eq!(pack.organization().map(|organization| organization.name.as_str()), Some("Stokker Technologies"));
         let names: Vec<_> = pack.themes().iter().map(|theme| theme.name.as_str()).collect();
         assert_eq!(names, ["Light", "Dark"]);
         assert!(!pack.palette(false).dark);
@@ -399,6 +678,25 @@ mod tests {
                 assert_eq!(pack.logo(treatment, dark).map(|logo| logo.format), Some(ImageFormat::Svg));
             }
         }
+        assert_eq!(
+            pack.families(),
+            &Families {
+                sans: theme::SANS.into(),
+                serif: theme::SLAB.into(),
+                mono: theme::MONO.into()
+            }
+        );
+        assert_eq!(pack.radii(), Radii { base: 2., lg: 2. });
+        assert_eq!(pack.updates(), &UpdatePolicy { mode: UpdateMode::Automatic, feed: None });
+        assert!(pack.icon().is_none(), "the compiled-in icon is baked into the executable instead");
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_repository_pack_reads_without_problems() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/organization");
+        let pack = Pack::load(Some(&root));
+        assert!(pack.problems().is_empty(), "{:?}", pack.problems());
+        assert!(pack.icon().is_some(), "the installed pack's icon is the window icon's source");
     }
 
     #[::core::prelude::v1::test]
@@ -409,8 +707,13 @@ mod tests {
         std::fs::create_dir_all(path.join("logos")).unwrap();
         std::fs::write(
             path.join(MANIFEST),
-            "name = \"Notes\"\n[themes]\nlight = \"themes/day.toml\"\ndark = \"themes/missing.toml\"\n\
-             [logos.transparent]\non_light = \"logos/mark.png\"\non_dark = \"logos/gone.svg\"\n",
+            "[app]\nlabel = \"Notes\"\ntitle_template = \"{app} for Example Lab\"\n\
+             [app.organization]\nname = \"Example Lab\"\nwebsite = \"https://example.com\"\n\
+             [app.logos.transparent]\non_light = \"logos/mark.png\"\non_dark = \"logos/gone.svg\"\n\
+             [theme]\nlight = \"themes/day.toml\"\ndark = \"themes/missing.toml\"\n\
+             [theme.fonts]\nmono = \"Iosevka\"\nfiles = [\"fonts/missing.ttf\", \"fonts/readme.txt\"]\n\
+             [theme.corner_radii]\nbase = 6\nlg = 400\n\
+             [updates]\nmode = \"disabled\"\nfeed = \"https://example.com/latest.json\"\n",
         )
         .unwrap();
         std::fs::write(path.join("themes/day.toml"), "name = \"Day\"\n[colors]\naccent = \"#ff0000\"\n").unwrap();
@@ -419,6 +722,9 @@ mod tests {
         std::fs::write(path.join("logos/mark.png"), b"not really a png").unwrap();
         let pack = Pack::load(Some(path));
         assert_eq!(pack.name(), "Notes");
+        assert_eq!(pack.title(), "Notes for Example Lab");
+        let organization = pack.organization().unwrap();
+        assert_eq!((organization.name.as_str(), organization.website.as_deref()), ("Example Lab", Some("https://example.com")));
         let names: Vec<_> = pack.themes().iter().map(|theme| theme.name.as_str()).collect();
         assert_eq!(names, ["Day", "Dark", "Sepia"], "the missing dark theme falls back, the broken one is skipped");
         assert_eq!(pack.palette(false).accent, Hsla::from(rgb(0xFF0000)));
@@ -426,7 +732,33 @@ mod tests {
         assert_eq!(sepia.palette.accent, Hsla::from(rgb(0xFF0000)), "`base` names the pack's light theme");
         assert_eq!(pack.logo(Treatment::Transparent, false).map(|logo| logo.format), Some(ImageFormat::Png));
         assert_eq!(pack.logo(Treatment::Transparent, true).map(|logo| logo.format), Some(ImageFormat::Svg), "a missing logo falls back");
-        assert_eq!(pack.problems().len(), 3, "{:?}", pack.problems());
+        assert_eq!(pack.families().mono, "Iosevka");
+        assert_eq!(pack.families().sans, theme::SANS, "an unnamed family falls back");
+        assert_eq!(pack.radii(), Radii { base: 6., lg: 2. }, "an absurd radius falls back");
+        assert_eq!(pack.updates().mode, UpdateMode::Disabled);
+        assert_eq!(pack.updates().feed.as_deref(), Some("https://example.com/latest.json"));
+        // The broken theme, the missing theme, the missing logo, the missing font and the font that is not one.
+        assert_eq!(pack.problems().len(), 5, "{:?}", pack.problems());
+    }
+
+    #[::core::prelude::v1::test]
+    fn pack_paths_cannot_leave_the_pack() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("pack");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(outer.path().join("secret.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        assert!(inside(&root, "../secret.svg").is_err());
+        assert!(inside(&root, "logos/../../secret.svg").is_err());
+        assert!(inside(&root, "/etc/passwd").is_err());
+        assert!(inside(&root, "C:/secret.svg").is_err());
+        assert!(inside(&root, "logos/mark.svg").is_ok());
+        std::fs::write(root.join(MANIFEST), "[app.logos.transparent]\non_light = \"../secret.svg\"\n").unwrap();
+        let pack = Pack::load(Some(&root));
+        assert_eq!(
+            pack.logo(Treatment::Transparent, false).map(|logo| logo.bytes().len()),
+            Some(embedded("logos/transparent-on-light.svg").unwrap().len())
+        );
+        assert_eq!(pack.problems().len(), 1, "{:?}", pack.problems());
     }
 
     #[::core::prelude::v1::test]
@@ -443,9 +775,9 @@ mod tests {
     fn installers_put_the_pack_where_it_is_looked_for() {
         let bin = Path::new("/opt/app/bin");
         let found = candidates(bin);
-        assert_eq!(found[0], bin.join("theme"));
-        assert_eq!(found[1], bin.join("../Resources/theme"));
-        assert_eq!(found[2], bin.join("../lib/kastalia/theme"));
+        assert_eq!(found[0], bin.join("organization"));
+        assert_eq!(found[1], bin.join("../Resources/organization"));
+        assert_eq!(found[2], bin.join("../lib/kastalia/organization"));
     }
 }
 

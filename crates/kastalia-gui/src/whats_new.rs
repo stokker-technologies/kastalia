@@ -9,7 +9,7 @@
 
 // What's New: release notes written as Kastalia pages, with drawings, diagrams and pictures. They are
 // an outline folder in `assets/whats-new`, one page per version, which installers put beside the app
-// as `whats-new/`, next to the theme pack, so nothing of them lands in the person's data.
+// as `whats-new/`, next to the organization pack, so nothing of them lands in the person's data.
 //
 // On the first start after an update, the main window opens one page that holds every version since
 // the one last seen, newest first under a heading each. Settings remember only the version last seen;
@@ -154,7 +154,7 @@ pub fn compose(releases: &[Release]) -> Outline {
         .iter()
         .map(|release| Block {
             source: format!("whats-new/{}", release.version),
-            content: format!("== {} {}", crate::product!(), release.version),
+            content: format!("== {} {}", crate::pack::label(), release.version),
             children: release.page.blocks.iter().map(|block| resourced(block, &release.version)).collect(),
             ..Block::default()
         })

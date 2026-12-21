@@ -46,7 +46,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::dialog::{Confirm, Form};
 use crate::settings_dialog::{Row, page};
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -918,7 +918,7 @@ fn review_body(manifest: &Manifest, digest: &str, graph: &str, cx: &App) -> AnyE
                 .text_size(ui(13.))
                 .text_color(palette.muted)
                 .child(format!("Version {} · Not signed · ", manifest.version))
-                .child(div().font_family(MONO).child(digest.to_owned())),
+                .child(div().font_family(mono_family()).child(digest.to_owned())),
         )
         .child(div().child("It will be able to:"))
         .child(v_stack().gap_2().children(lines.into_iter().map(|(line, detail)| {
@@ -926,7 +926,7 @@ fn review_body(manifest: &Manifest, digest: &str, graph: &str, cx: &App) -> AnyE
                 .gap(ui(2.))
                 .pl_3()
                 .child(div().child(line))
-                .children(detail.map(|detail| div().text_size(ui(13.)).text_color(palette.muted).font_family(MONO).child(detail)))
+                .children(detail.map(|detail| div().text_size(ui(13.)).text_color(palette.muted).font_family(mono_family()).child(detail)))
         })))
         .child(
             div()

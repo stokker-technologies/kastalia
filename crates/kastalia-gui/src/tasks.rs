@@ -38,7 +38,7 @@ use time::OffsetDateTime;
 use crate::app::{Outliner, key};
 use crate::components::{h_stack, icon, label, v_stack};
 use crate::page::column;
-use crate::theme::{MONO, Palette, line_px, ui};
+use crate::theme::{Palette, line_px, mono_family, ui};
 use crate::views::{empty, heading};
 use kastalia_domain::NodeId;
 use kastalia_domain::query;
@@ -201,7 +201,7 @@ impl RenderOnce for TaskChip {
             .text_size(ui(11.))
             .text_color(color)
             .child(icon(self.icon, color, 11.))
-            .child(div().font_family(MONO).child(self.text))
+            .child(div().font_family(mono_family()).child(self.text))
             .when_some(self.on_click, |chip, handler| {
                 chip.cursor_pointer().on_click(move |event, window, cx| {
                     cx.stop_propagation();
@@ -403,7 +403,7 @@ impl Outliner {
                 .pt_1()
                 .pb_1()
                 .text_size(ui(12.))
-                .font_family(MONO)
+                .font_family(mono_family())
                 .text_color(palette.muted)
                 .child(label("Time Log", &palette))
                 .children(task.clocks.iter().rev().map(|(_, clock)| {

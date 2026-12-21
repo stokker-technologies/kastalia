@@ -30,7 +30,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, icon, v_stack};
 use crate::keymap::Shortcuts;
 use crate::menu::Menus;
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 
 /* === Constants === */
 
@@ -217,12 +217,9 @@ impl Outliner {
                         .hover(move |item| item.bg(palette.plate))
                         .child(div().flex_none().text_size(ui(12.)).text_color(palette.faint).child(command.path.clone()))
                         .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(command.title.clone()))
-                        .children(
-                            command
-                                .keys
-                                .clone()
-                                .map(|keys| div().flex_none().font_family(MONO).text_size(ui(11.)).text_color(palette.muted).child(keys)),
-                        )
+                        .children(command.keys.clone().map(|keys| {
+                            div().flex_none().font_family(mono_family()).text_size(ui(11.)).text_color(palette.muted).child(keys)
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {

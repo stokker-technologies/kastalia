@@ -42,7 +42,7 @@ use gpui_kit::*;
 use crate::app::{Outliner, key};
 use crate::components::{HoverTools, INDENT, Masonry, TEXT_OFFSET, Tile, ToolButton, h_stack, icon, indent_guides, v_stack};
 use crate::problem::{Fix, Problem};
-use crate::theme::{MONO, ui, zoom};
+use crate::theme::{mono_family, ui, zoom};
 use kastalia_domain::layout::Align;
 use kastalia_domain::{File, NodeId, file_block};
 
@@ -313,8 +313,12 @@ impl Outliner {
                     .text_color(if available { palette.ink } else { palette.faint })
                     .child(file.name.clone()),
             )
-            .when_some(duration, |row, time| row.child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.muted).child(time)))
-            .child(div().flex_shrink_0().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)))
+            .when_some(duration, |row, time| {
+                row.child(div().font_family(mono_family()).text_size(ui(11.)).text_color(palette.muted).child(time))
+            })
+            .child(
+                div().flex_shrink_0().font_family(mono_family()).text_size(ui(11.)).text_color(palette.faint).child(size_text(file.size)),
+            )
             .when(!self.reader, |row| {
                 row.child(
                     div()
