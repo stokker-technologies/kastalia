@@ -44,7 +44,7 @@ pub enum Error {
     #[error("{0}")]
     Typst(String),
 
-    #[error("Typst took longer than {} seconds and was stopped", crate::snippet::TIME_LIMIT.as_secs())]
+    #[error("Typst exceeded the worker time limit and was stopped")]
     Timeout,
 
     #[error("Typst stopped before it finished, most likely past its memory limit of {} MB", crate::snippet::MEMORY_LIMIT / (1024 * 1024))]

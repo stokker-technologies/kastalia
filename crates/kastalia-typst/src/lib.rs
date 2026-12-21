@@ -43,6 +43,8 @@ pub const LIB: &str = "lib.typ";
 pub const TEMPLATE: &str = "template.typ";
 pub const BIBLIOGRAPHY: &str = "bibliography.yml";
 pub const ANKI: &str = "anki.typ";
+/// Optional starting point for the graph's note kinds. Scaffolding leaves it alone.
+pub const ANKI_STARTER: &str = include_str!("anki-starter.typ");
 
 /// Reserved at the virtual root in every worker, including requests without a project.
 pub const HELPERS_PATH: &str = "kastalia.typ";
@@ -314,7 +316,7 @@ pub fn check_roots(user: &Path, graph: &Path) -> Result<()> {
 
 /// Imports are fixed strings. No host filename is interpolated into code.
 pub fn imports(files: &Files) -> String {
-    [USER_LIB, LIB].into_iter().filter(|name| files.contains_key(*name)).map(|name| format!("#import \"/{name}\": *\n")).collect()
+    [USER_LIB, LIB, ANKI].into_iter().filter(|name| files.contains_key(*name)).map(|name| format!("#import \"/{name}\": *\n")).collect()
 }
 
 /// Creates only missing starter files. In particular, a graph never gets a shadow template.
@@ -699,6 +701,7 @@ mod tests {
         fs::write(graph.join("same.txt"), "graph").unwrap();
         scaffold(&graph).unwrap();
         assert!(!graph.join(TEMPLATE).exists());
+        assert!(!graph.join(ANKI).exists());
         let loaded = Project::load(&user, &graph).unwrap();
         assert_eq!(loaded.files()[LIB], b"#let graph = 2");
         assert_eq!(loaded.files()["same.txt"], b"graph");

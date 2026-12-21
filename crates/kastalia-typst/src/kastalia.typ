@@ -15,6 +15,61 @@
 // A #tag.
 #let tag(body) = text(fill: tag-color, body)
 
+// Emit one note for the worker and show its first two populated fields inline.
+#let anki-note(model: none, deck: none, fields: (:), speak: none, tags: ()) = {
+  if type(model) != str or model.trim() == "" { panic("Anki model must be a non-empty string") }
+  if type(deck) != str or deck.trim() == "" { panic("Anki deck must be a non-empty string") }
+  if type(fields) != dictionary or not fields.values().any(v => v != none) {
+    panic("Anki fields must be a dictionary with at least one non-none value")
+  }
+  if type(tags) != array or not tags.all(t => type(t) == str) {
+    panic("Anki tags must be an array of strings")
+  }
+
+  let convert(value, html: true) = {
+    if type(value) == str {
+      if not html { return value }
+      return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    }
+    if type(value) in (int, float, decimal) { return str(value) }
+    let message = "Anki fields hold text, bold and italic. Unsupported: "
+    if type(value) != content { panic(message + repr(type(value))) }
+    let element = value.func()
+    // Typst represents escaped HTML punctuation as symbols.
+    if element == text or (element == [\<].func() and value.text in ("&", "<", ">")) {
+      return convert(value.text, html: html)
+    }
+    if element == [ ].func() { return " " }
+    if element == linebreak { return if html { "<br>" } else { "\n" } }
+    if element == smartquote { return if value.double { "\"" } else { "'" } }
+    if element == [].func() {
+      return value.children.map(child => convert(child, html: html)).fold("", (a, b) => a + b)
+    }
+    if element == strong or element == emph {
+      let body = convert(value.body, html: html)
+      if not html { return body }
+      if element == strong { return "<b>" + body + "</b>" }
+      return "<i>" + body + "</i>"
+    }
+    panic(message + repr(element))
+  }
+
+  let values = fields.pairs().filter(((_, v)) => v != none)
+  let encoded = values.map(((key, v)) => (key, convert(v))).to-dict()
+  let speech = if speak != none { convert(speak, html: false) }
+  [#metadata((kind: "anki-note", version: 1, model: model, deck: deck,
+    fields: encoded, speak: speech, tags: tags))<kastalia-anki-note>]
+
+  set text(size: 0.9em)
+  box(stroke: 0.5pt + rule, radius: 2pt, inset: (x: 4pt, y: 2pt), {
+    [#(values.first().last())]
+    if values.len() > 1 {
+      h(4pt)
+      box(stroke: (left: 0.5pt + rule), inset: (left: 4pt), [#(values.at(1).last())])
+    }
+  })
+}
+
 // A file attached to a block that is not an image, by name and size: a card with the file's
 // extension as a badge, set apart from the text around it.
 #let attachment(name, size) = {

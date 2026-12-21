@@ -42,7 +42,7 @@ them at the top level.
 
 ```sh
 kastalia-mcp --graph ~/.local/share/kastalia/graphs/default            # stdio
-kastalia-mcp --graph <folder> --http 127.0.0.1:8765                     # streamable HTTP at /mcp
+kastalia-mcp --graph <folder> --http 127.0.0.1:8766                     # streamable HTTP at /mcp
 kastalia-mcp --url http://127.0.0.1:50211 --token <token> --read-only   # a service elsewhere
 ```
 

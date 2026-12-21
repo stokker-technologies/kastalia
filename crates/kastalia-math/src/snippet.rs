@@ -19,6 +19,8 @@
 
 /* === Modules === */
 
+pub mod cards;
+
 /* === Re-Exports === */
 
 pub use kastalia_bibliography::cited_keys;
@@ -125,6 +127,7 @@ pub struct Snippet {
 pub struct Snippets {
     worker: Vec<PathBuf>,
     memory: Mutex<HashMap<Key, Arc<Result<Snippet>>>>,
+    cards: Mutex<HashMap<[u8; 32], cards::BlockCards>>,
     selections: Mutex<Selections>,
 }
 
@@ -266,6 +269,7 @@ impl Snippets {
         Self {
             worker,
             memory: Mutex::default(),
+            cards: Mutex::default(),
             selections: Mutex::default(),
         }
     }
@@ -314,11 +318,15 @@ impl Snippets {
         } else {
             serde_json::to_vec(job.request).map_err(|e| Error::Worker(e.to_string()))?
         };
-        let output = run_worker(&self.worker, input, TIME_LIMIT)?;
-        let output = output.as_slice();
+        read_snippet(&self.run(input, TIME_LIMIT)?)
+    }
+
+    fn run(&self, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
+        let output = run_worker(&self.worker, input, timeout)?;
+        // The test harness prints its own banner before the child writes a zero byte.
         #[cfg(test)]
-        let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default();
-        read_snippet(output)
+        let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default().to_vec();
+        Ok(output)
     }
 
     // Only the blocking path parses Typst. The UI uses the cached targets
@@ -358,8 +366,23 @@ impl Snippets {
 }
 
 impl Fonts {
-    fn new() -> Self {
-        let fonts: Vec<Font> = FONTS.iter().flat_map(|data| Font::iter(Bytes::new(*data))).collect();
+    fn for_project(project: Option<&Project>) -> Arc<Self> {
+        static BUNDLED: OnceLock<Arc<Fonts>> = OnceLock::new();
+        let Some(project) = project else {
+            return BUNDLED.get_or_init(|| Arc::new(Self::new(None))).clone();
+        };
+        Arc::new(Self::new(Some(project)))
+    }
+
+    fn new(project: Option<&Project>) -> Self {
+        let mut fonts: Vec<Font> = FONTS.iter().flat_map(|data| Font::iter(Bytes::new(*data))).collect();
+        if let Some(project) = project {
+            for (path, data) in project.files() {
+                if path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")) {
+                    fonts.extend(Font::iter(Bytes::new(data.clone())));
+                }
+            }
+        }
         Self {
             library: LazyHash::new(Library::builder().build()),
             book: LazyHash::new(FontBook::from_fonts(&fonts)),
@@ -470,6 +493,9 @@ pub fn serve() -> std::process::ExitCode {
 
 /// Dispatch the request before choosing the reply format.
 fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
+    if input.first() == Some(&cards::REQUEST) {
+        return cards::answer(input);
+    }
     let (request, project) = match input.strip_prefix(&[0]) {
         Some(binary) => bincode::deserialize::<(Request, Project)>(binary).ok().map(|(request, project)| (request, Some(project))),
         None => serde_json::from_slice::<Request>(&input).ok().map(|request| (request, None)),
@@ -488,27 +514,19 @@ fn typeset<'a>(job: impl Into<Job<'a>>) -> Result<Snippet> {
     if request.source.trim().is_empty() {
         return Err(Error::Empty);
     }
-    static FONTS: OnceLock<Fonts> = OnceLock::new();
-    let mut extended;
-    let fonts = if let Some(project) = project {
-        extended = Fonts::new();
-        for (path, data) in project.files() {
-            if path.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc")) {
-                extended.fonts.extend(Font::iter(Bytes::new(data.clone())));
-            }
-        }
-        extended.book = LazyHash::new(FontBook::from_fonts(&extended.fonts));
-        &extended
-    } else {
-        FONTS.get_or_init(Fonts::new)
-    };
+    let document = compile(&Fonts::for_project(project), project, &document(request))?;
+    render(request, document)
+}
+
+/// Compile one independent document inside the worker, without rasterizing it.
+fn compile(fonts: &Fonts, project: Option<&Project>, body: &str) -> Result<PagedDocument> {
     let imports = project.map(Project::imports).unwrap_or_default();
     let sources = if project.is_some_and(|p| p.files().contains_key(BIBLIOGRAPHY)) {
         "#show bibliography: none\n#bibliography(\"/bibliography.yml\", style: \"chicago-author-date\")\n"
     } else {
         ""
     };
-    let text = format!("{imports}{sources}{}", document(request));
+    let text = format!("{imports}{sources}{body}");
     let source = if project.is_some() {
         let path = VirtualPath::new("/.kastalia-main.typ").expect("fixed virtual path");
         Source::new(RootedPath::new(VirtualRoot::Project, path).intern(), text)
@@ -516,7 +534,7 @@ fn typeset<'a>(job: impl Into<Job<'a>>) -> Result<Snippet> {
         Source::detached(text)
     };
     let sheet = Sheet { fonts, project, source };
-    let document: PagedDocument = typst::compile(&sheet).output.map_err(|errors| {
+    typst::compile(&sheet).output.map_err(|errors| {
         Error::Typst(
             errors
                 .iter()
@@ -532,7 +550,10 @@ fn typeset<'a>(job: impl Into<Job<'a>>) -> Result<Snippet> {
                 .collect::<Vec<_>>()
                 .join("; "),
         )
-    })?;
+    })
+}
+
+fn render(request: &Request, document: PagedDocument) -> Result<Snippet> {
     let page = document.pages().first().ok_or(Error::Empty)?;
     let size = page.frame.size();
     let (width, height) = (size.x.to_pt() as f32, size.y.to_pt() as f32);
@@ -662,7 +683,7 @@ mod tests {
         }
     }
 
-    fn worker() -> Snippets {
+    pub(super) fn worker() -> Snippets {
         Snippets::with_worker(vec![
             std::env::current_exe().unwrap(),
             "--exact".into(),
@@ -721,7 +742,7 @@ mod tests {
         assert!(service.get(&request("still here")).is_ok());
     }
 
-    fn request(source: &str) -> Request {
+    pub(super) fn request(source: &str) -> Request {
         Request {
             source: source.to_owned(),
             size: 16.,

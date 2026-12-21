@@ -111,12 +111,13 @@ mod tests {
         std::fs::create_dir(&graph).unwrap();
         std::fs::write(user.join("lib.typ"), "#let one() = 1\n#let two() = 0").unwrap();
         std::fs::write(graph.join("lib.typ"), "#let two() = 2").unwrap();
+        std::fs::write(graph.join("anki.typ"), kastalia_typst::ANKI_STARTER).unwrap();
         std::fs::write(user.join("template.typ"), "#let template(title: none, properties: (), body) = panic()").unwrap();
         let template = graph.join("template.typ");
         std::fs::write(&template, "#let template(title: none, properties: (), body) = body").unwrap();
         let mut page = Prepared {
             document: crate::Document {
-                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(one() + two() == 3)\nOK".into(),
+                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(one() + two() == 3)\n#basic[one][two]".into(),
                 ..crate::Document::default()
             },
             images: Vec::new(),

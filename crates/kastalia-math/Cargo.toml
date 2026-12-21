@@ -38,6 +38,7 @@ thiserror = { workspace = true, default-features = true }
 # Logging
 
 # Utilities
+sha2 = { workspace = true }
 
 # Serialization
 bincode = { workspace = true }

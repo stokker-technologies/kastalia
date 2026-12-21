@@ -294,7 +294,7 @@ The app calls `kastalia_export::worker::dispatch()` at startup before normal ini
 PDF and figure compilation runs in a separate `--render-pdf` process with a 30-second
 deadline and a 1536 MiB allocation limit. The parent prepares a document and passes its
 images and project bytes through pipes. The worker imports the built-in helpers, the
-libraries and finally the template. A missing template leaves the default in force.
+libraries, the effective `anki.typ` and finally the template. A missing template leaves the default in force.
 
 ## Bibliography
 
@@ -322,7 +322,7 @@ Typst, which the view centres on a line of its own. In the app's process formula
 an unescaped `#` is refused there, so typesetting one always finishes. Formulas that use code and
 Typst function calls go to `kastalia_math::snippet` instead, which typesets them in a worker, the
 app's own executable started with `--render-typst`, in a world with only the supplied project files and no packages, network
-or clock. The worker is stopped after 3 seconds, and it arms the app's global allocator
+or clock. A snippet has a 3-second deadline, and the worker arms the app's global allocator
 (`snippet::Limited`, which only reads one atomic per allocation until armed) so an allocation
 past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per project fingerprint, source, size,
 scale and ink; the GUI's `snippet` module asks for missing ones off the UI thread. The
@@ -331,6 +331,10 @@ theme colour, so a frame that draws a block again only looks both up; a new wind
 cache limit hands the old images back to the window. Formulas are set 1.2 times the text size so
 their lowercase matches Roboto's x-height. The math font is bundled, so nothing is fetched or read
 from the system.
+
+`Snippets::evaluate` uses the same worker to compile up to 64 independent blocks per batch
+and read labelled [Anki notes](typst.md#anki-notes) in document order. The deadline grows
+with the batch up to 15 seconds, and the cache keys each result by source, helpers and project.
 
 ## Export
 
@@ -608,7 +612,7 @@ other desktop apps, and carries nothing specific to any organization.
 
 ## Next Steps
 
-Flashcards and spaced repetition are out of scope.
+Card review and spaced repetition stay in Anki.
 
 - Expose the graph service to plugins through Harmos operations ([design](plugins.md)).
 - Group multi-step commands, such as split, into one undo step.
