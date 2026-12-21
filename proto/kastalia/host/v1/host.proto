@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package kastalia.host.v1;
+
+import "kastalia/plugin/v1/plugin.proto";
+
+// Harmos dispatches host dependencies by the host.v1 package segment.
+service HostService {
+  // Posts JSON to the granted endpoint.
+  rpc HttpPostJson(kastalia.plugin.v1.HttpPostJsonRequest) returns (kastalia.plugin.v1.HttpPostJsonResponse);
+  // Reads a file attached to a specific block.
+  rpc ReadAttachment(kastalia.plugin.v1.ReadAttachmentRequest) returns (kastalia.plugin.v1.ReadAttachmentResponse);
+  // Evaluates anki-note metadata in the host.
+  rpc EvaluateAnkiNotes(kastalia.plugin.v1.EvaluateAnkiNotesRequest) returns (kastalia.plugin.v1.EvaluateAnkiNotesResponse);
+  // Reads the caller's entries across devices.
+  rpc GetOwnProperties(kastalia.plugin.v1.GetOwnPropertiesRequest) returns (kastalia.plugin.v1.GetOwnPropertiesResponse);
+  // Commits a single guarded edit for this device.
+  rpc SetOwnProperties(kastalia.plugin.v1.SetOwnPropertiesRequest) returns (kastalia.plugin.v1.SetOwnPropertiesResponse);
+  // Reads the caller's validated settings.
+  rpc GetSettings(kastalia.plugin.v1.GetSettingsRequest) returns (kastalia.plugin.v1.GetSettingsResponse);
+  // Sets or clears a contributed badge.
+  rpc SetBadge(kastalia.plugin.v1.SetBadgeRequest) returns (kastalia.plugin.v1.SetBadgeResponse);
+  // Shows a plain text notice.
+  rpc ShowMessage(kastalia.plugin.v1.ShowMessageRequest) returns (kastalia.plugin.v1.ShowMessageResponse);
+}

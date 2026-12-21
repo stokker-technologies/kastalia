@@ -109,8 +109,7 @@ A scope is what a principal may do on one graph:
 
 `kastalia-mcp` sets the scope per process (`--read-only` gives `read`) and serves one graph, so a
 scope is per graph by construction. On the app's endpoint the scope belongs to the agent's token
-(`Server::pair_agent(principal, read_only)`), and the per-graph approval decides its writes. The graph service will enforce scopes itself once grants live
-in the graph's settings (see [plugins](plugins.md#grants)), so a client cannot widen its own.
+(`Server::pair_agent(principal, read_only)`), and the per-graph approval decides its writes. [Plugin grants](plugins.md#grants) are device-local and independent of agent approval.
 
 ## Tools
 

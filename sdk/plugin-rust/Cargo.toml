@@ -1,0 +1,93 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-plugin"
+description = "Rust guest SDK for Kastalia plugins."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Package Targets === #
+
+# === Features === #
+
+# === Dependencies === #
+
+[dependencies]
+# Local
+kastalia-protocol = { workspace = true, features = ["plugin-sdk"] }
+
+# Git
+harmos = { workspace = true, features = ["wasm"] }
+
+# Error Handling
+
+# Logging
+
+# Utilities
+
+# Serialization
+
+# Configuration
+
+# Filesystem
+
+# Parsing
+
+# Concurrency
+
+# Async
+
+# Networking
+
+# Storage
+
+# UI
+
+# Testing
+
+# === Build Dependencies === #
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+kastalia-protocol = { workspace = true, features = ["plugin-host"] }
+harmos-protocol = { workspace = true }
+prost-reflect = { workspace = true }
+
+# === Target Dependencies === #
+
+# === Test Targets === #
+
+# === Bench Targets === #
+
+# === Example Targets === #
+
+[[example]]
+name = "anki_probe"
+crate-type = ["cdylib"]
+test = true
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

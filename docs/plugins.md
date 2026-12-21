@@ -1,111 +1,215 @@
 # Plugins
 
-Status: design. Nothing here is built yet; the [MCP server](mcp.md) and the [SDKs](sdk.md) are
-the first callers of the same operations.
+**Status: in progress.** PR 1 supplies the [protocol](../proto/kastalia/plugin/v1/plugin.proto),
+the `kastalia-plugins` manifest parser, and the [Rust guest SDK](../sdk/plugin-rust)
+with an AnkiConnect probe. You can register a guest and test it against a mock on the
+development machine. Kastalia does not yet load plugins or serve their requests.
+The runtime, grants, persistence and UI below describe planned behavior.
 
-## Goals
+## Try the Rust guest
 
-- Plugins, MCP agents and SDK scripts are all **principals** issuing the same typed operations:
-  the graph service's calls, which commit `Edit`s through the workspace. No caller has a private
-  path to the store.
-- Every change is attributed, reviewable and undoable **per actor**.
-- Plugins run sandboxed with declared **permissions** that the person grants **per graph**.
-- Plugins install from **configurable sources**, so a marketplace is one source among others and
-  self-hosters can run their own. Nothing is tied to one vendor.
+Run `cargo test --locked -p kastalia-plugin --all-targets` to check the command
+registration, host and guest fingerprints and the [probe](../sdk/plugin-rust/examples/anki_probe.rs).
+The test uses a mock. It needs neither Anki nor a network connection.
 
-## Runtime
+A guest exports `harmos_register`, calls `kastalia_plugin::register` with its guest id,
+version and command handler, and registers a `Dependency::<Request>::new()` for
+each host operation it needs. Call `ctx.operation(request).await` for a typed reply.
+A helper that accepts `&impl Host<HttpPostJsonRequest>` also works with a test double.
+The SDK depends on Harmos and Kastalia's protocol crate. It includes no desktop engine.
 
-Plugins are WebAssembly modules run by the engine through Harmos's `plugin-guest` runtime
-(Wasmtime). Harmos already gives what plugins need: grants, fuel and memory limits at the
-Wasmtime boundary, operation visibility (private, protected, public), persisted plugin entries and
-settings in its plugin manager, and plugin history kept with its definitions.
+With the `wasm32-unknown-unknown` target available, build the core module from the repository root.
 
-The engine registers the graph service's calls as Harmos **operations**, each with the protobuf
-request and response from `kastalia.graph.v1`. A plugin calls them as host operations; the engine
-runs them for the principal `plugin:<id>` and checks its grant first. Because the messages are the
-gRPC service's, a plugin's logic can move between WASM, an SDK script and an MCP tool unchanged.
+```sh
+cargo build --locked -p kastalia-plugin --example anki_probe --release --target wasm32-unknown-unknown
+```
 
-Native (gRPC) plugins in other languages use Harmos's managed or remote placement and the same
-operations; WASM is the default because it needs no install step and runs on every platform.
+Pass the bytes of `target/wasm32-unknown-unknown/release/examples/anki_probe.wasm`
+to `harmos_packaging::componentize` from the pinned Harmos `tools/packaging` crate
+with its `guest` feature enabled. This host-side step validates the component,
+inspects registration and stamps the Harmos metadata. Write the returned bytes
+as `anki_probe.wasm` beside the [sample manifest](../sdk/plugin-rust/examples/plugin.toml).
+The raw Cargo artifact alone lacks the component wrapper and registration section.
 
 ## Manifest
 
+Parse `plugin.toml` with `kastalia_plugins::Manifest::parse`. Check the full set
+with `Manifest::validate_set` before activation. The explicit mapping keeps each
+package and Harmos guest id unique even when replacing punctuation would cause a
+collision. A package id has two or more dot-separated lowercase kebab-case segments.
+The guest id matches `[a-z][a-z0-9_]*`. Versions use SemVer. API major 1 takes a
+single portable lowercase `.wasm` filename. Unknown fields are errors.
+
 ```toml
-# plugin.toml
-id = "org.example.word-count"
-name = "Word Count"
-version = "0.2.0"
-api = "1"                          # graph operation major version
-module = "word_count.wasm"
+id = "org.example.anki"
+guest = "org_example_anki"
+name = "Anki Bridge"
+version = "1.0.0"
+api = 1
+module = "anki.wasm"
 
 [permissions]
-graph = "read"                     # read | write
-files = "read"                     # none | read | write
-network = []                       # host names; empty means none
+graph = "read"
+attachments = "read"
+properties = "own"
+evaluated_anki_notes = true
+
+[[permissions.network]]
+scheme = "http"
+host = "127.0.0.1"
+port = 8765
+loopback = true
+methods = ["POST"]
+actions = [
+  "version", "requestPermission", "deckNames", "modelNames", "modelFieldNames",
+  "findNotes", "notesInfo", "canAddNotesWithErrorDetail", "addNotes",
+  "updateNoteFields", "addTags", "storeMediaFile", "sync",
+]
 
 [[contributes.commands]]
-id = "word-count.page"
-title = "Count Words on Page"      # Title Case, shown in menus and the slash palette
-slash = "word-count"               # kebab-case identifier
+id = "send"
+title = "Send to Anki"
+slash = "send-to-anki"
+surfaces = ["slash", "palette", "page"]
 
-[[contributes.renderers]]
-fence = "chart"                    # renders ```chart blocks to an image or text
+[[contributes.badges]]
+id = "sync"
+
+[contributes.settings]
+schema = 1
+fields = [
+  { id = "deck", title = "Default Deck", type = "text", default = "Default" },
+  { id = "sync", title = "Sync After Sending", type = "flag", default = false },
+  { id = "limit", title = "Batch Size", type = "integer", default = 10 },
+]
 ```
 
-Contribution points start small: commands (menu, slash palette, keybinding), code-fence
-renderers that return SVG, PNG or text (GPUI cannot host web views, so no HTML UI), property
-types with validation, and change observers (run after a commit, outside undo, for indexes or
-exports). Plugins add settings through Harmos's typed plugin settings, shown in Settings.
+Permissions default to none. Graph access is `read` or `write`. Attachment reads,
+evaluation and writing a plugin's own values have separate permissions.
+Commands need at least one distinct surface and a unique slash name exactly when
+they use `slash`. Settings have a positive schema version, unique field ids and
+typed defaults. The installer must compare the inspected guest identity, version,
+dependencies and settings declarations with the approved manifest.
+
+## Contracts
+
+The [guest service](../proto/kastalia/plugin/v1/plugin.proto) takes
+`InvokeCommand` with a command id, surface, focused block, ordered selection,
+page and revision. The [host service](../proto/kastalia/host/v1/host.proto)
+uses the same message package. Harmos routes operations by the `plugin.v1` and
+`host.v1` package segments. These are unary operations inside the component
+boundary. No listener is required.
+
+| Host operation | Result or effect |
+| --- | --- |
+| `HttpPostJson` | POST JSON to an approved endpoint and return HTTP status and bounded body |
+| `ReadAttachment` | Resolve the block and file id together, then return name, media type, bytes and SHA-256 |
+| `EvaluateAnkiNotes` | Evaluate `anki-note` blocks on the host, with model, deck, fields, speech, tags, card key, input fingerprint and per-block Typst errors |
+| `GetOwnProperties` | Return the local device key, revision and this package's entries across devices |
+| `SetOwnProperties` | Set or delete local entries atomically at an expected revision |
+| `GetSettings` | Return the effective typed settings and schema version |
+| `SetBadge` | Set a declared block badge to new, sent, changed, waiting or error, or clear it |
+| `ShowMessage` | Show bounded plain text with a severity |
+
+Run `mise run generate` after changing schemas and `mise run generate --check`
+to verify the checked-in bindings and descriptors. The protocol crate provides
+reflected messages under `plugin-host` and typed Harmos operations under `plugin-sdk`.
+The Anki evaluator will settle the detailed field and speech semantics.
 
 ## Grants
 
-A grant is `{ principal, graph, scope }`, stored in the graph's settings (`graph.db`) so it
-travels with the graph and syncs with it. Scopes are the MCP server's (`read`, `write`) plus
-`files` and `network` for plugins. Installing or enabling a plugin for a graph shows its
-permissions and asks once; widening them on update asks again. MCP agents and SDK principals get
-the same grants, so the person sees every actor that may change a graph in one list, and the
-graph service refuses a call outside its caller's grant.
+**Grants, enablement and source trust stay on this device. Settings sync.**
+Key approvals by local graph registration, graph id, package and publisher key.
+A copied graph cannot inherit approval from its id. Ask again when permissions
+widen, the publisher changes or executable trust changes. Agent approval grants
+no plugin access. Disallow guest-to-guest calls in v1.
 
-## History and Review
+Sync typed settings through workspace edits and a versioned graph register, with
+graph format compatibility checks. Project validated values into the per-graph
+Harmos manager. A synced value cannot change a grant, endpoint or executable.
+Keep secrets in the OS keychain behind narrowly scoped host actions.
 
-The change log already records each operation's actor, and Harmos keeps undo history per
-principal. On top of that:
+Each network entry names an exact scheme, host, port and method. V1 serves POST
+at `/` only. Generic JSON APIs may add `json = { field = "op", values = ["read"] }`.
+The host must parse the body before sending and reject missing, duplicate, non-string
+or unlisted values of the restricted top-level field. Match strings exactly.
+AnkiConnect requires the literal endpoint above and an `action` allowlist.
+`actions` is shorthand for that restriction. The example lists the complete
+permitted set. Request only the subset needed. Always refuse `multi`.
+An approved call can still change an Anki collection.
 
-- **Undo per actor**: a plugin's command, an agent's tool call and a script's edit each undo only
-  for that actor; the person's own undo never takes back an agent's work, and the reverse.
-- **Changes by actor**: a view listing what each principal changed, grouped by edit, with the
-  diff and a revert. Reverting is a new forward edit, so it is itself undoable and syncs.
-- **Revert all since**: undo everything one actor did since a point, for a runaway agent.
+Build the URL from the grant. Disable proxies, redirects, cookies, arbitrary
+headers and transparent decompression. Prevent DNS resolution from bypassing
+loopback restrictions. Bound reads while streaming. Initial budgets are 12 MiB
+per request, 4 MiB per response, one second to connect and ten seconds overall.
 
-These are views over the change log, so they work for plugins, MCP and SDKs alike, and later for
-collaborators on a server (see [versioning](versioning.md)).
+## Runtime and lifecycle
 
-## Sources
+The desktop host will run a separate Harmos application per open graph, with a
+device-local manager, bounded execution lanes and a background executor.
+The component has one child-operation import and no WASI. Start with 16 MiB
+components, 64 MiB guest memory, bounded fuel, one invocation per plugin,
+100 blocks per request, 8 MiB attachments and a 30-second command deadline.
+Check transfer limits against Harmos before enabling the host.
 
-A source is a URL serving an index (`index.json`) of plugins: id, versions, download URL,
-SHA-256, an Ed25519 signature over the package by the publisher key listed in the index, and for
-a marketplace its countersignature over the publisher's. The
-app's settings hold a list of sources; the default list is empty until a hosted marketplace
-exists, and it can be replaced by an organisation's own. A local folder or a `.kastalia-plugin`
-file installs directly, for development. Packages are zip files with the manifest, the module
-and assets. Updates check sources on start, never install silently, and keep the previous version
-for rollback.
+Dispatch a command off the GUI thread. Derive `plugin:<id>` from the authenticated
+caller scope. Check operation grants and actual arguments. Send graph calls to
+the engine's host queue even when the embedded server is disabled. Recheck
+the graph session, activation generation, cancellation and authority on dequeue.
+Reuse the graph service's unary messages and read/write checks. Restrict paths,
+raw logs and file access separately. Run HTTP, blob reads and Typst evaluation
+outside GUI jobs. Capture immutable inputs and check revisions before committing.
+Return structured failures for denial, cancellation, stale input, timeout or an
+unavailable service.
 
-## Decisions
+Badges belong to an activation and are rebuilt on enable. Escape and bound UI
+text. Disable or switch graphs by revoking the activation first, cancelling work,
+rejecting queued jobs, removing UI contributions and stopping the guest.
+Uninstall also removes local manager state, approvals, cached code and secrets.
+**Uninstall keeps stored block values.**
 
-- Plugins run in the desktop app first; server-side plugins may follow with the same grants.
-- Packages are signed by their publisher, and a marketplace countersigns what it lists, so the app
-  checks both for marketplace installs and the publisher's signature alone for other sources.
-- A plugin shows in the graph like an agent (see [MCP](mcp.md#presence-and-agent-activity)): its
-  edits flash in its colour and appear in Agent Edits, where they can be undone.
+## Properties and history
 
-## Events for Integrations
+Reserve one member per block, package, device and card. The host constructs
+`plugin/<package-id>.<device-key>.<card-key>`. Split the member from the right
+at the last two dots. Device keys are 32 lowercase hex digits from 16 random bytes
+assigned locally per plugin and graph, stable across activations and independent
+of hardware ids. Card keys match `[A-Za-z0-9_-]{1,128}`. A plugin can inspect its
+entries from other devices. The host accepts writes only for the local key.
+Store bounded canonical text, for example a note id and sent hash together.
+An absent value requests a tombstone. An empty string is a value.
 
-Integrations such as time tracking build on the same operations everyone else sees. Task time log
-entries are `value` operations on `logbook/<entry>` keys carrying a `Clock` (start, end, principal),
-so a plugin can mirror them to an outside service and write entries back under its own principal;
-[tasks](tasks.md#integrations) has the details.
+Every mutation goes through a workspace `Edit` and the existing merge and storage
+path. Reject reserved writes through generic setters, creation, imports or paste.
+Hide these values from ordinary views, queries, suggestions, snapshots and document
+exports. Strip them on duplication and template expansion. Preserve them on moves,
+in full backups and in sync. Treat synced metadata as untrusted.
 
-## Open Questions
+Keep bookkeeping out of in-memory undo while retaining attribution and review.
+Protect a 1,024-step personal history and separately bound external history.
+For durable review, group accepted originals by actor and device batch. Reconstruct
+predecessors in merge order, including removals and structural moves. Preview
+compensations for one batch or the actor's consecutive winning writes since a
+cursor. Recheck exact versions at commit, skip conflicts and unsafe structural
+changes, and explain missing blobs. Revert with a new undoable personal edit.
+A graph revert cannot reverse effects sent to Anki.
 
-- Whether change observers may write (as their own principal) or only read.
+## Sources and rollout
+
+Start with no sources. Enroll source keys locally and pin publisher keys at
+approval. Verify an expiring, sequenced signed index and publisher-signed release
+metadata covering the package digest, size, identity, API and version. A marketplace
+countersigns releases. Require trusted rotation and reject replay and silent
+downgrades. Retain a verified version for explicit rollback.
+
+Verify before unpacking. Cap archives at 32 MiB compressed, 64 MiB expanded and
+256 entries. Reject traversal, absolute paths, links, collisions and excessive
+compression. Stage and activate atomically. Unsigned development installs require
+developer mode, a warning, separate trust, a digest snapshot and explicit reload.
+
+PRs 2–5 add runtime, local grants, property isolation, synced settings and host
+adapters. PRs 6–7 add desktop commands, settings and feedback. PRs 8–11 cover
+review, guarded revert and signed distribution. V1 has no background retry.
+PR 12 adds coalesced post-commit events, suppression of self-generated events
+and bounded local retry with reconciliation of uncertain Anki outcomes.
+Interactive choices follow in PR 13.

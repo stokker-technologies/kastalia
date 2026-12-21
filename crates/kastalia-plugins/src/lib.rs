@@ -1,0 +1,383 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+//! Parsing and validation of plugin.toml. No installation or execution.
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::collections::HashSet;
+use std::net::Ipv4Addr;
+
+// Third Party Imports
+use semver::Version;
+use serde::Deserialize;
+
+// Local Imports
+
+/* === Constants === */
+
+/// Maximum authority a manifest can request through AnkiConnect.
+pub const ANKI_ACTIONS: &[&str] = &[
+    "version",
+    "requestPermission",
+    "deckNames",
+    "modelNames",
+    "modelFieldNames",
+    "findNotes",
+    "notesInfo",
+    "canAddNotesWithErrorDetail",
+    "addNotes",
+    "updateNoteFields",
+    "addTags",
+    "storeMediaFile",
+    "sync",
+];
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub id: String,
+    pub guest: String,
+    pub name: String,
+    pub version: Version,
+    pub api: u32,
+    pub module: String,
+    #[serde(default)]
+    pub permissions: Permissions,
+    #[serde(default)]
+    pub contributes: Contributions,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Permissions {
+    pub graph: Option<GraphAccess>,
+    pub attachments: Option<Attachments>,
+    pub properties: Option<Properties>,
+    pub evaluated_anki_notes: bool,
+    pub network: Vec<Network>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    pub scheme: Scheme,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub loopback: bool,
+    pub methods: Vec<Method>,
+    /// AnkiConnect shorthand for a restriction on the top-level "action".
+    pub actions: Option<Vec<String>>,
+    pub json: Option<JsonAllowlist>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonAllowlist {
+    pub field: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Contributions {
+    pub commands: Vec<Command>,
+    pub badges: Vec<Badge>,
+    pub settings: Option<Settings>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub id: String,
+    pub title: String,
+    pub slash: Option<String>,
+    pub surfaces: Vec<Surface>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Badge {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub schema: u32,
+    pub fields: Vec<Setting>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    pub default: Value,
+}
+
+/* === Enums === */
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("invalid plugin.toml: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("invalid plugin.toml: {0}")]
+    Invalid(&'static str),
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphAccess {
+    Read,
+    Write,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Attachments {
+    Read,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Properties {
+    Own,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Method {
+    Post,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Surface {
+    Slash,
+    Palette,
+    Page,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Text,
+    Flag,
+    Integer,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Text(String),
+    Flag(bool),
+    Integer(i64),
+}
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Manifest {
+    /// Parse one package. The installer must also check installed identities and component metadata.
+    pub fn parse(source: &str) -> Result<Self, Error> {
+        let manifest: Self = toml::from_str(source)?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        if !self.id.contains('.') || !self.id.split('.').all(kebab) {
+            return Err(Error::Invalid("expected a dotted package id"));
+        }
+        if !identifier(&self.guest) {
+            return Err(Error::Invalid("expected a Harmos guest id"));
+        }
+        if !label(&self.name) || self.api != 1 {
+            return Err(Error::Invalid("expected a name and api = 1"));
+        }
+        let stem = self.module.strip_suffix(".wasm").unwrap_or_default();
+        if !identifier(&stem.replace('-', "_")) || reserved(stem) {
+            return Err(Error::Invalid("expected a portable .wasm file name"));
+        }
+        let mut endpoints = HashSet::new();
+        for network in &self.permissions.network {
+            network.validate()?;
+            if !endpoints.insert((&network.scheme, &network.host, network.port)) {
+                return Err(Error::Invalid("duplicate network endpoint"));
+            }
+        }
+        self.contributes.validate()
+    }
+
+    /// A guest id must resolve to exactly one package in a graph.
+    pub fn validate_set<'a>(manifests: impl IntoIterator<Item = &'a Self>) -> Result<(), Error> {
+        let mut ids = HashSet::new();
+        let mut guests = HashSet::new();
+        for manifest in manifests {
+            manifest.validate()?;
+            if !ids.insert(&manifest.id) || !guests.insert(&manifest.guest) {
+                return Err(Error::Invalid("duplicate package or guest id"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Network {
+    /// The handler must check the actual JSON object against this restriction before sending it.
+    pub fn restriction(&self) -> Option<(&str, &[String])> {
+        if let Some(actions) = &self.actions {
+            return Some(("action", actions));
+        }
+        self.json.as_ref().map(|list| (list.field.as_str(), list.values.as_slice()))
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        let address = self.host.parse::<Ipv4Addr>().ok();
+        if address.is_some_and(|ip| ip.is_unspecified()) {
+            return Err(Error::Invalid("unspecified IPv4 addresses are not valid network destinations"));
+        }
+        if address.is_none() && !dns_name(&self.host) || self.port == 0 || self.methods != [Method::Post] {
+            return Err(Error::Invalid("expected an exact host, port and POST method"));
+        }
+        if self.loopback != address.is_some_and(|ip| ip.is_loopback()) {
+            return Err(Error::Invalid("loopback requires an explicit loopback IPv4 address and flag"));
+        }
+        if self.actions.is_some() && self.json.is_some() {
+            return Err(Error::Invalid("choose one JSON restriction"));
+        }
+        if let Some((field, values)) = self.restriction()
+            && (!label(field) || values.is_empty() || !values.iter().all(|v| label(v)) || !unique(values))
+        {
+            return Err(Error::Invalid("expected a JSON field and distinct nonempty strings"));
+        }
+        let anki = self.actions.is_some() || (self.loopback && self.port == 8765);
+        if anki && !self.valid_anki_grant() {
+            return Err(Error::Invalid("expected the AnkiConnect endpoint and allowed actions"));
+        }
+        Ok(())
+    }
+
+    fn valid_anki_grant(&self) -> bool {
+        self.host == "127.0.0.1"
+            && self.scheme == Scheme::Http
+            && self.port == 8765
+            && matches!(self.restriction(), Some(("action", values)) if values.iter().all(|v| ANKI_ACTIONS.contains(&v.as_str())))
+    }
+}
+
+impl Contributions {
+    fn validate(&self) -> Result<(), Error> {
+        let mut commands = HashSet::new();
+        let mut slashes = HashSet::new();
+        for command in &self.commands {
+            if !command.id.split('.').all(kebab) || !label(&command.title) || !commands.insert(&command.id) {
+                return Err(Error::Invalid("invalid or duplicate command"));
+            }
+            if command.surfaces.is_empty()
+                || !unique(&command.surfaces)
+                || command.surfaces.contains(&Surface::Slash) != command.slash.is_some()
+                || command.slash.as_ref().is_some_and(|s| !kebab(s) || !slashes.insert(s))
+            {
+                return Err(Error::Invalid("invalid command surfaces or slash name"));
+            }
+        }
+        let mut badges = HashSet::new();
+        for badge in &self.badges {
+            if !kebab(&badge.id) || !badges.insert(&badge.id) {
+                return Err(Error::Invalid("invalid or duplicate badge"));
+            }
+        }
+        if let Some(settings) = &self.settings {
+            if settings.schema == 0 || settings.fields.is_empty() {
+                return Err(Error::Invalid("expected a positive settings schema and fields"));
+            }
+            let mut fields = HashSet::new();
+            for field in &settings.fields {
+                if !identifier(&field.id) || !label(&field.title) || !fields.insert(&field.id) {
+                    return Err(Error::Invalid("invalid or duplicate setting"));
+                }
+                if !matches!(
+                    (&field.kind, &field.default),
+                    (Kind::Text, Value::Text(_)) | (Kind::Flag, Value::Flag(_)) | (Kind::Integer, Value::Integer(_))
+                ) {
+                    return Err(Error::Invalid("setting default has the wrong type"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+fn identifier(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_lowercase()) && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn kebab(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_lowercase())
+        && value.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+}
+
+fn label(value: &str) -> bool {
+    !value.trim().is_empty() && !value.contains(char::is_control)
+}
+
+fn unique<T: Eq + std::hash::Hash>(items: &[T]) -> bool {
+    items.iter().collect::<HashSet<_>>().len() == items.len()
+}
+
+fn reserved(stem: &str) -> bool {
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9'])))
+}
+
+fn dns_name(host: &str) -> bool {
+    let Some((_, suffix)) = host.rsplit_once('.') else { return false };
+    host.len() <= 253
+        && suffix.bytes().all(|b| b.is_ascii_lowercase())
+        && !host.ends_with(".localhost")
+        && host.split('.').all(|part| {
+            (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests;

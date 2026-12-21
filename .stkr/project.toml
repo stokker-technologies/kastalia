@@ -5,7 +5,11 @@
 # === === Languages === === #
 
 [languages.rust]
-generated = ["crates/kastalia-protocol/src/model/v1.rs"]
+generated = [
+    "crates/kastalia-protocol/src/model/v1.rs",
+    "crates/kastalia-protocol/src/plugin/v1.rs",
+    "crates/kastalia-protocol/src/plugin/sdk.rs",
+]
 
 # === === Agents === === #
 

@@ -8,6 +8,12 @@ lint:
     - COMMENT_MESSAGE
     - COMMENT_ENUM
     - COMMENT_FIELD
+  # The plugin host re-exposes graph operations with the graph service's own messages, so the
+  # rule flags both services.
+  ignore_only:
+    RPC_REQUEST_RESPONSE_UNIQUE:
+      - proto/kastalia/graph/v1/graph.proto
+      - proto/kastalia/host/v1/host.proto
 breaking:
   use:
     - WIRE_JSON

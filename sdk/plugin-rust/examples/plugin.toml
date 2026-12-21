@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+id = "org.example.anki-probe"
+guest = "org_example_anki_probe"
+name = "Anki Probe"
+version = "0.1.0"
+api = 1
+module = "anki_probe.wasm"
+
+[[permissions.network]]
+scheme = "http"
+host = "127.0.0.1"
+port = 8765
+loopback = true
+methods = ["POST"]
+actions = ["version"]
+
+[[contributes.commands]]
+id = "probe"
+title = "Check Anki Connection"
+slash = "anki-probe"
+surfaces = ["slash", "palette", "page"]

@@ -1,10 +1,10 @@
 # Architecture
 
-Kastalia is twenty-three crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is twenty-four crates with dependencies pointing down the list, plus the client and plugin SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
-| `kastalia-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log) and the gRPC graph service |
+| `kastalia-protocol` | Protobuf messages for the evolving parts of the format (property values and the change log), the gRPC graph service and plugin contracts |
 | `kastalia-crypto` | End-to-end encryption primitives: account, device and graph keys, sealed envelopes, chunked encrypted blobs, signatures and password unlock ([sync.md](sync.md#end-to-end-encryption)) |
 | `kastalia-domain` | The `Graph` of nodes, the inline markup parser and the `Edit` transaction |
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
@@ -22,6 +22,7 @@ Kastalia is twenty-three crates with dependencies pointing down the list, plus t
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-transport` | Peer transport for graph sync over iroh |
 | `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
+| `kastalia-plugins` | Desktop plugin manifest parsing and validation, including requested permissions and contributions ([plugins](plugins.md)) |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
 | `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: the `kastalia-mcp` binary (stdio or streamable HTTP) and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
