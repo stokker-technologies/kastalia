@@ -36,6 +36,9 @@ use crate::package::Package;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(test)]
+type PostCheck = dyn Fn(&kastalia_protocol::plugin::v1::HttpPostJsonRequest) -> Result<()> + Send + Sync;
+
 /* === Structs === */
 
 pub struct Manager {
@@ -85,6 +88,8 @@ pub(crate) struct Services {
     pub graph: Arc<PluginSettings>,
     pub queue: kastalia_engine::Host,
     pub evaluator: Arc<dyn AnkiEvaluator>,
+    #[cfg(test)]
+    pub check_post: Option<Box<PostCheck>>,
 }
 
 struct State {
@@ -255,7 +260,13 @@ impl Manager {
                 let registry = Registry::open(&data, &registration, &graph.graph_id().to_string())?;
                 let mut state = State {
                     registry,
-                    services: Arc::new(Services { graph: Arc::new(graph), queue, evaluator }),
+                    services: Arc::new(Services {
+                        graph: Arc::new(graph),
+                        queue,
+                        evaluator,
+                        #[cfg(test)]
+                        check_post: None,
+                    }),
                     secrets,
                     developer_mode,
                     hosts: BTreeMap::new(),
@@ -324,6 +335,12 @@ impl Manager {
 
     pub async fn list(&self) -> Vec<Plugin> {
         self.state.lock().await.registry.plugins.values().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn check_posts(&self, check: Box<PostCheck>) {
+        let mut state = self.state.lock().await;
+        Arc::get_mut(&mut state.services).expect("set before activating guests").check_post = Some(check);
     }
 
     /// Package IDs whose guests have a live activation in this session.

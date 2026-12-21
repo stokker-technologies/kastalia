@@ -32,6 +32,30 @@ deleted block does not interrupt the rest of the command.
 Run `cargo nextest run -p kastalia-plugin-anki` for native tests without
 Anki or a Wasm target.
 
+### Test the packaged Anki Bridge
+
+Open Anki with AnkiConnect API 6 or later and no API key. From the repository
+root, run the ignored test in PowerShell with the `wasm32-unknown-unknown`
+target installed. Skip the build step if you already have the package.
+
+```powershell
+mise run plugin:anki
+$env:KASTALIA_ANKI_PLUGIN = (Resolve-Path target/plugins/anki-bridge.kastalia-plugin).Path
+$env:KASTALIA_ANKI_LIVE = "1"
+mise exec -- cargo test --locked -p kastalia-plugins --features runtime --lib real_anki_bridge -- --ignored --nocapture
+```
+
+The test installs the package in Developer Mode, approves its digest and
+checks that the guest is running. It invokes `send` on a temporary page
+with two plain-text blocks. A test evaluator returns no notes for those
+blocks. The host permits just one read-only `version` request to
+`http://127.0.0.1:8765/` and blocks all other requests, including sync.
+The live run must print “Sent 0 cards to Anki: 0 new, 0 updated, 0 unchanged.”
+
+Unset `KASTALIA_ANKI_LIVE` to allow the bridge's AnkiConnect unavailable
+warning as well. The test still attempts the same request. With
+`KASTALIA_ANKI_PLUGIN` unset it prints a skip message and returns.
+
 ## Try the Rust guest
 
 Run `cargo test --locked -p kastalia-plugin --all-targets` to check the command

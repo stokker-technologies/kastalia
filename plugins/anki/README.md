@@ -30,6 +30,23 @@ for details. **Waiting** means you need to open Anki and send again.
 There is no background retry. Sending a block that no longer contains
 notes clears its badge.
 
+## Test the package without changing Anki
+
+After building with `mise run plugin:anki`, open Anki with AnkiConnect and
+run the following in PowerShell from the repository root.
+
+```powershell
+$env:KASTALIA_ANKI_PLUGIN = (Resolve-Path target/plugins/anki-bridge.kastalia-plugin).Path
+$env:KASTALIA_ANKI_LIVE = "1"
+mise exec -- cargo test --locked -p kastalia-plugins --features runtime --lib real_anki_bridge -- --ignored --nocapture
+```
+
+The [runtime test](../../docs/plugins.md#test-the-packaged-anki-bridge)
+sends a temporary page with no cards. It allows only a single `version`
+request and expects “Sent 0 cards to Anki: 0 new, 0 updated, 0 unchanged.”
+With `KASTALIA_ANKI_LIVE` unset, the test also accepts the warning that
+AnkiConnect is unavailable. It skips if `KASTALIA_ANKI_PLUGIN` is unset.
+
 ## What changes in Anki
 
 The bridge sends model and deck names, HTML fields and tags. It chooses the
