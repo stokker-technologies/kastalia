@@ -291,10 +291,10 @@ impl Pack {
         };
         let fallback = embedded_manifest();
         let (app, theme, fallback_app, fallback_theme) = (manifest.app, manifest.theme, fallback.app, fallback.theme);
-        let light_path = theme.light.or(fallback_theme.light).unwrap_or_default();
-        let dark_path = theme.dark.or(fallback_theme.dark).unwrap_or_default();
-        let light = source.theme(&light_path, "themes/light.toml", Palette::light(), Palette::dark(), &mut problems);
-        let dark = source.theme(&dark_path, "themes/dark.toml", Palette::light(), Palette::dark(), &mut problems);
+        let light_path = theme.light.clone().or(fallback_theme.light).unwrap_or_default();
+        let dark_path = theme.dark.clone().or(fallback_theme.dark).unwrap_or_default();
+        let light = source.theme(theme.light.as_deref(), "themes/light.toml", Palette::light(), Palette::dark(), &mut problems);
+        let dark = source.theme(theme.dark.as_deref(), "themes/dark.toml", Palette::light(), Palette::dark(), &mut problems);
         let mut themes = vec![light.clone(), dark.clone()];
         if let Some(root) = root {
             let skip = [root.join(&light_path), root.join(&dark_path)];
@@ -508,9 +508,11 @@ impl Source<'_> {
         String::from_utf8(bytes).map_err(|_| problems.push(format!("{}: not UTF-8", self.show(relative)))).ok()
     }
 
-    /// The theme at `relative`, or the compiled-in one at `default`.
-    fn theme(&self, relative: &str, default: &str, light: Palette, dark: Palette, problems: &mut Vec<String>) -> Named {
-        if let Some(text) = self.text(relative, problems) {
+    /// The theme the pack declares at `declared`, or the compiled-in one at `default`.
+    fn theme(&self, declared: Option<&str>, default: &str, light: Palette, dark: Palette, problems: &mut Vec<String>) -> Named {
+        if let Some(relative) = declared
+            && let Some(text) = self.text(relative, problems)
+        {
             match theme::parse(&text, extension(relative), light, dark) {
                 Ok(named) => return named,
                 Err(error) => problems.push(format!("{}: {error}", self.show(relative))),
