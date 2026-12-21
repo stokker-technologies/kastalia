@@ -128,7 +128,9 @@ impl Outliner {
                     .filter_map(|(id, depth)| Some((id, depth, &graph.node(id)?.content)))
                     .filter(|(_, _, content)| !content.trim().is_empty())
                     .take(BLOCKS)
-                    .map(|(id, depth, content)| (id, depth, text::Rendered::new(content, &palette, &text::resolver(graph, index))))
+                    .map(|(id, depth, content)| {
+                        (id, depth, text::Rendered::new(content, &palette, &text::resolver(graph, index, &self.typst.project)))
+                    })
                     .collect();
                 (title, blocks)
             }),

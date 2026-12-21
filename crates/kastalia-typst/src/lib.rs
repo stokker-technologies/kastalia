@@ -22,14 +22,14 @@ pub use watch::{Watch, watch};
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // Third Party Imports
-use kastalia_bibliography::{Bibliography, Problem};
+use kastalia_bibliography::{Bibliography, Citation, DEFAULT_STYLE, Form, Problem, Run};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -64,6 +64,7 @@ const START: &str = "\
 
 pub type Result<T> = std::result::Result<T, Error>;
 pub type Files = BTreeMap<String, Vec<u8>>;
+type Citations = HashMap<([u8; 32], String, Option<String>), Arc<[Run]>>;
 
 /* === Structs === */
 
@@ -79,6 +80,8 @@ pub struct Project {
     personal_sources: bool,
     #[serde(skip)]
     bibliography: Arc<OnceLock<Bibliography>>,
+    #[serde(skip)]
+    citations: Arc<Mutex<Citations>>,
     #[serde(skip)]
     pub skipped: Vec<String>,
 }
@@ -211,6 +214,7 @@ impl Project {
             without_anki,
             personal_sources,
             bibliography: Arc::default(),
+            citations: Arc::default(),
             fingerprint: hash.finalize().into(),
             skipped,
         };
@@ -251,6 +255,25 @@ impl Project {
                 }
             }
         })
+    }
+
+    /// Chicago author-date runs for an outline reference. The cache belongs to this
+    /// immutable project snapshot and is shared by its clones.
+    pub fn citation(&self, key: &str, supplement: Option<&str>) -> Option<Arc<[Run]>> {
+        let bibliography = self.bibliography();
+        bibliography.get(key)?;
+        let id = (self.fingerprint(), key.to_owned(), supplement.map(str::to_owned));
+        let cache = || self.citations.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(runs) = cache().get(&id) {
+            return Some(runs.clone());
+        }
+        let runs: Arc<[Run]> = bibliography.cite(Citation { key, supplement, form: Form::Normal }, DEFAULT_STYLE)?.into();
+        let mut entries = cache();
+        if entries.len() >= 2048 {
+            entries.clear();
+        }
+        entries.insert(id, runs.clone());
+        Some(runs)
     }
 
     /// Whether adding a graph bibliography would shadow the user's file.
@@ -663,6 +686,26 @@ mod tests {
         assert_ne!(first.fingerprint(), a.for_snippet(None).fingerprint());
         assert_ne!(a.for_snippet(None).fingerprint(), project(b'b').for_snippet(None).fingerprint());
         assert_eq!(first.for_snippet(None).fingerprint(), a.for_snippet(None).fingerprint());
+    }
+
+    #[test]
+    fn citation_runs_are_cached_per_snapshot_and_supplement() {
+        let load = |year| {
+            Project::overlay(
+                Folder::default(),
+                Folder {
+                    files: Files::from([(BIBLIOGRAPHY.into(), format!("k: {{type: Book, author: Adams, date: {year}}}").into_bytes())]),
+                    ..Folder::default()
+                },
+            )
+            .unwrap()
+        };
+        let project = load(2020);
+        let runs = project.citation("k", Some("p. 7")).unwrap();
+        assert!(Arc::ptr_eq(&runs, &project.clone().citation("k", Some("p. 7")).unwrap()));
+        assert_ne!(runs, project.citation("k", None).unwrap());
+        assert_ne!(runs, load(2021).citation("k", Some("p. 7")).unwrap());
+        assert!(project.citation("unknown", None).is_none());
     }
 
     #[test]

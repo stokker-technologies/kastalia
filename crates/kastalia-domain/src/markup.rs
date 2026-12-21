@@ -1517,7 +1517,8 @@ fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
 
 /// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
 /// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
-/// it is markup: escapes, raw and math spans are skipped. Brackets of every kind must balance.
+/// it is markup: escapes, raw and math spans are skipped, and a nested call returns to code
+/// for its arguments, as in the attribution of a block quote.
 fn scan(text: &str, open: usize, close: char) -> Option<usize> {
     let mut stack = vec![close];
     let mut index = open + 1;
@@ -1534,6 +1535,15 @@ fn scan(text: &str, open: usize, close: char) -> Option<usize> {
                 let end = text[index + 1..].find(c)?;
                 index += end + 2;
                 continue;
+            }
+            '#' if markup => {
+                let rest = &text[index + 1..];
+                let name = name_len(rest);
+                if name > 0 && rest[name..].starts_with('(') {
+                    stack.push(')');
+                    index += name + 2;
+                    continue;
+                }
             }
             '"' if !markup => {
                 let mut at = index + 1;
@@ -2187,6 +2197,18 @@ mod tests {
         assert_eq!(script::map("n+1", true).as_deref(), Some("ⁿ⁺¹"));
         // A Letter With No Subscript Form Is Left to Typst.
         assert_eq!(parse("x#sub[q]")[1].kind, InlineKind::Typst);
+    }
+
+    #[test]
+    fn block_quotes_keep_their_attributions_in_one_typst_run() {
+        for attribution in ["[@k]", "[#cite(<k>)]", "<k>", r#"[#cite(label("a]b"), supplement: [p. 7])]"#] {
+            let quote = format!("#quote(block: true, attribution: {attribution})[Words]");
+            let runs = parse(&quote);
+            assert_eq!(runs.len(), 1, "{quote}");
+            assert_eq!(runs[0].kind, InlineKind::Typst);
+            assert_eq!(runs[0].text, quote);
+            assert_eq!(runs[0].source, 0..quote.len());
+        }
     }
 
     #[test]

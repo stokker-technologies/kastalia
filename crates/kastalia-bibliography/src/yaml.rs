@@ -88,6 +88,12 @@ impl Bibliography {
 
 /* === Public Functions === */
 
+/// Reserve top-level source names during graph upgrades, before the project
+/// pass builds the full Hayagriva index. Include damaged entries conservatively.
+pub fn source_keys(text: &str) -> HashSet<String> {
+    parts(text).into_iter().map(|part| part.key).collect()
+}
+
 /// Extend an ordinary block map without rewriting a single byte of its existing text.
 pub fn append(text: &str, entries: impl IntoIterator<Item = Entry>) -> Result<(String, Added), Error> {
     let mut library = parse(text)?;

@@ -36,11 +36,14 @@ pub use template::Template;
 use std::collections::HashMap;
 
 // Third Party Imports
+use kastalia_bibliography::Bibliography;
 use kastalia_blobs::BlobStore;
 use kastalia_domain::{Graph, NodeId};
-use kastalia_typst::{HELPERS, HELPERS_PATH};
+use kastalia_typst::{BIBLIOGRAPHY, HELPERS, HELPERS_PATH};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Duration, Smart};
+use typst::foundations::{Bytes, Datetime, Duration, NativeElement, Smart};
+use typst::introspection::Introspector;
+use typst::model::CiteGroup;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -79,6 +82,13 @@ const ATTEMPTS: usize = 8;
 /// Starts the application as a PDF worker for each export.
 #[derive(Default)]
 pub struct Exporter;
+
+/// A successful export, including diagnostics for content printed literally.
+#[derive(serde::Serialize, serde::Deserialize, Debug)]
+pub struct Pdf {
+    pub bytes: Vec<u8>,
+    pub problems: Vec<String>,
+}
 
 struct Compiler {
     library: LazyHash<Library>,
@@ -135,12 +145,24 @@ impl Exporter {
     pub fn export_project(
         &self, prepared: &Prepared, project: &kastalia_typst::Project, choice: Option<&str>, standard: Standard,
     ) -> Result<Vec<u8>> {
+        let pdf = self.export_project_with_report(prepared, project, choice, standard)?;
+        for problem in pdf.problems {
+            tracing::warn!(%problem, "PDF export");
+        }
+        Ok(pdf.bytes)
+    }
+
+    /// Return recoverable problems for the export notification alongside the PDF.
+    pub fn export_project_with_report(
+        &self, prepared: &Prepared, project: &kastalia_typst::Project, choice: Option<&str>, standard: Standard,
+    ) -> Result<Pdf> {
         worker::export(prepared, project.files(), template::resolve(project, choice)?, standard)
     }
 
     /// Compatibility for callers migrating the old template setting.
     pub fn export(&self, prepared: &Prepared, template: &Template, standard: Standard) -> Result<Vec<u8>> {
         worker::export(prepared, &template.files, template.files.contains_key(template::ENTRY).then_some(template::ENTRY), standard)
+            .map(|pdf| pdf.bytes)
     }
 
     /// A standalone figure goes through the same worker.
@@ -161,7 +183,7 @@ impl Compiler {
 
     /// The PDF of `prepared` in `template`. Fonts in the template (`.ttf`, `.otf`, `.ttc`) join the
     /// bundled ones for this export. Needs no graph, so it runs off the thread that holds one.
-    pub fn export(&self, prepared: &Prepared, template: &Template, entry: Option<&str>, standard: Standard) -> Result<Vec<u8>> {
+    pub fn export(&self, prepared: &Prepared, template: &Template, entry: Option<&str>, standard: Standard) -> Result<Pdf> {
         let mut assets = Assets::new(template)?;
         for (hash, bytes) in &prepared.images {
             assets.files.insert(image_id(hash), Bytes::new(bytes.clone()));
@@ -176,9 +198,10 @@ impl Compiler {
             let fonts: Vec<Font> = self.fonts.iter().cloned().chain(added).collect();
             assets.fonts = Some((LazyHash::new(FontBook::from_fonts(&fonts)), fonts));
         }
-        let mut document = prepared.document.clone();
-        document.import_project(&template.files, entry);
-        self.pdf(&document, &assets, standard)
+        let mut problems = Vec::new();
+        let compiled = self.compile(&prepared.document, &mut assets, template, entry, &mut problems)?;
+        let bytes = typst_pdf::pdf(&compiled, &options(standard)?).map_err(|errors| Error::Pdf(messages(&errors)))?;
+        Ok(Pdf { bytes, problems })
     }
 
     /// A PDF of one page holding `svg` at its own size and nothing else, for saving one diagram or
@@ -198,22 +221,45 @@ impl Compiler {
         }
     }
 
-    /// Compiles `document`, swapping in fallbacks for the parts that fail, and writes the PDF.
-    fn pdf(&self, document: &Document, assets: &Assets, standard: Standard) -> Result<Vec<u8>> {
+    /// Let Typst group citations and decide which works were actually cited, even
+    /// for calls inside a quote, template or imported module.
+    fn compile(
+        &self, document: &Document, assets: &mut Assets, template: &Template, entry: Option<&str>, problems: &mut Vec<String>,
+    ) -> Result<PagedDocument> {
         let mut current = document.clone();
+        let sources = assets.bibliography(problems);
+        current.resolve_labels(&sources, problems);
+        current.import_project(&template.files, entry);
+        let mut listing = sources.keys().next().is_some();
         for _ in 0..ATTEMPTS {
+            let mut text = current.source.clone();
+            if listing {
+                text.push_str("\n\n#bibliography(\"/bibliography.yml\")\n");
+            }
             let sheet = Sheet {
                 exporter: self,
-                source: Source::new(main_id(), current.source.clone()),
+                source: Source::new(main_id(), text),
                 assets,
             };
             let errors = match typst::compile::<PagedDocument>(&sheet).output {
-                Ok(compiled) => return typst_pdf::pdf(&compiled, &options(standard)?).map_err(|errors| Error::Pdf(messages(&errors))),
+                Ok(compiled) => {
+                    if listing && compiled.introspector().query(&CiteGroup::ELEM.select()).is_empty() {
+                        // Typst prints a heading even for an empty reference list.
+                        listing = false;
+                        continue;
+                    }
+                    return Ok(compiled);
+                }
                 Err(errors) => errors,
             };
             let main = sheet.source.id();
             let ranges: Vec<_> =
                 errors.iter().filter(|error| error.span.id() == Some(main)).filter_map(|error| sheet.range(error.span)).collect();
+            if listing && ranges.iter().any(|range| range.start >= current.source.len()) {
+                problems.push(format!("{BIBLIOGRAPHY}: {}", sheet.messages(&errors)));
+                listing = false;
+                continue;
+            }
             let failed: Vec<usize> = current
                 .fallbacks
                 .iter()
@@ -224,6 +270,7 @@ impl Compiler {
             if failed.is_empty() {
                 return Err(Error::Typst(sheet.messages(&errors)));
             }
+            problems.push(sheet.messages(&errors));
             current = current.with_fallbacks(&failed);
         }
         Err(Error::Typst("too many parts of the page failed to typeset".into()))
@@ -255,6 +302,32 @@ impl Prepared {
 }
 
 impl Assets {
+    /// Isolate malformed entries. Keep the original document for Typst whenever
+    /// it loads, and supply just the surviving mappings otherwise.
+    fn bibliography(&mut self, problems: &mut Vec<String>) -> Bibliography {
+        let id = path_id(BIBLIOGRAPHY);
+        let Some(bytes) = self.files.get(&id) else { return Bibliography::default() };
+        let text = match std::str::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                problems.push(format!("{BIBLIOGRAPHY}: {error}"));
+                return Bibliography::default();
+            }
+        };
+        let sources = Bibliography::read(text);
+        if !sources.problems.is_empty() {
+            for problem in &sources.problems {
+                let line = problem.line.map(|n| format!(":{n}")).unwrap_or_default();
+                let key = problem.key.as_ref().map(|key| format!(" ({key})")).unwrap_or_default();
+                problems.push(format!("{BIBLIOGRAPHY}{line}{key}: {}", problem.message));
+            }
+            if let Ok(yaml) = sources.yaml() {
+                self.files.insert(id, Bytes::new(yaml.into_bytes()));
+            }
+        }
+        sources
+    }
+
     /// The helpers and `template`'s files, served where the document imports them.
     fn new(template: &Template) -> Result<Self> {
         let helpers = path_id(HELPERS_PATH);
@@ -386,6 +459,115 @@ mod tests {
     use super::*;
     use kastalia_blobs::Memory;
     use kastalia_domain::{File, Node, Property, PropertyKind};
+
+    const WORKS: &str = "k: {type: Book, title: Sunrise, author: Adams, date: 2020}\nunused: {type: Book, title: Unused}\n";
+
+    fn references(body: &str) -> Prepared {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        let mut node = Node::page("Notes", None);
+        for (label, content) in [("decision", "Target"), ("both", "Clash"), ("", body)] {
+            let id = NodeId::generate();
+            let mut block = Node::block(page, content);
+            if !label.is_empty() {
+                block.properties.insert("label".into(), kastalia_domain::label::set(id, label).value.unwrap());
+            }
+            graph.nodes.insert(id, block);
+            node.children.push(id);
+        }
+        graph.nodes.insert(page, node);
+        let snippets = document::snippet_sources_of(&graph, &[page]).into_iter().collect();
+        Prepared::without_images(&graph, &[(page, 0)], &Diagrams::new(), &snippets).unwrap()
+    }
+
+    /// Read the shaped text, including frames nested inside a quotation or a list.
+    fn rendered(body: &str, yaml: &str, template: Option<&str>) -> (String, Vec<String>) {
+        fn collect(frame: &typst::layout::Frame, text: &mut String) {
+            use typst::layout::FrameItem;
+            for (_, item) in frame.items() {
+                match item {
+                    FrameItem::Text(run) => text.push_str(&run.text),
+                    FrameItem::Group(group) => collect(&group.frame, text),
+                    _ => {}
+                }
+            }
+        }
+        let mut files = template.map(Template::from_source).unwrap_or_default();
+        files.files.insert(BIBLIOGRAPHY.into(), yaml.as_bytes().to_vec());
+        let mut assets = Assets::new(&files).unwrap();
+        let mut problems = Vec::new();
+        let compiled = Compiler::new()
+            .compile(&references(body).document, &mut assets, &files, template.map(|_| template::ENTRY), &mut problems)
+            .unwrap();
+        let mut text = String::new();
+        for page in compiled.pages() {
+            collect(&page.frame, &mut text);
+        }
+        (text.replace(char::is_whitespace, ""), problems)
+    }
+
+    #[test]
+    fn citations_render_with_supplements_and_only_cited_sources() {
+        for (body, expected) in [
+            ("See @k[p. 7]", "(Adams2020,p.7)"),
+            ("#cite(<k>)", "(Adams2020)"),
+            ("#box[@k]", "(Adams2020)"),
+            ("#quote(block: true, attribution: [@k])[Words]", "Words—(Adams2020)"),
+            ("#quote(block: true, attribution: [#cite(<k>)])[Words]", "Words—(Adams2020)"),
+            ("#quote(block: true, attribution: <k>)[Words]", "Words—Adams(2020)"),
+        ] {
+            let (text, problems) = rendered(body, WORKS, None);
+            assert!(problems.is_empty(), "{body}: {problems:?}");
+            assert!(text.contains(expected), "{body}: {text}");
+            assert_eq!(text.matches("Sunrise").count(), 1, "{text}");
+            assert!(!text.contains("Unused"));
+        }
+        let (text, problems) = rendered("@k and #nope() then @k[p. 7]", WORKS, None);
+        assert!(text.contains("(Adams2020)and#nope()then(Adams2020,p.7)"), "{text}");
+        assert!(problems.iter().any(|problem| problem.contains("nope")));
+        let (text, problems) = rendered("@decision and @missing[here]", WORKS, None);
+        assert!(problems.is_empty());
+        assert!(text.contains("Targetand@missing[here]") && !text.contains("Bibliography"), "{text}");
+    }
+
+    #[test]
+    fn templates_control_citation_and_reference_styles() {
+        let template = r#"#let template(title: none, properties: (), body) = {
+            set bibliography(title: [Sources], style: "ieee")
+            set cite(style: "ieee")
+            show bibliography: it => [List #it]
+            body
+        }"#;
+        let (text, problems) = rendered("@k", WORKS, Some(template));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(text.contains("[1]ListSources[1]") && text.contains("Sunrise"), "{text}");
+        let inherited = template.replace("set cite(style: \"ieee\")", "");
+        let (text, problems) = rendered("@k", WORKS, Some(&inherited));
+        assert!(problems.is_empty() && text.contains("[1]ListSources[1]"), "{text} {problems:?}");
+    }
+
+    #[test]
+    fn collisions_and_bad_entries_print_literally_and_reach_the_parent() {
+        let yaml = format!("{WORKS}both: {{type: Web}}\nbad: {{type: nonsense}}\n");
+        let body = "@both[as written] and @bad then @k";
+        let (text, problems) = rendered(body, &yaml, None);
+        assert!(text.contains("@both[aswritten]and@badthen(Adams2020)"), "{text}");
+        assert!(problems.iter().any(|p| p.contains("@both")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("bad") && p.contains(":4")), "{problems:?}");
+        let project = kastalia_typst::Project::overlay(
+            kastalia_typst::Folder::default(),
+            kastalia_typst::Folder {
+                files: [(BIBLIOGRAPHY.into(), yaml.into_bytes())].into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pdf = Exporter::new().export_project_with_report(&references(body), &project, None, Standard::Pdf).unwrap();
+        assert!(pdf.bytes.starts_with(b"%PDF-"));
+        assert_eq!(pdf.problems, problems);
+        let (text, problems) = rendered("@bad and #cite(<bad>)", "bad: [", None);
+        assert!(!problems.is_empty() && text.contains("@badand#cite(<bad>)"), "{text} {problems:?}");
+    }
 
     #[test]
     fn modules_are_decoded_only_when_requested() {
@@ -531,7 +713,8 @@ mod tests {
         let files = HashMap::from([(image_id(&png), Bytes::new(PNG.to_vec()))]);
         let mut assets = Assets::new(&Template::default()).unwrap();
         assets.files.extend(files);
-        let pdf = Compiler::new().pdf(&document, &assets, Standard::Pdf).unwrap();
+        let compiled = Compiler::new().compile(&document, &mut assets, &Template::default(), None, &mut Vec::new()).unwrap();
+        let pdf = typst_pdf::pdf(&compiled, &options(Standard::Pdf).unwrap()).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         let svg_then_picture = |source: &str| source.find("format: \"svg\"").unwrap() < source.find("/files/").unwrap();
         assert!(!svg_then_picture(&document.source), "an old drawing keeps its picture under the strokes");

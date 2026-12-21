@@ -34,7 +34,7 @@ use std::ops::Range;
 
 // Local Imports
 use kastalia_domain::graph::FAVORITE;
-use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, parse, prefix};
+use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, prefix};
 use kastalia_domain::{Graph, NodeId, PropertyKind};
 
 /* === Constants === */
@@ -72,6 +72,18 @@ pub struct Document {
 
     /// Parts that may fail to compile, with what replaces each.
     pub fallbacks: Vec<Fallback>,
+
+    /// References whose final meaning depends on the project supplied at export.
+    pub(crate) labels: Vec<Label>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Label {
+    range: Range<usize>,
+    name: String,
+    block: bool,
+    literal: String,
+    citation: String,
 }
 
 /// A drawn diagram: SVG with its text already outlined, so no fonts are needed, and its width in
@@ -96,9 +108,51 @@ pub struct Fallback {
 /* === Implementations === */
 
 impl Document {
+    /// Resolve against the same snapshot as the template. Keep a literal fallback
+    /// for each citation and move the existing formula and image ranges with it.
+    pub(crate) fn resolve_labels(&mut self, sources: &kastalia_bibliography::Bibliography, problems: &mut Vec<String>) {
+        let mut before = 0;
+        let mut output = String::new();
+        let mut fallbacks = std::mem::take(&mut self.fallbacks).into_iter().peekable();
+        for label in std::mem::take(&mut self.labels) {
+            if sources.get(&label.name).is_none() {
+                continue;
+            }
+            while fallbacks.peek().is_some_and(|f| f.range.end <= label.range.start) {
+                let mut fallback = fallbacks.next().unwrap();
+                let start = output.len() + (fallback.range.start - before);
+                fallback.range = start..start + fallback.range.len();
+                self.fallbacks.push(fallback);
+            }
+            output.push_str(&self.source[before..label.range.start]);
+            if label.block {
+                problems.push(format!("@{} names both a block and a bibliography entry", label.name));
+                output.push_str(&label.literal);
+            } else {
+                let start = output.len();
+                output.push_str(&label.citation);
+                self.fallbacks.push(Fallback {
+                    range: start..output.len(),
+                    text: label.literal,
+                });
+            }
+            before = label.range.end;
+        }
+        for mut fallback in fallbacks {
+            let start = output.len() + (fallback.range.start - before);
+            fallback.range = start..start + fallback.range.len();
+            self.fallbacks.push(fallback);
+        }
+        if before > 0 {
+            output.push_str(&self.source[before..]);
+            self.source = output;
+        }
+    }
+
     /// Keep the entry at its project path so Typst resolves sibling imports there.
     pub(crate) fn import_project(&mut self, files: &kastalia_typst::Files, entry: Option<&str>) {
-        let mut imports = kastalia_typst::imports(files);
+        let mut imports = String::from("#set bibliography(style: \"chicago-author-date\")\n");
+        imports.push_str(&kastalia_typst::imports(files));
         if let Some(path) = entry {
             let _ = writeln!(imports, "#import {}: *", string(&format!("/{path}")));
         }
@@ -137,6 +191,7 @@ impl Document {
         Self {
             source,
             images: self.images.clone(),
+            labels: Vec::new(),
             fallbacks,
         }
     }
@@ -259,7 +314,7 @@ pub fn snippet_sources_of(graph: &Graph, pages: &[NodeId]) -> Vec<String> {
     fn walk(graph: &Graph, id: NodeId, out: &mut Vec<String>) {
         let Some(node) = graph.node(id) else { return };
         if fence(&node.content).is_none() && markup::layout(&node.content).is_none() {
-            for inline in parse(&node.content) {
+            for inline in markup::parse(&node.content) {
                 if let Some(source) = snippet_source(&inline)
                     && !out.contains(&source)
                 {
@@ -374,15 +429,40 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                     if number > 0 {
                         let _ = write!(out.source, "#{}", string(&format!("{number}. ")));
                     }
-                    for mut inline in parse(&node.content) {
+                    for mut inline in markup::parse(&node.content) {
                         let labelled = |name: &str| writer.labels.get(name).copied();
                         match &inline.kind {
                             InlineKind::BlockRef(target) => {
                                 inline.text = graph.ref_text_by(*target, &labelled).unwrap_or_else(|| "Missing Block".to_owned());
                             }
+                            InlineKind::Label { name, custom } if node.content[inline.source.clone()].starts_with('@') => {
+                                let target = labelled(name);
+                                let written = &node.content[inline.source.clone()];
+                                let literal = styled(inline.style, string(written));
+                                let supplement = if *custom { format!(", supplement: {}", string(&inline.text)) } else { String::new() };
+                                let citation = styled(inline.style, format!("cite(label({}){supplement})", string(name)));
+                                let start = out.source.len();
+                                if let Some(target) = target {
+                                    if !custom {
+                                        inline.text = graph.ref_text_by(target, &labelled).unwrap_or_else(|| "Missing Block".to_owned());
+                                    }
+                                    self::inline(&inline, snippets, out);
+                                } else {
+                                    out.source.push_str(&literal);
+                                }
+                                out.labels.push(Label {
+                                    range: start..out.source.len(),
+                                    name: name.clone(),
+                                    block: target.is_some(),
+                                    literal,
+                                    citation,
+                                });
+                                continue;
+                            }
                             InlineKind::Label { name, custom: false } => {
-                                let text = labelled(name).and_then(|target| graph.ref_text_by(target, &labelled));
-                                inline.text = text.unwrap_or_else(|| "Missing Block".to_owned());
+                                inline.text = labelled(name)
+                                    .and_then(|target| graph.ref_text_by(target, &labelled))
+                                    .unwrap_or_else(|| "Missing Block".to_owned());
                             }
                             _ => {}
                         }
@@ -567,37 +647,40 @@ fn inline(inline: &Inline, snippets: &Snippets, out: &mut Document) {
         if line.is_empty() {
             continue;
         }
-        let mut expression = match &inline.kind {
+        let expression = match &inline.kind {
             InlineKind::Reference { kind: ReferenceKind::Tag, .. } => format!("tag({})", string(line)),
             InlineKind::Reference { kind: ReferenceKind::Link, .. } => format!("reference({})", string(line)),
             InlineKind::Url(url) | InlineKind::Link(url) => format!("link({}, {})", string(url), string(line)),
             InlineKind::BlockRef(_) | InlineKind::Label { .. } => format!("reference({})", string(line)),
             InlineKind::Plain | InlineKind::Typst | InlineKind::Timestamp { .. } | InlineKind::Variable(_) => string(line),
         };
-        let style = inline.style;
-        if let Some(script) = style.script {
-            expression = format!("{}({expression})", script.function());
-        }
-        if let Some(color) = style.fill {
-            expression = format!("text(fill: {}, {expression})", color.typst());
-        }
-        if style.strike {
-            expression = format!("strike({expression})");
-        }
-        if style.underline {
-            expression = format!("underline({expression})");
-        }
-        if let Some(color) = style.highlight {
-            expression = format!("highlight(fill: {}, {expression})", color.typst());
-        }
-        if style.emph {
-            expression = format!("emph({expression})");
-        }
-        if style.strong {
-            expression = format!("strong({expression})");
-        }
-        let _ = write!(out.source, "#{expression}");
+        out.source.push_str(&styled(inline.style, expression));
     }
+}
+
+fn styled(style: markup::Style, mut expression: String) -> String {
+    if let Some(script) = style.script {
+        expression = format!("{}({expression})", script.function());
+    }
+    if let Some(color) = style.fill {
+        expression = format!("text(fill: {}, {expression})", color.typst());
+    }
+    if style.strike {
+        expression = format!("strike({expression})");
+    }
+    if style.underline {
+        expression = format!("underline({expression})");
+    }
+    if let Some(color) = style.highlight {
+        expression = format!("highlight(fill: {}, {expression})", color.typst());
+    }
+    if style.emph {
+        expression = format!("emph({expression})");
+    }
+    if style.strong {
+        expression = format!("strong({expression})");
+    }
+    format!("#{expression}")
 }
 
 /// `text` as a Typst string literal.
@@ -694,6 +777,18 @@ mod tests {
     }
 
     #[test]
+    fn attribution_calls_stay_inside_the_quote() {
+        let quote = "#quote(block: true, attribution: [#cite(<k>)])[Words]";
+        let text = format!("Before {quote} after");
+        let runs = markup::parse(&text);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(snippet_source(&runs[1]).as_deref(), Some(quote));
+        assert_eq!(&text[runs[1].source.clone()], quote);
+        assert_eq!(runs[2].text, " after");
+        assert!(markup::parse(&format!("‘\x60{quote}\x60’")).iter().all(|run| snippet_source(run).is_none()));
+    }
+
+    #[test]
     fn template_choice_is_not_a_printed_property() {
         let mut node = kastalia_domain::Node::page("Draft", None);
         node.properties.insert(
@@ -716,6 +811,7 @@ mod tests {
     fn fallbacks_swap_in_and_keep_the_rest_in_place() {
         let document = Document {
             source: "aa $x$ bb $y$ cc".into(),
+            labels: Vec::new(),
             images: Vec::new(),
             fallbacks: vec![Fallback { range: 3..6, text: "#raw(\"x\")".into() }, Fallback { range: 10..13, text: "Y".into() }],
         };

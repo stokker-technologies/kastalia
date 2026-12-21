@@ -6305,6 +6305,7 @@ version = "0.1.8"
 dependencies = [
  "bincode",
  "criterion",
+ "kastalia-bibliography",
  "kastalia-blobs",
  "kastalia-domain",
  "kastalia-ink",
@@ -6314,6 +6315,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tracing",
  "typst",
  "typst-layout",
  "typst-pdf",

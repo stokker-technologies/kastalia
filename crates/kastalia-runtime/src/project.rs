@@ -11,7 +11,7 @@
 
 /* === Imports === */
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -86,6 +86,7 @@ pub struct Prepared {
     ops: Vec<Op>,
     report: Report,
     overlay: project::Project,
+    source_keys: HashSet<String>,
     stamps: Vec<project::Stamp>,
     staged: Option<tempfile::NamedTempFile>,
     marker: Option<tempfile::NamedTempFile>,
@@ -130,6 +131,30 @@ impl Backoff {
 }
 
 impl Workspace {
+    /// A legacy graph can need labels before the first project pass. Only read
+    /// the bibliography, preferring the local file, then a pending graph restore.
+    pub(crate) fn opening_source_keys(&self, database: &Path, user: Option<&Path>) -> HashSet<String> {
+        let read = |root: &Path| {
+            if !project::directory(root).ok()? {
+                return None;
+            }
+            project::read_file(&root.join(project::BIBLIOGRAPHY), MAX_BYTES).ok()
+        };
+        let graph = || {
+            let owner = NodeId::project(self.store().graph_id());
+            let hash = self.read(|graph| {
+                graph.node(owner)?.files.iter().find(|file| file.name == project::BIBLIOGRAPHY).map(|file| file.hash.clone())
+            })?;
+            self.blob_store().get_limited(&hash, MAX_BYTES as u64).ok()
+        };
+        read(&project::folder_for(database))
+            .or_else(graph)
+            .or_else(|| user.and_then(read))
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|text| kastalia_bibliography::source_keys(&text))
+            .unwrap_or_default()
+    }
+
     /// Capture only graph state here. Run the returned task off the UI thread.
     pub fn prepare_project(&self, user: &Path, read_only: bool) -> Result<Task> {
         let database = self.path().ok_or_else(|| Error::Project("an in-memory graph has no project folder".into()))?;
@@ -171,6 +196,7 @@ impl Workspace {
             ops,
             mut report,
             overlay,
+            source_keys,
             stamps,
             staged,
             marker,
@@ -205,6 +231,7 @@ impl Workspace {
         if let Some(file) = staged {
             file.persist(&task.state).map_err(|err| err.error)?;
         }
+        self.source_keys = source_keys;
         Ok(Some((report, overlay)))
     }
 
@@ -667,6 +694,7 @@ impl Task {
         report.limited.dedup();
         let stamps = vec![state_stamp, std::mem::take(&mut user.stamp), std::mem::take(&mut disk.stamp), ownership];
         let overlay = project::Project::overlay(user, disk)?;
+        let source_keys = overlay.bibliography().keys().map(str::to_owned).collect();
         let staged = if reset || receipts != deferred || installing || previous.0 != base || previous.1 != published || marker.is_some() {
             let bytes = serde_json::to_vec(&(owner, self.device, base, published, deferred)).map_err(|e| Error::Project(e.to_string()))?;
             Some(project::stage(&self.state, &bytes)?)
@@ -678,6 +706,7 @@ impl Task {
             ops,
             report,
             overlay,
+            source_keys,
             stamps,
             staged,
             marker,
@@ -1061,6 +1090,28 @@ mod tests {
         assert_eq!(ws.sync_project(&tmp.path().join("user"), false).unwrap().restored, [project::LIB]);
         assert_eq!(fs::read(root.join(project::LIB)).unwrap(), bytes);
         assert_eq!(ws.revision(), rev);
+    }
+
+    #[test]
+    fn labels_follow_the_bibliography_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        fs::create_dir(&user).unwrap();
+        fs::write(user.join(project::BIBLIOGRAPHY), "block: {type: Book}").unwrap();
+        let mut ws = Workspace::open_with_project(&tmp.path().join("graph.db"), None, &user).unwrap();
+        let page = ws.page("First").unwrap();
+        let first = ws.read(|graph| graph.node(page).unwrap().children[0]);
+        assert_eq!(ws.ensure_label(first).unwrap(), "block-2");
+        assert!(ws.rename_label(first, "block").is_err());
+        let root = tmp.path().join("typst");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(project::BIBLIOGRAPHY), "other: {type: Book}").unwrap();
+        ws.sync_project(&user, false).unwrap();
+        assert!(ws.rename_label(first, "other").is_err());
+        ws.rename_label(first, "block").unwrap();
+        ws.close().unwrap();
+        let mut ws = Workspace::open(tmp.path().join("graph.db")).unwrap();
+        assert!(ws.rename_label(first, "other").is_err());
     }
 
     #[test]

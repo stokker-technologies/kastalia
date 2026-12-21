@@ -585,7 +585,7 @@ impl Outliner {
                             &self.math,
                             &self.snippets,
                             scale,
-                            &text::resolver(graph, self.workspace.index()),
+                            &text::resolver(graph, self.workspace.index(), &self.typst.project),
                         ),
                         scale,
                         crate::format::is_heading(&node.content),
