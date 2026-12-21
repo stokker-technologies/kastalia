@@ -307,6 +307,10 @@ async fn list_children(command: &Invocation, id: &'static str, request: graph::L
 }
 
 async fn post(command: &Invocation, id: &str, request: v1::HttpPostJsonRequest) -> Result<v1::HttpPostJsonResponse> {
+    #[cfg(test)]
+    if let Some(check) = &command.active.services.check_post {
+        check(&request)?;
+    }
     crate::http::post(&command.active.manifest.permissions.network, request, || command.check(id)).await
 }
 
@@ -597,6 +601,7 @@ mod tests {
                 graph: Arc::new(session),
                 queue,
                 evaluator: Arc::new(evaluator),
+                check_post: None,
             }),
             ready: Box::new(move |expected| current.load(Ordering::SeqCst) == expected),
             notices: Mutex::new(Some(sender)),

@@ -14,9 +14,11 @@
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use kastalia_domain::{NodeId, plugin::SettingKey};
-use kastalia_protocol::plugin::v1::{InvokeCommandRequest, Surface};
+use kastalia_engine::{Graph, Host, Outline, model::BlockInfo};
+use kastalia_protocol::plugin::v1::{AnkiNote, BadgeState, InvokeCommandRequest, Severity, Surface};
 use kastalia_runtime::Workspace;
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
@@ -24,7 +26,7 @@ use zip::write::SimpleFileOptions;
 use crate::grants::{Plugin, Registry, Release};
 use crate::host;
 use crate::package::{COMPONENT, MIB, Package};
-use crate::runtime::{Diagnostic, Error, Manager};
+use crate::runtime::{AnkiEvaluator, Diagnostic, Error, EvaluationContext, Manager};
 use crate::{Manifest, Value};
 
 /* === Constants === */
@@ -623,6 +625,101 @@ fn local_secrets() {
     }
     ws.close().unwrap();
     assert!(!fs::read(path).unwrap().windows(credential.len()).any(|s| s == credential.as_bytes()));
+}
+
+#[test]
+#[ignore = "requires KASTALIA_ANKI_PLUGIN from mise run plugin:anki (docs/plugins.md)"]
+fn real_anki_bridge() {
+    const BRIDGE: &str = "com.stokker.kastalia.anki";
+    const BLOCKS: [&str; 2] = ["Ordinary text", "More plain text"];
+    const EMPTY: &str = "Sent 0 cards to Anki: 0 new, 0 updated, 0 unchanged.";
+    const OFFLINE: &str = "Open Anki with AnkiConnect, then run Send to Anki again. Anki Bridge v1 does not support API keys.";
+
+    // The desktop evaluator lives in the GUI binary. Record the blocks the guest actually evaluates.
+    #[derive(Default)]
+    struct PlainText(Mutex<Vec<String>>);
+
+    impl AnkiEvaluator for PlainText {
+        fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<Result<Vec<AnkiNote>, String>> {
+            context.check().unwrap();
+            self.0.lock().unwrap().extend(blocks.iter().map(|b| b.content.clone()));
+            vec![Ok(Vec::new()); blocks.len()]
+        }
+    }
+
+    let Some(path) = std::env::var_os("KASTALIA_ANKI_PLUGIN") else {
+        eprintln!("Skipping real_anki_bridge because KASTALIA_ANKI_PLUGIN is unset");
+        return;
+    };
+    let live = std::env::var("KASTALIA_ANKI_LIVE").as_deref() == Ok("1");
+    let root = temp();
+    let mut graph = Graph::in_memory().unwrap();
+    let page = graph.create_page("Study", &BLOCKS.map(Outline::new)).unwrap();
+    let blocks = graph.children(page).unwrap();
+    let settings = graph.workspace_mut().unwrap().plugin_settings();
+    let (queue, owner) = Host::spawn(graph).unwrap();
+    let message = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let evaluator = Arc::new(PlainText::default());
+        let (manager, mut notices) =
+            Manager::open_with_evaluator(root.path().into(), "local".into(), settings, queue, true, evaluator.clone()).await.unwrap();
+
+        // Fail closed before network I/O even if a future guest tries to write or sync.
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let observed = posts.clone();
+        manager
+            .check_posts(Box::new(move |request| {
+                let version = request.scheme == "http"
+                    && request.host == "127.0.0.1"
+                    && request.port == 8765
+                    && serde_json::from_slice::<serde_json::Value>(&request.json).ok()
+                        == Some(serde_json::json!({"action":"version", "version":6, "params":{}}));
+                let mut posts = observed.lock().unwrap();
+                posts.push(version);
+                if posts.len() != 1 || !version {
+                    return Err(Error::Denied("expected one AnkiConnect version request"));
+                }
+                Ok(())
+            }))
+            .await;
+        let plugin = manager.install_local(path.into()).await.unwrap();
+        assert_eq!(plugin.current.manifest.id, BRIDGE);
+        manager.approve(BRIDGE, &plugin.current.digest).await.unwrap();
+        manager.enable(BRIDGE).await.unwrap();
+        let listed = manager.list().await;
+        assert!(matches!(listed.as_slice(), [p] if p.current.manifest.id == BRIDGE && p.enabled && p.approved()));
+        assert!(manager.running().await.contains(BRIDGE));
+
+        let request = InvokeCommandRequest {
+            command: "send".into(),
+            surface: Surface::Page as i32,
+            page: Some(page.to_string()),
+            ..Default::default()
+        };
+        manager.invoke(BRIDGE, request).await.unwrap();
+        assert_eq!(*evaluator.0.lock().unwrap(), BLOCKS);
+        for block in blocks {
+            let badge = notices.try_recv().unwrap().badge.unwrap();
+            assert_eq!(badge.block, block.id.to_string());
+            assert_eq!(badge.badge, "sync");
+            assert_eq!(badge.state(), BadgeState::Clear);
+        }
+        let notice = notices.try_recv().unwrap();
+        assert!(manager.is_current(&notice).await);
+        assert_eq!(notice.package, BRIDGE);
+        assert!(notices.is_empty());
+        let message = notice.message;
+        println!("Anki Bridge: {}", message.text);
+        manager.close().await.unwrap();
+        assert_eq!(*posts.lock().unwrap(), [true], "expected exactly one version POST");
+        message
+    });
+    owner.join().unwrap().close().unwrap();
+    if !live && message.severity() == Severity::Warning {
+        assert_eq!(message.text, format!("{EMPTY} {OFFLINE}"));
+    } else {
+        assert_eq!(message.text, EMPTY);
+        assert_eq!(message.severity(), Severity::Info);
+    }
 }
 
 #[test]
