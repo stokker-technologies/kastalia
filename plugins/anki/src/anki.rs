@@ -56,8 +56,11 @@ pub struct Catalog {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Field {
     value: String,
+    #[serde(rename = "order")]
+    _order: u32,
 }
 
 #[derive(Deserialize)]
@@ -155,7 +158,7 @@ pub async fn call<T: DeserializeOwned>(host: &impl Host<HttpPostJsonRequest>, ac
         })
         .await
         .map_err(|_| "AnkiConnect unavailable.")?;
-    if response.status != 200 || response.json.len() > 512 * 1024 {
+    if response.status != 200 || response.json.len() > 4 * 1024 * 1024 {
         return Err("AnkiConnect returned an HTTP error or an oversized response.".into());
     }
     if response.json.trim_ascii_start().first() != Some(&b'{') {
@@ -196,7 +199,8 @@ pub fn query(model: &str, deck: &str, name: &str, value: &str) -> String {
         }
         escaped
     }
-    format!(r#""note:{}" "deck:{}" "{}:{}""#, literal(model), literal(deck), literal(name), literal(value))
+    let deck = literal(deck);
+    format!(r#""note:{}" "deck:{deck}" -"deck:{deck}::*" "{}:{}""#, literal(model), literal(name), literal(value))
 }
 
 /* === Private Functions === */
@@ -229,7 +233,12 @@ fn unique_fields<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<BT
         }
         fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut fields = BTreeMap::new();
-            while let Some((name, field)) = map.next_entry()? {
+            while let Some((name, raw)) = map.next_entry::<String, &serde_json::value::RawValue>()? {
+                // Serde also accepts positional arrays for structs. Require a JSON object.
+                if !raw.get().starts_with('{') {
+                    return Err(serde::de::Error::custom("expected an Anki field object"));
+                }
+                let field = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
                 if fields.len() >= 200 || fields.insert(name, field).is_some() {
                     return Err(serde::de::Error::custom("invalid Anki fields"));
                 }

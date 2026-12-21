@@ -38,6 +38,8 @@ pub(super) const REQUEST: u8 = 1;
 const BATCH: usize = 64;
 const MAX_TIME: Duration = Duration::from_secs(15);
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
+const OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const OVERFLOW: &str = "Anki notes exceed the 4 MiB evaluation limit. Send smaller blocks or selections.";
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_FIELDS: usize = 200;
 const MAX_TAGS: usize = 100;
@@ -82,17 +84,42 @@ enum Reply {
 
 /* === Implementations === */
 
-impl BlockCards {
+impl Note {
     fn estimated_bytes(&self) -> usize {
-        let mut bytes = size_of::<Self>() + self.error.as_ref().map_or(0, String::capacity) + self.notes.capacity() * size_of::<Note>();
-        for note in &self.notes {
-            bytes += note.model.capacity() + note.deck.capacity() + note.speak.as_ref().map_or(0, String::capacity);
-            bytes += note.tags.capacity() * size_of::<String>() + note.tags.iter().map(String::capacity).sum::<usize>();
-            for (key, value) in &note.fields {
-                bytes += size_of::<(String, String)>() + key.capacity() + value.capacity();
-            }
+        let mut bytes = size_of::<Self>() + self.model.capacity() + self.deck.capacity() + self.speak.as_ref().map_or(0, String::capacity);
+        bytes += self.tags.capacity() * size_of::<String>() + self.tags.iter().map(String::capacity).sum::<usize>();
+        for (key, value) in &self.fields {
+            bytes += size_of::<(String, String)>() + key.capacity() + value.capacity();
         }
         bytes
+    }
+}
+
+impl BlockCards {
+    fn estimated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.error.as_ref().map_or(0, String::capacity)
+            + self.notes.iter().map(Note::estimated_bytes).sum::<usize>()
+            + (self.notes.capacity() - self.notes.len()) * size_of::<Note>()
+    }
+
+    // Charge repeated cache hits before the GUI expands them into separate protobuf notes.
+    fn bounded(self: Arc<Self>, remaining: &mut usize) -> Arc<Self> {
+        if self.notes.is_empty() && self.error.is_none() {
+            return self;
+        }
+        if let Some(left) = remaining.checked_sub(self.estimated_bytes()) {
+            *remaining = left;
+            self
+        } else {
+            static FAILED: LazyLock<Arc<BlockCards>> = LazyLock::new(|| {
+                Arc::new(BlockCards {
+                    notes: Vec::new(),
+                    error: Some(OVERFLOW.into()),
+                })
+            });
+            FAILED.clone()
+        }
     }
 }
 
@@ -126,6 +153,7 @@ impl Snippets {
     pub fn evaluate_with_budget(
         &self, project: Option<&Project>, blocks: &[String], remaining: impl Fn() -> Result<Duration>,
     ) -> Result<Vec<Arc<BlockCards>>> {
+        let mut available = OUTPUT_BYTES;
         let mut results = Vec::with_capacity(blocks.len());
         // Only blocks with the same citation selection can share a worker snapshot.
         let mut missing = BTreeMap::new();
@@ -138,7 +166,7 @@ impl Snippets {
                 let keys = if has_sources { cited_keys(source) } else { Vec::new() };
                 missing.entry(keys).or_insert_with(Vec::new).push((index, key));
             }
-            results.push(cached);
+            results.push(cached.map(|card| card.bounded(&mut available)));
         }
         for (keys, group) in missing {
             remaining()?;
@@ -150,8 +178,11 @@ impl Snippets {
                 let mut cache = self.cards.lock().unwrap_or_else(|e| e.into_inner());
                 for (&(index, key), card) in batch.iter().zip(cards) {
                     let card = Arc::new(card);
-                    cache.insert(key, card.clone());
-                    results[index] = Some(card);
+                    // An overflow depends on the other sources in this worker batch.
+                    if card.error.as_deref() != Some(OVERFLOW) {
+                        cache.insert(key, card.clone());
+                    }
+                    results[index] = Some(card.bounded(&mut available));
                 }
             }
         }
@@ -200,18 +231,35 @@ pub(super) fn answer(input: Vec<u8>) -> Option<Vec<u8>> {
     let label = Label::construct("kastalia-anki-note".into()).ok()?;
     let selector = Selector::Label(label);
     let mut answers = Vec::with_capacity(blocks.len());
+    let mut available = OUTPUT_BYTES;
     for source in blocks {
         let source =
             if project.is_some_and(|p| p.files().contains_key(ANKI)) { format!("#import \"/{ANKI}\": *\n{source}") } else { source };
-        let notes = compile(&fonts, project, &source)
-            .result
-            .and_then(|document| document.introspector().query(&selector).iter().map(read_note).collect());
+        // Bound the worker reply too. Stop extracting metadata as soon as a
+        // source overflows and release its partial result for the next source.
+        let mut left = available;
+        let notes = compile(&fonts, project, &source).result.and_then(|document| {
+            document
+                .introspector()
+                .query(&selector)
+                .iter()
+                .map(|content| {
+                    let note = read_note(content)?;
+                    left = left.checked_sub(note.estimated_bytes()).ok_or_else(|| Error::Typst(OVERFLOW.into()))?;
+                    Ok(note)
+                })
+                .collect()
+        });
         answers.push(match notes {
-            Ok(notes) => BlockCards { notes, error: None },
-            Err(error) => BlockCards {
-                notes: Vec::new(),
-                error: Some(error.to_string()),
-            },
+            Ok(notes) => {
+                available = left;
+                BlockCards { notes, error: None }
+            }
+            Err(error) => {
+                let mut message = error.to_string();
+                message.truncate(message.floor_char_boundary(4096));
+                BlockCards { notes: Vec::new(), error: Some(message) }
+            }
         });
     }
     Some(write_frame(&Reply::Cards(answers), &[]))
@@ -507,6 +555,31 @@ mod tests {
             assert_eq!(cards[0].error, None);
             assert_eq!(cards[0].notes[0].fields["Title"], title);
         }
+    }
+
+    #[test]
+    fn repeated_cached_notes_share_the_response_budget() {
+        let service = worker();
+        let source = call(r#"model: "M", deck: "D", fields: (Front: "a", Back: "b", Extra: "x" * 65536)"#);
+        let inputs = vec![source.clone(); 70];
+        let first = service.evaluate(None, std::slice::from_ref(&source)).unwrap();
+        assert_eq!(first[0].error, None);
+        let repeated = service.evaluate(None, &inputs).unwrap();
+        assert!(Arc::ptr_eq(&first[0], &repeated[0]));
+        assert_eq!(repeated.last().unwrap().error.as_deref(), Some(OVERFLOW));
+        assert!(repeated.iter().map(|c| c.notes.len() * MAX_TEXT_BYTES).sum::<usize>() <= OUTPUT_BYTES);
+        assert_eq!(service.evaluate(None, &[source]).unwrap(), first);
+    }
+
+    #[test]
+    fn oversized_worker_source_drops_partial_notes_and_keeps_later_sources() {
+        let source = r#"#import "/kastalia.typ": anki-note
+            #for i in range(70) { anki-note(model: "M", deck: "D", fields: (Front: "a", Back: "b", Extra: "x" * 65536)) }"#;
+        let small = call(r#"model: "M", deck: "D", fields: (Front: "ok")"#);
+        let results = worker().evaluate(None, &[source.into(), small]).unwrap();
+        assert_eq!(results[0].error.as_deref(), Some(OVERFLOW));
+        assert!(results[0].notes.is_empty());
+        assert_eq!(results[1].notes[0].fields["Front"], "ok");
     }
 
     #[test]

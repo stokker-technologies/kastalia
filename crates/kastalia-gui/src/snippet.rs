@@ -35,6 +35,7 @@ use sha2::{Digest, Sha256};
 // Local Imports
 use crate::app::Outliner;
 use crate::math::Shown;
+use crate::page::AtRest;
 use crate::theme::TEXT_SIZE;
 use kastalia_domain::markup::{Inline, InlineKind, parse};
 use kastalia_engine::model::BlockInfo;
@@ -76,7 +77,13 @@ pub struct Snippets {
 /// The window and this graph's plugin manager share the worker cache and project.
 pub(crate) struct Evaluator {
     service: Arc<kastalia_math::snippet::Snippets>,
-    project: RwLock<Arc<Project>>,
+    project: RwLock<ProjectState>,
+}
+
+#[derive(Default)]
+struct ProjectState {
+    project: Arc<Project>,
+    current: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -148,11 +155,19 @@ impl Snippets {
     }
 
     /// Typesets with the Typst files of `project` from now on, every snippet on screen again.
-    pub fn set_project(&self, project: Arc<Project>) {
-        if project.fingerprint() != self.evaluator.project().fingerprint() {
-            *self.evaluator.project.write().unwrap_or_else(|e| e.into_inner()) = project;
+    pub fn set_project(&self, project: Arc<Project>, current: bool) {
+        let mut state = self.evaluator.project.write().unwrap_or_else(|e| e.into_inner());
+        state.current = current;
+        if project.fingerprint() != state.project.fingerprint() {
+            state.project = project;
+            drop(state);
             self.retire();
         }
+    }
+
+    /// Keep drawing the last loaded project while sends wait for a complete pass.
+    pub fn project_pending(&self) {
+        self.evaluator.project.write().unwrap_or_else(|e| e.into_inner()).current = false;
     }
 
     /// The workers and cache behind these snippets, for typesetting outside the window, such as exports.
@@ -257,11 +272,17 @@ impl AnkiEvaluator for Evaluator {
 
 impl Evaluator {
     fn project(&self) -> Arc<Project> {
-        self.project.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.project.read().unwrap_or_else(|e| e.into_inner()).project.clone()
+    }
+
+    fn current_project(&self) -> Option<Arc<Project>> {
+        let state = self.project.read().unwrap_or_else(|e| e.into_inner());
+        state.current.then(|| state.project.clone())
     }
 
     fn notes(&self, blocks: &[BlockInfo], remaining: impl Fn() -> kastalia_math::Result<Duration>) -> Vec<Result<Vec<AnkiNote>, String>> {
-        let project = self.project();
+        let syncing = || vec![Err("Typst files are still syncing; try again in a moment".to_owned()); blocks.len()];
+        let Some(project) = self.current_project() else { return syncing() };
         // The renderer compiles each inline separately. Keep those boundaries
         // (including citation selection), then regroup by block for the plugin.
         let mut sources = Vec::new();
@@ -271,11 +292,16 @@ impl Evaluator {
                 return vec![Err(error.to_string()); blocks.len()];
             }
             let start = sources.len();
-            sources.extend(parse(&block.content).iter().filter_map(source));
+            if AtRest::of(&block.content).is_none() {
+                sources.extend(parse(&block.content).iter().filter_map(source));
+            }
             ranges.push(start..sources.len());
         }
         let overlay = (!project.files().is_empty()).then_some(project.as_ref());
         let cards = self.service.evaluate_with_budget(overlay, &sources, &remaining);
+        if self.current_project().is_none_or(|latest| !Arc::ptr_eq(&project, &latest)) {
+            return syncing();
+        }
         blocks
             .iter()
             .zip(ranges)
@@ -314,8 +340,7 @@ fn block_notes(project: &Project, content: &str, cards: &[Arc<BlockCards>]) -> R
         return Err(error.clone());
     }
     let mut hash = Sha256::new();
-    hash.update(project.fingerprint());
-    hash.update(content);
+    hash.update(kastalia_math::cards::fingerprint(Some(project), content));
     Ok(cards
         .iter()
         .flat_map(|c| &c.notes)
@@ -392,7 +417,7 @@ mod tests {
             #let pair() = [#word[A] #anki-note(model: "Word", deck: "Study", fields: (Front: "B"))]"#;
         let reload = |text: &str| {
             std::fs::write(folder.path().join("anki.typ"), text).unwrap();
-            snippets.set_project(Arc::new(Project::load(&folder.path().join("user"), folder.path()).unwrap()));
+            snippets.set_project(Arc::new(Project::load(&folder.path().join("user"), folder.path()).unwrap()), true);
         };
         reload(kinds);
         let mut graph = Graph::in_memory().unwrap();
@@ -404,6 +429,8 @@ mod tests {
             "`#word[raw]` #box[ordinary]",
             "```typst\n#word[example]\n```",
             r"\#word[escaped]",
+            "#columns(2)",
+            "#grid(columns: 2)",
         ];
         let page = graph.create_page("Study", &inputs.map(Outline::new)).unwrap();
         let blocks = graph.children(page).unwrap();
@@ -419,7 +446,8 @@ mod tests {
         assert_eq!(first[0].speak, ["First"]);
         assert_eq!(first[0].tags, ["vocab"]);
         assert_eq!(first[1].fields["Front"], "Second");
-        assert_eq!(first[0].fingerprint.len(), 32);
+        let input = kastalia_math::cards::fingerprint(Some(&evaluator.project()), inputs[0]);
+        assert_eq!(first[0].fingerprint, Sha256::new().chain_update(input).chain_update(0u64.to_le_bytes()).finalize().to_vec());
         assert_ne!(first[0].fingerprint, first[1].fingerprint);
         assert!(results[1].as_ref().unwrap_err().contains("unknown"));
         let pair = results[2].as_ref().unwrap();
@@ -430,6 +458,9 @@ mod tests {
         assert_eq!(other.fields, first[0].fields);
         assert_ne!(other.fingerprint, first[0].fingerprint);
         assert!(results[4..].iter().all(|r| r.as_ref().unwrap().is_empty()));
+        snippets.project_pending();
+        assert_eq!(evaluate(), vec![Err("Typst files are still syncing; try again in a moment".into()); inputs.len()]);
+        reload(kinds);
         assert_eq!(evaluate(), results);
         reload(&kinds.replace("Study", "New"));
         let changed = evaluate();

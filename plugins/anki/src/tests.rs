@@ -53,6 +53,10 @@ struct Fake {
     results: BTreeMap<&'static str, Value>,
     malformed: Option<(&'static str, Vec<u8>)>,
     props: Vec<Property>,
+    reevaluated: Option<Vec<AnkiNote>>,
+    second_search: Option<Value>,
+    refreshed_note: Option<Value>,
+    missing: Option<String>,
     children: BTreeMap<String, Vec<graph::BlockInfo>>,
     offline: bool,
     stale: bool,
@@ -71,6 +75,10 @@ impl Default for Fake {
             log: Default::default(),
             cards: vec![card()],
             props: vec![],
+            reevaluated: None,
+            second_search: None,
+            refreshed_note: None,
+            missing: None,
             children: Default::default(),
             offline: false,
             stale: false,
@@ -145,6 +153,12 @@ impl Host<HttpPostJsonRequest> for Fake {
         }
         let json = match &self.malformed {
             Some((name, data)) if *name == action => data.clone(),
+            _ if action == "findNotes" && self.calls(action).len() == 2 && self.second_search.is_some() => {
+                serde_json::to_vec(&json!({"result":self.second_search,"error":null})).unwrap()
+            }
+            _ if action == "notesInfo" && self.calls(action).len() > 1 && self.refreshed_note.is_some() => {
+                serde_json::to_vec(&json!({"result":self.refreshed_note,"error":null})).unwrap()
+            }
             _ => serde_json::to_vec(&json!({"result":self.results[action],"error":null})).unwrap(),
         };
         Ok(HttpPostJsonResponse { status: 200, json })
@@ -154,21 +168,26 @@ impl Host<HttpPostJsonRequest> for Fake {
 impl Host<EvaluateAnkiNotesRequest> for Fake {
     async fn call(&self, req: EvaluateAnkiNotesRequest) -> Result<EvaluateAnkiNotesResponse> {
         assert!(req.blocks.len() <= 100);
-        let notes = self.cards.iter().filter(|card| req.blocks.contains(&card.block)).cloned().collect();
-        self.log.borrow_mut().batches.push(req.blocks);
-        Ok(EvaluateAnkiNotesResponse { revision: 1, notes })
+        let mut log = self.log.borrow_mut();
+        let cards = if log.batches.is_empty() { &self.cards } else { self.reevaluated.as_ref().unwrap_or(&self.cards) };
+        let notes = cards.iter().filter(|card| req.blocks.contains(&card.block)).cloned().collect();
+        log.batches.push(req.blocks);
+        Ok(EvaluateAnkiNotesResponse {
+            revision: log.batches.len() as u64,
+            notes,
+        })
     }
 }
 
 impl Host<GetOwnPropertiesRequest> for Fake {
     async fn call(&self, req: GetOwnPropertiesRequest) -> Result<GetOwnPropertiesResponse> {
-        assert_eq!(req.blocks, ["b"]);
+        assert_eq!(req.blocks.len(), 1);
         let mut log = self.log.borrow_mut();
         log.reads += 1;
         Ok(GetOwnPropertiesResponse {
             device_key: "local".into(),
             entries: self.props.clone(),
-            revision: log.reads as u64,
+            revision: log.reads as u64 + u64::from(self.stale),
         })
     }
 }
@@ -200,6 +219,9 @@ impl Host<SetBadgeRequest> for Fake {
     async fn call(&self, req: SetBadgeRequest) -> Result<SetBadgeResponse> {
         assert_eq!(req.badge, "sync");
         assert!(req.hover.len() <= 512 && !req.hover.contains(char::is_control));
+        if Some(&req.block) == self.missing.as_ref() {
+            return Err(Error::failure(harmos::Classification::Refused, "stale", "Stale input", ""));
+        }
         self.log.borrow_mut().badges.push(req);
         Ok(SetBadgeResponse {})
     }
@@ -252,6 +274,7 @@ fn card() -> AnkiNote {
     AnkiNote {
         block: "b".into(),
         card_key: "0".into(),
+        fingerprint: vec![1; 32],
         model: "Basic".into(),
         deck: "Default".into(),
         fields: [("Front".into(), "question".into()), ("Back".into(), "answer".into())].into(),
@@ -261,7 +284,7 @@ fn card() -> AnkiNote {
 }
 
 fn remote(back: &str) -> Value {
-    json!([{"noteId":123,"modelName":"Basic","fields":{"Front":{"value":"question"},"Back":{"value":back}},"tags":["learn"]}])
+    json!([{"noteId":123,"modelName":"Basic","fields":{"Front":{"order":0,"value":"question"},"Back":{"order":1,"value":back}},"tags":["learn"]}])
 }
 
 /* === Tests === */
@@ -313,7 +336,7 @@ fn updates_only_changed_fields_and_adds_only_missing_tags() {
     let mut fake = Fake::default();
     fake.results.insert("findNotes", json!([123]));
     let mut note = remote("old");
-    note[0]["fields"]["Private"] = json!({"value":"leave me"});
+    note[0]["fields"]["Private"] = json!({"order":2,"value":"leave me"});
     note[0]["tags"] = json!(["learn", "private"]);
     fake.results.insert("notesInfo", note);
     fake.cards[0].tags.push("extra".into());
@@ -357,23 +380,28 @@ fn changed_on_both_sides_is_reported() {
 }
 
 #[test]
-fn peer_requires_matching_snapshot_even_when_source_changed() {
+fn local_and_peer_receipts_require_a_matching_snapshot_or_first_field() {
     let first = Fake::default();
     first.run();
     let mut peer = first.receipt();
-    peer.device_key = "other".into();
-    for (back, accepted) in [("answer", true), ("different collection", false)] {
-        let mut fake = Fake {
-            props: vec![peer.clone()],
-            ..Default::default()
-        };
-        fake.results.insert("notesInfo", remote(back));
-        fake.cards[0].fields.insert("Back".into(), "edited".into());
-        fake.run();
-        assert_eq!(fake.calls("notesInfo"), [json!({"notes":[123]})]);
-        assert_eq!(fake.calls("findNotes").is_empty(), accepted);
-        assert_eq!(fake.calls("updateNoteFields").len(), usize::from(accepted));
-        assert_eq!(fake.receipt().device_key, "local");
+    for device in ["local", "other"] {
+        peer.device_key = device.into();
+        for (front, model, accepted) in [("question", "Basic", true), ("other", "Basic", false), ("question", "Cloze", false)] {
+            let mut fake = Fake {
+                props: vec![peer.clone()],
+                ..Default::default()
+            };
+            let mut note = remote("remote change");
+            note[0]["fields"]["Front"]["value"] = json!(front);
+            note[0]["modelName"] = json!(model);
+            fake.results.insert("notesInfo", note);
+            fake.cards[0].fields.insert("Back".into(), "edited".into());
+            fake.run();
+            assert_eq!(fake.calls("notesInfo"), [json!({"notes":[123]})]);
+            assert_eq!(fake.calls("findNotes").is_empty(), accepted);
+            assert_eq!(fake.calls("updateNoteFields").len(), usize::from(accepted));
+            assert_eq!(fake.receipt().device_key, "local");
+        }
     }
 }
 
@@ -393,10 +421,13 @@ fn local_missing_then_search() {
 
 #[test]
 fn escapes_search_terms() {
-    assert_eq!(crate::anki::query("My_Type", "A::B", "F*oo", r#"a" \*_:b"#), r#""note:My\_Type" "deck:A\:\:B" "F\*oo:a\" \\\*\_\:b""#);
+    assert_eq!(
+        crate::anki::query("My_Type", "A::B", "F*oo", r#"a" \*_:b"#),
+        r#""note:My\_Type" "deck:A\:\:B" -"deck:A\:\:B::*" "F\*oo:a\" \\\*\_\:b""#
+    );
     let fake = Fake::default();
     fake.run();
-    assert_eq!(fake.calls("findNotes")[0]["query"], r#""note:Basic" "deck:Default" "Front:question""#);
+    assert_eq!(fake.calls("findNotes")[0]["query"], r#""note:Basic" "deck:Default" -"deck:Default::*" "Front:question""#);
 }
 
 #[test]
@@ -465,6 +496,7 @@ fn retries_only_bookkeeping_and_syncs_once() {
     fake.run();
     let log = fake.log.borrow();
     assert_eq!(log.reads, 2);
+    assert_eq!(log.batches, [vec!["b"], vec!["b"]]);
     assert_eq!(log.writes[0].expected_revision, 1);
     assert_eq!(log.writes[1].expected_revision, 2);
     assert_eq!(fake.calls("addNotes").len(), 1);
@@ -478,7 +510,7 @@ fn protects_audio_even_when_card_names_it() {
     fake.results.insert("modelFieldNames", json!(["Front", "Back", "aUdIo"]));
     fake.results.insert("findNotes", json!([123]));
     let mut note = remote("answer");
-    note[0]["fields"]["aUdIo"] = json!({"value":"[sound:old.mp3]"});
+    note[0]["fields"]["aUdIo"] = json!({"order":2,"value":"[sound:old.mp3]"});
     fake.results.insert("notesInfo", note);
     fake.cards[0].fields.insert("aUdIo".into(), "replacement".into());
     fake.run();
@@ -487,8 +519,7 @@ fn protects_audio_even_when_card_names_it() {
     assert!(fake.message().text.contains("1 unchanged"));
 }
 
-#[test]
-fn uploads_direct_child_recording() {
+fn with_recording() -> Fake {
     let mut fake = Fake::default();
     fake.results.insert("modelFieldNames", json!(["Front", "Back", "Audio"]));
     fake.children.insert(
@@ -505,9 +536,26 @@ fn uploads_direct_child_recording() {
             ..Default::default()
         }],
     );
+    fake
+}
+
+#[test]
+fn uploads_direct_child_recording() {
+    let mut fake = with_recording();
+    fake.results.insert("storeMediaFile", json!("kastalia-one-1.mp3"));
     fake.run();
-    assert_eq!(fake.calls("storeMediaFile"), [json!({"filename":"kastalia-one.mp3","data":"AQID"})]);
-    assert_eq!(fake.calls("addNotes")[0]["notes"][0]["fields"]["Audio"], "[sound:kastalia-one.mp3]");
+    assert_eq!(fake.calls("storeMediaFile"), [json!({"filename":"kastalia-one.mp3","data":"AQID","deleteExisting":false})]);
+    assert_eq!(fake.calls("addNotes")[0]["notes"][0]["fields"]["Audio"], "[sound:kastalia-one-1.mp3]");
+    assert!(fake.calls("canAddNotesWithErrorDetail")[0]["notes"][0]["fields"].get("Audio").is_none());
+}
+
+#[test]
+fn rejected_add_never_uploads() {
+    let mut fake = with_recording();
+    fake.results.insert("canAddNotesWithErrorDetail", json!([{"canAdd":false}]));
+    fake.run();
+    assert_eq!(fake.badge().state(), BadgeState::Error);
+    assert!(fake.calls("storeMediaFile").is_empty());
 }
 
 #[test]
@@ -558,7 +606,7 @@ fn bad_responses_never_create_a_link() {
         ("findNotes", b"invalid".to_vec()),
         ("findNotes", br#"{"result":[]}"#.to_vec()),
         ("findNotes", br#"{"result":[],"error":"denied"}"#.to_vec()),
-        ("findNotes", vec![b' '; 512 * 1024 + 1]),
+        ("findNotes", vec![b' '; 4 * 1024 * 1024 + 1]),
         ("canAddNotesWithErrorDetail", br#"{"result":[{"canAdd":false}],"error":null}"#.to_vec()),
         ("addNotes", br#"{"result":[null],"error":null}"#.to_vec()),
     ] {
@@ -594,8 +642,8 @@ fn malformed_note_cannot_mask_audio_or_trigger_a_fallback_add() {
     first.run();
     for body in [
         r#"{"result":[],"error":null}"#,
-        r#"{"result":[{"noteId":456,"modelName":"Basic","tags":[],"fields":{"Front":{"value":"a"},"Back":{"value":"b"}}}],"error":null}"#,
-        r#"{"result":[{"noteId":123,"modelName":"Basic","tags":[],"fields":{"Front":{"value":"a"},"Back":{"value":"b"},"Audio":{"value":"music"},"Audio":{"value":""}}}],"error":null}"#,
+        r#"{"result":[{"noteId":456,"modelName":"Basic","tags":[],"fields":{"Front":{"order":0,"value":"a"},"Back":{"order":1,"value":"b"}}}],"error":null}"#,
+        r#"{"result":[{"noteId":123,"modelName":"Basic","tags":[],"fields":{"Front":{"order":0,"value":"a"},"Back":{"order":1,"value":"b"},"Audio":{"order":2,"value":"music"},"Audio":{"order":2,"value":""}}}],"error":null}"#,
     ] {
         let fake = Fake {
             props: vec![first.receipt()],
@@ -612,26 +660,11 @@ fn malformed_note_cannot_mask_audio_or_trigger_a_fallback_add() {
 
 #[test]
 fn empty_existing_audio_gets_a_recording_only_once() {
-    let mut fake = Fake::default();
-    fake.results.insert("modelFieldNames", json!(["Front", "Back", "Audio"]));
+    let mut fake = with_recording();
     fake.results.insert("findNotes", json!([123]));
     let mut note = remote("answer");
-    note[0]["fields"]["Audio"] = json!({"value":""});
+    note[0]["fields"]["Audio"] = json!({"order":2,"value":""});
     fake.results.insert("notesInfo", note);
-    fake.children.insert(
-        "b".into(),
-        vec![graph::BlockInfo {
-            id: "child".into(),
-            files: vec![graph::File {
-                id: "recording".into(),
-                name: "kastalia-one.mp3".into(),
-                mime: "audio/mpeg".into(),
-                size: 3,
-                hash: "hash".into(),
-            }],
-            ..Default::default()
-        }],
-    );
     fake.run();
     assert_eq!(fake.calls("updateNoteFields")[0]["note"]["fields"], json!({"Audio":"[sound:kastalia-one.mp3]"}));
     let mut peer = fake.receipt();
@@ -644,4 +677,170 @@ fn empty_existing_audio_gets_a_recording_only_once() {
     assert!(fake.calls("storeMediaFile").is_empty());
     assert!(fake.calls("updateNoteFields").is_empty());
     assert!(fake.message().text.contains("1 unchanged"));
+}
+
+#[test]
+fn concurrent_audio_is_preserved_after_upload() {
+    let mut fake = with_recording();
+    fake.results.insert("findNotes", json!([123]));
+    let mut note = remote("old");
+    note[0]["fields"]["Audio"] = json!({"order":2,"value":""});
+    fake.results.insert("notesInfo", note.clone());
+    note[0]["fields"]["Audio"]["value"] = json!("new recording");
+    fake.refreshed_note = Some(note);
+    fake.run();
+    assert_eq!(fake.calls("storeMediaFile").len(), 1);
+    assert_eq!(fake.calls("notesInfo").len(), 2);
+    assert_eq!(fake.calls("updateNoteFields")[0]["note"]["fields"], json!({"Back":"answer"}));
+}
+
+#[test]
+fn malformed_field_objects_are_rejected() {
+    for field in [json!(["", 2]), json!([""]), json!({"value":""}), json!({"value":42,"order":2}), json!({"value":"","order":"2"})] {
+        let mut fake = with_recording();
+        fake.results.insert("findNotes", json!([123]));
+        fake.results.get_mut("notesInfo").unwrap()[0]["fields"]["Audio"] = field;
+        fake.run();
+        assert_eq!(fake.badge().state(), BadgeState::Error);
+        assert!(fake.calls("storeMediaFile").is_empty());
+        assert!(fake.log.borrow().writes.is_empty());
+    }
+}
+
+#[test]
+fn a_single_card_can_change_deck_and_first_field_on_a_peer() {
+    let first = Fake::default();
+    first.run();
+    let mut peer = first.receipt();
+    peer.device_key = "peer".into();
+    let mut fake = Fake { props: vec![peer], ..Default::default() };
+    fake.cards[0].deck = "New".into();
+    fake.cards[0].fields.insert("Front".into(), "edited".into());
+    fake.results.insert("deckNames", json!(["New"]));
+    fake.run();
+    assert!(fake.calls("findNotes").is_empty());
+    assert_eq!(fake.calls("updateNoteFields")[0]["note"]["fields"], json!({"Front":"edited"}));
+    assert!(!fake.message().text.contains("overwriting"));
+}
+
+#[test]
+fn inserted_card_cannot_inherit_the_previous_position() {
+    let first = Fake::default();
+    first.run();
+    let mut fake = Fake {
+        props: vec![first.receipt()],
+        second_search: Some(json!([123])),
+        ..Default::default()
+    };
+    fake.results.insert("addNotes", json!([456]));
+    fake.cards[0].fields.insert("Front".into(), "inserted".into());
+    fake.cards.push(AnkiNote { card_key: "1".into(), ..card() });
+    fake.run();
+    assert_eq!(fake.calls("findNotes").len(), 2);
+    assert_eq!(fake.calls("notesInfo"), [json!({"notes":[123]})]);
+    assert!(fake.calls("updateNoteFields").is_empty());
+    let log = fake.log.borrow();
+    assert_eq!(log.writes.len(), 2);
+    for (write, key, id) in [(&log.writes[0], "0", 456), (&log.writes[1], "1", 123)] {
+        assert_eq!(write.changes[0].card_key, key);
+        assert_eq!(crate::properties::Receipt::parse(&write.changes[0]).unwrap().note, id);
+    }
+    assert_eq!(fake.badge().state(), BadgeState::Sent);
+}
+
+#[test]
+fn a_new_note_can_only_be_claimed_once_across_blocks() {
+    let mut fake = Fake {
+        second_search: Some(json!([123])),
+        ..Default::default()
+    };
+    let mut second = AnkiNote { block: "second".into(), ..card() };
+    second.fields.insert("Back".into(), "replacement".into());
+    fake.cards.push(second);
+    fake.invoke(InvokeCommandRequest {
+        selection: vec!["b".into(), "second".into()],
+        ..Default::default()
+    });
+    assert!(fake.calls("updateNoteFields").is_empty());
+    assert_eq!(fake.log.borrow().writes.len(), 1);
+    assert_eq!(fake.badge().state(), BadgeState::Error);
+    assert_eq!(fake.badge().hover, "Another card in this send matches the same Anki note");
+}
+
+#[test]
+fn edited_or_removed_card_does_not_receive_a_retried_receipt() {
+    for notes in [vec![], vec![AnkiNote { fingerprint: vec![2; 32], ..card() }]] {
+        let fake = Fake {
+            stale: true,
+            reevaluated: Some(notes),
+            ..Default::default()
+        };
+        fake.run();
+        assert_eq!(fake.calls("addNotes").len(), 1);
+        assert_eq!(fake.log.borrow().writes.len(), 1);
+        assert_eq!(fake.log.borrow().writes[0].expected_revision, 1);
+        assert_eq!(fake.badge().state(), BadgeState::Changed);
+        assert_eq!(fake.badge().hover, "Edited while sending; send again");
+    }
+}
+
+#[test]
+fn missing_block_does_not_stop_the_next_card_or_sync() {
+    let mut fake = Fake {
+        missing: Some("gone".into()),
+        sync: true,
+        ..Default::default()
+    };
+    fake.cards.insert(
+        0,
+        AnkiNote {
+            block: "gone".into(),
+            typst_error: Some("block not found".into()),
+            ..Default::default()
+        },
+    );
+    fake.invoke(InvokeCommandRequest {
+        selection: vec!["gone".into(), "b".into()],
+        ..Default::default()
+    });
+    assert_eq!(fake.badge().state(), BadgeState::Sent);
+    assert_eq!(fake.calls("sync").len(), 1);
+    assert_eq!(fake.receipt().block, "b");
+}
+
+#[test]
+fn prose_clears_a_previous_badge() {
+    let fake = Fake { cards: vec![], ..Default::default() };
+    fake.run();
+    assert_eq!(fake.badge().state(), BadgeState::Clear);
+}
+
+#[test]
+fn responses_up_to_the_host_limit_are_accepted() {
+    for extra in [0, 1] {
+        let mut body = serde_json::to_vec(&json!({"result":remote(&"x".repeat(600_000)),"error":null})).unwrap();
+        body.resize(4 * 1024 * 1024 + extra, b' ');
+        let mut fake = Fake {
+            malformed: Some(("notesInfo", body)),
+            ..Default::default()
+        };
+        fake.results.insert("findNotes", json!([123]));
+        fake.run();
+        assert_eq!(fake.calls("updateNoteFields").len(), usize::from(extra == 0));
+    }
+}
+
+#[test]
+fn legacy_receipts_require_a_new_search() {
+    let mut fake = Fake::default();
+    fake.props.push(Property {
+        block: "b".into(),
+        card_key: "0".into(),
+        device_key: "local".into(),
+        value: Some(json!({"v":1, "note":123, "hash":"0".repeat(64)}).to_string()),
+    });
+    fake.run();
+    assert!(fake.calls("notesInfo").is_empty());
+    assert_eq!(fake.calls("findNotes").len(), 1);
+    assert!(crate::properties::Receipt::parse(&fake.receipt()).is_some());
 }

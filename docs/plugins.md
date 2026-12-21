@@ -13,11 +13,24 @@ desktop UI described in [Desktop](#desktop). The desktop host evaluates
 ## Anki Bridge
 
 Build the [Anki Bridge](../plugins/anki/README.md) with `mise run plugin:anki`.
-Install `target/plugins/anki-bridge.kastalia-plugin` in Developer Mode, open
-Anki with AnkiConnect and use **Send to Anki** on a block, selection or page.
+Install `plugins/anki-bridge.kastalia-plugin` from Cargo's target directory
+(default `target/`) in Developer Mode. Open Anki with AnkiConnect and use
+**Send to Anki** on a block, selection or page.
 The guest uses the host's evaluated Typst notes and keeps per-device links
-in its own properties. Run `cargo nextest run -p kastalia-plugin-anki` for
-native tests without Anki or a Wasm target.
+in its own properties. Both local and synced IDs require a matching model
+and a match on the saved fields or first field. Multi-card positions also
+require the source first field to match. Searches exclude subdecks and each
+Anki note can be claimed only once per send. Media uploads preserve existing
+files. AnkiConnect responses can be up to 4 MiB.
+
+The bridge bases receipt writes on the evaluation revision. On a stale
+write it re-evaluates the block and checks the fingerprints and local link
+before retrying the write. An edited block gets a **Changed** badge. A
+block without notes loses its sync badge. A stale badge update for a
+deleted block does not interrupt the rest of the command.
+
+Run `cargo nextest run -p kastalia-plugin-anki` for native tests without
+Anki or a Wasm target.
 
 ## Try the Rust guest
 
@@ -335,8 +348,12 @@ It receives a batch of immutable block snapshots off the GUI thread, calls
 `EvaluationContext::check` between stages and bounds worker waits by `deadline`.
 Each batch uses one snapshot of the open graph's Typst project. The worker
 evaluates the same snippets the outline draws and imports the effective
-`/anki.typ` after the libraries. Saving changes to the project affects the
-next batch after the folder reloads.
+`/anki.typ` after the libraries. Whole-block layouts, embeds and
+fences bypass inline evaluation. While a reload is pending, incomplete or
+failed, every block reports a sync error until a complete project is ready.
+The worker and host each budget 4 MiB for note data, including field names,
+values, tags, speech and estimated container overhead. Cached results count
+on every use. An overflow produces a block error before protobuf expansion.
 
 `EvaluateAnkiNotes` returns notes in request order and, within each block,
 in document order. A block without notes contributes nothing. A missing
@@ -346,8 +363,9 @@ the graph snapshot's revision for a guarded bookkeeping edit.
 
 Each note's `card_key` is its zero-based position in the block as decimal
 text (`"0"`, `"1"`, …). Reordering notes changes which note occupies each key.
-The SHA-256 fingerprint covers the project fingerprint, the original block
-source and the card position. Fields contain Anki HTML limited to text,
+The SHA-256 fingerprint covers the built-in Typst helpers, the project
+fingerprint, the original block source and the card position. Fields contain
+Anki HTML limited to text,
 `<b>`, `<i>`, `<br>` and escaped entities. The `speak` list contains one
 plain-text utterance when supplied and is empty otherwise.
 

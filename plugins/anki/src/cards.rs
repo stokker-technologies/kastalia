@@ -55,6 +55,7 @@ pub enum Change {
     New,
     Updated { conflict: bool },
     Unchanged,
+    Edited,
 }
 
 /* === Traits === */
@@ -63,7 +64,9 @@ pub enum Change {
 
 /* === Public Functions === */
 
-pub async fn send(host: &impl BridgeHost, catalog: &mut Catalog, card: &AnkiNote) -> Outcome<Change> {
+pub async fn send(
+    host: &impl BridgeHost, catalog: &mut Catalog, claimed: &mut BTreeSet<i64>, card: &AnkiNote, group: &[AnkiNote], revision: &mut u64,
+) -> Outcome<Change> {
     if card.fields.is_empty()
         || card.fields.len() > 200
         || card.tags.len() > 100
@@ -75,14 +78,22 @@ pub async fn send(host: &impl BridgeHost, catalog: &mut Catalog, card: &AnkiNote
     let props = properties::read(host, card).await?;
     let mut fields: Fields = card.fields.clone().into_iter().collect();
     let tags: Tags = card.tags.iter().cloned().collect();
-    let source = hash(card, &fields, &tags)?;
-    let existing = locate(host, card, model, &props, &source).await?;
+    let source = hash((&card.model, &fields, &tags))?;
+    // Protobuf maps have no order. Match the first supplied field in model order.
+    let (name, value) = model.iter().find_map(|name| card.fields.get_key_value(name)).ok_or("No Anki fields.")?;
+    if value.trim().is_empty() {
+        return Err(format!("Cannot match an empty {name} field."));
+    }
+    let first = hash((&card.model, name, value))?;
+    let existing = locate(host, card, name, &props, &source, (group.len() > 1).then_some(first.as_str())).await?;
     if let Some((note, _)) = &existing {
         if note.model != card.model || model.iter().any(|key| !note.fields.contains_key(key)) {
             return Err("Anki note does not match the expected model.".into());
         }
+        claim(claimed, note.id)?;
     } else {
         badge(host, &card.block, BadgeState::New, "New Anki note").await?;
+        check_add(host, card, &fields, &tags).await?;
     }
     if let Some(key) = model.iter().find(|key| key.eq_ignore_ascii_case("Audio"))
         && !fields.contains_key(key)
@@ -93,11 +104,25 @@ pub async fn send(host: &impl BridgeHost, catalog: &mut Catalog, card: &AnkiNote
     }
     let (note, change) = match existing {
         Some((mut note, conflict)) => {
+            if fields.iter().any(|(key, value)| key.eq_ignore_ascii_case("Audio") && !value.is_empty() && note.fields[key].is_empty()) {
+                let fresh = anki::info(host, note.id).await?.ok_or("Matched Anki note disappeared.")?;
+                if fresh.model != note.model
+                    || fresh.fields.get(name) != note.fields.get(name)
+                    || model.iter().any(|key| !fresh.fields.contains_key(key))
+                {
+                    return Err("Anki note changed while sending.".into());
+                }
+                note = fresh;
+            }
             let change = update(host, &mut note, fields, tags, conflict).await?;
             (note, change)
         }
         None => {
-            let id = add(host, card, &fields, &tags).await?;
+            let [id]: [i64; 1] = call(host, Action::AddNotes, params(card, &fields, &tags)).await?;
+            if id <= 0 {
+                return Err("Anki did not return a valid note ID.".into());
+            }
+            claim(claimed, id)?;
             for name in model {
                 fields.entry(name.clone()).or_default();
             }
@@ -112,38 +137,46 @@ pub async fn send(host: &impl BridgeHost, catalog: &mut Catalog, card: &AnkiNote
             )
         }
     };
-    let snapshot = hash(card, &note.fields, &note.tags)?;
     let receipt = Receipt {
-        v: 1,
+        v: 2,
         note: note.id,
-        snapshot: (snapshot != source).then_some(snapshot),
+        snapshot: hash((&note.model, &note.fields))?,
+        first: hash((&note.model, name, &note.fields[name]))?,
         hash: source,
     };
-    properties::save(host, card, &props, receipt).await?;
-    Ok(change)
+    if properties::save(host, card, group, revision, &props, receipt).await? { Ok(change) } else { Ok(Change::Edited) }
 }
 
 /* === Private Functions === */
 
+fn claim(claimed: &mut BTreeSet<i64>, id: i64) -> Outcome<()> {
+    if !claimed.insert(id) {
+        return Err("Another card in this send matches the same Anki note".into());
+    }
+    Ok(())
+}
+
 async fn locate(
-    host: &impl BridgeHost, card: &AnkiNote, model: &[String], props: &GetOwnPropertiesResponse, source: &str,
+    host: &impl BridgeHost, card: &AnkiNote, name: &str, props: &GetOwnPropertiesResponse, source: &str, required_first: Option<&str>,
 ) -> Outcome<Option<(Note, bool)>> {
     for local in [true, false] {
         for entry in props.entries.iter().filter(|p| (p.device_key == props.device_key) == local) {
             let Some(receipt) = Receipt::parse(entry) else { continue };
+            if required_first.is_some_and(|first| first != receipt.first) {
+                continue;
+            }
             let Some(note) = anki::info(host, receipt.note).await? else { continue };
-            let matches = note.model == card.model && receipt.matches(&hash(card, &note.fields, &note.tags)?);
-            if local || matches {
+            if note.model != card.model {
+                continue;
+            }
+            let matches = receipt.snapshot == hash((&note.model, &note.fields))?;
+            if matches || (note.fields.contains_key(name) && receipt.first == hash((&note.model, name, &note.fields[name]))?) {
                 return Ok(Some((note, !matches && receipt.hash != source)));
             }
         }
     }
 
-    // Protobuf maps have no order. Use the first supplied field in the model's order.
-    let (name, value) = model.iter().find_map(|name| card.fields.get_key_value(name)).ok_or("No Anki fields.")?;
-    if value.trim().is_empty() {
-        return Err(format!("Cannot match an empty {name} field."));
-    }
+    let value = &card.fields[name];
     let query = anki::query(&card.model, &card.deck, name, value);
     let ids: Vec<i64> = call(host, Action::FindNotes, json!({"query":query})).await?;
     match ids.as_slice() {
@@ -160,19 +193,19 @@ async fn locate(
     }
 }
 
-async fn add(host: &impl BridgeHost, card: &AnkiNote, fields: &Fields, tags: &Tags) -> Outcome<i64> {
-    let params = json!({"notes":[{
+fn params(card: &AnkiNote, fields: &Fields, tags: &Tags) -> serde_json::Value {
+    json!({"notes":[{
         "modelName":card.model, "deckName":card.deck, "fields":fields, "tags":tags,
-    }]});
+    }]})
+}
+
+async fn check_add(host: &impl BridgeHost, card: &AnkiNote, fields: &Fields, tags: &Tags) -> Outcome<()> {
+    let params = params(card, fields, tags);
     let [check]: [Eligibility; 1] = call(host, Action::CanAddNotesWithErrorDetail, &params).await?;
     if !check.can_add || check.error.is_some_and(|s| !s.is_empty()) {
         return Err("Anki cannot add this note. Check for duplicates or empty fields.".into());
     }
-    let [id]: [i64; 1] = call(host, Action::AddNotes, params).await?;
-    if id <= 0 {
-        return Err("Anki did not return a valid note ID.".into());
-    }
-    Ok(id)
+    Ok(())
 }
 
 async fn update(host: &impl BridgeHost, note: &mut Note, fields: Fields, tags: Tags, conflict: bool) -> Outcome<Change> {

@@ -38,6 +38,8 @@ use kastalia_plugin::{ReadAttachmentRequest, graph};
 struct Upload<'a> {
     filename: &'a str,
     data: String,
+    #[serde(rename = "deleteExisting")]
+    delete_existing: bool,
 }
 
 /* === Enums === */
@@ -76,15 +78,14 @@ pub async fn audio(host: &impl BridgeHost, id: &str) -> Outcome<Option<String>> 
 /* === Private Functions === */
 
 fn recording(block: &graph::BlockInfo) -> Option<&graph::File> {
-    block.files.iter().find(|file| {
-        let name = &file.name;
-        file.mime.starts_with("audio/")
-            && name.starts_with("kastalia-")
-            && name.ends_with(".mp3")
-            && name.len() <= 255
-            && !name.contains(['/', '\\', ':', '[', ']', '<', '>', '"', '|', '?', '*'])
-            && !name.contains(char::is_control)
-    })
+    block.files.iter().find(|file| file.mime.starts_with("audio/") && file.name.starts_with("kastalia-") && safe_name(&file.name))
+}
+
+fn safe_name(name: &str) -> bool {
+    name.ends_with(".mp3")
+        && name.len() <= 255
+        && !name.contains(['/', '\\', ':', '[', ']', '<', '>', '"', '|', '?', '*'])
+        && !name.contains(char::is_control)
 }
 
 async fn upload(host: &impl BridgeHost, block: &str, file: &graph::File) -> Outcome<String> {
@@ -105,8 +106,17 @@ async fn upload(host: &impl BridgeHost, block: &str, file: &graph::File) -> Outc
     }
     let data = STANDARD.encode(&attachment.data);
     drop(attachment);
-    let stored: String = call(host, Action::StoreMediaFile, Upload { filename: &file.name, data }).await?;
-    if stored != file.name {
+    let stored: String = call(
+        host,
+        Action::StoreMediaFile,
+        Upload {
+            filename: &file.name,
+            data,
+            delete_existing: false,
+        },
+    )
+    .await?;
+    if !safe_name(&stored) {
         return Err("Anki did not store the expected audio file.".into());
     }
     Ok(format!("[sound:{stored}]"))

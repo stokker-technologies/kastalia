@@ -572,25 +572,20 @@ impl Outliner {
             // A Fenced Block Is Drawn as Its Diagram or Code; Any Other as Its Markup, with Formulas
             // Typeset Only While the Block Is Not Being Edited; the Editor Shows Their Source.
             let scale = crate::format::heading_scale(&node.content);
-            let layout = markup::layout(&node.content).map(|layout| (layout.kind, layout.tracks));
-            let rendered = (!editing).then(|| match Fenced::of(&node.content) {
-                Some(fenced) => Err(AtRest::Fenced(fenced)),
-                None => match kastalia_domain::markup::embed(&node.content) {
-                    Some(embed) => Err(AtRest::Embed(embed)),
-                    None if layout.is_some() => Err(AtRest::Layout(layout.unwrap_or((markup::LayoutKind::Columns, 2)))),
-                    None => Ok((
-                        text::body(
-                            &node.content,
-                            &self.palette,
-                            &self.math,
-                            &self.snippets,
-                            scale,
-                            &text::resolver(graph, self.workspace.index(), &self.typst.project),
-                        ),
+            let rendered = (!editing).then(|| match AtRest::of(&node.content) {
+                Some(special) => Err(special),
+                None => Ok((
+                    text::body(
+                        &node.content,
+                        &self.palette,
+                        &self.math,
+                        &self.snippets,
                         scale,
-                        crate::format::is_heading(&node.content),
-                    )),
-                },
+                        &text::resolver(graph, self.workspace.index(), &self.typst.project),
+                    ),
+                    scale,
+                    crate::format::is_heading(&node.content),
+                )),
             });
             // A Numbered Item Counts the Numbered Items Right Before It Among Its Siblings.
             let numbered = |id: &NodeId| {
@@ -1046,10 +1041,20 @@ impl Outliner {
 }
 
 /// What a block at rest shows instead of its markup.
-enum AtRest {
+pub(crate) enum AtRest {
     Fenced(Fenced),
     Embed(kastalia_domain::markup::Embed),
     Layout((markup::LayoutKind, usize)),
+}
+
+impl AtRest {
+    /// Only ordinary text goes through inline typesetting.
+    pub(crate) fn of(content: &str) -> Option<Self> {
+        Fenced::of(content)
+            .map(Self::Fenced)
+            .or_else(|| markup::embed(content).map(Self::Embed))
+            .or_else(|| markup::layout(content).map(|layout| Self::Layout((layout.kind, layout.tracks))))
+    }
 }
 
 /* === Public Functions === */

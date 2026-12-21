@@ -16,7 +16,6 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 // Third Party Imports
@@ -25,7 +24,9 @@ use sha2::{Digest, Sha256};
 
 // Local Imports
 use crate::{BridgeHost, Outcome};
-use kastalia_plugin::{AnkiNote, GetOwnPropertiesRequest, GetOwnPropertiesResponse, Property, SetOwnPropertiesRequest};
+use kastalia_plugin::{
+    AnkiNote, EvaluateAnkiNotesRequest, GetOwnPropertiesRequest, GetOwnPropertiesResponse, Property, SetOwnPropertiesRequest,
+};
 
 /* === Constants === */
 
@@ -42,9 +43,9 @@ pub struct Receipt {
     // Source fields and tags, in canonical order.
     pub hash: String,
 
-    // Full Anki state includes preserved fields, audio and additional tags.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<String>,
+    // The Anki model and all fields, including preserved values.
+    pub snapshot: String,
+    pub first: String,
 }
 
 /* === Enums === */
@@ -61,18 +62,15 @@ impl Receipt {
         }
         let receipt: Self = serde_json::from_str(value).ok()?;
         let digest = |s: &String| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        (receipt.v == 1 && receipt.note > 0 && digest(&receipt.hash) && receipt.snapshot.as_ref().is_none_or(digest)).then_some(receipt)
-    }
-
-    pub fn matches(&self, current: &str) -> bool {
-        self.snapshot.as_ref().unwrap_or(&self.hash) == current
+        (receipt.v == 2 && receipt.note > 0 && digest(&receipt.hash) && digest(&receipt.snapshot) && digest(&receipt.first))
+            .then_some(receipt)
     }
 }
 
 /* === Public Functions === */
 
-pub fn hash(card: &AnkiNote, fields: &BTreeMap<String, String>, tags: &BTreeSet<String>) -> Outcome<String> {
-    let bytes = serde_json::to_vec(&(&card.model, &card.deck, fields, tags)).map_err(|_| "Cannot fingerprint card.")?;
+pub fn hash(value: impl Serialize) -> Outcome<String> {
+    let bytes = serde_json::to_vec(&value).map_err(|_| "Cannot fingerprint card.")?;
     let mut hex = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
         write!(hex, "{byte:02x}").map_err(|_| "Cannot encode card digest.")?;
@@ -89,13 +87,18 @@ pub async fn read(host: &impl BridgeHost, card: &AnkiNote) -> Outcome<GetOwnProp
     Ok(props)
 }
 
-pub async fn save(host: &impl BridgeHost, card: &AnkiNote, props: &GetOwnPropertiesResponse, receipt: Receipt) -> Outcome<()> {
+/// Only a successful write against the original batch advances its revision.
+/// A retry verifies just this block and cannot rebase the rest of the batch.
+pub async fn save(
+    host: &impl BridgeHost, card: &AnkiNote, group: &[AnkiNote], revision: &mut u64, props: &GetOwnPropertiesResponse, receipt: Receipt,
+) -> Outcome<bool> {
     let value = serde_json::to_string(&receipt).map_err(|_| "Cannot encode Anki link.")?;
-    if local(props).and_then(|p| p.value.as_ref()) == Some(&value) {
-        return Ok(());
+    let unchanged = local(props).and_then(|p| p.value.as_ref()) == Some(&value);
+    if unchanged && props.revision == *revision {
+        return Ok(true);
     }
     let mut request = SetOwnPropertiesRequest {
-        expected_revision: props.revision,
+        expected_revision: *revision,
         changes: vec![Property {
             block: card.block.clone(),
             card_key: card.card_key.clone(),
@@ -103,18 +106,39 @@ pub async fn save(host: &impl BridgeHost, card: &AnkiNote, props: &GetOwnPropert
             value: Some(value),
         }],
     };
-    let result = host.call(request.clone()).await;
-    if result.as_ref().is_err_and(|e| e.code() == "stale") {
-        let fresh = read(host, card).await?;
-        if fresh.device_key != props.device_key || local(&fresh) != local(props) {
-            return Err("Anki link changed during send. Check the card before retrying.".into());
+    if !unchanged {
+        match host.call(request.clone()).await {
+            Ok(saved) => {
+                *revision = saved.revision;
+                return Ok(true);
+            }
+            Err(error) if error.code() == "stale" => {}
+            Err(_) => return Err("Could not save Anki link.".into()),
         }
-        request.expected_revision = fresh.revision;
-        host.call(request).await.map_err(|_| "Could not save Anki link after retry.")?;
-    } else {
-        result.map_err(|_| "Could not save Anki link.")?;
     }
-    Ok(())
+
+    let evaluated =
+        host.call(EvaluateAnkiNotesRequest { blocks: vec![card.block.clone()] }).await.map_err(|_| "Cannot recheck Anki notes.")?;
+    if evaluated.notes.len() != group.len()
+        || evaluated.notes.iter().zip(group).any(|(new, old)| {
+            new.typst_error.is_some() || new.block != old.block || new.card_key != old.card_key || new.fingerprint != old.fingerprint
+        })
+    {
+        return Ok(false);
+    }
+    let fresh = read(host, card).await?;
+    if fresh.device_key != props.device_key || local(&fresh) != local(props) {
+        return Err("Anki link changed during send. Check the card before retrying.".into());
+    }
+    if unchanged {
+        return Ok(fresh.revision == evaluated.revision);
+    }
+    request.expected_revision = evaluated.revision;
+    match host.call(request).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.code() == "stale" => Ok(false),
+        Err(_) => Err("Could not save Anki link after retry.".into()),
+    }
 }
 
 /* === Private Functions === */

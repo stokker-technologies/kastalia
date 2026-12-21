@@ -12,7 +12,8 @@ fields, templates, styling and decks in Anki first.
 2. To build from source, run `mise run plugin:anki` at the repository root
    with the `wasm32-unknown-unknown` Rust target available. The task builds
    the release guest, componentizes it with Harmos and produces
-   `target/plugins/anki-bridge.kastalia-plugin`.
+   `plugins/anki-bridge.kastalia-plugin` under Cargo's target directory
+   (`target/` by default).
 3. In Kastalia, open **Settings › Plugins**, enable **Developer Mode** for
    this unsigned build and install the package. Turn on **Anki Bridge** and
    review its permissions. Developer Mode must remain on for unsigned plugins.
@@ -21,36 +22,50 @@ fields, templates, styling and decks in Anki first.
    menu sends notes from the entire page, including collapsed descendants.
 
 The host evaluates up to 100 blocks per batch and refuses lists of more than
-100 siblings. The bridge limits a command to 1,000 blocks and 1,000 notes.
+100 siblings. Each batch has a 4 MiB budget for evaluated notes, including
+repeated snippets. The bridge limits a command to 1,000 blocks and 1,000 notes.
+If Typst files are still syncing, wait for the reload to finish and try again.
 For a large page or a timeout, send smaller selections. Hover a block badge
 for details. **Waiting** means you need to open Anki and send again.
-There is no background retry.
+There is no background retry. Sending a block that no longer contains
+notes clears its badge.
 
 ## What changes in Anki
 
 The bridge sends model and deck names, HTML fields and tags. It chooses the
 first supplied field in Anki's model order for matching. Use a unique,
 nonempty value. A card can update only the fields it names, and tags are
-only added. A nonempty `Audio` field is always preserved.
+only added. Before filling `Audio`, the bridge reads the Anki note again
+and skips that field if it has been filled. Avoid editing it during a send
+because AnkiConnect reads and writes are separate operations.
 
 If the model has an empty `Audio` field and the card omits it, the bridge
 looks for the first audio attachment named `kastalia-*.mp3` on the block,
-then its direct children. It uploads the file under its original name and
-inserts a sound reference. Use distinct filenames. The bridge ignores
-`speak` and generates no speech.
+then its direct children. The bridge checks add eligibility before uploading
+for a new note. It asks AnkiConnect to keep existing media and uses the
+returned filename in the sound reference. The bridge ignores `speak` and
+generates no speech.
 
 ## Matching and edits
 
-Each note in a block has a positional key. **Reordering notes can change
-which Anki note gets updated.** Keep one note per block when possible.
+1. The bridge tries saved note IDs from this device, then other devices.
+   The model must match and either all Anki fields or the first field must
+   still match the saved values. The snapshot excludes the requested deck.
+   Check the active Anki profile before sending, since different collections
+   can share IDs and first fields.
+2. Keys are positions within the block. In a multi-card block the source
+   first field must also match the receipt for that position. Inserting or
+   reordering cards triggers a search for displaced cards. With only one
+   card, editing the first field can update the linked note directly.
+3. Missing notes, invalid links and older receipts without a first-field
+   hash fall back to a search by model, exact deck (excluding subdecks)
+   and first field. One exact result can be updated. Multiple results or
+   a note already claimed in this send stop that card. With no match, Anki
+   checks eligibility before adding the note.
 
-1. The bridge checks this installation's saved note ID in Anki. Check your
-   active profile before sending, especially after switching collections.
-2. If there's no live local link, an ID from another device must match the
-   saved SHA-256 digest of the expected Anki state, including fields and tags.
-3. Otherwise it searches by model, deck and first field. A single result must
-   have the expected model and exact first field value. Several results stop
-   that card. With no match, Anki checks eligibility before adding the note.
+If the graph changes before a receipt is saved, the bridge checks the
+block's card fingerprints again. **Changed** means the receipt could not
+be confirmed. Check Anki and send the block again.
 
 Kastalia wins when a supplied field differs. The summary flags updates when
 both sides changed. The bridge never deletes notes, moves existing cards
