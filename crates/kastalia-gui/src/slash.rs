@@ -846,7 +846,8 @@ pub fn callout_text(value: &str, kind: CalloutKind, caret: usize) -> (String, us
         let old = callout.kind.function();
         let text = format!("{}#{function}{}", &value[..start], &value[start + 1 + old.len()..]);
         let shifted = if caret > start { (caret + function.len()).saturating_sub(old.len()) } else { caret };
-        return (text, shifted.min(text.len()));
+        let caret = shifted.min(text.len());
+        return (text, caret);
     }
     let opening = format!("#{function}[");
     (format!("{opening}{value}]"), opening.len() + caret.min(value.len()))

@@ -826,7 +826,8 @@ mod tests {
     #[::core::prelude::v1::test]
     fn callouts_typeset_without_an_import() {
         for source in ["#warning[Mind the gap]", "#tip(title: \"Shortcut\")[Press *Tab*]", "#callout(\"example\")[x]"] {
-            assert!(typeset(&request(source)).is_ok(), "{source}");
+            let result = typeset(&request(source));
+            assert!(result.is_ok(), "{source}: {:?}", result.err());
         }
         // A Snippet's Own Definition Still Wins.
         assert!(typeset(&request("#let note(body) = strong(body)\n#note[x]")).is_ok());

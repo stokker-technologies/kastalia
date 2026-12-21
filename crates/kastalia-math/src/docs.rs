@@ -327,7 +327,7 @@ mod tests {
         assert!(sym.len() > 1000, "{}", sym.len());
         assert!(sym.iter().any(|(name, text)| name == "sym.arrow.r" && text == "→"));
         assert!(sym.iter().any(|(name, text)| name == "sym.alpha" && text == "α"));
-        assert!(symbols("emoji").iter().any(|(name, _)| name == "emoji.face"));
+        assert!(symbols("emoji").iter().any(|(name, text)| name.starts_with("emoji.face") && !text.is_empty()));
         assert!(symbols("nope").is_empty());
     }
 

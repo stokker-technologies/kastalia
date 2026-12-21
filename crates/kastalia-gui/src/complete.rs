@@ -488,7 +488,7 @@ pub fn detect(text: &str, cursor: usize) -> Option<Trigger> {
             });
         }
     }
-    if let Some(trigger) = typst_trigger(text, line_start, line) {
+    if let Some(trigger) = typst_trigger(line_start, line) {
         return Some(trigger);
     }
     let hash = line.rfind('#')?;
@@ -623,7 +623,7 @@ fn parameter_items(call: &str, query: &str) -> Vec<Item> {
 
 /// A Typst completion the caret ends: a symbol after `#sym.` or `#emoji.` on the line, or a
 /// parameter name of at least one letter typed inside a call's open parentheses.
-fn typst_trigger(text: &str, line_start: usize, line: &str) -> Option<Trigger> {
+fn typst_trigger(line_start: usize, line: &str) -> Option<Trigger> {
     let (raw, _) = spans(line);
     if raw {
         return None;

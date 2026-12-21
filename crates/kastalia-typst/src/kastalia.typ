@@ -34,8 +34,8 @@
 #let callout(kind, title: none, body) = {
   let color = callout-colors.at(kind, default: muted)
   let name = if title == none { upper(kind.first()) + kind.slice(1) } else { title }
+  // A Block Spans the Text Width by Itself; on a Page of Auto Width It Fits Its Text.
   block(
-    width: 100%,
     above: 0.8em,
     below: 0.8em,
     fill: color.lighten(91%),
