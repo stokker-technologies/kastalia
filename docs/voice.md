@@ -15,10 +15,10 @@ system keychain) and enable the Cloud Text-to-Speech API and the Cloud Translati
 project. The same page sets the speaking rate for new clips.
 
 - `/text-to-speech` (also **Graph > Text to Speech…**) speaks the selection, or the block's text
-  when nothing is selected. Pick the language and voice; both are remembered, one voice per
-  language. **Add Audio** adds the clip as an audio file block under the block. A clip with the
-  same text, language, voice and rate that is already in the graph, or in this device's cache, is
-  reused instead of being made again.
+  when nothing is selected. **Add Audio** adds the clip as an audio file block under the block.
+  Kastalia then remembers the language and its voice, including an automatically selected voice.
+  Cancelling leaves the saved choices alone. Kastalia reuses a clip from the graph or this
+  device's cache when its text, language, voice and rate match.
 - `/translate` (also **Graph > Translate…**) translates as you type. **From** can detect the
   language, the arrow swaps the languages, and the pair is remembered for each graph on this
   device. **Insert** writes the translation at the caret, or in place of the selection.
@@ -106,3 +106,8 @@ Neither cache stores the API key.
 to Speech last used and the speaking rate from Settings, at most 200 cards a run. A word already spoken comes from the
 device cache instead of Google. Each clip is added under its block as Text to Speech adds it, so Send to Anki uploads
 it to the note's Audio field.
+
+All notes on a block share its clip. If they speak different words, give each its own block.
+Kastalia skips those blocks, text over 5,000 UTF-8 bytes and blocks that change while audio is
+being made. A change to the Typst project or switching graphs also prevents stale clips from
+being attached. You can undo all clips added by one run together.

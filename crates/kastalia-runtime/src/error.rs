@@ -38,6 +38,9 @@ pub enum Error {
     #[error("the graph is read-only")]
     ReadOnly,
 
+    #[error("the original graph is no longer open")]
+    StaleSession,
+
     #[error("the graph changed since the plugin read it")]
     StaleRevision,
 

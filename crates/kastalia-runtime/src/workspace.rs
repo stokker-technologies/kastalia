@@ -127,6 +127,51 @@ pub struct QueryScope {
     pub rows: usize,
 }
 
+/// Stage blob writes on a worker for one open graph. No graph changes until commit.
+pub struct FileBatch {
+    session: std::sync::Weak<()>,
+    graph: NodeId,
+    blobs: Arc<dyn BlobStore>,
+    files: BTreeMap<NodeId, Vec<File>>,
+}
+
+impl FileBatch {
+    pub fn belongs_to(&self, workspace: &Workspace) -> bool {
+        self.session.ptr_eq(&Arc::downgrade(&workspace.session)) && self.graph == workspace.store.graph_id()
+    }
+
+    pub fn stage(&mut self, parent: NodeId, name: &str, bytes: &[u8]) -> Result<()> {
+        let file = store_file(self.blobs.as_ref(), name, bytes)?;
+        self.files.entry(parent).or_default().push(file);
+        Ok(())
+    }
+
+    /// Discard files for parents that changed while the worker ran.
+    pub fn retain(&mut self, mut keep: impl FnMut(NodeId) -> bool) {
+        self.files.retain(|parent, _| keep(*parent));
+    }
+
+    /// Validate each insertion before combining independent parents into one undo step.
+    pub fn commit(self, workspace: &mut Workspace) -> Result<()> {
+        if !self.belongs_to(workspace) {
+            return Err(Error::StaleSession);
+        }
+        if self.files.is_empty() {
+            return Ok(());
+        }
+        let patch = workspace.read(|graph| -> Result<_> {
+            let mut ops = Vec::new();
+            for (parent, files) in self.files {
+                let edit = Edit::from(kastalia_domain::file_block::insert(graph, parent, files)?);
+                edit.check(graph)?;
+                ops.extend(edit.ops());
+            }
+            Ok(kastalia_domain::Patch { ops })
+        })?;
+        workspace.apply(patch)
+    }
+}
+
 /// Read-only access to the live settings registers without borrowing the workspace across an await.
 pub struct PluginSettings {
     session: std::sync::Weak<()>,
@@ -1062,19 +1107,18 @@ impl Workspace {
         self.place_files(block, &files)
     }
 
+    pub fn file_batch(&self) -> FileBatch {
+        FileBatch {
+            session: Arc::downgrade(&self.session),
+            graph: self.store.graph_id(),
+            blobs: self.blob_store(),
+            files: BTreeMap::new(),
+        }
+    }
+
     /// Puts the bytes of `files` in the blob store and returns their rows, named as given.
     fn store_files(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<File>> {
-        let mut rows = Vec::with_capacity(files.len());
-        for (name, bytes) in files {
-            rows.push(File {
-                id: FileId::generate(),
-                hash: self.blobs.put(bytes)?,
-                name: name.clone(),
-                mime: mime(name).to_owned(),
-                size: bytes.len() as u64,
-            });
-        }
-        Ok(rows)
+        files.iter().map(|(name, bytes)| store_file(self.blobs.as_ref(), name, bytes)).collect()
     }
 
     /// Adds a file block for each file at `paths` under `parent`, under its file name, like
@@ -1495,6 +1539,16 @@ fn snake(name: &str) -> String {
         out.extend(c.to_lowercase());
     }
     out
+}
+
+fn store_file(blobs: &dyn BlobStore, name: &str, bytes: &[u8]) -> Result<File> {
+    Ok(File {
+        id: FileId::generate(),
+        hash: blobs.put(bytes)?,
+        name: name.to_owned(),
+        mime: mime(name).to_owned(),
+        size: bytes.len() as u64,
+    })
 }
 
 /// The names and bytes of the files at `paths`.
