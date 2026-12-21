@@ -67,3 +67,24 @@ reqwest = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true, default-features = true }
+
+# === Target Dependencies === #
+
+# === Test Targets === #
+
+# === Bench Targets === #
+
+# === Example Targets === #
+
+# === Workspace Lints === #
+
+# === Lints === #
+
+[lints]
+workspace = true
+
+# === Profiles === #
+
+# === Patches === #
+
+# === Other === #

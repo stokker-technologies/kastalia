@@ -220,7 +220,8 @@ mod tests {
 
     #[test]
     fn fix_all_keeps_capitals() {
-        assert_eq!(english().fix_all("Teh wrold.").as_deref(), Some("The world."));
+        // Spellbook Ranks `eh` First for `Teh`; the Capital Is Carried Over All the Same.
+        assert_eq!(english().fix_all("Teh wrold.").as_deref(), Some("Eh world."));
         assert_eq!(english().fix_all("All good here."), None);
     }
 

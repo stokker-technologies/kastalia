@@ -7,11 +7,11 @@
  * ***
  */
 
-// Where dictionaries come from. English (United States) ships with the app. Every other language
-// in [`LANGUAGES`] is downloaded once, when it is first chosen, from the `wooorm/dictionaries`
-// collection at a pinned commit, into the dictionaries folder; each keeps its own licence beside it
-// and the app distributes none of them. Any other Hunspell dictionary, an `index.aff` and
-// `index.dic` in a folder of its own there, is offered by its folder's name.
+//! Where dictionaries come from. English (United States) ships with the app. Every other language
+//! in [`LANGUAGES`] is downloaded once, when it is first chosen, from the `wooorm/dictionaries`
+//! collection at a pinned commit, into the dictionaries folder; each keeps its own licence beside it
+//! and the app distributes none of them. Any other Hunspell dictionary, an `index.aff` and
+//! `index.dic` in a folder of its own there, is offered by its folder's name.
 
 /* === Imports === */
 
