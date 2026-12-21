@@ -40,8 +40,10 @@ For a project with both libraries and a root template, the default export starts
 
 ```typst
 #import "/kastalia.typ": *            // the built-in helpers and default template
+#set bibliography(style: "chicago-author-date")
 #import "/.kastalia-user-lib.typ": *  // user definitions when both libraries exist
 #import "/lib.typ": *                 // effective library when present
+#import "/anki.typ": *                // effective Anki note kinds when present
 #import "/template.typ": *            // the chosen template, whose names win
 #set document(title: "Page Title")
 #show: template.with(title: "Page Title", properties: (("status", "draft"), ))
@@ -72,3 +74,29 @@ outlined, drawn in the light theme's colours; a diagram that does not draw is pr
 The PDF worker receives the document, project files, attached images and bundled fonts.
 It cannot read other host files or access packages, the network or the clock through Typst.
 A timeout or worker failure stops the export. Compilation errors name the file and line.
+
+## Citations and References
+
+Kastalia uses the project's effective `bibliography.yml` for outline citations and
+Typst code, including quote attributions. A PDF with citations ends with one
+native Typst bibliography containing the works cited across all exported pages.
+Kastalia supplies the `bibliography` call in the body. A template can style it
+with ordinary set and show rules before it places `body`.
+
+```typst
+#let template(title: none, properties: (), body) = {
+  set bibliography(title: [Sources], style: "ieee")
+  set cite(style: "ieee")
+  show bibliography: set text(size: 10pt)
+  if title != none { heading(title) }
+  body
+}
+```
+
+The default is Chicago author-date. Omit the `set cite` rule to inherit the
+bibliography's style, or use it to style citations separately. For a title change
+alone, use `set bibliography(title: [Works cited])`. Use `title: none` to omit
+the heading. Do not add a second bibliography call for the same file.
+
+Export reports malformed entries with the key and line when available. It
+keeps independently readable sources and prints unresolved citations as written.

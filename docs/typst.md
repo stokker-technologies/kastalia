@@ -24,7 +24,7 @@ copies of `typst.toml` and `lib.typ`.
 | `templates/<name>.typ` | Named PDF template in Page Settings |
 | `templates/<name>/template.typ` | Named PDF template with its own sibling modules and assets |
 | `bibliography.yml` | Hayagriva sources for use with Typst |
-| `anki.typ` | Entry point reserved for Anki integration |
+| `anki.typ` | [Anki note kinds](#anki-notes) for card evaluation, available by import in blocks and PDF exports |
 
 Other modules, images, fonts and data may live in subfolders. For example, put this in
 `lib.typ` and use `#callout[Check the units]` in a block.
@@ -65,11 +65,6 @@ diaz2020:
     issue: 3
 ```
 
-In a typeset block, write `@diaz2020` or `#cite(<diaz2020>)`. A label defined in
-the block takes precedence. Snippets use Chicago author-date and omit the reference
-list. Only literal targets in the block are selected. For keys that cannot follow
-`@`, use `#cite(label("a/b"))`. Computed keys cannot be selected in advance.
-
 A graph file replaces the personal file in the overlay. If only the personal file
 exists, adding or importing sources requires an explicit choice. Copying the personal
 file shares its entire contents, including comments, with graph members. Starting
@@ -90,6 +85,36 @@ in an editor, reload it before retrying. Read-only members cannot add sources.
 Independent additions merge by key during sync. Conflicting changes to one key or
 text that cannot be merged without loss follow the normal conflict-copy rules.
 
+## Citations
+
+Write `@diaz2020` to cite a source in a block. Add a supplement in brackets, as in
+`@diaz2020[p. 7]`. The outline and typeset snippets use Chicago author-date.
+
+Kastalia checks the graph's block labels first, then the effective bibliography.
+If a block owns the name, `@name` shows the block text and `@name[text]` shows
+the supplied text. If both a block and a source own it, the reference is ambiguous.
+The app shows it as written in red, and PDF export reports the clash and prints the original reference. Rename the block
+or the source to resolve it. Unknown references stay as written. Automatically
+generated block labels avoid source keys.
+
+Inside Typst code, use `@diaz2020` or `#cite(<diaz2020>)`. A label defined in
+the snippet takes precedence there. For keys that cannot follow `@`, use
+`#cite(label("a/b"))`. Snippets select literal targets in the block and omit the
+reference list. Computed keys cannot be selected in advance.
+
+A block quote places its attribution on a separate line. A label alone uses
+Typst's prose citation form. Use content in brackets to supply your own wording
+or a supplement.
+
+```typst
+#quote(block: true, attribution: <diaz2020>)[A quotation.]
+#quote(block: true, attribution: [@diaz2020[p. 7]])[A quotation.]
+#quote(block: true, attribution: [See #cite(<diaz2020>)])[A quotation.]
+```
+
+PDF export lists the cited works at the end of the document. See
+[PDF templates](pdf-templates.md#citations-and-references) for styling.
+
 ## Built-in Helpers
 
 Every snippet and PDF worker serves the same [built-in module](../crates/kastalia-typst/src/kastalia.typ)
@@ -104,10 +129,57 @@ or a project module such as `anki.typ`, import the helpers where you use them.
 The root path is reserved. Both user and graph copies of `kastalia.typ` at the root are
 skipped and reported. A file such as `modules/kastalia.typ` remains an ordinary module.
 
-For the Anki integration, use the same `Project::load(user, graph)` snapshot, resolve
-`ANKI` in `Project::files()`, and send the snapshot to a bounded worker. Use the content
-fingerprint in cache keys. Reload on changes to either folder. The project loader never
-evaluates `anki.typ` or runs code from a graph in the application process.
+## Anki Notes
+
+Define note kinds as Typst functions in `typst/anki.typ`. To show cards in blocks and
+PDF exports, add `#import "anki.typ": *` to `lib.typ`. To bring in just the kinds you
+need, name them in the import, for example `#import "anki.typ": basic, cloze`.
+
+Blocks and PDFs load the personal library first and the graph library second.
+An unused `anki.typ` cannot override library names or break rendering. With an
+explicit import, normal Typst scope and definition order apply. PDFs also load
+the built-in helpers first and the chosen template last.
+
+Card evaluation imports the effective `/anki.typ` when present, after both libraries
+and before the block. It works even if neither library imports the kinds. As with
+snippets, only literal citations in the block select bibliography entries.
+
+`anki-note` takes non-empty strings for `model` and `deck` and a dictionary of `fields`.
+Use strings, numbers or content with text, line breaks, bold and italic. Text is escaped
+for HTML. A value of `none` omits a field. At least one field must remain. The first two
+appear inline. Optional `speak` gives plain text for speech and `tags` takes an array of
+strings. Match the model and field names in Anki. Use plain text without markup
+for model, deck, field names, speech and tags. Each note can have up to 200 fields
+and 100 tags. Each string, including each field after HTML escaping, can use up to
+64 KiB of UTF-8. Invalid metadata rejects all notes in that block.
+
+```typst
+#import "/kastalia.typ": anki-note
+
+#let ru-noun(gender: none, noun, translation) = anki-note(
+  model: "Russian · Noun", deck: "Russian", speak: noun,
+  fields: (Noun: noun, Translation: translation, Gender: gender),
+)
+
+#let ru-verb(forms: (), verb, translation) = {
+  let persons = ("я", "ты", "он", "мы", "вы", "они")
+  assert(forms.len() == 6, message: "Supply six verb forms")
+  anki-note(
+    model: "Russian · Verb", deck: "Russian", speak: verb,
+    fields: (Verb: verb, Translation: translation, ..persons.zip(forms).to-dict()),
+  )
+}
+```
+
+Use the functions directly in a block.
+
+```typst
+#ru-noun(gender: "f")[душа][soul]
+#ru-verb(forms: ("читаю", "читаешь", "читает", "читаем", "читаете", "читают"))[читать][to read]
+```
+
+For stock note types, copy the [starter kinds](../crates/kastalia-typst/src/anki-starter.typ)
+into `anki.typ`. Creating a starter project leaves this file alone.
 
 ## What Travels
 

@@ -27,6 +27,7 @@ publish.workspace = true
 
 [dependencies]
 # Local
+kastalia-bibliography = { workspace = true }
 kastalia-blobs = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-ink = { workspace = true }
@@ -39,6 +40,7 @@ kastalia-typst = { workspace = true }
 thiserror = { workspace = true, default-features = true }
 
 # Logging
+tracing = { workspace = true }
 
 # Utilities
 time = { workspace = true }

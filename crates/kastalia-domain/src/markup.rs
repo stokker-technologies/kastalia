@@ -799,7 +799,7 @@ impl<'a> Parser<'a> {
         let Some(name) = reference_at(rest) else { return false };
         let after = self.cursor + 1 + name.len();
         if self.text[after..self.end].starts_with('[')
-            && let Some(close) = scan(&self.text[..self.end], after, ']')
+            && let Some(close) = scan(&self.text[..self.end], after, Bracket::Custom)
         {
             let shown = self.text[after + 1..close].to_owned();
             let kind = InlineKind::Label { name: name.to_owned(), custom: true };
@@ -985,13 +985,13 @@ pub fn call(text: &str, at: usize) -> Option<Call<'_>> {
     let mut cursor = at + 1 + name_end;
     let mut args = None;
     if text[cursor..].starts_with('(') {
-        let close = scan(text, cursor, ')')?;
+        let close = scan(text, cursor, Bracket::Arguments)?;
         args = Some(&text[cursor + 1..close]);
         cursor = close + 1;
     }
     let mut bodies = Vec::new();
     while text[cursor..].starts_with('[') {
-        let close = scan(text, cursor, ']')?;
+        let close = scan(text, cursor, Bracket::Content)?;
         bodies.push(cursor + 1..close);
         cursor = close + 1;
     }
@@ -1029,7 +1029,7 @@ pub fn call_tokens(text: &str) -> Vec<CallToken> {
                         kind: CallTokenKind::Function,
                     });
                     if text[after..].starts_with('(')
-                        && let Some(close) = scan(text, after, ')')
+                        && let Some(close) = scan(text, after, Bracket::Arguments)
                     {
                         code_tokens(text, after + 1..close, &mut out);
                         index = close + 1;
@@ -1501,7 +1501,7 @@ fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
             }
             index += len;
         } else if c == '[' {
-            let Some(close) = scan(text, index, ']').filter(|close| *close < range.end) else { break };
+            let Some(close) = scan(text, index, Bracket::Content).filter(|close| *close < range.end) else { break };
             for token in call_tokens(&text[index + 1..close]) {
                 out.push(CallToken {
                     range: token.range.start + index + 1..token.range.end + index + 1,
@@ -1515,10 +1515,20 @@ fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
     }
 }
 
-/// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
-/// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
-/// it is markup: escapes, raw and math spans are skipped. Brackets of every kind must balance.
-fn scan(text: &str, open: usize, close: char) -> Option<usize> {
+enum Bracket {
+    Arguments,
+    Content,
+    Custom,
+}
+
+/// The byte of the matching bracket. Typst content can contain nested calls,
+/// as in a quote attribution. Custom text in `@name[…]` is plain and leaves
+/// such calls to the inline parser, so a timestamp remains interactive.
+fn scan(text: &str, open: usize, bracket: Bracket) -> Option<usize> {
+    let close = match bracket {
+        Bracket::Arguments => ')',
+        Bracket::Content | Bracket::Custom => ']',
+    };
     let mut stack = vec![close];
     let mut index = open + 1;
     let bytes = text.as_bytes();
@@ -1534,6 +1544,15 @@ fn scan(text: &str, open: usize, close: char) -> Option<usize> {
                 let end = text[index + 1..].find(c)?;
                 index += end + 2;
                 continue;
+            }
+            '#' if markup && !matches!(bracket, Bracket::Custom) => {
+                let rest = &text[index + 1..];
+                let name = name_len(rest);
+                if name > 0 && rest[name..].starts_with('(') {
+                    stack.push(')');
+                    index += name + 2;
+                    continue;
+                }
             }
             '"' if !markup => {
                 let mut at = index + 1;
@@ -2187,6 +2206,18 @@ mod tests {
         assert_eq!(script::map("n+1", true).as_deref(), Some("ⁿ⁺¹"));
         // A Letter With No Subscript Form Is Left to Typst.
         assert_eq!(parse("x#sub[q]")[1].kind, InlineKind::Typst);
+    }
+
+    #[test]
+    fn block_quotes_keep_their_attributions_in_one_typst_run() {
+        for attribution in ["[@k]", "[#cite(<k>)]", "<k>", r#"[#cite(label("a]b"), supplement: [p. 7])]"#] {
+            let quote = format!("#quote(block: true, attribution: {attribution})[Words]");
+            let runs = parse(&quote);
+            assert_eq!(runs.len(), 1, "{quote}");
+            assert_eq!(runs[0].kind, InlineKind::Typst);
+            assert_eq!(runs[0].text, quote);
+            assert_eq!(runs[0].source, 0..quote.len());
+        }
     }
 
     #[test]

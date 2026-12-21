@@ -221,6 +221,9 @@ pub struct Outliner {
 
     /// The Add Bibliography Source dialog.
     pub(crate) source_form: crate::sources::SourceForm,
+
+    /// The Text to Speech and Translate dialogs.
+    pub(crate) voice: crate::voice::VoiceForm,
     pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
     // The in-window menu bar; macOS shows the menus in the system bar instead.
@@ -405,6 +408,7 @@ impl Outliner {
         };
         let page_form = crate::page_settings::PageForm::new(window, cx);
         let source_form = crate::sources::SourceForm::new(window, cx);
+        let (voice, voice_subscriptions) = crate::voice::VoiceForm::new(window, cx);
         let page_list = crate::page_list::PageList::new(window, cx);
         let task_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
@@ -432,6 +436,7 @@ impl Outliner {
             }),
         ];
         subscriptions.extend(page_form.fields().map(|field| cx.subscribe_in(&field, window, Self::on_page_field)));
+        subscriptions.extend(voice_subscriptions);
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
         let is_reader = reader.is_some();
         let settings = reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml")))).unwrap_or_default();
@@ -523,6 +528,7 @@ impl Outliner {
             title_input,
             page_form,
             source_form,
+            voice,
             page_list,
             task_filter,
             focus,
@@ -2104,6 +2110,8 @@ impl Render for Outliner {
             )
             .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
             .on_action(cx.listener(|this, _: &crate::sources::AddBibliographySource, window, cx| this.open_add_source(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::voice::TextToSpeech, window, cx| this.open_text_to_speech(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::voice::Translate, window, cx| this.open_translate(window, cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenTypstFolder, _, cx| this.open_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenUserTypstFolder, _, cx| this.open_user_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
@@ -3186,18 +3194,37 @@ pub(crate) mod tests {
             first
         });
         let run = (block, 7);
-        act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.hover_link(run, Some("odyssey".into()), gpui_kit::point(px(40.), px(40.)), window, cx))
-        });
+        let bounds = gpui_kit::Bounds::new(gpui_kit::point(px(20.), px(30.)), gpui_kit::size(px(300.), px(20.)));
+        let hover = |cx: &mut TestAppContext, title: Option<&str>, x: f32, y: f32| {
+            let title = title.map(str::to_owned);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| this.hover_link(run, bounds, title, gpui_kit::point(px(x), px(y)), window, cx))
+            });
+        };
+        hover(cx, Some("odyssey"), 40., 40.);
         outliner.read_with(cx, |this, _| assert!(!this.link_preview.as_ref().unwrap().shown, "the card waits for the pointer to rest"));
         cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         outliner.read_with(cx, |this, _| assert!(this.link_preview.as_ref().unwrap().shown));
-        outliner.update(cx, |this, cx| assert!(this.render_link_preview(cx).is_some(), "the card is drawn"));
-        act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.hover_link(run, None, gpui_kit::point(px(400.), px(400.)), window, cx))
-        });
-        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "leaving the link closes it"));
+        outliner.update(cx, |this, cx| assert!(this.render_link_card(cx).is_some(), "the card is drawn"));
+        hover(cx, None, 60., 40.);
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "moving off the link within its run closes it"));
+
+        // Leaving the run for anywhere else, where no run hears the pointer, closes it too.
+        hover(cx, Some("odyssey"), 40., 40.);
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        outliner.update(cx, |this, cx| this.pointer_moved(gpui_kit::point(px(45.), px(42.)), cx));
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.as_ref().unwrap().shown, "moving within the run keeps it"));
+        outliner.update(cx, |this, cx| this.pointer_moved(gpui_kit::point(px(40.), px(400.)), cx));
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "leaving the run closes it"));
+
+        // Leaving before the wait ends means it never shows.
+        hover(cx, Some("odyssey"), 40., 40.);
+        outliner.update(cx, |this, cx| this.pointer_moved(gpui_kit::point(px(400.), px(40.)), cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "a link left early never previews"));
     }
 
     #[gpui_kit::test]

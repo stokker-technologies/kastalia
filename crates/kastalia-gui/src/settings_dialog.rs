@@ -176,13 +176,14 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                let [appearance, editor_page, sidebar_page, typst_page, graphs, server, security, updates] = pages(&entity, window, cx);
+                let [appearance, editor_page, sidebar_page, typst_page, voice_page, graphs, server, security, updates] =
+                    pages(&entity, window, cx);
                 Settings::new("settings")
                     .state(&state)
                     .sidebar_width(sidebar)
                     .with_group_variant(GroupBoxVariant::Outline)
                     .section(SettingSection::new("General").page(appearance).page(editor_page).page(sidebar_page))
-                    .section(SettingSection::new("Content").page(typst_page))
+                    .section(SettingSection::new("Content").page(typst_page).page(voice_page))
                     .section(SettingSection::new("System").page(graphs).page(server).page(security).page(updates))
                     .into_any_element()
             }
@@ -201,12 +202,13 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
 /* === Private Functions === */
 
 /// Every page, in the order the page list shows them.
-fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 8] {
+fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 9] {
     [
         appearance(entity),
         editor(entity),
         sidebar(entity),
         typst(entity),
+        crate::voice::settings_page(entity, cx),
         graphs(entity),
         crate::server_settings::settings_page(entity, cx),
         crate::security::settings_page(entity, window, cx),

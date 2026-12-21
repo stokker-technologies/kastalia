@@ -6227,7 +6227,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "criterion",
  "kastalia-engine",
@@ -6241,9 +6241,10 @@ dependencies = [
 
 [[package]]
 name = "kastalia-bibliography"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "hayagriva",
+ "kastalia-domain",
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "typst-syntax",
@@ -6252,7 +6253,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-blobs"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "harmos-storage",
  "object_store",
@@ -6264,7 +6265,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-crypto"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argon2",
  "bip39",
@@ -6280,7 +6281,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-diagram"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "criterion",
  "d2-rs-core",
@@ -6298,7 +6299,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-domain"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "criterion",
  "harmos-runtime",
@@ -6310,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-engine"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "criterion",
  "kastalia-blobs",
@@ -6330,10 +6331,11 @@ dependencies = [
 
 [[package]]
 name = "kastalia-export"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bincode",
  "criterion",
+ "kastalia-bibliography",
  "kastalia-blobs",
  "kastalia-domain",
  "kastalia-ink",
@@ -6343,6 +6345,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tracing",
  "typst",
  "typst-layout",
  "typst-pdf",
@@ -6350,7 +6353,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-gui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "gpui-kit",
  "image",
@@ -6371,6 +6374,7 @@ dependencies = [
  "kastalia-transport",
  "kastalia-typst",
  "kastalia-update",
+ "kastalia-voice",
  "notify-rust",
  "regex",
  "robius-authentication",
@@ -6393,7 +6397,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-import"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "kastalia-domain",
  "kastalia-runtime",
@@ -6408,7 +6412,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-ink"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "criterion",
@@ -6418,7 +6422,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-math"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bincode",
  "criterion",
@@ -6426,6 +6430,7 @@ dependencies = [
  "kastalia-typst",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "typst",
@@ -6435,7 +6440,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-mcp"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "criterion",
@@ -6457,7 +6462,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-media"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cc",
  "cpal",
@@ -6476,7 +6481,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-plugin"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "harmos",
  "harmos-protocol",
@@ -6486,7 +6491,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-plugins"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "semver",
  "serde",
@@ -6496,7 +6501,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-protocol"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "harmos",
  "harmos-protocol",
@@ -6515,7 +6520,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-registry"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "kastalia-runtime",
  "kastalia-typst",
@@ -6531,7 +6536,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-runtime"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "criterion",
  "harmos-runtime",
@@ -6553,7 +6558,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-server"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "flate2",
@@ -6589,7 +6594,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-storage"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "harmos-storage",
  "kastalia-domain",
@@ -6605,7 +6610,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-transport"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "http",
  "hyper-rustls",
@@ -6625,7 +6630,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-typst"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "kastalia-bibliography",
  "notify 8.2.2",
@@ -6637,7 +6642,7 @@ dependencies = [
 
 [[package]]
 name = "kastalia-update"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -6656,10 +6661,26 @@ dependencies = [
 
 [[package]]
 name = "kastalia-update-helper"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kastalia-voice"
+version = "0.1.9"
+dependencies = [
+ "base64 0.22.1",
+ "lru 0.19.2",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

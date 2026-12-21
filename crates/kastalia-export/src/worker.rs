@@ -18,7 +18,7 @@ use std::time::Duration;
 use kastalia_math::snippet::{Limited, run_worker};
 use kastalia_typst::Files;
 
-use crate::{Compiler, Error, Prepared, Result, Standard, Template};
+use crate::{Compiler, Error, Pdf, Prepared, Result, Standard, Template};
 
 /* === Constants === */
 
@@ -41,15 +41,15 @@ pub fn dispatch() -> Option<ExitCode> {
 
 /* === Private Functions === */
 
-pub(super) fn export(prepared: &Prepared, files: &Files, entry: Option<&str>, standard: Standard) -> Result<Vec<u8>> {
+pub(super) fn export(prepared: &Prepared, files: &Files, entry: Option<&str>, standard: Standard) -> Result<Pdf> {
     ask(Some((prepared, entry)), files, "", standard, TIME_LIMIT)
 }
 
 pub(super) fn figure(svg: &str, standard: Standard) -> Result<Vec<u8>> {
-    ask(None, &Files::new(), svg, standard, TIME_LIMIT)
+    ask(None, &Files::new(), svg, standard, TIME_LIMIT).map(|pdf| pdf.bytes)
 }
 
-fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standard: Standard, timeout: Duration) -> Result<Vec<u8>> {
+fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standard: Standard, timeout: Duration) -> Result<Pdf> {
     // An Unregistered Application Would Open a Second Window Instead of a Worker.
     #[cfg(not(test))]
     if !REGISTERED.load(std::sync::atomic::Ordering::Acquire) {
@@ -87,7 +87,7 @@ fn serve() -> ExitCode {
     let compiler = Compiler::new();
     let answer = match page {
         Some((page, entry)) => compiler.export(&page, &Template { files }, entry.as_deref(), standard),
-        None => compiler.figure(&svg, standard),
+        None => compiler.figure(&svg, standard).map(|bytes| Pdf { bytes, problems: Vec::new() }),
     };
     let mut out = std::io::stdout().lock();
     if bincode::serialize_into(&mut out, &answer).is_err() || out.flush().is_err() {
@@ -103,6 +103,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn optional_card_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = tmp.path();
+        std::fs::write(graph.join("lib.typ"), "#let basic = 42").unwrap();
+        let page = Prepared {
+            document: crate::Document {
+                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(basic == 42)\nOK".into(),
+                ..crate::Document::default()
+            },
+            images: Vec::new(),
+        };
+        for module in ["#panic()", kastalia_typst::ANKI_STARTER] {
+            std::fs::write(graph.join("anki.typ"), module).unwrap();
+            let project = kastalia_typst::Project::load(&graph.join("user"), graph).unwrap();
+            let pdf = crate::Exporter::new().export_project(&page, &project, None, Standard::Pdf).unwrap();
+            assert!(pdf.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
     fn libraries_and_template() {
         let tmp = tempfile::tempdir().unwrap();
         let user = tmp.path().join("user");
@@ -110,13 +130,14 @@ mod tests {
         std::fs::create_dir(&user).unwrap();
         std::fs::create_dir(&graph).unwrap();
         std::fs::write(user.join("lib.typ"), "#let one() = 1\n#let two() = 0").unwrap();
-        std::fs::write(graph.join("lib.typ"), "#let two() = 2").unwrap();
+        std::fs::write(graph.join("lib.typ"), "#let two() = 2\n#import \"anki.typ\": basic").unwrap();
+        std::fs::write(graph.join("anki.typ"), kastalia_typst::ANKI_STARTER).unwrap();
         std::fs::write(user.join("template.typ"), "#let template(title: none, properties: (), body) = panic()").unwrap();
         let template = graph.join("template.typ");
         std::fs::write(&template, "#let template(title: none, properties: (), body) = body").unwrap();
         let mut page = Prepared {
             document: crate::Document {
-                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(one() + two() == 3)\nOK".into(),
+                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(one() + two() == 3)\n#basic[one][two]".into(),
                 ..crate::Document::default()
             },
             images: Vec::new(),

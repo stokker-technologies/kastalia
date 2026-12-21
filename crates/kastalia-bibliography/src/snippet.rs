@@ -47,11 +47,10 @@ pub fn cited_keys(source: &str) -> Vec<String> {
 
 fn citation_key(call: ast::FuncCall<'_>) -> Option<String> {
     use ast::{Arg, Expr};
-    if !matches!(call.callee(), Expr::Ident(name) if name.as_str() == "cite") {
-        return None;
-    }
+    let Expr::Ident(function) = call.callee() else { return None };
     let key = call.args().items().find_map(|arg| match arg {
-        Arg::Pos(value) => Some(value),
+        Arg::Pos(value) if function.as_str() == "cite" => Some(value),
+        Arg::Named(named) if function.as_str() == "quote" && named.name().as_str() == "attribution" => Some(named.expr()),
         _ => None,
     })?;
     match key {
@@ -71,6 +70,13 @@ fn citation_key(call: ast::FuncCall<'_>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quote_attributions_are_citations() {
+        assert_eq!(cited_keys("#quote(block: true, attribution: <author>)[Body]"), ["author"]);
+        assert_eq!(cited_keys("#quote(attribution: [@one #cite(<two>)])[Body]"), ["one", "two"]);
+        assert!(cited_keys("#other(attribution: <author>)[Body]").is_empty());
+    }
+
     #[test]
     fn finds_literal_citations() {
         let source = r#"#box[@first[p. 2] #cite(<second>, form: "year") #cite(label("a/b"))]

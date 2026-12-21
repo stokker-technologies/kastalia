@@ -1,0 +1,256 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+//! Blocking speech synthesis and translation. Share providers and their caches across worker threads.
+#![deny(missing_docs)]
+
+/* === Modules === */
+
+mod audio;
+mod cache;
+mod error;
+mod google;
+
+/* === Re-Exports === */
+
+pub use cache::{Clip, ClipKey, Speaker, Translations, clip_key};
+pub use error::{Error, Result};
+pub use google::{GoogleSpeech, GoogleTranslate};
+
+/* === Imports === */
+
+// Standard Library Imports
+
+// Third Party Imports
+use unicode_normalization::UnicodeNormalization;
+
+// Local Imports
+
+/* === Constants === */
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+/// Identifies the service or local engine behind an operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provider {
+    /// Stable cache namespace shared by installations.
+    pub id: String,
+
+    /// Model or engine version for cache identity. Empty for unversioned services.
+    pub revision: String,
+
+    /// Display name.
+    pub name: String,
+
+    /// How the user accesses the provider.
+    pub kind: ProviderKind,
+}
+
+/// Plain text to read aloud with a selected voice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Speech {
+    /// Word or sentence to synthesize.
+    pub text: String,
+
+    /// BCP-47 language tag, such as `ru-RU`.
+    pub language: String,
+
+    /// Provider's voice identifier.
+    pub voice: String,
+
+    /// Speed relative to normal, from 0.25 through 2.0.
+    pub rate: f32,
+}
+
+/// An encoded audio file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Audio {
+    /// Complete file contents including headers.
+    pub bytes: Vec<u8>,
+
+    /// Encoding of the file.
+    pub format: AudioFormat,
+}
+
+/// One language supported by a voice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Voice {
+    /// Value to pass in [`Speech::voice`].
+    pub id: String,
+
+    /// BCP-47 language tag for this entry.
+    pub language: String,
+
+    /// Display name.
+    pub name: String,
+
+    /// Provider's gender label, if supplied.
+    pub gender: Option<String>,
+}
+
+/// A language supported by a translator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Language {
+    /// Language code to use in a passage.
+    pub code: String,
+
+    /// Localized display name.
+    pub name: String,
+}
+
+/// A selection and its translation direction.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Passage {
+    /// Plain text to translate.
+    pub text: String,
+
+    /// Source language code, or `None` for automatic detection.
+    pub from: Option<String>,
+
+    /// Target language code.
+    pub to: String,
+}
+
+/// A translated selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Translation {
+    /// Translated plain text.
+    pub text: String,
+
+    /// Automatically detected source language, if reported.
+    pub detected: Option<String>,
+}
+
+/* === Enums === */
+
+/// Where an operation runs and who supplies credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// Runs on this device.
+    Local,
+
+    /// Remote service using the user's API key.
+    OwnKey,
+
+    /// Hosted Kastalia service.
+    Cloud,
+}
+
+/// Encodings available for speech files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioFormat {
+    /// MPEG Layer III.
+    Mp3,
+
+    /// Opus in an Ogg container.
+    OggOpus,
+
+    /// RIFF waveform audio.
+    Wav,
+}
+
+/* === Traits === */
+
+/// A blocking speech provider.
+pub trait Synthesizer: Send + Sync {
+    /// Service identity for display and caching.
+    fn provider(&self) -> &Provider;
+
+    /// Encoding returned by [`Self::synthesize`], known before the cache lookup.
+    fn format(&self) -> AudioFormat {
+        AudioFormat::Mp3
+    }
+
+    /// List voices, optionally filtered by language.
+    fn voices(&self, language: Option<&str>) -> Result<Vec<Voice>>;
+
+    /// Read the supplied text into a complete audio file.
+    fn synthesize(&self, speech: &Speech) -> Result<Audio>;
+}
+
+/// A blocking translation provider.
+pub trait Translator: Send + Sync {
+    /// Service identity for display and caching.
+    fn provider(&self) -> &Provider;
+
+    /// List supported languages with names localized to `display`.
+    fn languages(&self, display: &str) -> Result<Vec<Language>>;
+
+    /// Translate one passage, detecting the source language when omitted.
+    fn translate(&self, passage: &Passage) -> Result<Translation>;
+}
+
+/* === Implementations === */
+
+impl Speech {
+    fn normalized(&self) -> Self {
+        Self {
+            text: normalize(&self.text),
+            language: self.language.clone(),
+            voice: self.voice.clone(),
+            rate: self.rate,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.text.is_empty() {
+            return Err(Error::Invalid("speech text is empty"));
+        }
+        if !(0.25..=2.0).contains(&self.rate) {
+            return Err(Error::Invalid("speaking rate must be between 0.25 and 2"));
+        }
+        Ok(())
+    }
+}
+
+impl AudioFormat {
+    /// File extension without a leading dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::OggOpus => "ogg",
+            Self::Wav => "wav",
+        }
+    }
+
+    /// Media type for a file attachment.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Mp3 => "audio/mpeg",
+            Self::OggOpus => "audio/ogg",
+            Self::Wav => "audio/wav",
+        }
+    }
+}
+
+impl Audio {
+    /// File extension without a leading dot.
+    pub fn extension(&self) -> &'static str {
+        self.format.extension()
+    }
+
+    /// Media type for a file attachment.
+    pub fn mime(&self) -> &'static str {
+        self.format.mime()
+    }
+}
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+fn normalize(text: &str) -> String {
+    text.nfc().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/* === Tests === */

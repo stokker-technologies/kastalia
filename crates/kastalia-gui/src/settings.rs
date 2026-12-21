@@ -111,6 +111,39 @@ pub struct Settings {
     /// How the outline and its tasks behave.
     #[serde(skip_serializing_if = "Editor::is_default")]
     pub editor: Editor,
+
+    /// Text to Speech: the speaking rate and the voice last chosen for each language.
+    #[serde(skip_serializing_if = "Speech::is_default")]
+    pub speech: Speech,
+
+    /// The languages Translate last used in each graph, by graph name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub translate: BTreeMap<String, LanguagePair>,
+}
+
+/// The `[speech]` table.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Speech {
+    /// Speed relative to normal, from 0.5 to 1.5.
+    pub rate: f32,
+
+    /// The language Text to Speech last used, such as `ru-RU`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+
+    /// The voice chosen for each language, by its provider's name for it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub voices: BTreeMap<String, String>,
+}
+
+/// A graph's `[translate]` entry: `from` is empty to detect the language.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct LanguagePair {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub to: String,
 }
 
 /// The `[editor]` table.
@@ -332,6 +365,22 @@ impl Settings {
         recent.retain(|existing| !existing.eq_ignore_ascii_case(title));
         recent.insert(0, title.to_owned());
         recent.truncate(RECENT);
+    }
+}
+
+impl Default for Speech {
+    fn default() -> Self {
+        Self {
+            rate: 1.,
+            language: None,
+            voices: BTreeMap::new(),
+        }
+    }
+}
+
+impl Speech {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

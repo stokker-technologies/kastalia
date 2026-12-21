@@ -34,6 +34,7 @@ use crate::snippet::{self, Snippets};
 use crate::theme::{MONO, Palette, SANS};
 use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKind, Script, Target, parse, script};
 use kastalia_domain::{Graph, Index, NodeId};
+use kastalia_typst::Project;
 
 /* === Constants === */
 
@@ -41,20 +42,29 @@ use kastalia_domain::{Graph, Index, NodeId};
 
 /* === Type Aliases === */
 
-/// The block a reference names, by label or id, with the text a reference to it shows; `None` when
-/// no live block answers to it.
-pub type Resolve<'a> = &'a dyn Fn(&Target) -> Option<(NodeId, String)>;
+/// What a reference names, by label or id; `None` when nothing answers to it.
+/// A citation's supplement, such as `p. 7` in `@key[p. 7]`, goes with it.
+pub type Resolve<'a> = &'a dyn Fn(&Target, Option<&str>) -> Option<Found>;
 
 /* === Structs === */
 
-/// The [`Resolve`] of a graph and its index: a label names the block the index has for it.
-pub fn resolver<'a>(graph: &'a Graph, index: &'a Index) -> impl Fn(&Target) -> Option<(NodeId, String)> + 'a {
-    move |target| {
-        let id = match target {
-            Target::Id(id) => *id,
-            Target::Label(name) => index.labelled(name)?,
-        };
-        Some((id, graph.ref_text_by(id, &|name| index.labelled(name))?))
+/// The [`Resolve`] of a graph, its index and its Typst files: a label names the block the index has
+/// for it, else a source of the bibliography, as in Typst; a name that is both is an error.
+pub fn resolver<'a>(graph: &'a Graph, index: &'a Index, project: &'a Project) -> impl Fn(&Target, Option<&str>) -> Option<Found> + 'a {
+    move |target, supplement| {
+        let block = |id| Some(Found::Block(id, graph.ref_text_by(id, &|name| index.labelled(name))?));
+        match target {
+            Target::Id(id) => block(*id),
+            Target::Label(name) => match (index.labelled(name), project.bibliography().get(name).is_some()) {
+                (Some(id), true) => Some(Found::Both(id)),
+                (Some(id), false) => block(id),
+                (None, true) => {
+                    let runs = project.citation(name, supplement)?;
+                    Some(Found::Source(runs.iter().map(|run| run.text.as_str()).collect()))
+                }
+                (None, false) => None,
+            },
+        }
     }
 }
 
@@ -118,6 +128,20 @@ pub enum Hit {
 
 /* === Enums === */
 
+/// What a reference resolved to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// A live block, with the text a reference to it shows.
+    Block(NodeId, String),
+
+    /// A source of the bibliography, with its citation as Typst writes it.
+    Source(String),
+
+    /// A block label that is also a source key, which Typst refuses. A timestamp, which can only
+    /// name a block, still finds it.
+    Both(NodeId),
+}
+
 /* === Traits === */
 
 /* === Implementations === */
@@ -132,16 +156,29 @@ impl Rendered {
         for inline in inlines {
             let start = out.text.len();
             // A Reference Goes to the Block It Resolves To; an Older `((id))` Names Its Block Even When Gone.
-            let (block, custom) = match &inline.kind {
-                InlineKind::BlockRef(id) => (Some((Some(*id), resolve(&Target::Id(*id)).map(|(_, text)| text))), false),
+            let block_of = |found: Option<Found>| match found {
+                Some(Found::Block(id, text)) => (Some(id), Some(text)),
+                _ => (None, None),
+            };
+            // A Label Names a Block, Else a Source; One That Is Both Is Written Out and Marked Wrong.
+            let (block, custom, cited) = match &inline.kind {
+                InlineKind::BlockRef(id) => (Some((Some(*id), block_of(resolve(&Target::Id(*id), None)).1)), false, None),
                 InlineKind::Label { name, custom } => {
-                    let found = resolve(&Target::Label(name.clone()));
-                    (Some((found.as_ref().map(|(id, _)| *id), found.map(|(_, text)| text))), *custom)
+                    let supplement = custom.then_some(inline.text.as_str());
+                    match resolve(&Target::Label(name.clone()), supplement) {
+                        found @ (Some(Found::Block(..)) | None) => (Some(block_of(found)), *custom, None),
+                        Some(other) => (None, *custom, Some((name.clone(), other))),
+                    }
                 }
-                _ => (None, false),
+                _ => (None, false, None),
             };
             let style = inline.style;
             match &block {
+                None if let Some((_, Found::Source(text))) = &cited => out.text.push_str(text),
+                None if let Some((name, _)) = &cited => match custom {
+                    true => out.text.push_str(&format!("@{name}[{}]", inline.text)),
+                    false => out.text.push_str(&format!("@{name}")),
+                },
                 Some((Some(_), _)) if custom => out.text.push_str(&inline.text),
                 Some((_, Some(text))) if !text.trim().is_empty() => out.text.push_str(text),
                 Some((_, Some(_))) => out.text.push_str("Empty Block"),
@@ -180,6 +217,8 @@ impl Rendered {
                     (color, None, Some(title.clone()))
                 }
                 InlineKind::Url(_) | InlineKind::Link(_) | InlineKind::Timestamp { .. } => (palette.link, None, None),
+                InlineKind::Label { .. } if matches!(cited, Some((_, Found::Source(_)))) => (palette.ink, None, None),
+                InlineKind::Label { .. } if cited.is_some() => (palette.danger, None, None),
                 InlineKind::BlockRef(_) | InlineKind::Label { .. } if matches!(block, Some((_, Some(_)))) => (palette.ink, None, None),
                 InlineKind::BlockRef(_) | InlineKind::Label { .. } => (palette.faint, None, None),
                 InlineKind::Typst => (palette.muted, Some(palette.plate), None),
@@ -199,6 +238,9 @@ impl Rendered {
             // A Block Reference Is Underlined in the Accent, So Quoted Text Reads Apart From the Block's Own.
             let underline = match (&url, &block) {
                 _ if style.underline => Some(color),
+                // A Citation Reads Apart From the Text Around It, Like a Block Reference.
+                _ if matches!(cited, Some((_, Found::Source(_)))) => Some(palette.accent.opacity(0.6)),
+                _ if cited.is_some() => Some(palette.danger),
                 (Some(_), _) => Some(palette.link.opacity(0.5)),
                 (_, Some(_)) => Some(palette.accent.opacity(0.6)),
                 _ => None,
@@ -227,7 +269,10 @@ impl Rendered {
                         *millis,
                         target.as_ref().and_then(|target| match target {
                             Target::Id(id) => Some(*id),
-                            Target::Label(_) => resolve(target).map(|(id, _)| id),
+                            Target::Label(_) => match resolve(target, None) {
+                                Some(Found::Block(id, _) | Found::Both(id)) => Some(id),
+                                _ => None,
+                            },
                         }),
                     )),
                     _ => None,
@@ -535,7 +580,7 @@ mod tests {
         let source = format!("#time(12:34) and #time( 00:42.5 , (({})) )/#time(1:02)", NodeId(17));
         let markdown = kastalia_export::markdown::to_markdown(&source);
         assert_eq!(kastalia_import::markup::from_markdown(&markdown), source);
-        let rendered = Rendered::new(&source, &palette, &|_| None);
+        let rendered = Rendered::new(&source, &palette, &|_, _| None);
         assert_eq!(rendered.text, "12:34 and 0:42.500/1:02");
         assert_eq!(rendered.runs[0].color, palette.link);
         #[cfg(feature = "media")]
@@ -546,14 +591,14 @@ mod tests {
         }
         #[cfg(not(feature = "media"))]
         assert!(matches!(rendered.hit(12), Hit::Caret(_)));
-        assert!(segments(&source, &palette, &Math::new(), &no_worker(), 1., &|_| None).is_none());
+        assert!(segments(&source, &palette, &Math::new(), &no_worker(), 1., &|_, _| None).is_none());
     }
 
     #[::core::prelude::v1::test]
     fn typst_calls_draw_as_run_styles() {
         let palette = Palette::light();
         let rendered =
-            Rendered::new(r#"#strike[a] #highlight[b] #underline[c] #link("https://x.y")[d] H#sub[2]O #quote[q]"#, &palette, &|_| None);
+            Rendered::new(r#"#strike[a] #highlight[b] #underline[c] #link("https://x.y")[d] H#sub[2]O #quote[q]"#, &palette, &|_, _| None);
         assert_eq!(rendered.text, "a b c d H₂O \u{201c}q\u{201d}");
         assert!(rendered.runs[0].strikethrough.is_some());
         assert!(rendered.runs[2].background_color.is_some());
@@ -565,7 +610,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn snippets_wait_for_the_worker_and_failures_keep_their_message() {
         let (palette, math, snippets) = (Palette::light(), Math::new(), no_worker());
-        let pending = segments("a #box[x] b", &palette, &math, &snippets, 1., &|_| None).unwrap();
+        let pending = segments("a #box[x] b", &palette, &math, &snippets, 1., &|_, _| None).unwrap();
         assert!(pending.iter().any(|segment| matches!(segment, Segment::Text(word) if word.text.contains("#box[x]"))));
         // The Frame Notes the Request; Once It Is Answered (Here With an Error) the Next Frame Shows It.
         snippets.service().get(&kastalia_math::snippet::Request {
@@ -577,7 +622,7 @@ mod tests {
                 [rgba.r, rgba.g, rgba.b, rgba.a].map(|channel| (channel.clamp(0., 1.) * 255.).round() as u8)
             },
         });
-        let failed = segments("a #box[x] b", &palette, &math, &snippets, 1., &|_| None).unwrap();
+        let failed = segments("a #box[x] b", &palette, &math, &snippets, 1., &|_, _| None).unwrap();
         assert!(failed.iter().any(|segment| matches!(segment, Segment::Failed { message, .. } if message.contains("Typst"))));
     }
 
@@ -586,7 +631,7 @@ mod tests {
         let palette = Palette::light();
         let color = palette.accent;
         // Shown as "a bold word": the Mark on the Source's "bold" Falls Inside the Asterisks.
-        let rendered = Rendered::new("a *bold* word", &palette, &|_| None).mark(&[(3..7, color)]);
+        let rendered = Rendered::new("a *bold* word", &palette, &|_, _| None).mark(&[(3..7, color)]);
         let painted: Vec<(usize, bool)> = rendered.runs.iter().map(|run| (run.len, run.background_color == Some(color))).collect();
         assert_eq!(painted, [(2, false), (4, true), (5, false)]);
     }
@@ -594,7 +639,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn hits_map_display_offsets_back_to_source() {
         let source = "see *bold* and [[Rust]] `raw`";
-        let rendered = Rendered::new(source, &Palette::light(), &|_| None);
+        let rendered = Rendered::new(source, &Palette::light(), &|_, _| None);
         assert_eq!(rendered.text, "see bold and Rust raw");
         assert_eq!(rendered.hit(5), Hit::Caret(6));
         assert_eq!(rendered.hit(14), Hit::Reference("Rust".into()));
@@ -605,28 +650,47 @@ mod tests {
     fn block_references_show_the_resolved_text_and_hit_the_block() {
         let id = NodeId::generate();
         let source = format!("as said (({id})) ok");
-        let quoted = Rendered::new(&source, &Palette::light(), &|found| (*found == Target::Id(id)).then(|| (id, "Use SQLite".to_owned())));
+        let quoted = Rendered::new(&source, &Palette::light(), &|found, _| {
+            (*found == Target::Id(id)).then(|| Found::Block(id, "Use SQLite".to_owned()))
+        });
         assert_eq!(quoted.text, "as said Use SQLite ok");
         assert_eq!(quoted.hit(10), Hit::Block(id));
         assert_eq!(quoted.hit(20), Hit::Caret(source.len() - 1));
-        let missing = Rendered::new(&source, &Palette::light(), &|_| None);
+        let missing = Rendered::new(&source, &Palette::light(), &|_, _| None);
         assert_eq!(missing.text, "as said Missing Block ok");
-        let labelled = |found: &Target| (*found == Target::Label("sqlite".into())).then(|| (id, "Use SQLite".to_owned()));
+        let labelled =
+            |found: &Target, _: Option<&str>| (*found == Target::Label("sqlite".into())).then(|| Found::Block(id, "Use SQLite".to_owned()));
         let by_label = Rendered::new("as said @sqlite ok", &Palette::light(), &labelled);
         assert_eq!(by_label.text, "as said Use SQLite ok");
         assert_eq!(by_label.hit(10), Hit::Block(id));
         let shown = Rendered::new("as said @sqlite[the call] ok", &Palette::light(), &labelled);
         assert_eq!(shown.text, "as said the call ok");
         assert_eq!(shown.hit(10), Hit::Block(id));
-        let unknown = Rendered::new("as said @nobody ok", &Palette::light(), &|_| None);
+        let unknown = Rendered::new("as said @nobody ok", &Palette::light(), &|_, _| None);
         assert_eq!(unknown.text, "as said @nobody ok");
         assert!(matches!(unknown.hit(10), Hit::Caret(_)), "an unknown label is text");
     }
 
     #[::core::prelude::v1::test]
+    fn a_label_that_is_a_source_shows_its_citation_and_one_that_is_both_shows_as_written() {
+        let source = |found: &Target, supplement: Option<&str>| match found {
+            Target::Label(name) if name == "cervantes1605" => {
+                Some(Found::Source(format!("(Cervantes 1605{})", supplement.map(|text| format!(", {text}")).unwrap_or_default())))
+            }
+            Target::Label(name) if name == "both" => Some(Found::Both(NodeId::generate())),
+            _ => None,
+        };
+        assert_eq!(Rendered::new("see @cervantes1605 here", &Palette::light(), &source).text, "see (Cervantes 1605) here");
+        assert_eq!(Rendered::new("see @cervantes1605[p. 7] here", &Palette::light(), &source).text, "see (Cervantes 1605, p. 7) here");
+        let clash = Rendered::new("see @both here", &Palette::light(), &source);
+        assert_eq!(clash.text, "see @both here");
+        assert!(matches!(clash.hit(6), Hit::Caret(_)), "a clash goes nowhere");
+    }
+
+    #[::core::prelude::v1::test]
     fn words_keep_their_source_offsets() {
         let source = "see *bold text* and [[Rust]]";
-        let words = Rendered::new(source, &Palette::light(), &|_| None).words();
+        let words = Rendered::new(source, &Palette::light(), &|_, _| None).words();
         let texts: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
         assert_eq!(texts, ["see ", "bold ", "text ", "and ", "Rust"]);
         assert_eq!(words[2].runs.iter().map(|run| run.len).sum::<usize>(), 5);
@@ -639,9 +703,9 @@ mod tests {
         let math = Math::new();
         let palette = Palette::light();
         let snippets = no_worker();
-        assert!(segments("no math here", &palette, &math, &snippets, 1., &|_| None).is_none());
-        assert!(segments("broken $frac(1$ only", &palette, &math, &snippets, 1., &|_| None).is_none());
-        let segments = segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_| None).unwrap();
+        assert!(segments("no math here", &palette, &math, &snippets, 1., &|_, _| None).is_none());
+        assert!(segments("broken $frac(1$ only", &palette, &math, &snippets, 1., &|_, _| None).is_none());
+        let segments = segments("so $a^2$ holds", &palette, &math, &snippets, 1., &|_, _| None).unwrap();
         assert_eq!(segments.len(), 4);
         assert!(matches!(&segments[0], Segment::Text(word) if word.text == "so "));
         assert!(matches!(&segments[1], Segment::Formula { caret: 4, .. }));
@@ -652,7 +716,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn display_math_drops_the_spaces_around_it() {
         let math = Math::new();
-        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_| None).unwrap();
+        let segments = segments("so $ x^2 $ ends", &Palette::light(), &math, &no_worker(), 1., &|_, _| None).unwrap();
         let texts: Vec<_> = segments
             .iter()
             .map(|segment| match segment {
