@@ -686,6 +686,11 @@ impl Outliner {
                 .child(self.render_ref_count(id, count, cx))
                 .into_any_element(),
         };
+        // Plugin Badges Sit at the Right End of the First Line, Like the Reference Count.
+        let text = match self.render_plugin_badges(id) {
+            None => text,
+            Some(badges) => h_stack().items_start().w_full().child(div().flex_1().min_w_0().child(text)).child(badges).into_any_element(),
+        };
         let referrers = (references > 0 && self.refs_open.contains(&id)).then(|| self.render_referrers(id, hosts, cx));
         let badge = template.map(|name| self.render_template_badge(id, name, cx).into_any_element());
         let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));

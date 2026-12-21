@@ -28,16 +28,18 @@ use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use kastalia_engine::Host;
 use kastalia_plugins::runtime::{Diagnostic, Manager, Notice, Plugin, Release};
-use kastalia_plugins::{Attachments, GraphAccess, Manifest, Properties, Scheme};
-use kastalia_protocol::plugin::v1::{InvokeCommandRequest, Severity};
+use kastalia_plugins::{Attachments, GraphAccess, Kind, Manifest, Properties, Scheme, Value};
+use kastalia_protocol::plugin::v1::{BadgeState, InvokeCommandRequest, SetBadgeRequest, Severity};
 
 // Local Imports
 use crate::app::Outliner;
@@ -114,6 +116,22 @@ pub(crate) struct Plugins {
 
     /// Opening the manager, which the next opening waits for, so one registry is never held twice.
     opening: Option<Task<()>>,
+
+    /// The text and number fields of plugin settings, by package and field id.
+    inputs: BTreeMap<(String, String), (Entity<InputState>, Subscription)>,
+
+    /// The badges plugins set on blocks, by block, then package and badge id.
+    badges: BTreeMap<NodeId, BTreeMap<(String, String), Badge>>,
+
+    /// The activation whose badges show, by package; a newer one replaces them all.
+    badge_generations: BTreeMap<String, u64>,
+}
+
+/// One badge a plugin set on a block.
+#[derive(Clone, Debug, PartialEq)]
+struct Badge {
+    state: BadgeState,
+    hover: String,
 }
 
 /* === Enums === */
@@ -157,6 +175,9 @@ impl Plugins {
         self.problems.clear();
         self.commands.clear();
         self.error = None;
+        self.inputs.clear();
+        self.badges.clear();
+        self.badge_generations.clear();
         (self.manager.take(), self.opening.take())
     }
 
@@ -203,7 +224,44 @@ impl Plugins {
             })
             .collect();
         self.installed = installed;
+        // A Plugin That Stopped Takes Its Badges With It.
+        self.badges.retain(|_, set| {
+            set.retain(|(package, _), _| running.contains(package));
+            !set.is_empty()
+        });
+        self.badge_generations.retain(|package, _| running.contains(package));
         self.running = running;
+    }
+
+    /// Applies a badge change from the activation that sent it; one from an older activation is
+    /// dropped, and the first from a newer one replaces that plugin's badges.
+    fn apply_badge(&mut self, package: &str, generation: u64, request: &SetBadgeRequest) {
+        let Some(block) = NodeId::parse(&request.block) else { return };
+        match self.badge_generations.get(package) {
+            Some(shown) if *shown > generation => return,
+            Some(shown) if *shown == generation => {}
+            _ => {
+                self.badges.retain(|_, set| {
+                    set.retain(|(owner, _), _| owner != package);
+                    !set.is_empty()
+                });
+                self.badge_generations.insert(package.to_owned(), generation);
+            }
+        }
+        let key = (package.to_owned(), request.badge.clone());
+        match request.state() {
+            BadgeState::Clear | BadgeState::Unspecified => {
+                if let Some(set) = self.badges.get_mut(&block) {
+                    set.remove(&key);
+                    if set.is_empty() {
+                        self.badges.remove(&block);
+                    }
+                }
+            }
+            state => {
+                self.badges.entry(block).or_default().insert(key, Badge { state, hover: request.hover.clone() });
+            }
+        }
     }
 }
 
@@ -292,9 +350,13 @@ impl Outliner {
     }
 
     fn show_plugin_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
-        // Badges Are Read From the Manager as Blocks Draw. Nothing Shows Over the Lock Screen.
-        if notice.badge.is_some() || self.lock.locked {
+        if let Some(badge) = &notice.badge {
+            self.plugins.apply_badge(&notice.package, notice.generation, badge);
             return cx.notify();
+        }
+        // Nothing Shows Over the Lock Screen.
+        if self.lock.locked {
+            return;
         }
         let text = notice.message.text.clone();
         let note = match notice.message.severity() {
@@ -552,6 +614,117 @@ impl Outliner {
         let request = self.plugin_request(&command, Surface::Palette, None, window, cx);
         Some((command, request))
     }
+
+    /// The badges plugins set on `block`, at the end of its first line, each named in words so its
+    /// state does not rest on color alone.
+    pub(crate) fn render_plugin_badges(&self, block: NodeId) -> Option<AnyElement> {
+        let set = self.plugins.badges.get(&block)?;
+        let palette = self.palette;
+        let pills = set.iter().map(|((package, badge), shown)| {
+            let label = match shown.state {
+                BadgeState::New => "New",
+                BadgeState::Sent => "Sent",
+                BadgeState::Changed => "Changed",
+                BadgeState::Waiting => "Waiting",
+                _ => "Error",
+            };
+            let error = shown.state == BadgeState::Error;
+            let plugin = self.plugins.name(package);
+            let tip = if shown.hover.is_empty() { plugin } else { format!("{plugin}: {}", shown.hover) };
+            div()
+                .id(ElementId::NamedInteger(format!("plugin-badge-{package}-{badge}").into(), crate::app::key(block)))
+                .flex_none()
+                .px_1p5()
+                .rounded(px(8.))
+                .bg(if error { palette.danger.opacity(0.14) } else { palette.plate })
+                .text_size(ui(11.))
+                .text_color(if error { palette.danger } else { palette.muted })
+                .child(label)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        });
+        Some(h_stack().gap_1().ml_2().mt(px(3.)).children(pills).into_any_element())
+    }
+
+    /// Makes the text fields of plugin settings the Plugins page shows, each holding the synced
+    /// value when made. A field saves on Enter and when it loses focus.
+    pub(crate) fn plugin_setting_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut missing = Vec::new();
+        for plugin in &self.plugins.installed {
+            let manifest = &plugin.current.manifest;
+            let Ok(preferences) = manifest.list_settings(&self.workspace) else { continue };
+            for preference in preferences {
+                let key = (manifest.id.clone(), preference.field.id.clone());
+                if preference.field.kind != Kind::Flag && !self.plugins.inputs.contains_key(&key) {
+                    missing.push((key, shown_value(&preference.value)));
+                }
+            }
+        }
+        for ((package, field), value) in missing {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let (owner, id) = (package.clone(), field.clone());
+            let subscription = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let text = input.read(cx).value().to_string();
+                    this.save_plugin_setting(&owner, &id, Some(text), window, cx);
+                }
+            });
+            self.plugins.inputs.insert((package, field), (input, subscription));
+        }
+    }
+
+    /// Writes a plugin setting for the whole graph, or resets it to the plugin's default with `None`.
+    /// Text is read as the field's kind; one that does not fit says so on the page.
+    pub(crate) fn save_plugin_setting(
+        &mut self, package: &str, field: &str, text: Option<String>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(manifest) = self
+            .plugins
+            .installed
+            .iter()
+            .find(|plugin| plugin.current.manifest.id == package)
+            .map(|plugin| plugin.current.manifest.clone())
+        else {
+            return;
+        };
+        let Some(setting) =
+            manifest.contributes.settings.as_ref().and_then(|settings| settings.fields.iter().find(|setting| setting.id == field))
+        else {
+            return;
+        };
+        let result = match text {
+            None => manifest.reset_setting(&mut self.workspace, field),
+            Some(text) => {
+                let value = match setting.kind {
+                    Kind::Text => Some(Value::Text(text)),
+                    Kind::Integer => text.trim().parse().ok().map(Value::Integer),
+                    Kind::Flag => text.parse().ok().map(Value::Flag),
+                };
+                let Some(value) = value else {
+                    self.plugins.error = Some(format!("{} must be a whole number.", setting.title).into());
+                    return cx.notify();
+                };
+                // An Unchanged Field Leaves the Graph Alone, So Focus Moving Away Writes Nothing.
+                let current = manifest.list_settings(&self.workspace).ok().and_then(|preferences| {
+                    preferences.into_iter().find(|preference| preference.field.id == field).map(|preference| preference.value)
+                });
+                if current.as_ref() == Some(&value) {
+                    return;
+                }
+                manifest.set_setting(&mut self.workspace, field, value)
+            }
+        };
+        self.plugins.error = result.err().map(|error| SharedString::from(format!("{} was not saved: {error}", setting.title)));
+        if self.plugins.error.is_none() {
+            // A Reset Shows the Default Again in Its Field.
+            let value = manifest.list_settings(&self.workspace).ok().and_then(|preferences| {
+                preferences.into_iter().find(|preference| preference.field.id == field).map(|preference| shown_value(&preference.value))
+            });
+            if let (Some(value), Some((input, _))) = (value, self.plugins.inputs.get(&(package.to_owned(), field.to_owned()))) {
+                input.clone().update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
+        cx.notify();
+    }
 }
 
 /* === Public Functions === */
@@ -571,7 +744,8 @@ pub(crate) fn page_items(menu: PopupMenu, commands: Vec<PluginCommand>, page: No
 }
 
 /// The Plugins page of Settings: developer mode, installing, and each installed plugin.
-pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
+pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> SettingPage {
+    entity.update(cx, |this, cx| this.plugin_setting_inputs(window, cx));
     let this = entity.read(cx);
     let developer = {
         let outliner = entity.downgrade();
@@ -605,7 +779,11 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
             }
         }
     };
-    page.group(installed)
+    let page = page.group(installed);
+    this.plugins.installed.iter().fold(page, |page, plugin| match settings_group(entity, this, plugin) {
+        Some(group) => page.group(group),
+        None => page,
+    })
 }
 
 /* === Private Functions === */
@@ -643,6 +821,15 @@ fn describe(error: &kastalia_plugins::runtime::Error) -> SharedString {
             format!("The plugin stopped, but the change was not saved ({cause}). Try again.").into()
         }
         error => error.to_string().into(),
+    }
+}
+
+/// A setting's value as its field shows it.
+fn shown_value(value: &Value) -> String {
+    match value {
+        Value::Text(text) => text.clone(),
+        Value::Integer(number) => number.to_string(),
+        Value::Flag(flag) => flag.to_string(),
     }
 }
 
@@ -735,6 +922,67 @@ fn install_row(entity: &Entity<Outliner>, this: &Outliner) -> SettingItem {
     .description(if developer { "A plugin folder, or a .kastalia-plugin file." } else { "Turn on Developer Mode to install plugins." })
     .keywords(["plugins", "install", "add plugin"])
     .item()
+}
+
+/// A plugin's settings, which sync with the graph, one row per field in the plugin's order.
+fn settings_group(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Option<SettingGroup> {
+    let manifest = &plugin.current.manifest;
+    let preferences = manifest.list_settings(&this.workspace).ok().filter(|preferences| !preferences.is_empty())?;
+    let group =
+        SettingGroup::new().title(manifest.name.clone()).description("These settings sync with the graph, for everyone who uses it.");
+    Some(preferences.into_iter().fold(group, |group, preference| {
+        let (package, field) = (manifest.id.clone(), preference.field.id.clone());
+        let outliner = entity.downgrade();
+        let row = match preference.field.kind {
+            Kind::Flag => {
+                let (package, field, outliner) = (package.clone(), field.clone(), outliner.clone());
+                let on = preference.value == Value::Flag(true);
+                let id = SharedString::from(format!("plugin-setting-{package}-{field}"));
+                Row::new(preference.field.title.clone(), move |_, _| {
+                    let (package, field, outliner) = (package.clone(), field.clone(), outliner.clone());
+                    Switch::new(id.clone())
+                        .checked(on)
+                        .on_click(move |checked, window, cx| {
+                            let text = checked.to_string();
+                            outliner.update(cx, |this, cx| this.save_plugin_setting(&package, &field, Some(text), window, cx)).ok();
+                        })
+                        .into_any_element()
+                })
+            }
+            Kind::Text | Kind::Integer => {
+                let input = this.plugins.inputs.get(&(package.clone(), field.clone())).map(|(input, _)| input.clone());
+                Row::new(preference.field.title.clone(), move |_, _| match &input {
+                    Some(input) => div().w(ui(220.)).child(Input::new(input).small()).into_any_element(),
+                    None => div().into_any_element(),
+                })
+            }
+        };
+        let row = match preference.diagnostic {
+            Some(diagnostic) => row.description(diagnostic),
+            None => row,
+        };
+        let (reset_package, reset_field) = (package.clone(), field.clone());
+        let (read, reset) = (outliner.clone(), outliner);
+        let row = row.keywords(["plugin"]).resets(
+            move |cx| {
+                read.upgrade().is_some_and(|entity| {
+                    let this = entity.read(cx);
+                    this.plugins
+                        .installed
+                        .iter()
+                        .find(|plugin| plugin.current.manifest.id == package)
+                        .and_then(|plugin| plugin.current.manifest.list_settings(&this.workspace).ok())
+                        .is_some_and(|preferences| {
+                            preferences.iter().any(|preference| preference.field.id == field && preference.overridden)
+                        })
+                })
+            },
+            move |window, cx| {
+                reset.update(cx, |this, cx| this.save_plugin_setting(&reset_package, &reset_field, None, window, cx)).ok();
+            },
+        );
+        group.item(row.item())
+    }))
 }
 
 /// Why the last change failed, under the control that made it.
