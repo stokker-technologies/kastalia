@@ -118,11 +118,20 @@ impl Snippets {
     /// Evaluate Typst blocks off the UI thread. Results follow input order.
     /// Only a worker failure fails the call as a whole.
     pub fn evaluate(&self, project: Option<&Project>, blocks: &[String]) -> Result<Vec<Arc<BlockCards>>> {
+        self.evaluate_with_budget(project, blocks, || Ok(Duration::MAX))
+    }
+
+    /// Check the caller's remaining time between stages. Each worker is bounded
+    /// by both the usual sandbox limit and the time left for the whole request.
+    pub fn evaluate_with_budget(
+        &self, project: Option<&Project>, blocks: &[String], remaining: impl Fn() -> Result<Duration>,
+    ) -> Result<Vec<Arc<BlockCards>>> {
         let mut results = Vec::with_capacity(blocks.len());
         // Only blocks with the same citation selection can share a worker snapshot.
         let mut missing = BTreeMap::new();
         let has_sources = project.is_some_and(|p| p.files().contains_key(BIBLIOGRAPHY));
         for (index, source) in blocks.iter().enumerate() {
+            remaining()?;
             let key = fingerprint(project, source);
             let cached = self.cards.lock().unwrap_or_else(|e| e.into_inner()).entries.get(&key).cloned();
             if cached.is_none() {
@@ -132,10 +141,12 @@ impl Snippets {
             results.push(cached);
         }
         for (keys, group) in missing {
+            remaining()?;
             let selected = project.map(|p| selected_project(p, &keys)).transpose()?;
             for batch in group.chunks(BATCH) {
                 let sources: Vec<_> = batch.iter().map(|&(index, _)| blocks[index].as_str()).collect();
-                let cards = self.ask_cards(selected.as_deref(), &sources)?;
+                let cards = self.ask_cards(selected.as_deref(), &sources, &remaining)?;
+                remaining()?;
                 let mut cache = self.cards.lock().unwrap_or_else(|e| e.into_inner());
                 for (&(index, key), card) in batch.iter().zip(cards) {
                     let card = Arc::new(card);
@@ -147,11 +158,11 @@ impl Snippets {
         results.into_iter().collect::<Option<_>>().ok_or(Error::Stopped)
     }
 
-    fn ask_cards(&self, project: Option<&Project>, sources: &[&str]) -> Result<Vec<BlockCards>> {
+    fn ask_cards(&self, project: Option<&Project>, sources: &[&str], remaining: impl Fn() -> Result<Duration>) -> Result<Vec<BlockCards>> {
         let mut input = vec![REQUEST];
         bincode::serialize_into(&mut input, &(project, sources)).map_err(|e| Error::Worker(e.to_string()))?;
         let timeout = TIME_LIMIT + Duration::from_millis(200) * (sources.len() as u32 - 1);
-        let output = self.run(input, timeout.min(MAX_TIME))?;
+        let output = self.run(input, timeout.min(MAX_TIME).min(remaining()?))?;
         let (Reply::Cards(cards), payload) = read_frame(&output)?;
         if cards.len() != sources.len() || !payload.is_empty() {
             return Err(Error::Stopped);
@@ -283,6 +294,13 @@ mod tests {
 
     fn call(args: &str) -> String {
         format!("#import \"/kastalia.typ\": anki-note\n#anki-note({args})")
+    }
+
+    #[test]
+    fn expired_budget() {
+        let service = Snippets::with_worker(vec![]);
+        let result = service.evaluate_with_budget(None, &["#basic[A][B]".into()], || Ok(Duration::ZERO));
+        assert_eq!(result.unwrap_err(), Error::Timeout);
     }
 
     #[test]

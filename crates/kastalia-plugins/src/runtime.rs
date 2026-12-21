@@ -67,16 +67,17 @@ pub struct Notice {
     pub badge: Option<SetBadgeRequest>,
 }
 
-/// A worker gets an immutable block snapshot and returns one result, including its input fingerprint.
+/// Return one result per immutable block snapshot, in input order. A successful
+/// block yields zero or more notes in document order, each with its own fingerprint.
 pub trait AnkiEvaluator: Send + Sync {
-    fn evaluate(&self, block: &BlockInfo, context: &EvaluationContext<'_>) -> std::result::Result<AnkiNote, String>;
+    fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<std::result::Result<Vec<AnkiNote>, String>>;
 }
 
 pub struct UnavailableEvaluator;
 
 impl AnkiEvaluator for UnavailableEvaluator {
-    fn evaluate(&self, _: &BlockInfo, _: &EvaluationContext<'_>) -> std::result::Result<AnkiNote, String> {
-        Err("Anki note evaluation is not available".into())
+    fn evaluate(&self, blocks: &[BlockInfo], _: &EvaluationContext<'_>) -> Vec<std::result::Result<Vec<AnkiNote>, String>> {
+        vec![Err("Anki note evaluation is not available".into()); blocks.len()]
     }
 }
 

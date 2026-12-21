@@ -102,7 +102,7 @@ impl Outliner {
     /// Starts following the open graph's folder and the person's, replacing the previous graph's.
     pub(crate) fn follow_typst_folders(&mut self, cx: &mut Context<Self>) {
         self.typst = TypstFolder::default();
-        self.snippets.set_project(Arc::default());
+        self.snippets.reset_project();
         let (Some(graph), Some(user)) = (self.graph_typst_folder(), self.user_typst_folder()) else { return };
         // Watching Wakes the App From Another Thread, Which GPUI's Test Scheduler Refuses.
         if !cfg!(test) {

@@ -24,17 +24,24 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
+use sha2::{Digest, Sha256};
 
 // Local Imports
 use crate::app::Outliner;
 use crate::math::Shown;
 use crate::theme::TEXT_SIZE;
+use kastalia_domain::markup::{Inline, InlineKind, parse};
+use kastalia_engine::model::BlockInfo;
+use kastalia_math::cards::BlockCards;
 use kastalia_math::snippet::{Job, Request};
+use kastalia_plugins::runtime::{AnkiEvaluator, EvaluationContext};
+use kastalia_protocol::plugin::v1::AnkiNote;
 use kastalia_typst::Project;
 
 /* === Constants === */
@@ -54,10 +61,7 @@ const IMAGE_LIMIT: usize = 512;
 
 /// The snippets of the open window, at its scale and text zoom.
 pub struct Snippets {
-    service: Arc<kastalia_math::snippet::Snippets>,
-
-    /// The Typst files every snippet is typeset with.
-    project: RefCell<Arc<Project>>,
+    evaluator: Arc<Evaluator>,
     scale: Cell<f32>,
     zoom: Cell<f32>,
 
@@ -67,6 +71,12 @@ pub struct Snippets {
     wanted: RefCell<Vec<Request>>,
     in_flight: Cell<usize>,
     retired: RefCell<Vec<Arc<RenderImage>>>,
+}
+
+/// The window and this graph's plugin manager share the worker cache and project.
+pub(crate) struct Evaluator {
+    service: Arc<kastalia_math::snippet::Snippets>,
+    project: RwLock<Arc<Project>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -101,8 +111,10 @@ impl Snippets {
 
     pub fn with_service(service: kastalia_math::snippet::Snippets) -> Self {
         Self {
-            service: Arc::new(service),
-            project: RefCell::default(),
+            evaluator: Arc::new(Evaluator {
+                service: Arc::new(service),
+                project: RwLock::default(),
+            }),
             scale: Cell::new(1.),
             zoom: Cell::new(1.),
             generation: Cell::new(0),
@@ -122,17 +134,30 @@ impl Snippets {
         }
     }
 
+    /// A retiring manager must never see the next graph's project.
+    pub fn reset_project(&mut self) {
+        self.evaluator = Arc::new(Evaluator {
+            service: self.service(),
+            project: RwLock::default(),
+        });
+        self.retire();
+    }
+
+    pub(crate) fn evaluator(&self) -> Arc<Evaluator> {
+        self.evaluator.clone()
+    }
+
     /// Typesets with the Typst files of `project` from now on, every snippet on screen again.
     pub fn set_project(&self, project: Arc<Project>) {
-        if project.fingerprint() != self.project.borrow().fingerprint() {
-            self.project.replace(project);
+        if project.fingerprint() != self.evaluator.project().fingerprint() {
+            *self.evaluator.project.write().unwrap_or_else(|e| e.into_inner()) = project;
             self.retire();
         }
     }
 
     /// The workers and cache behind these snippets, for typesetting outside the window, such as exports.
     pub fn service(&self) -> Arc<kastalia_math::snippet::Snippets> {
-        self.service.clone()
+        self.evaluator.service.clone()
     }
 
     /// The state of the snippet `source` set in `ink` at `scale` times the text size. One not asked
@@ -154,7 +179,7 @@ impl Snippets {
             ink: key.ink,
         };
         // An Answer the Service Already Holds Needs No Worker.
-        if let Some(answer) = self.service.cached(job(&request, &self.project.borrow())) {
+        if let Some(answer) = self.evaluator.service.cached(job(&request, &self.evaluator.project())) {
             let state = state_of(&answer);
             self.states.borrow_mut().insert(key, state.clone());
             return state;
@@ -184,7 +209,7 @@ impl Snippets {
             }
             self.states.borrow_mut().insert(key.clone(), State::Pending);
             self.in_flight.set(self.in_flight.get() + 1);
-            let (service, generation, project) = (self.service.clone(), self.generation.get(), self.project.borrow().clone());
+            let (service, generation, project) = (self.service(), self.generation.get(), self.evaluator.project());
             let typesetting = cx.background_spawn(async move { state_of(&service.get(job(&request, &project))) });
             cx.spawn(async move |this, cx| {
                 let state = typesetting.await;
@@ -221,7 +246,61 @@ impl Snippets {
     }
 }
 
+impl AnkiEvaluator for Evaluator {
+    fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<Result<Vec<AnkiNote>, String>> {
+        self.notes(blocks, || {
+            context.check().map_err(|_| kastalia_math::Error::Stopped)?;
+            Ok(context.deadline().saturating_duration_since(tokio::time::Instant::now()))
+        })
+    }
+}
+
+impl Evaluator {
+    fn project(&self) -> Arc<Project> {
+        self.project.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn notes(&self, blocks: &[BlockInfo], remaining: impl Fn() -> kastalia_math::Result<Duration>) -> Vec<Result<Vec<AnkiNote>, String>> {
+        let project = self.project();
+        // The renderer compiles each inline separately. Keep those boundaries
+        // (including citation selection), then regroup by block for the plugin.
+        let mut sources = Vec::new();
+        let mut ranges = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            if let Err(error) = remaining() {
+                return vec![Err(error.to_string()); blocks.len()];
+            }
+            let start = sources.len();
+            sources.extend(parse(&block.content).iter().filter_map(source));
+            ranges.push(start..sources.len());
+        }
+        let overlay = (!project.files().is_empty()).then_some(project.as_ref());
+        let cards = self.service.evaluate_with_budget(overlay, &sources, &remaining);
+        blocks
+            .iter()
+            .zip(ranges)
+            .map(|(block, range)| {
+                remaining().map_err(|e| e.to_string())?;
+                if range.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let cards = cards.as_ref().map_err(|e| e.to_string())?;
+                block_notes(&project, &block.content, &cards[range])
+            })
+            .collect()
+    }
+}
+
 /* === Public Functions === */
+
+/// Only these runs are sent to Typst, both for drawing and for card evaluation.
+pub fn source(inline: &Inline) -> Option<String> {
+    match (inline.kind == InlineKind::Typst, inline.style.math) {
+        (true, _) => Some(inline.text.clone()),
+        (false, true) if kastalia_math::has_code(&inline.text) => Some(format!("${}$", inline.text)),
+        _ => None,
+    }
+}
 
 /// `request` with the project's files, or on its own when the project has none.
 pub fn job<'a>(request: &'a Request, project: &'a Project) -> Job<'a> {
@@ -229,6 +308,30 @@ pub fn job<'a>(request: &'a Request, project: &'a Project) -> Job<'a> {
 }
 
 /* === Private Functions === */
+
+fn block_notes(project: &Project, content: &str, cards: &[Arc<BlockCards>]) -> Result<Vec<AnkiNote>, String> {
+    if let Some(error) = cards.iter().find_map(|c| c.error.as_ref()) {
+        return Err(error.clone());
+    }
+    let mut hash = Sha256::new();
+    hash.update(project.fingerprint());
+    hash.update(content);
+    Ok(cards
+        .iter()
+        .flat_map(|c| &c.notes)
+        .enumerate()
+        .map(|(index, note)| AnkiNote {
+            model: note.model.clone(),
+            deck: note.deck.clone(),
+            fields: note.fields.iter().map(|(name, value)| (name.clone(), value.clone())).collect(),
+            speak: note.speak.iter().cloned().collect(),
+            tags: note.tags.clone(),
+            card_key: index.to_string(),
+            fingerprint: hash.clone().chain_update((index as u64).to_le_bytes()).finalize().to_vec(),
+            ..Default::default()
+        })
+        .collect())
+}
 
 fn state_of(answer: &kastalia_math::Result<kastalia_math::snippet::Snippet>) -> State {
     match answer {
@@ -265,6 +368,80 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn child() {
+        use std::io::Write;
+        if std::env::var_os("KASTALIA_TYPST_CHILD").is_some() {
+            std::io::stdout().write_all(&[0]).unwrap();
+            std::process::exit(if kastalia_math::snippet::serve() == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn plugin_cards() {
+        use kastalia_engine::{Graph, Outline};
+        let mut snippets = Snippets::with_service(kastalia_math::snippet::Snippets::with_worker(vec![
+            std::env::current_exe().unwrap(),
+            "--exact".into(),
+            "snippet::tests::child".into(),
+            "--nocapture".into(),
+        ]));
+        let evaluator = snippets.evaluator();
+        let folder = tempfile::tempdir().unwrap();
+        let kinds = r#"#import "/kastalia.typ": anki-note
+            #let word(body) = anki-note(model: "Word", deck: "Study", fields: (Front: body), speak: body, tags: ("vocab",))
+            #let pair() = [#word[A] #anki-note(model: "Word", deck: "Study", fields: (Front: "B"))]"#;
+        let reload = |text: &str| {
+            std::fs::write(folder.path().join("anki.typ"), text).unwrap();
+            snippets.set_project(Arc::new(Project::load(&folder.path().join("user"), folder.path()).unwrap()));
+        };
+        reload(kinds);
+        let mut graph = Graph::in_memory().unwrap();
+        let inputs = [
+            "= #study [[Page]] #word[*First*] and #word[Second]",
+            "#word[discard] #unknown()",
+            "#pair()",
+            "Other text #word[*First*] and #word[Second]",
+            "`#word[raw]` #box[ordinary]",
+            "```typst\n#word[example]\n```",
+            r"\#word[escaped]",
+        ];
+        let page = graph.create_page("Study", &inputs.map(Outline::new)).unwrap();
+        let blocks = graph.children(page).unwrap();
+        let evaluate = || evaluator.notes(&blocks, || Ok(Duration::MAX));
+        let results = evaluate();
+        let first = results[0].as_ref().unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].card_key, "0");
+        assert_eq!(first[1].card_key, "1");
+        assert_eq!(first[0].model, "Word");
+        assert_eq!(first[0].deck, "Study");
+        assert_eq!(first[0].fields["Front"], "<b>First</b>");
+        assert_eq!(first[0].speak, ["First"]);
+        assert_eq!(first[0].tags, ["vocab"]);
+        assert_eq!(first[1].fields["Front"], "Second");
+        assert_eq!(first[0].fingerprint.len(), 32);
+        assert_ne!(first[0].fingerprint, first[1].fingerprint);
+        assert!(results[1].as_ref().unwrap_err().contains("unknown"));
+        let pair = results[2].as_ref().unwrap();
+        let positions = pair.iter().map(|n| (n.card_key.as_str(), n.fields["Front"].as_str())).collect::<Vec<_>>();
+        assert_eq!(positions, [("0", "A"), ("1", "B")]);
+        assert!(pair[1].speak.is_empty());
+        let other = &results[3].as_ref().unwrap()[0];
+        assert_eq!(other.fields, first[0].fields);
+        assert_ne!(other.fingerprint, first[0].fingerprint);
+        assert!(results[4..].iter().all(|r| r.as_ref().unwrap().is_empty()));
+        assert_eq!(evaluate(), results);
+        reload(&kinds.replace("Study", "New"));
+        let changed = evaluate();
+        let updated = &changed[0].as_ref().unwrap()[0];
+        assert_eq!(updated.deck, "New");
+        assert_ne!(updated.fingerprint, first[0].fingerprint);
+        snippets.reset_project();
+        assert_eq!(evaluate(), changed);
+        assert!(snippets.evaluator().project().files().is_empty());
+    }
+
+    #[::core::prelude::v1::test]
     fn missing_snippets_are_noted_once_and_kept_answers_need_no_worker() {
         let snippets = Snippets::with_service(kastalia_math::snippet::Snippets::with_worker(vec![PathBuf::from("/no/such/worker")]));
         let ink = hsla(0., 0., 0.1, 1.);
@@ -272,7 +449,7 @@ mod tests {
         assert!(matches!(snippets.state("#box[x]", ink, 1.), State::Pending));
         assert_eq!(snippets.wanted.borrow().len(), 1);
         let request = snippets.wanted.borrow()[0].clone();
-        snippets.service.get(&request);
+        snippets.service().get(&request);
         assert!(matches!(snippets.state("#box[x]", ink, 1.), State::Failed(message) if message.contains("cannot start Typst")));
     }
 }

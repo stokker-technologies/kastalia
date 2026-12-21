@@ -32,7 +32,7 @@ Kastalia is twenty-four crates with dependencies pointing down the list, plus th
 ## Desktop plugins
 
 The default build parses manifests. Enabling `kastalia-plugins/runtime` brings in
-Harmos guest hosting and Wasmtime. The GUI does not enable this feature yet.
+Harmos guest hosting and Wasmtime. The GUI enables this feature.
 Each open graph has a dedicated executor and a registry under the app data
 directory partitioned by both local graph registration and graph id. Each enabled
 package has its own minimal Harmos application because every guest publishes the
@@ -58,8 +58,9 @@ queue to the embedded server. Plugin calls use a separate trusted job origin
 and bypass agent prompts. The owner checks the workspace instance, graph id
 and live activation before applying a job. The plugin host checks permissions
 at admission and dequeue. Attachment reads, JSON POSTs and note evaluation run
-outside the GUI thread. The Anki worker interface currently has an unavailable
-provider. See [host operations](plugins.md#calling-the-open-graph).
+outside the GUI thread. The desktop Anki evaluator shares the outline's Typst
+worker cache and takes one project snapshot per batch. See
+[host operations](plugins.md#calling-the-open-graph).
 
 ## Audio
 
@@ -658,6 +659,5 @@ other desktop apps, and carries nothing specific to any organization.
 
 Card review and spaced repetition stay in Anki.
 
-- Connect the GUI to the [plugin manager](plugins.md#local-development-api) and its contributions.
 - Group multi-step commands, such as split, into one undo step.
 - Add queries over properties and tags.

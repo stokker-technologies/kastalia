@@ -91,23 +91,23 @@ message AnkiNote {
   string model = 2;
   // Target deck.
   string deck = 3;
-  // Evaluated field values by model field name.
+  // Anki HTML by field name, limited to text, bold, italic, line breaks and entities.
   map<string, string> fields = 4;
-  // Fields to speak, in order.
+  // One plain-text utterance when supplied, otherwise empty.
   repeated string speak = 5;
   // Anki tags.
   repeated string tags = 6;
   // Evaluation failure for this block only.
   optional string typst_error = 7;
-  // Opaque digest covering evaluated inputs.
+  // SHA-256 covering the project fingerprint, block source and card position.
   bytes fingerprint = 8;
-  // Stable card key within the block.
+  // Zero-based decimal position within the block.
   string card_key = 9;
 }
 
 // Results in request order.
 message EvaluateAnkiNotesResponse {
-  // Evaluations including individual failures.
+  // Zero or more notes per block in document order, or one entry with typst_error.
   repeated AnkiNote notes = 1;
   // Revision of the captured inputs.
   uint64 revision = 2;

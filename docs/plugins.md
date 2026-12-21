@@ -7,8 +7,8 @@ with an AnkiConnect probe. PR 2 adds a headless development host behind
 and separates personal and external history. PR 4 adds synced graph preferences,
 device-local credentials and the `GetSettings` handler. PR 5 connects host
 operations to the open workspace and the network. PR 6 and PR 7 add the
-desktop UI described in [Desktop](#desktop). The default Anki evaluator returns
-an error for each block until the Typst worker is available.
+desktop UI described in [Desktop](#desktop). The desktop host evaluates
+[Anki notes](typst.md#anki-notes) in the sandboxed Typst worker.
 
 ## Try the Rust guest
 
@@ -123,7 +123,6 @@ reflected messages under `plugin-host` and typed Harmos operations under `plugin
 The generator writes the host descriptor set to `v1.bin` and the types reachable
 from each guest message to `sdk.bin`. This keeps guest registration within the
 packaging fuel budget as the catalog grows. Regenerate both files together.
-The Anki evaluator will settle the detailed field and speech semantics.
 
 ## Grants
 
@@ -322,11 +321,26 @@ Harmos requires the `host.v1` executor segment. Register dependencies such as
 service messages and implementations. General graph access does not include
 raw log, path, file or private property operations.
 
-`Manager::open_with_evaluator` accepts a host implementation of `AnkiEvaluator`.
-It receives immutable block snapshots off the GUI thread. An evaluator can
-call `EvaluationContext::check` between stages and use `deadline` to bound waits.
-Responses preserve input order, individual errors, the evaluator’s fingerprint and
-the revision of the snapshot. Use that revision for a guarded bookkeeping edit.
+The desktop uses `Manager::open_with_evaluator` to pass an `AnkiEvaluator`.
+It receives a batch of immutable block snapshots off the GUI thread, calls
+`EvaluationContext::check` between stages and bounds worker waits by `deadline`.
+Each batch uses one snapshot of the open graph's Typst project. The worker
+evaluates the same snippets the outline draws and imports the effective
+`/anki.typ` after the libraries. Saving changes to the project affects the
+next batch after the folder reloads.
+
+`EvaluateAnkiNotes` returns notes in request order and, within each block,
+in document order. A block without notes contributes nothing. A missing
+block or a Typst error contributes one entry with the requested block id
+and `typst_error`, replacing any notes from that block. The response includes
+the graph snapshot's revision for a guarded bookkeeping edit.
+
+Each note's `card_key` is its zero-based position in the block as decimal
+text (`"0"`, `"1"`, …). Reordering notes changes which note occupies each key.
+The SHA-256 fingerprint covers the project fingerprint, the original block
+source and the card position. Fields contain Anki HTML limited to text,
+`<b>`, `<i>`, `<br>` and escaped entities. The `speak` list contains one
+plain-text utterance when supplied and is empty otherwise.
 
 Each notice carries a graph id, package and activation generation. After
 `is_current`, key badge updates by graph, package and block. Apply the

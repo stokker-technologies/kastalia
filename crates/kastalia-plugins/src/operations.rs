@@ -364,36 +364,44 @@ async fn evaluate(command: &Invocation, id: &'static str, request: v1::EvaluateA
     if request.blocks.len() > 100 {
         return Err(Error::Denied("too many blocks"));
     }
-    let (revision, inputs) = command
+    let (revision, inputs, blocks) = command
         .job(id, Access::Read, move |graph, _| {
-            let inputs = request
-                .blocks
-                .into_iter()
-                .map(|block| {
-                    let input = kastalia_engine::convert::id(&block).ok().and_then(|id| graph.block(id));
-                    (block, input)
-                })
-                .collect::<Vec<_>>();
-            Ok((graph.workspace_mut()?.revision(), inputs))
+            let mut blocks = Vec::new();
+            let mut inputs = Vec::with_capacity(request.blocks.len());
+            for block in request.blocks {
+                let input = kastalia_engine::convert::id(&block).ok().and_then(|id| graph.block(id));
+                inputs.push((block, input.is_some()));
+                blocks.extend(input);
+            }
+            Ok((graph.workspace_mut()?.revision(), inputs, blocks))
         })
         .await?;
     let notes = command
         .blocking(id, move |worker| {
             let context = EvaluationContext(worker);
-            let evaluator = &worker.active.services.evaluator;
-            inputs
-                .into_iter()
-                .map(|(block, input)| {
-                    context.check()?;
-                    let result = input.ok_or_else(|| "block not found".to_string()).and_then(|input| evaluator.evaluate(&input, &context));
-                    let mut note = result.unwrap_or_else(|error| v1::AnkiNote {
+            let results = worker.active.services.evaluator.evaluate(&blocks, &context);
+            context.check()?;
+            if results.len() != blocks.len() {
+                return Err(Error::Unavailable("wrong number of Anki evaluation results".into()));
+            }
+            let mut results = results.into_iter();
+            let mut notes = Vec::new();
+            for (block, found) in inputs {
+                context.check()?;
+                let result = if found { results.next().expect("one result per found block") } else { Err("block not found".into()) };
+                match result {
+                    Ok(cards) => notes.extend(cards.into_iter().map(|mut card| {
+                        card.block.clone_from(&block);
+                        card
+                    })),
+                    Err(error) => notes.push(v1::AnkiNote {
+                        block,
                         typst_error: Some(error),
                         ..Default::default()
-                    });
-                    note.block = block;
-                    Ok(note)
-                })
-                .collect::<Result<Vec<_>>>()
+                    }),
+                }
+            }
+            Ok(notes)
         })
         .await?;
     Ok(v1::EvaluateAnkiNotesResponse { revision, notes })
@@ -825,13 +833,16 @@ mod tests {
 
     impl AnkiEvaluator for Fake {
         fn evaluate(
-            &self, block: &kastalia_engine::model::BlockInfo, _: &EvaluationContext<'_>,
-        ) -> std::result::Result<v1::AnkiNote, String> {
-            Ok(v1::AnkiNote {
-                model: block.content.clone(),
+            &self, blocks: &[kastalia_engine::model::BlockInfo], context: &EvaluationContext<'_>,
+        ) -> Vec<std::result::Result<Vec<v1::AnkiNote>, String>> {
+            context.check().unwrap();
+            assert_eq!(blocks.iter().map(|b| b.content.as_str()).collect::<Vec<_>>(), ["front", "broken", "empty", "last"]);
+            let note = |key: &str| v1::AnkiNote {
+                card_key: key.into(),
                 fingerprint: vec![42; 32],
                 ..Default::default()
-            })
+            };
+            vec![Ok(vec![note("0"), note("1")]), Err("bad Typst".into()), Ok(vec![]), Ok(vec![note("0")])]
         }
     }
 
@@ -843,13 +854,20 @@ mod tests {
         };
         let notes = owner.drive(evaluate(&invocation, EvaluateAnkiNotes::ID, request(block))).unwrap().notes;
         assert!(notes[0].typst_error.as_ref().unwrap().contains("not available"));
+        assert_eq!(notes[1].block, "bad");
+
         let (mut owner, invocation, block) = fixture(Fake);
-        let result = owner.drive(evaluate(&invocation, EvaluateAnkiNotes::ID, request(block))).unwrap();
+        let page = owner.graph.create_page("More", &["broken", "empty", "last"].map(Outline::new)).unwrap();
+        let mut request = request(block);
+        request.blocks.extend(owner.graph.children(page).unwrap().iter().map(|b| b.id.to_string()));
+        let ids = request.blocks.clone();
+        let result = owner.drive(evaluate(&invocation, EvaluateAnkiNotes::ID, request)).unwrap();
         assert_eq!(result.revision, owner.graph.workspace_mut().unwrap().revision());
-        assert_eq!(result.notes[0].model, "front");
-        assert_eq!(result.notes[0].block, block.to_string());
+        let positions = result.notes.iter().map(|n| (&n.block, n.card_key.as_str())).collect::<Vec<_>>();
+        assert_eq!(positions, [(&ids[0], "0"), (&ids[0], "1"), (&ids[1], ""), (&ids[2], ""), (&ids[4], "0")]);
         assert_eq!(result.notes[0].fingerprint, vec![42; 32]);
-        assert!(result.notes[1].typst_error.is_some());
+        assert_eq!(result.notes[2].typst_error.as_deref(), Some("block not found"));
+        assert_eq!(result.notes[3].typst_error.as_deref(), Some("bad Typst"));
     }
 
     #[test]
