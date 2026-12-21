@@ -8,7 +8,9 @@
  */
 
 // Page layouts: an outline of bullets, the default, or a document of paragraphs for long-form
-// writing, set by one page property.
+// writing, set by one page property. Also where a figure block, a diagram, drawing or image, sits
+// across its column: one block property holding a Typst alignment, centred when it has none, so
+// the page and PDF export (which wraps the figure in `#align(..)`) place it alike.
 
 /* === Modules === */
 
@@ -45,17 +47,46 @@ pub const EXPORT_TEMPLATE: &str = "export-template";
 /// The [`EXPORT_TEMPLATE`] value for the built-in template.
 pub const BUILT_IN_TEMPLATE: &str = "built-in";
 
-/// Whether `key` is a page setting the Page Settings dialog owns, rather than a free attribute.
+/// The block property placing a figure across its column, holding the Typst alignment `left`,
+/// `center` or `right`; a figure without it is centred.
+pub const ALIGN: &str = "align";
+
+/// Whether `key` is a setting the app's own controls own, rather than a free attribute.
 pub fn is_setting(key: &str) -> bool {
-    matches!(key, LAYOUT | COLLAPSE | EXPORT_TEMPLATE)
+    matches!(key, LAYOUT | COLLAPSE | EXPORT_TEMPLATE | ALIGN)
 }
 
-/// Whether `node`'s blocks fold when it opens: `Some` when the page says so, `None` to follow the app.
-pub fn collapse(node: &Node) -> Option<bool> {
-    match node.properties.get(COLLAPSE).map(|property| property.value.trim().to_ascii_lowercase()) {
-        Some(value) if value == COLLAPSED => Some(true),
-        Some(value) if value == EXPANDED => Some(false),
-        _ => None,
+/* === Enums === */
+
+/// Where a figure sits across its column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl Align {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Center, Self::Right];
+
+    /// The Typst alignment, as `#align(..)` takes it and the [`ALIGN`] property stores it.
+    pub fn typst(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+        }
+    }
+
+    /// The alignment a stored value names; Typst's `start` and `end` read as left and right.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "left" | "start" => Some(Self::Left),
+            "center" | "centre" => Some(Self::Center),
+            "right" | "end" => Some(Self::Right),
+            _ => None,
+        }
     }
 }
 
@@ -69,6 +100,33 @@ impl Graph {
 }
 
 /* === Public Functions === */
+
+/// Where the figure block `node` sits: as its [`ALIGN`] property says, or centred.
+pub fn align(node: &Node) -> Align {
+    node.properties.get(ALIGN).and_then(|property| Align::parse(&property.value)).unwrap_or_default()
+}
+
+/// The edit that places the figure `block` at `align`; centring removes the property, as it is
+/// the default.
+pub fn set_align(block: NodeId, align: Align) -> SetProperty {
+    SetProperty {
+        node: block,
+        key: ALIGN.to_owned(),
+        value: (align != Align::Center).then(|| Property {
+            kind: PropertyKind::Text,
+            value: align.typst().to_owned(),
+        }),
+    }
+}
+
+/// Whether `node`'s blocks fold when it opens: `Some` when the page says so, `None` to follow the app.
+pub fn collapse(node: &Node) -> Option<bool> {
+    match node.properties.get(COLLAPSE).map(|property| property.value.trim().to_ascii_lowercase()) {
+        Some(value) if value == COLLAPSED => Some(true),
+        Some(value) if value == EXPANDED => Some(false),
+        _ => None,
+    }
+}
 
 /// Whether `node` is a page laid out as a document.
 pub fn is_document(node: &Node) -> bool {
@@ -118,5 +176,21 @@ mod tests {
         Edit::from(set_document(NodeId(1), false)).commit_to(&mut graph).unwrap();
         assert!(!graph.in_document(NodeId(2)));
         assert!(!graph.node(NodeId(1)).unwrap().properties.contains_key(LAYOUT), "an outline is the default, so the flag goes");
+    }
+
+    #[test]
+    fn figures_are_centred_unless_their_block_says_otherwise() {
+        let mut graph = Graph::default();
+        graph.nodes.insert(NodeId(1), Node::page("Diagrams", None));
+        graph.nodes.insert(NodeId(2), Node::block(NodeId(1), "```d2\na -> b\n```"));
+        assert_eq!(align(graph.node(NodeId(2)).unwrap()), Align::Center);
+        Edit::from(set_align(NodeId(2), Align::Right)).commit_to(&mut graph).unwrap();
+        assert_eq!(align(graph.node(NodeId(2)).unwrap()), Align::Right);
+        assert_eq!(graph.node(NodeId(2)).unwrap().properties[ALIGN].value, "right");
+        Edit::from(set_align(NodeId(2), Align::Center)).commit_to(&mut graph).unwrap();
+        assert!(!graph.node(NodeId(2)).unwrap().properties.contains_key(ALIGN), "centred is the default, so the property goes");
+        assert_eq!(Align::parse(" Start "), Some(Align::Left));
+        assert_eq!(Align::parse("top"), None);
+        assert!(is_setting(ALIGN));
     }
 }
