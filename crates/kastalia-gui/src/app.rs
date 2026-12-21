@@ -2706,7 +2706,7 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("template", window, cx)));
         outliner.read_with(cx, |this, cx| {
-            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 3, "searching for template shows Typst");
+            assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 4, "searching for template shows Typst");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("", window, cx)));
     }
