@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+id = "com.stokker.kastalia.anki"
+guest = "kastalia_anki"
+name = "Anki Bridge"
+version = "0.1.0"
+api = 1
+module = "anki.wasm"
+
+[permissions]
+graph = "read"
+attachments = "read"
+properties = "own"
+evaluated_anki_notes = true
+
+[[permissions.network]]
+scheme = "http"
+host = "127.0.0.1"
+port = 8765
+loopback = true
+methods = ["POST"]
+actions = [
+  "version", "deckNames", "modelNames", "modelFieldNames",
+  "findNotes", "notesInfo", "canAddNotesWithErrorDetail", "addNotes",
+  "updateNoteFields", "addTags", "storeMediaFile", "sync",
+]
+
+[[contributes.commands]]
+id = "send"
+title = "Send to Anki"
+slash = "send-to-anki"
+surfaces = ["slash", "palette", "page"]
+
+[[contributes.badges]]
+id = "sync"
+
+[contributes.settings]
+schema = 1
+fields = [
+  { id = "sync", title = "Sync After Sending", type = "flag", default = false },
+]

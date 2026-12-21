@@ -10,6 +10,15 @@ operations to the open workspace and the network. PR 6 and PR 7 add the
 desktop UI described in [Desktop](#desktop). The desktop host evaluates
 [Anki notes](typst.md#anki-notes) in the sandboxed Typst worker.
 
+## Anki Bridge
+
+Build the [Anki Bridge](../plugins/anki/README.md) with `mise run plugin:anki`.
+Install `target/plugins/anki-bridge.kastalia-plugin` in Developer Mode, open
+Anki with AnkiConnect and use **Send to Anki** on a block, selection or page.
+The guest uses the host's evaluated Typst notes and keeps per-device links
+in its own properties. Run `cargo nextest run -p kastalia-plugin-anki` for
+native tests without Anki or a Wasm target.
+
 ## Try the Rust guest
 
 Run `cargo test --locked -p kastalia-plugin --all-targets` to check the command

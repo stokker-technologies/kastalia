@@ -24,6 +24,7 @@ publish.workspace = true
 
 [features]
 default = []
+packaging = ["dep:harmos-packaging"]
 runtime = [
     "dep:flate2", "dep:getrandom", "dep:harmos-operations", "dep:harmos-protocol", "dep:harmos-runtime",
     "dep:harmos-storage", "dep:kastalia-domain", "dep:kastalia-engine", "dep:kastalia-protocol", "dep:kastalia-registry",
@@ -43,6 +44,7 @@ kastalia-runtime = { workspace = true, optional = true }
 
 # Git
 harmos-operations = { workspace = true, optional = true }
+harmos-packaging = { workspace = true, optional = true, features = ["guest"] }
 harmos-protocol = { workspace = true, optional = true }
 harmos-runtime = { workspace = true, optional = true, features = ["plugin-guest"] }
 harmos-storage = { workspace = true, optional = true }
@@ -107,6 +109,10 @@ harmos = { workspace = true, features = ["wasm"] }
 # === Bench Targets === #
 
 # === Example Targets === #
+
+[[example]]
+name = "componentize"
+required-features = ["packaging"]
 
 [[example]]
 name = "guest_fixture"

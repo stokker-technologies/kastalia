@@ -95,6 +95,10 @@ flag "--skip-build" help="Package the Binary an Earlier --build-only Run Left"
 """
 run = "python tools/scripts/package.py{% if usage.target %} --target {{usage.target}}{% endif %}{% if usage.formats %} --formats {{usage.formats}}{% endif %}{% if usage.build_only %} --build-only{% endif %}{% if usage.skip_build %} --skip-build{% endif %}"
 
+[tasks."plugin:anki"]
+description = "Build and Package the Anki Bridge Guest"
+run = "python tools/scripts/package_anki.py"
+
 [tasks.bench]
 description = "Measure the Benchmarks Against the Dev Baseline"
 usage = """

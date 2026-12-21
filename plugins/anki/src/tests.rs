@@ -1,0 +1,647 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+/* === Modules === */
+
+/* === Re-Exports === */
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    task::{Context, Poll, Waker},
+};
+
+// Third Party Imports
+use serde_json::{Value, json};
+
+// Local Imports
+use crate::{BridgeHost, command, harmos_register};
+use kastalia_plugin::*;
+
+/* === Constants === */
+
+const MANIFEST: &str = include_str!("../plugin.toml");
+
+/* === Macros === */
+
+/* === Type Aliases === */
+
+/* === Structs === */
+
+#[derive(Default)]
+struct Log {
+    requests: Vec<Value>,
+    badges: Vec<SetBadgeRequest>,
+    messages: Vec<ShowMessageRequest>,
+    writes: Vec<SetOwnPropertiesRequest>,
+    batches: Vec<Vec<String>>,
+    reads: usize,
+}
+
+struct Fake {
+    log: RefCell<Log>,
+    cards: Vec<AnkiNote>,
+    results: BTreeMap<&'static str, Value>,
+    malformed: Option<(&'static str, Vec<u8>)>,
+    props: Vec<Property>,
+    children: BTreeMap<String, Vec<graph::BlockInfo>>,
+    offline: bool,
+    stale: bool,
+    sync: bool,
+}
+
+/* === Enums === */
+
+/* === Traits === */
+
+/* === Implementations === */
+
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            log: Default::default(),
+            cards: vec![card()],
+            props: vec![],
+            children: Default::default(),
+            offline: false,
+            stale: false,
+            sync: false,
+            malformed: None,
+            results: [
+                ("version", json!(6)),
+                ("modelNames", json!(["Basic"])),
+                ("deckNames", json!(["Default"])),
+                ("modelFieldNames", json!(["Front", "Back"])),
+                ("findNotes", json!([])),
+                ("notesInfo", remote("answer")),
+                ("canAddNotesWithErrorDetail", json!([{"canAdd":true,"error":null}])),
+                ("addNotes", json!([123])),
+                ("updateNoteFields", Value::Null),
+                ("addTags", Value::Null),
+                ("sync", Value::Null),
+                ("storeMediaFile", json!("kastalia-one.mp3")),
+            ]
+            .into(),
+        }
+    }
+}
+
+impl Fake {
+    fn run(&self) {
+        self.invoke(InvokeCommandRequest {
+            block: Some("b".into()),
+            ..Default::default()
+        });
+    }
+
+    fn invoke(&self, request: InvokeCommandRequest) {
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(std::pin::pin!(command::send(self, request)).poll(&mut cx).map(|result| result.unwrap()), Poll::Ready(()));
+        let log = self.log.borrow();
+        assert_eq!(log.requests[0]["action"], "version");
+        assert_eq!(log.messages.len(), 1);
+    }
+
+    fn calls(&self, action: &str) -> Vec<Value> {
+        self.log.borrow().requests.iter().filter(|r| r["action"] == action).map(|r| r["params"].clone()).collect()
+    }
+
+    fn badge(&self) -> SetBadgeRequest {
+        self.log.borrow().badges.last().unwrap().clone()
+    }
+
+    fn message(&self) -> ShowMessageRequest {
+        self.log.borrow().messages[0].clone()
+    }
+
+    fn receipt(&self) -> Property {
+        self.log.borrow().writes.last().unwrap().changes[0].clone()
+    }
+}
+
+impl BridgeHost for Fake {}
+
+impl Host<HttpPostJsonRequest> for Fake {
+    async fn call(&self, req: HttpPostJsonRequest) -> Result<HttpPostJsonResponse> {
+        assert_eq!((req.scheme.as_str(), req.host.as_str(), req.port), ("http", "127.0.0.1", 8765));
+        let body: Value = serde_json::from_slice(&req.json).unwrap();
+        assert_eq!(body["version"], 6);
+        let action = body["action"].as_str().unwrap();
+        let manifest = kastalia_plugins::Manifest::parse(MANIFEST).unwrap();
+        assert_ne!(action, "multi");
+        assert!(manifest.permissions.network[0].actions.as_ref().unwrap().iter().any(|a| a == action));
+        self.log.borrow_mut().requests.push(body.clone());
+        if self.offline {
+            return Err(Error::Invalid("offline".into()));
+        }
+        let json = match &self.malformed {
+            Some((name, data)) if *name == action => data.clone(),
+            _ => serde_json::to_vec(&json!({"result":self.results[action],"error":null})).unwrap(),
+        };
+        Ok(HttpPostJsonResponse { status: 200, json })
+    }
+}
+
+impl Host<EvaluateAnkiNotesRequest> for Fake {
+    async fn call(&self, req: EvaluateAnkiNotesRequest) -> Result<EvaluateAnkiNotesResponse> {
+        assert!(req.blocks.len() <= 100);
+        let notes = self.cards.iter().filter(|card| req.blocks.contains(&card.block)).cloned().collect();
+        self.log.borrow_mut().batches.push(req.blocks);
+        Ok(EvaluateAnkiNotesResponse { revision: 1, notes })
+    }
+}
+
+impl Host<GetOwnPropertiesRequest> for Fake {
+    async fn call(&self, req: GetOwnPropertiesRequest) -> Result<GetOwnPropertiesResponse> {
+        assert_eq!(req.blocks, ["b"]);
+        let mut log = self.log.borrow_mut();
+        log.reads += 1;
+        Ok(GetOwnPropertiesResponse {
+            device_key: "local".into(),
+            entries: self.props.clone(),
+            revision: log.reads as u64,
+        })
+    }
+}
+
+impl Host<SetOwnPropertiesRequest> for Fake {
+    async fn call(&self, req: SetOwnPropertiesRequest) -> Result<SetOwnPropertiesResponse> {
+        let mut log = self.log.borrow_mut();
+        log.writes.push(req);
+        if self.stale && log.writes.len() == 1 {
+            return Err(Error::failure(harmos::Classification::Refused, "stale", "Stale input", ""));
+        }
+        Ok(SetOwnPropertiesResponse { revision: 3 })
+    }
+}
+
+impl Host<GetSettingsRequest> for Fake {
+    async fn call(&self, _: GetSettingsRequest) -> Result<GetSettingsResponse> {
+        Ok(GetSettingsResponse {
+            schema: 1,
+            values: vec![TypedSetting {
+                id: "sync".into(),
+                value: Some(typed_setting::Value::Flag(self.sync)),
+            }],
+        })
+    }
+}
+
+impl Host<SetBadgeRequest> for Fake {
+    async fn call(&self, req: SetBadgeRequest) -> Result<SetBadgeResponse> {
+        assert_eq!(req.badge, "sync");
+        assert!(req.hover.len() <= 512 && !req.hover.contains(char::is_control));
+        self.log.borrow_mut().badges.push(req);
+        Ok(SetBadgeResponse {})
+    }
+}
+
+impl Host<ShowMessageRequest> for Fake {
+    async fn call(&self, req: ShowMessageRequest) -> Result<ShowMessageResponse> {
+        self.log.borrow_mut().messages.push(req);
+        Ok(ShowMessageResponse {})
+    }
+}
+
+impl Host<graph::GetBlockRequest> for Fake {
+    async fn call(&self, req: graph::GetBlockRequest) -> Result<graph::GetBlockResponse> {
+        Ok(graph::GetBlockResponse {
+            block: Some(graph::BlockInfo {
+                child_count: self.children.get(&req.block).map_or(0, |v| v.len() as u32),
+                id: req.block,
+                ..Default::default()
+            }),
+        })
+    }
+}
+
+impl Host<graph::ListChildrenRequest> for Fake {
+    async fn call(&self, req: graph::ListChildrenRequest) -> Result<graph::ListChildrenResponse> {
+        Ok(graph::ListChildrenResponse {
+            blocks: self.children[&req.parent].clone(),
+        })
+    }
+}
+
+impl Host<ReadAttachmentRequest> for Fake {
+    async fn call(&self, req: ReadAttachmentRequest) -> Result<ReadAttachmentResponse> {
+        assert_eq!((req.block.as_str(), req.file_id.as_str()), ("child", "recording"));
+        Ok(ReadAttachmentResponse {
+            name: "kastalia-one.mp3".into(),
+            data: vec![1, 2, 3],
+            media_type: "audio/mpeg".into(),
+            sha256: "hash".into(),
+        })
+    }
+}
+
+/* === Public Functions === */
+
+/* === Private Functions === */
+
+fn card() -> AnkiNote {
+    AnkiNote {
+        block: "b".into(),
+        card_key: "0".into(),
+        model: "Basic".into(),
+        deck: "Default".into(),
+        fields: [("Front".into(), "question".into()), ("Back".into(), "answer".into())].into(),
+        tags: vec!["learn".into()],
+        ..Default::default()
+    }
+}
+
+fn remote(back: &str) -> Value {
+    json!([{"noteId":123,"modelName":"Basic","fields":{"Front":{"value":"question"},"Back":{"value":back}},"tags":["learn"]}])
+}
+
+/* === Tests === */
+
+#[test]
+fn registered_permissions_match_fake() {
+    let manifest = kastalia_plugins::Manifest::parse(MANIFEST).unwrap();
+    let metadata = harmos_register().metadata().unwrap();
+    assert_eq!(manifest.guest, metadata.id);
+    assert_eq!(manifest.version.to_string(), metadata.version);
+    let declarations = metadata.declarations.unwrap();
+    assert_eq!(declarations.sections.len(), 1);
+    assert_eq!(declarations.sections[0].r#type, "harmos.model.v1.SettingsDeclarations");
+    let settings: harmos::SettingsDeclarations = harmos::encoding::Message::decode(declarations.sections[0].payload.as_slice()).unwrap();
+    let schema = manifest.contributes.settings.unwrap();
+    assert_eq!(schema.schema, 1);
+    assert_eq!(schema.fields.len(), 1);
+    assert_eq!(settings.values.len(), 1);
+    assert_eq!(settings.values[0].name, schema.fields[0].id);
+    assert_eq!(settings.values[0].title, schema.fields[0].title);
+    assert_eq!(settings.values[0].default.as_ref().unwrap().value, Some(harmos::setting_value::Value::Flag(false)));
+    assert_eq!(metadata.requirements.len(), 10);
+    let mut actions = manifest.permissions.network[0].actions.clone().unwrap();
+    actions.sort();
+    assert_eq!(actions, Fake::default().results.keys().copied().collect::<Vec<_>>());
+    assert!(!actions.iter().any(|s| s == "multi"));
+}
+
+#[test]
+fn creates_new_note_and_receipt() {
+    let fake = Fake::default();
+    fake.run();
+    assert_eq!(fake.calls("canAddNotesWithErrorDetail"), fake.calls("addNotes"));
+    assert_eq!(fake.calls("addNotes")[0]["notes"][0]["fields"], json!(card().fields));
+    assert_eq!(fake.log.borrow().badges[0].state(), BadgeState::New);
+    assert_eq!(fake.badge().state(), BadgeState::Sent);
+    assert_eq!(fake.badge().hover, "Sent to Anki");
+    let receipt = fake.receipt();
+    assert_eq!((receipt.device_key.as_str(), receipt.card_key.as_str()), ("local", "0"));
+    let data: Value = serde_json::from_str(receipt.value.as_ref().unwrap()).unwrap();
+    assert_eq!(data["note"], 123);
+    assert_eq!(data["hash"].as_str().unwrap().len(), 64);
+    assert!(fake.calls("sync").is_empty());
+    assert!(fake.message().text.contains("1 new"));
+}
+
+#[test]
+fn updates_only_changed_fields_and_adds_only_missing_tags() {
+    let mut fake = Fake::default();
+    fake.results.insert("findNotes", json!([123]));
+    let mut note = remote("old");
+    note[0]["fields"]["Private"] = json!({"value":"leave me"});
+    note[0]["tags"] = json!(["learn", "private"]);
+    fake.results.insert("notesInfo", note);
+    fake.cards[0].tags.push("extra".into());
+    fake.run();
+    assert_eq!(fake.calls("updateNoteFields"), [json!({"note":{"id":123,"fields":{"Back":"answer"}}})]);
+    assert_eq!(fake.calls("addTags"), [json!({"notes":[123],"tags":"extra"})]);
+    assert!(fake.message().text.contains("1 updated"));
+}
+
+#[test]
+fn unchanged_local_id_needs_no_write() {
+    let first = Fake::default();
+    first.run();
+    let fake = Fake {
+        props: vec![first.receipt()],
+        ..Default::default()
+    };
+    fake.run();
+    assert!(fake.calls("findNotes").is_empty());
+    assert!(fake.calls("updateNoteFields").is_empty());
+    assert!(fake.calls("addTags").is_empty());
+    assert!(fake.log.borrow().writes.is_empty());
+    assert_eq!(fake.badge().state(), BadgeState::Sent);
+    assert!(fake.message().text.contains("1 unchanged"));
+}
+
+#[test]
+fn changed_on_both_sides_is_reported() {
+    let first = Fake::default();
+    first.run();
+    let mut fake = Fake {
+        props: vec![first.receipt()],
+        ..Default::default()
+    };
+    fake.cards[0].fields.insert("Back".into(), "local".into());
+    fake.results.insert("notesInfo", remote("remote"));
+    fake.run();
+    assert_eq!(fake.calls("updateNoteFields")[0]["note"]["fields"], json!({"Back":"local"}));
+    assert!(fake.message().text.contains("overwriting edits made in Anki"));
+    assert_eq!(fake.message().severity(), Severity::Warning);
+}
+
+#[test]
+fn peer_requires_matching_snapshot_even_when_source_changed() {
+    let first = Fake::default();
+    first.run();
+    let mut peer = first.receipt();
+    peer.device_key = "other".into();
+    for (back, accepted) in [("answer", true), ("different collection", false)] {
+        let mut fake = Fake {
+            props: vec![peer.clone()],
+            ..Default::default()
+        };
+        fake.results.insert("notesInfo", remote(back));
+        fake.cards[0].fields.insert("Back".into(), "edited".into());
+        fake.run();
+        assert_eq!(fake.calls("notesInfo"), [json!({"notes":[123]})]);
+        assert_eq!(fake.calls("findNotes").is_empty(), accepted);
+        assert_eq!(fake.calls("updateNoteFields").len(), usize::from(accepted));
+        assert_eq!(fake.receipt().device_key, "local");
+    }
+}
+
+#[test]
+fn local_missing_then_search() {
+    let first = Fake::default();
+    first.run();
+    let mut fake = Fake {
+        props: vec![first.receipt()],
+        ..Default::default()
+    };
+    fake.results.insert("notesInfo", json!([{}]));
+    fake.run();
+    assert_eq!(fake.calls("findNotes").len(), 1);
+    assert_eq!(fake.calls("addNotes").len(), 1);
+}
+
+#[test]
+fn escapes_search_terms() {
+    assert_eq!(crate::anki::query("My_Type", "A::B", "F*oo", r#"a" \*_:b"#), r#""note:My\_Type" "deck:A\:\:B" "F\*oo:a\" \\\*\_\:b""#);
+    let fake = Fake::default();
+    fake.run();
+    assert_eq!(fake.calls("findNotes")[0]["query"], r#""note:Basic" "deck:Default" "Front:question""#);
+}
+
+#[test]
+fn ambiguous_search_cannot_mutate_anki() {
+    let mut fake = Fake::default();
+    fake.results.insert("findNotes", json!([123, 124]));
+    fake.run();
+    assert!(fake.badge().hover.contains("Several Anki notes match"));
+    assert_eq!(fake.badge().state(), BadgeState::Error);
+    assert!(fake.calls("addNotes").is_empty());
+    assert!(fake.calls("updateNoteFields").is_empty());
+    assert!(fake.log.borrow().writes.is_empty());
+}
+
+#[test]
+fn missing_field_deck_or_model() {
+    for (action, value, name) in
+        [("modelNames", json!([]), "Basic"), ("deckNames", json!([]), "Default"), ("modelFieldNames", json!(["Front"]), "Back")]
+    {
+        let mut fake = Fake::default();
+        fake.results.insert(action, value);
+        fake.run();
+        assert_eq!(fake.badge().state(), BadgeState::Error);
+        assert!(fake.badge().hover.contains(name));
+        assert!(fake.calls("findNotes").is_empty());
+    }
+}
+
+#[test]
+fn offline_waits_and_old_version_refuses() {
+    let fake = Fake {
+        offline: true,
+        sync: true,
+        ..Default::default()
+    };
+    fake.run();
+    assert_eq!(fake.badge().state(), BadgeState::Waiting);
+    assert!(fake.message().text.contains("Open Anki with AnkiConnect, then run Send to Anki again."));
+    assert!(fake.message().text.contains("API keys"));
+    assert_eq!(fake.log.borrow().requests.len(), 1);
+    let mut old = Fake::default();
+    old.results.insert("version", json!(5));
+    old.run();
+    assert_eq!(old.badge().state(), BadgeState::Error);
+    assert!(old.message().text.contains("version 6"));
+    assert_eq!(old.log.borrow().requests.len(), 1);
+}
+
+#[test]
+fn typst_errors_are_bounded_and_skipped() {
+    let mut fake = Fake::default();
+    fake.cards[0].typst_error = Some(format!("unknown function\n{}", "漢".repeat(300)));
+    fake.run();
+    assert_eq!(fake.badge().state(), BadgeState::Error);
+    assert!(fake.badge().hover.starts_with("unknown function "));
+    assert_eq!(fake.log.borrow().requests.len(), 1);
+}
+
+#[test]
+fn retries_only_bookkeeping_and_syncs_once() {
+    let fake = Fake {
+        stale: true,
+        sync: true,
+        ..Default::default()
+    };
+    fake.run();
+    let log = fake.log.borrow();
+    assert_eq!(log.reads, 2);
+    assert_eq!(log.writes[0].expected_revision, 1);
+    assert_eq!(log.writes[1].expected_revision, 2);
+    assert_eq!(fake.calls("addNotes").len(), 1);
+    assert_eq!(fake.calls("sync").len(), 1);
+    assert_eq!(log.requests.last().unwrap()["action"], "sync");
+}
+
+#[test]
+fn protects_audio_even_when_card_names_it() {
+    let mut fake = Fake::default();
+    fake.results.insert("modelFieldNames", json!(["Front", "Back", "aUdIo"]));
+    fake.results.insert("findNotes", json!([123]));
+    let mut note = remote("answer");
+    note[0]["fields"]["aUdIo"] = json!({"value":"[sound:old.mp3]"});
+    fake.results.insert("notesInfo", note);
+    fake.cards[0].fields.insert("aUdIo".into(), "replacement".into());
+    fake.run();
+    assert!(fake.calls("updateNoteFields").is_empty());
+    assert!(fake.calls("storeMediaFile").is_empty());
+    assert!(fake.message().text.contains("1 unchanged"));
+}
+
+#[test]
+fn uploads_direct_child_recording() {
+    let mut fake = Fake::default();
+    fake.results.insert("modelFieldNames", json!(["Front", "Back", "Audio"]));
+    fake.children.insert(
+        "b".into(),
+        vec![graph::BlockInfo {
+            id: "child".into(),
+            files: vec![graph::File {
+                id: "recording".into(),
+                name: "kastalia-one.mp3".into(),
+                mime: "audio/mpeg".into(),
+                size: 3,
+                hash: "hash".into(),
+            }],
+            ..Default::default()
+        }],
+    );
+    fake.run();
+    assert_eq!(fake.calls("storeMediaFile"), [json!({"filename":"kastalia-one.mp3","data":"AQID"})]);
+    assert_eq!(fake.calls("addNotes")[0]["notes"][0]["fields"]["Audio"], "[sound:kastalia-one.mp3]");
+}
+
+#[test]
+fn page_walk_batches_and_keeps_outline_order() {
+    let mut fake = Fake::default();
+    fake.children.insert(
+        "page".into(),
+        vec![graph::BlockInfo {
+            id: "parent".into(),
+            child_count: 100,
+            ..Default::default()
+        }],
+    );
+    fake.children.insert("parent".into(), (0..100).map(|i| graph::BlockInfo { id: i.to_string(), ..Default::default() }).collect());
+    fake.invoke(InvokeCommandRequest {
+        page: Some("page".into()),
+        surface: Surface::Page as i32,
+        ..Default::default()
+    });
+    let log = fake.log.borrow();
+    assert_eq!(log.batches.len(), 2);
+    assert_eq!(log.batches[0][0], "parent");
+    assert_eq!(log.batches[1], ["99"]);
+}
+
+#[test]
+fn selection_wins_and_later_success_does_not_clear_error() {
+    let mut fake = Fake::default();
+    fake.cards[0].fields.insert("Unknown".into(), "x".into());
+    fake.cards.push(AnkiNote { card_key: "1".into(), ..card() });
+    fake.invoke(InvokeCommandRequest {
+        selection: vec!["b".into()],
+        block: Some("focus".into()),
+        page: Some("page".into()),
+        surface: Surface::Page as i32,
+        ..Default::default()
+    });
+    assert_eq!(fake.receipt().card_key, "1");
+    assert_eq!(fake.badge().state(), BadgeState::Error);
+    for action in ["modelNames", "deckNames", "modelFieldNames"] {
+        assert_eq!(fake.calls(action).len(), 1);
+    }
+}
+
+#[test]
+fn bad_responses_never_create_a_link() {
+    for (action, data) in [
+        ("findNotes", b"invalid".to_vec()),
+        ("findNotes", br#"{"result":[]}"#.to_vec()),
+        ("findNotes", br#"{"result":[],"error":"denied"}"#.to_vec()),
+        ("findNotes", vec![b' '; 512 * 1024 + 1]),
+        ("canAddNotesWithErrorDetail", br#"{"result":[{"canAdd":false}],"error":null}"#.to_vec()),
+        ("addNotes", br#"{"result":[null],"error":null}"#.to_vec()),
+    ] {
+        let fake = Fake {
+            malformed: Some((action, data)),
+            ..Default::default()
+        };
+        fake.run();
+        assert_eq!(fake.badge().state(), BadgeState::Error);
+        assert!(fake.log.borrow().writes.is_empty());
+        if action != "addNotes" {
+            assert!(fake.calls("addNotes").is_empty());
+        }
+    }
+}
+
+#[test]
+fn mismatched_search_result_cannot_overwrite_another_note() {
+    let mut fake = Fake::default();
+    fake.results.insert("findNotes", json!([123]));
+    let mut unrelated = remote("unrelated");
+    unrelated[0]["fields"]["Front"]["value"] = json!("another question");
+    fake.results.insert("notesInfo", unrelated);
+    fake.run();
+    assert_eq!(fake.badge().state(), BadgeState::Error);
+    assert!(fake.calls("updateNoteFields").is_empty());
+    assert!(fake.log.borrow().writes.is_empty());
+}
+
+#[test]
+fn malformed_note_cannot_mask_audio_or_trigger_a_fallback_add() {
+    let first = Fake::default();
+    first.run();
+    for body in [
+        r#"{"result":[],"error":null}"#,
+        r#"{"result":[{"noteId":456,"modelName":"Basic","tags":[],"fields":{"Front":{"value":"a"},"Back":{"value":"b"}}}],"error":null}"#,
+        r#"{"result":[{"noteId":123,"modelName":"Basic","tags":[],"fields":{"Front":{"value":"a"},"Back":{"value":"b"},"Audio":{"value":"music"},"Audio":{"value":""}}}],"error":null}"#,
+    ] {
+        let fake = Fake {
+            props: vec![first.receipt()],
+            malformed: Some(("notesInfo", body.as_bytes().to_vec())),
+            ..Default::default()
+        };
+        fake.run();
+        assert_eq!(fake.badge().state(), BadgeState::Error);
+        assert!(fake.calls("findNotes").is_empty());
+        assert!(fake.calls("addNotes").is_empty());
+        assert!(fake.calls("updateNoteFields").is_empty());
+    }
+}
+
+#[test]
+fn empty_existing_audio_gets_a_recording_only_once() {
+    let mut fake = Fake::default();
+    fake.results.insert("modelFieldNames", json!(["Front", "Back", "Audio"]));
+    fake.results.insert("findNotes", json!([123]));
+    let mut note = remote("answer");
+    note[0]["fields"]["Audio"] = json!({"value":""});
+    fake.results.insert("notesInfo", note);
+    fake.children.insert(
+        "b".into(),
+        vec![graph::BlockInfo {
+            id: "child".into(),
+            files: vec![graph::File {
+                id: "recording".into(),
+                name: "kastalia-one.mp3".into(),
+                mime: "audio/mpeg".into(),
+                size: 3,
+                hash: "hash".into(),
+            }],
+            ..Default::default()
+        }],
+    );
+    fake.run();
+    assert_eq!(fake.calls("updateNoteFields")[0]["note"]["fields"], json!({"Audio":"[sound:kastalia-one.mp3]"}));
+    let mut peer = fake.receipt();
+    peer.device_key = "peer".into();
+    fake.props.push(peer);
+    fake.log = RefCell::default();
+    fake.results.get_mut("notesInfo").unwrap()[0]["fields"]["Audio"]["value"] = json!("[sound:kastalia-one.mp3]");
+    fake.run();
+    assert!(fake.calls("findNotes").is_empty());
+    assert!(fake.calls("storeMediaFile").is_empty());
+    assert!(fake.calls("updateNoteFields").is_empty());
+    assert!(fake.message().text.contains("1 unchanged"));
+}
