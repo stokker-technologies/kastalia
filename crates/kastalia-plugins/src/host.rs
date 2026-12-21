@@ -22,20 +22,20 @@ use harmos_runtime::{Application, Identifier, Lifecycle, Runtime, Setup, Startup
 use harmos_storage::memory::{Backend, RecoveryBackend};
 use harmos_storage::{StorageFilesystemSettings, StorageRequestSettings, StorageResponseSettings, StorageSettings, StoreHistory};
 use kastalia_protocol::plugin::v1;
-use kastalia_runtime::workspace::PluginSettings;
 use prost::Message;
 use tokio::sync::{Semaphore, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use crate::grants::Plugin;
 use crate::operations::{self, Activation};
 use crate::package::{COMPONENT, MIB, Package};
-use crate::runtime::{Error, Notice, Result};
+use crate::runtime::{Error, Notice, Result, Services};
 
 /* === Constants === */
 
 const COMMAND_LANE: Lane = Lane::new("commands", Capacity::serial());
 const HOST_LANE: Lane = Lane::new("callbacks", Capacity::concurrent(4));
-const DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
 
 /* === Structs === */
 
@@ -73,7 +73,7 @@ impl Drop for Host {
 }
 
 impl Host {
-    pub async fn start(root: &Path, plugin: &Plugin, graph: &PluginSettings, notices: mpsc::Sender<Notice>) -> Result<Self> {
+    pub async fn start(root: &Path, plugin: &Plugin, services: Arc<Services>, notices: mpsc::Sender<Notice>) -> Result<Self> {
         if !plugin.approved() {
             return Err(Error::Denied("approval required"));
         }
@@ -86,7 +86,7 @@ impl Host {
         let (runtime, entries) = start_runtime(&directory.join("manager")).await?;
         let result = async {
             let generation = register(&runtime, &package).await?;
-            crate::settings::project(&entries, &package.manifest, graph).await?;
+            crate::settings::project(&entries, &package.manifest, &services.graph).await?;
             Ok(generation)
         }
         .await;
@@ -97,10 +97,20 @@ impl Host {
                 return Err(e);
             }
         };
+        let weak = Arc::downgrade(&runtime);
+        let guest = package.manifest.guest.clone();
         let active = Arc::new(Activation {
+            services,
+            device: plugin.device_key.clone(),
+            ready: Box::new(move |expected| {
+                weak.upgrade().and_then(|runtime| runtime.plugin.status(&guest)).is_some_and(|s| {
+                    s.state == guest::PluginState::Ready && s.generation.map(guest::PluginGeneration::get) == Some(expected)
+                })
+            }),
             manifest: package.manifest,
-            generation,
+            generation: generation.get(),
             notices: Mutex::new(Some(notices)),
+            badges: Default::default(),
             cancelled: Default::default(),
         });
         Ok(Self {
@@ -111,7 +121,9 @@ impl Host {
         })
     }
 
-    pub async fn invoke(&self, graph: &PluginSettings, request: &v1::InvokeCommandRequest) -> Result<tokio::task::JoinHandle<Result<()>>> {
+    pub fn invoke(
+        &self, request: &v1::InvokeCommandRequest, cancel: CancellationToken, deadline: tokio::time::Instant,
+    ) -> Result<tokio::task::JoinHandle<Result<v1::InvokeCommandResponse>>> {
         let permit = self.slot.clone().try_acquire_owned().map_err(|_| Error::Busy)?;
         let surface = match request.surface() {
             v1::Surface::Slash => crate::Surface::Slash,
@@ -132,41 +144,56 @@ impl Host {
             return Err(Error::Denied("invalid command context"));
         }
         let active = self.active.clone();
-        let mut context = CallContext::default();
-        let settings = crate::settings::project(&self.entries, &active.manifest, graph).await?;
-        context.insert(operations::Invocation { active: active.clone(), settings }).map_err(Error::host)?;
-        let operations = self.runtime.operations.with_context(context);
+        let runtime = self.runtime.clone();
+        let entries = self.entries.clone();
         let encoded = request.encode_to_vec();
         Ok(tokio::spawn(async move {
             let _permit = permit;
-            if !active.live() {
-                return Err(Error::Denied("inactive plugin"));
-            }
+            let mut command = operations::Invocation {
+                active: active.clone(),
+                cancel: cancel.clone(),
+                deadline,
+                settings: Default::default(),
+            };
+            let interrupted = async {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => Error::Timeout,
+                    _ = active.services.queue.closed() => Error::Cancelled,
+                    _ = active.cancelled.cancelled() => Error::Cancelled,
+                    _ = cancel.cancelled() => Error::Cancelled,
+                }
+            };
+            tokio::pin!(interrupted);
+            command.settings = tokio::select! {
+                biased;
+                reason = &mut interrupted => return Err(reason),
+                projected = command.project(&entries) => projected?,
+            };
+            let _callbacks = cancel.clone().drop_guard();
+            let mut context = CallContext::default();
+            context.insert(command).map_err(Error::host)?;
+            let operations = runtime.operations.with_context(context);
             let mut invocation = operations.submit_encoded(operations::COMMAND, encoded)?;
             let reason = tokio::select! {
                 biased;
-                _ = active.cancelled.notified() => Error::Denied("revoked activation"),
-                _ = tokio::time::sleep(DEADLINE) => Error::Timeout,
+                reason = &mut interrupted => reason,
                 response = &mut invocation => {
-                    v1::InvokeCommandResponse::decode(response?.as_slice()).map_err(Error::host)?;
-                    return Ok(());
+                    return v1::InvokeCommandResponse::decode(response?.as_slice()).map_err(Error::host);
                 },
             };
+            cancel.cancel();
             invocation.request_cancel();
-            invocation.settle().await?;
+            let _ = invocation.settle().await;
             Err(reason)
         }))
     }
 
     pub fn is_current(&self, notice: &Notice) -> bool {
         self.active.live()
+            && self.active.services.graph.graph_id() == notice.graph
             && self.active.manifest.guest == notice.guest
-            && self.active.generation.get() == notice.generation
-            && self
-                .runtime
-                .plugin
-                .status(&notice.guest)
-                .is_some_and(|status| status.state == guest::PluginState::Ready && status.generation == Some(self.active.generation))
+            && self.active.generation == notice.generation
     }
 
     pub async fn stop(self) -> Result<()> {

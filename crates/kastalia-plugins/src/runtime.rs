@@ -19,11 +19,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kastalia_protocol::plugin::v1::{InvokeCommandRequest, ShowMessageRequest};
+use kastalia_engine::model::BlockInfo;
+use kastalia_protocol::plugin::v1::{AnkiNote, InvokeCommandRequest, InvokeCommandResponse, SetBadgeRequest, ShowMessageRequest};
 use kastalia_registry::{Saved, Secrets};
 use kastalia_runtime::workspace::PluginSettings;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Mutex, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use crate::grants::Registry;
 use crate::host::{self, Host};
@@ -48,11 +50,33 @@ pub struct Notice {
     pub package: String,
     pub guest: String,
     pub generation: u64,
+    pub graph: kastalia_domain::NodeId,
     pub message: ShowMessageRequest,
+    /// When present, update or clear this badge instead of showing a message.
+    pub badge: Option<SetBadgeRequest>,
+}
+
+/// A worker gets an immutable block snapshot and returns one result, including its input fingerprint.
+pub trait AnkiEvaluator: Send + Sync {
+    fn evaluate(&self, block: &BlockInfo) -> std::result::Result<AnkiNote, String>;
+}
+
+pub struct UnavailableEvaluator;
+
+impl AnkiEvaluator for UnavailableEvaluator {
+    fn evaluate(&self, _: &BlockInfo) -> std::result::Result<AnkiNote, String> {
+        Err("Anki note evaluation is not available".into())
+    }
+}
+
+pub(crate) struct Services {
+    pub graph: Arc<PluginSettings>,
+    pub queue: kastalia_engine::Host,
+    pub evaluator: Arc<dyn AnkiEvaluator>,
 }
 
 struct State {
-    graph: PluginSettings,
+    services: Arc<Services>,
     secrets: Arc<dyn Secrets>,
     registry: Registry,
     developer_mode: bool,
@@ -92,6 +116,7 @@ pub enum Error {
     Runtime(#[from] Box<harmos_runtime::Error>),
     #[error("{message}")]
     Command {
+        code: String,
         message: String,
         #[source]
         source: Box<harmos_runtime::Error>,
@@ -106,7 +131,13 @@ pub enum Error {
     Invalid(&'static str),
     #[error("plugin denied: {0}")]
     Denied(&'static str),
-    #[error("{0} is not available yet")]
+    #[error("plugin invocation cancelled")]
+    Cancelled,
+    #[error("stale plugin input")]
+    Stale,
+    #[error(transparent)]
+    Graph(#[from] kastalia_engine::Error),
+    #[error("{0} is not available")]
     Unavailable(String),
     #[error("the Harmos settings receipt log is full")]
     ProjectionFull,
@@ -136,8 +167,12 @@ impl Error {
 impl From<harmos_runtime::Error> for Error {
     fn from(error: harmos_runtime::Error) -> Self {
         if let Some(failure) = error.failure() {
-            let message = harmos_protocol::model::Failure::from(failure).message;
-            return Self::Command { message, source: Box::new(error) };
+            let failure = harmos_protocol::model::Failure::from(failure);
+            return Self::Command {
+                code: failure.code,
+                message: failure.message,
+                source: Box::new(error),
+            };
         }
         Self::Runtime(Box::new(error))
     }
@@ -147,13 +182,30 @@ impl Manager {
     /// Pass the app data directory, local registration identity and the workspace’s live settings handle.
     /// Developer mode must be explicitly enabled for unsigned installs and execution.
     pub async fn open(
-        data: PathBuf, registration: String, graph: PluginSettings, developer_mode: bool,
+        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, developer_mode: bool,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
-        Self::open_with_secrets(data, registration, graph, developer_mode, Arc::new(kastalia_registry::Keychain::default())).await
+        Self::open_with_evaluator(data, registration, graph, queue, developer_mode, Arc::new(UnavailableEvaluator)).await
+    }
+
+    pub async fn open_with_evaluator(
+        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, developer_mode: bool,
+        evaluator: Arc<dyn AnkiEvaluator>,
+    ) -> Result<(Self, mpsc::Receiver<Notice>)> {
+        Self::open_with_secrets(
+            data,
+            registration,
+            graph,
+            queue,
+            developer_mode,
+            Arc::new(kastalia_registry::Keychain::default()),
+            evaluator,
+        )
+        .await
     }
 
     pub(crate) async fn open_with_secrets(
-        data: PathBuf, registration: String, graph: PluginSettings, developer_mode: bool, secrets: Arc<dyn Secrets>,
+        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, developer_mode: bool,
+        secrets: Arc<dyn Secrets>, evaluator: Arc<dyn AnkiEvaluator>,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
         let executor = Executor(Some(Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-plugins").enable_all().build()?));
         let (notices, receiver) = mpsc::channel(64);
@@ -163,7 +215,7 @@ impl Manager {
                 let registry = Registry::open(&data, &registration, &graph.graph_id().to_string())?;
                 let mut state = State {
                     registry,
-                    graph,
+                    services: Arc::new(Services { graph: Arc::new(graph), queue, evaluator }),
                     secrets,
                     developer_mode,
                     hosts: BTreeMap::new(),
@@ -181,7 +233,7 @@ impl Manager {
                         }
                     }
                     if developer_mode && plugin.enabled {
-                        match Host::start(&state.registry.packages(), plugin, &state.graph, state.notices.clone()).await {
+                        match Host::start(&state.registry.packages(), plugin, state.services.clone(), state.notices.clone()).await {
                             Ok(host) => {
                                 state.hosts.insert(id.clone(), host);
                             }
@@ -276,27 +328,53 @@ impl Manager {
         self.executor.get().spawn(async move { state.lock().await.change(&id, change).await }).await?
     }
 
-    pub async fn invoke(&self, id: &str, command: InvokeCommandRequest) -> Result<()> {
+    /// Dropping the future cancels pending callbacks, including jobs already queued.
+    pub async fn invoke(&self, id: &str, command: InvokeCommandRequest) -> Result<InvokeCommandResponse> {
         let state = self.state.clone();
         let id = id.to_owned();
-        let task = self
-            .executor
+        let cancel = CancellationToken::new();
+        let _guard = cancel.clone().drop_guard();
+        let deadline = tokio::time::Instant::now() + host::DEADLINE;
+        self.executor
             .get()
             .spawn(async move {
-                let mut state = state.lock().await;
-                let host = state.hosts.get(&id).ok_or(Error::Denied("plugin inactive"))?;
-                match host.invoke(&state.graph, &command).await {
-                    // The in-memory Harmos catalog retains mutation receipts until retired.
-                    // Rebuild from the approved snapshot and graph when its budget is spent.
-                    Err(Error::ProjectionFull) => {
-                        state.change(&id, Change::Reload).await?;
-                        state.hosts[&id].invoke(&state.graph, &command).await
+                // A timeout can stop awaiting an invocation, but must never interrupt
+                // the registry commit or teardown during receipt-log rollover.
+                let run = tokio::spawn(async move {
+                    let (active, task) = {
+                        let state = state.lock().await;
+                        let host = state.hosts.get(&id).ok_or(Error::Denied("plugin inactive"))?;
+                        (host.active.clone(), host.invoke(&command, cancel.clone(), deadline)?)
+                    };
+                    match task.await? {
+                        Err(Error::ProjectionFull) => {
+                            // Rebuild a full receipt log only if this activation is still current.
+                            let task = {
+                                let mut state = state.lock().await;
+                                if cancel.is_cancelled() || !state.hosts.get(&id).is_some_and(|host| Arc::ptr_eq(&active, &host.active)) {
+                                    return Err(Error::Cancelled);
+                                }
+                                state.change(&id, Change::Reload).await?;
+                                state.hosts[&id].invoke(&command, cancel.clone(), deadline)?
+                            };
+                            task.await?
+                        }
+                        result => result,
                     }
-                    result => result,
-                }
+                });
+                tokio::time::timeout_at(deadline, run).await.map_err(|_| Error::Timeout)??
             })
-            .await??;
-        task.await?
+            .await?
+    }
+
+    /// The current badge for this graph, package and block. Activation changes discard all badges.
+    pub async fn badge(&self, package: &str, block: kastalia_domain::NodeId) -> Option<SetBadgeRequest> {
+        let state = self.state.lock().await;
+        let active = &state.hosts.get(package)?.active;
+        if !active.live() {
+            return None;
+        }
+        active.badges.lock().expect("plugin badges").get(&block).cloned()
     }
 
     /// Check queued messages again before displaying them.
@@ -387,7 +465,7 @@ impl State {
         // Only the clone has the proposed release and grant. Validate disabled
         // updates in isolation too, without publishing a command target.
         let candidate = if plugin.enabled || plugin.current.digest != installed.current.digest {
-            let host = Host::start(&self.registry.packages(), &plugin, &self.graph, self.notices.clone()).await?;
+            let host = Host::start(&self.registry.packages(), &plugin, self.services.clone(), self.notices.clone()).await?;
             if plugin.enabled {
                 Some(host)
             } else {

@@ -480,6 +480,30 @@ impl<'w> Graph<'w> {
 
     // --- Files ---
 
+    /// Resolve the owner and attachment together. Never accept a content hash from a guest.
+    pub fn attachment(&self, request: &pb::ReadAttachmentRequest) -> Result<File> {
+        let block = crate::convert::id(&request.block)?;
+        self.require_block(block)?;
+        self.file(block, FileId(crate::convert::id(&request.file_id)?.0))
+    }
+
+    /// Capture a bounded read for execution on a blocking worker.
+    pub fn attachment_reader(&self, file: &File) -> Result<impl FnOnce() -> Result<Vec<u8>> + Send + 'static + use<>> {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        if file.size > LIMIT {
+            return Err(Error::Invalid("attachment exceeds 8 MiB".into()));
+        }
+        let blobs = self.workspace().ok_or(Error::ReadOnly)?.blob_store();
+        let (hash, size) = (file.hash.clone(), file.size);
+        Ok(move || {
+            let data = blobs.get_limited(&hash, LIMIT)?;
+            if data.len() as u64 != size || kastalia_blobs::hash(&data) != hash {
+                return Err(Error::Invalid("attachment contents changed".into()));
+            }
+            Ok(data)
+        })
+    }
+
     /// The bytes of an attached file.
     pub fn read_file(&self, file: &File) -> Result<Vec<u8>> {
         Ok(self.blobs().get(&file.hash)?)

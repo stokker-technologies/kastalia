@@ -17,6 +17,8 @@ pub mod v1;
 
 /* === Re-Exports === */
 
+pub use crate::graph::v1 as graph;
+
 /* === Imports === */
 
 // Standard Library Imports
@@ -30,25 +32,28 @@ pub mod v1;
 /// Protobuf descriptors for both Harmos executors.
 pub const DESCRIPTORS: &[u8] = include_bytes!("plugin/v1.bin");
 
+#[cfg(feature = "plugin-sdk")]
+const GUEST_TYPES: &[u8] = include_bytes!("plugin/sdk.bin");
+
 /* === Macros === */
 
 #[cfg(any(feature = "plugin-sdk", feature = "plugin-host"))]
 macro_rules! message {
-    ($name:ident, $wire:literal) => {
+    ($name:path, $wire:literal, $range:expr) => {
         #[cfg(feature = "plugin-host")]
-        impl prost_reflect::ReflectMessage for v1::$name {
+        impl prost_reflect::ReflectMessage for $name {
             fn descriptor(&self) -> prost_reflect::MessageDescriptor {
                 pool().get_message_by_name($wire).expect("generated plugin message")
             }
         }
 
         #[cfg(feature = "plugin-sdk")]
-        impl harmos::Message for v1::$name {
+        impl harmos::Message for $name {
             fn name() -> String {
                 $wire.into()
             }
             fn types() -> harmos::encoding::FileDescriptorSet {
-                prost::Message::decode(DESCRIPTORS).expect("generated plugin descriptors")
+                prost::Message::decode(&GUEST_TYPES[$range]).expect("generated guest message")
             }
         }
     };
@@ -57,9 +62,12 @@ macro_rules! message {
 #[cfg(any(feature = "plugin-sdk", feature = "plugin-host"))]
 macro_rules! operation {
     ($request:ident, $response:ident, $id:literal) => {
+        operation!(v1::$request, v1::$response, $id);
+    };
+    ($request:path, $response:path, $id:literal) => {
         #[cfg(feature = "plugin-sdk")]
-        impl harmos::OperationRequest for v1::$request {
-            type Response = v1::$response;
+        impl harmos::OperationRequest for $request {
+            type Response = $response;
             const ID: &'static str = $id;
         }
     };
@@ -116,10 +124,14 @@ mod tests {
         use prost_reflect::ReflectMessage;
 
         let descriptor = super::v1::HttpPostJsonRequest::default().descriptor();
-        let service = descriptor.parent_pool().get_service_by_name("kastalia.host.v1.HostService").unwrap();
-        assert_eq!(service.methods().len(), 8);
-        for method in service.methods() {
-            assert_eq!(harmos_protocol::schema::method_callers(&method).unwrap(), harmos_protocol::model::Callers::Plugins);
+        let pool = descriptor.parent_pool();
+        assert!(pool.get_service_by_name("kastalia.graph.v1.GraphService").is_none());
+        for (name, count) in [("kastalia.host.v1.HostService", 8), ("kastalia.host.v1.GraphService", 7)] {
+            let service = pool.get_service_by_name(name).unwrap();
+            assert_eq!(service.methods().len(), count);
+            for method in service.methods() {
+                assert_eq!(harmos_protocol::schema::method_callers(&method).unwrap(), harmos_protocol::model::Callers::Plugins);
+            }
         }
     }
 

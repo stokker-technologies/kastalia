@@ -138,8 +138,24 @@ impl Value {
 /// Project on activation and at command admission, including after sync and undo.
 /// Harmos maintains its own revision and receipts. Avoid mutations for unchanged snapshots.
 pub(crate) async fn project(entries: &Manager, manifest: &Manifest, graph: &PluginSettings) -> Result<v1::GetSettingsResponse> {
+    project_values(entries, manifest, desired(manifest, graph).await?).await
+}
+
+pub(crate) fn capture(manifest: &Manifest, workspace: &Workspace) -> Result<model::SettingValues> {
+    let mut values = model::SettingValues::default();
+    for pref in manifest.list_settings(workspace)? {
+        if let Some(reason) = pref.diagnostic {
+            tracing::warn!(package = %manifest.id, field = %pref.field.id, "{reason}");
+        }
+        values.values.insert(pref.field.id.clone(), pref.value.harmos());
+    }
+    Ok(values)
+}
+
+pub(crate) async fn project_values(
+    entries: &Manager, manifest: &Manifest, desired: model::SettingValues,
+) -> Result<v1::GetSettingsResponse> {
     let Some(settings) = &manifest.contributes.settings else { return Ok(Default::default()) };
-    let desired = desired(manifest, graph).await?;
     let current = entries
         .settings_list(plugins::SettingsListRequest {
             name: Some(manifest.guest.clone()),

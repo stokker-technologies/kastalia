@@ -10,7 +10,9 @@
 //! Executable guest for the runtime integration test.
 
 #[cfg(target_arch = "wasm32")]
-use kastalia_plugin::{Dependency, GetSettingsRequest, Host, InvokeCommandResponse, Registration, Severity, ShowMessageRequest, register};
+use kastalia_plugin::{
+    Dependency, GetSettingsRequest, Host, InvokeCommandResponse, Registration, Severity, ShowMessageRequest, graph, register,
+};
 
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code, reason = "Harmos links the guest by this registration symbol")]
@@ -21,6 +23,7 @@ pub fn harmos_register() -> Registration {
         "1.0.0",
         |ctx| {
             ctx.register(Dependency::<ShowMessageRequest>::new())?;
+            ctx.register(Dependency::<graph::GetBlockRequest>::new())?;
             ctx.register(Dependency::<GetSettingsRequest>::new())?;
             ctx.register(harmos::SettingsDeclarations {
                 values: vec![harmos::SettingDeclaration {
@@ -34,7 +37,10 @@ pub fn harmos_register() -> Registration {
             })
         },
         async |ctx, request| {
-            let text = if request.command == "settings" {
+            let text = if request.command == "read" {
+                let block = request.block.unwrap_or_default();
+                ctx.call(graph::GetBlockRequest { block }).await?.block.unwrap().content
+            } else if request.command == "settings" {
                 let settings = ctx.call(GetSettingsRequest {}).await?;
                 let field = &settings.values[0];
                 format!("{}:{}:{:?}", settings.schema, field.id, field.value)

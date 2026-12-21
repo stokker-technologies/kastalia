@@ -17,7 +17,7 @@
 pub use harmos::plugin::{Context, Dependency, Registrar};
 pub use harmos::wasm::Registration;
 pub use harmos::{Error, OperationRequest, Result};
-pub use kastalia_protocol::plugin::v1::*;
+pub use kastalia_protocol::plugin::{graph, v1::*};
 
 /* === Imports === */
 
@@ -116,6 +116,13 @@ mod tests {
             "probe",
             "1.0.0",
             |ctx| {
+                ctx.register(Dependency::<graph::GetBlockRequest>::new())?;
+                ctx.register(Dependency::<graph::GetPageRequest>::new())?;
+                ctx.register(Dependency::<graph::GetTreeRequest>::new())?;
+                ctx.register(Dependency::<graph::ListChildrenRequest>::new())?;
+                ctx.register(Dependency::<graph::SearchRequest>::new())?;
+                ctx.register(Dependency::<graph::QueryBlocksRequest>::new())?;
+                ctx.register(Dependency::<graph::SetContentRequest>::new())?;
                 ctx.register(Dependency::<HttpPostJsonRequest>::new())?;
                 ctx.register(Dependency::<ReadAttachmentRequest>::new())?;
                 ctx.register(Dependency::<EvaluateAnkiNotesRequest>::new())?;
@@ -136,7 +143,7 @@ mod tests {
         harmos_protocol::schema::plugin_operation_identity(&command.id).unwrap();
         check_fingerprint(&command.id, &command.fingerprint);
         let mut fingerprints = std::collections::HashSet::from([command.fingerprint.as_slice()]);
-        assert_eq!(metadata.requirements.len(), 8);
+        assert_eq!(metadata.requirements.len(), 15);
         for required in &metadata.requirements {
             assert_eq!(harmos_protocol::schema::operation_identity(&required.id).unwrap(), harmos_protocol::schema::Executor::Host);
             check_fingerprint(&required.id, &required.fingerprint);

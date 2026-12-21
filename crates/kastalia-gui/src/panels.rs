@@ -330,7 +330,7 @@ impl Outliner {
                      work on the graph open here, so their changes show at once and each can be undone.",
                 ))
                 .child(step(1, "Keep Kastalia open. Agents reach whichever graph is open, and follow you when you switch."))
-                .when(self.service.is_none(), |stack| {
+                .when(self.service.as_ref().is_none_or(|service| service.attached.is_none() || service.host.is_closed()), |stack| {
                     stack.child(
                         div()
                             .text_size(ui(13.))

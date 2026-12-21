@@ -129,11 +129,17 @@ pub struct QueryScope {
 
 /// Read-only access to the live settings registers without borrowing the workspace across an await.
 pub struct PluginSettings {
+    session: std::sync::Weak<()>,
     graph: NodeId,
     state: harmos_runtime::state::ManagedState<crate::application::Kastalia>,
 }
 
 impl PluginSettings {
+    /// Reopening even the same database creates a different session.
+    pub fn belongs_to(&self, workspace: &Workspace) -> bool {
+        self.session.ptr_eq(&Arc::downgrade(&workspace.session)) && self.graph == workspace.store.graph_id()
+    }
+
     pub fn graph_id(&self) -> NodeId {
         self.graph
     }
@@ -149,6 +155,7 @@ impl PluginSettings {
 }
 
 pub struct Workspace {
+    session: Arc<()>,
     executor: tokio::runtime::Runtime,
     runtime: Runtime,
 
@@ -288,6 +295,7 @@ impl Workspace {
             runtime,
             actor,
             store,
+            session: Arc::new(()),
             blobs: Arc::from(blobs),
             index,
             source_keys: HashSet::new(),
@@ -378,6 +386,7 @@ impl Workspace {
 
     pub fn plugin_settings(&self) -> PluginSettings {
         PluginSettings {
+            session: Arc::downgrade(&self.session),
             graph: self.store.graph_id(),
             state: self.runtime.state.state(),
         }

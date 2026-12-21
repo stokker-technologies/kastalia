@@ -160,7 +160,9 @@ impl Agents {
 
     /// Whether `principal` may write, must be asked, or was declined.
     pub fn admit(&self, principal: &str) -> Admit {
-        if self.approved.contains(principal) {
+        if principal.starts_with("plugin:") {
+            Admit::Decline
+        } else if self.approved.contains(principal) {
             Admit::Run
         } else if self.declined.contains(principal) {
             Admit::Decline
@@ -392,7 +394,8 @@ mod tests {
 
     #[test]
     fn approvals_hold_then_release_calls() {
-        let mut agents = Agents::new(["agent:known".to_owned()]);
+        let mut agents = Agents::new(["agent:known".to_owned(), "plugin:org.example".to_owned()]);
+        assert_eq!(agents.admit("plugin:org.example"), Admit::Decline);
         assert_eq!(agents.admit("agent:known"), Admit::Run);
         assert_eq!(agents.admit("agent:new"), Admit::Ask { open_dialog: true });
         agents.asking = Some("agent:new".into());

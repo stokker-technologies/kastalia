@@ -58,10 +58,10 @@ static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 /* === Structs === */
 
-/// The open graph's place on the embedded server; dropping it detaches the graph and stops its
-/// queue.
+/// Every open workspace owns a queue. Only the embedded server attachment is optional.
 pub(crate) struct Hosted {
-    _attached: Attached,
+    pub(crate) host: Host,
+    pub(crate) attached: Option<Attached>,
     _jobs: Task<()>,
 }
 
@@ -74,34 +74,13 @@ pub(crate) struct Embedded {
 /* === Implementations === */
 
 impl Outliner {
-    /// Serves the open graph, replacing the service for a previous one. A graph in memory, or a
-    /// failure to listen, leaves the app without a service and says why in the log.
+    /// Replace the queue on every graph switch, including in-memory and offline workspaces.
     pub(crate) fn serve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.service = None;
         let approved = self.settings.agents.get(&self.graph_name).cloned().unwrap_or_default();
         self.agents = Agents::new(approved);
-        // GPUI's Test Scheduler Refuses Wakes From the Server's Threads, So Tests Run Unserved.
-        if cfg!(test) || std::env::var_os(DISABLE).is_some() {
-            return;
-        }
-        let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return };
-        let embedded = match embedded(&self.data_dir, &self.library()) {
-            Ok(embedded) => embedded,
-            Err(error) => {
-                tracing::warn!(%error, "cannot start the app's server; agents cannot reach the graph");
-                return;
-            }
-        };
         let (host, mut jobs) = Host::channel();
-        let mut attached = match embedded.server.attach(host, Some(&database), &embedded.url, None, true) {
-            Ok(attached) => attached,
-            Err(error) => {
-                tracing::warn!(%error, "cannot serve the graph to agents");
-                return;
-            }
-        };
-        // Agents Paired Over MCP Reach Whichever Graph the App Has Open.
-        embedded.server.offer_to_agents(&mut attached);
+        let attached = self.attach_service(&host);
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(job) = jobs.next().await {
                 let ran = this.update_in(cx, |this, window, cx| this.admit(job, window, cx));
@@ -110,12 +89,37 @@ impl Outliner {
                 }
             }
         });
-        self.service = Some(Hosted { _attached: attached, _jobs: task });
+        self.service = Some(Hosted { host, attached, _jobs: task });
+    }
+
+    fn attach_service(&self, host: &Host) -> Option<Attached> {
+        // GPUI's Test Scheduler Refuses Wakes From the Server's Threads, So Tests Run Unserved.
+        if cfg!(test) || std::env::var_os(DISABLE).is_some() {
+            return None;
+        }
+        let database = self.workspace.path()?;
+        let embedded = match embedded(&self.data_dir, &self.library()) {
+            Ok(embedded) => embedded,
+            Err(error) => {
+                tracing::warn!(%error, "cannot start the app's server; agents cannot reach the graph");
+                return None;
+            }
+        };
+        let mut attached = match embedded.server.attach(host.clone(), Some(database), &embedded.url, None, true) {
+            Ok(attached) => attached,
+            Err(error) => {
+                tracing::warn!(%error, "cannot serve the graph to agents");
+                return None;
+            }
+        };
+        // Agents Paired Over MCP Reach Whichever Graph the App Has Open.
+        embedded.server.offer_to_agents(&mut attached);
+        Some(attached)
     }
 
     /// Runs a call, or holds a write from an agent the person has not allowed and asks them.
     fn admit(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
-        if job.access() == Access::Read {
+        if job.is_plugin() || job.access() == Access::Read {
             return self.run_job(job, cx);
         }
         match self.agents.admit(job.principal()) {
