@@ -31,7 +31,7 @@ use kastalia_registry::Registry;
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::dialog::Confirm;
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 
 /* === Constants === */
 
@@ -133,7 +133,7 @@ impl Outliner {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(MONO)
+                                .font_family(mono_family())
                                 .text_size(ui(12.))
                                 .text_color(palette.muted)
                                 .child(self.add_location.display().to_string()),

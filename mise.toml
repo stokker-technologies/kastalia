@@ -92,8 +92,9 @@ flag "--target <triple>" help="Rust Target Triple; universal-apple-darwin by Def
 flag "--formats <list>" help="Comma-Separated Installer Formats; the Platform's Set by Default"
 flag "--build-only" help="Stop After the Build, for Example to Sign the Binary"
 flag "--skip-build" help="Package the Binary an Earlier --build-only Run Left"
+flag "--organization <folder>" help="Organization Pack to Brand the Installers With; assets/organization by Default"
 """
-run = "python tools/scripts/package.py{% if usage.target %} --target {{usage.target}}{% endif %}{% if usage.formats %} --formats {{usage.formats}}{% endif %}{% if usage.build_only %} --build-only{% endif %}{% if usage.skip_build %} --skip-build{% endif %}"
+run = "python tools/scripts/package.py{% if usage.target %} --target {{usage.target}}{% endif %}{% if usage.formats %} --formats {{usage.formats}}{% endif %}{% if usage.build_only %} --build-only{% endif %}{% if usage.skip_build %} --skip-build{% endif %}{% if usage.organization %} --organization {{usage.organization}}{% endif %}"
 
 [tasks."plugin:anki"]
 description = "Build and Package the Anki Bridge Guest"
@@ -115,7 +116,7 @@ usage = 'flag "--check" help="Fail When the Bindings Drift From the Proto Files"
 run = "cargo run --locked -q -p kastalia-protocol --example generate{% if usage.check %} -- --check{% endif %}"
 
 [tasks.icons]
-description = "Regenerate the App Icons From the Theme Pack's Icon"
+description = "Regenerate the App Icons From the Organization Pack's Icon"
 run = "uv run --script tools/scripts/icons.py"
 
 [tasks.test]

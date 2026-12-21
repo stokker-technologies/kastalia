@@ -37,7 +37,7 @@ toolbar shows **Update Available** instead, and the dialog explains why and offe
 On the first start after an update, Kastalia opens a **What's New** page in the main window that holds
 the notes of every version since the one last seen, newest first under a heading each, at most ten.
 The notes are Kastalia pages from `assets/whats-new`, which every installer puts beside the app as
-`whats-new/` next to the theme pack, so they can show drawings, diagrams, pictures and animated GIFs
+`whats-new/` next to the organization pack, so they can show drawings, diagrams, pictures and animated GIFs
 offline, and none of them lands in the person's data. It is a built-in page, like Welcome to
 Kastalia from `assets/welcome`: a read-only outliner over a graph built from its folder in the cache
 directory, replaced each time it opens, shown in the main window's content area like All Pages, so
@@ -125,16 +125,20 @@ From strongest to weakest:
 
 1. `KASTALIA_UPDATE_FEED`, set where the app runs.
 2. `feed` in the `[updates]` table of `settings.toml`.
-3. `KASTALIA_UPDATE_FEED` set when the app was built, for distributions with their own feed.
-4. The repository's own feed, from the workspace `repository` URL.
+3. `feed` in the `[updates]` table of the [organization pack](architecture.md#organization-pack).
+4. `KASTALIA_UPDATE_FEED` set when the app was built, for distributions with their own feed.
+5. The repository's own feed, from the workspace `repository` URL.
 
 `https://`, `http://` and `file://` addresses work; `file://` is handy for testing a feed by hand.
 `KASTALIA_UPDATES=off` turns updates off for a machine, for managed installs: no automatic checks,
-and the Settings section says why.
+and the Settings section says why. The organization pack's `[updates] mode` sets the build's
+default: `automatic` and `manual` decide whether `automatic` starts on or off for people who have
+not chosen, and `disabled` turns updates off like `KASTALIA_UPDATES=off`, for builds an
+organization delivers itself.
 
 ```toml
 [updates]
-automatic = true          # check on launch and every hour, download and stage in the background
+automatic = true          # check on launch and every hour, download and stage in the background; unset follows the pack
 feed = "https://updates.example.com/kastalia/latest.json"
 skip = "0.1.3"            # written by Skip This Version
 checked = 1797170000      # last check, seconds since the epoch

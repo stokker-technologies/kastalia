@@ -34,7 +34,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 use kastalia_domain::markup::{self, CallTokenKind};
 use kastalia_math::docs::{self, FunctionDocs, ParamDocs};
 
@@ -254,7 +254,7 @@ fn card(docs: &FunctionDocs, palette: &Palette) -> impl IntoElement + use<> {
         .border_color(palette.rule)
         .shadow_lg()
         .text_size(ui(13.))
-        .child(div().font_family(MONO).text_color(palette.syntax.function).child(docs.signature()))
+        .child(div().font_family(mono_family()).text_color(palette.syntax.function).child(docs.signature()))
         .when(!docs.summary.is_empty(), |card| card.child(div().text_color(palette.ink).child(docs.summary.clone())))
         .when(shown > 0, |card| {
             card.child(
@@ -285,7 +285,7 @@ fn param_row(param: &ParamDocs, palette: &Palette) -> impl IntoElement + use<> {
             h_stack()
                 .items_start()
                 .gap_1p5()
-                .font_family(MONO)
+                .font_family(mono_family())
                 .child(div().flex_none().text_color(palette.syntax.property).child(name))
                 .child(div().flex_1().min_w_0().text_color(palette.muted).child(format!("{}{default}", param.types)))
                 .when(param.required, |row| row.child(div().flex_none().text_color(palette.faint).child("required"))),

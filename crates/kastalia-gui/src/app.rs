@@ -818,7 +818,8 @@ impl Outliner {
     pub(crate) fn save_registry(&mut self) {
         let Some(dir) = &self.config_dir else { return };
         if let Err(error) = crate::registry::save(&self.registry, dir) {
-            self.status = Some(format!("Cannot save the graph list; this change is lost when {} quits: {error}", crate::product!()).into());
+            self.status =
+                Some(format!("Cannot save the graph list; this change is lost when {} quits: {error}", crate::pack::label()).into());
         }
     }
 
@@ -2169,7 +2170,7 @@ impl Render for Outliner {
             }))
             .bg(palette.ground)
             .text_color(palette.ink)
-            .font_family(theme::SANS)
+            .font_family(theme::sans_family())
             .when_some(self.menu_bar.clone(), |root, bar| root.child(div().flex_none().border_b_1().border_color(palette.rule).child(bar)))
             .child(
                 div()

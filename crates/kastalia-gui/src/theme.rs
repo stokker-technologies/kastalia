@@ -7,7 +7,7 @@
  * ***
  */
 
-// Palettes and theme files. The theme pack (`crate::pack`) supplies the light and dark themes and
+// Palettes and theme files. The organization pack (`crate::pack`) supplies the light and dark themes and
 // any others; users add their own as TOML or JSON files in the config directory's `themes` folder,
 // each overriding any colors of the pack's light or dark theme. The light and dark palettes here are
 // the last fallback, should the pack's own themes leave colors out.
@@ -21,6 +21,7 @@
 // Standard Library Imports
 use std::borrow::Cow;
 use std::path::Path;
+use std::sync::OnceLock;
 
 // Third Party Imports
 use gpui_kit::component::{Theme, ThemeMode};
@@ -28,14 +29,17 @@ use gpui_kit::*;
 use serde::Deserialize;
 
 // Local Imports
-use crate::pack::Pack;
+use crate::pack::{Families, Pack};
 
 /* === Constants === */
 
-/// The family names of the bundled Roboto faces.
+/// The family names of the bundled Roboto faces, which the default organization pack names.
 pub const SANS: &str = "Roboto";
 pub const SLAB: &str = "Roboto Slab";
 pub const MONO: &str = "Roboto Mono";
+
+/// The families the organization pack names, set once at launch; the Roboto faces until then.
+static FAMILIES: OnceLock<(&'static str, &'static str, &'static str)> = OnceLock::new();
 
 /// Block text size and line height, shared by rendered and edited blocks so they line up exactly.
 pub const TEXT_SIZE: f32 = 15.;
@@ -48,10 +52,10 @@ pub const ZOOM_STEP: f32 = 0.1;
 /// The example written to a fresh themes folder, so users have a template to copy.
 const EXAMPLE: &str = r##"# A Kastalia theme. Copy this file, rename it and change any colors; the rest come from `base`.
 # Themes are TOML or JSON. Pick one from the theme button at the bottom of the sidebar. A theme
-# with the same name as one in the installed theme pack replaces it for you alone.
+# with the same name as one in the installed organization pack replaces it for you alone.
 
 name = "Example Night"
-base = "dark"   # "light" or "dark": the theme pack's light or dark theme
+base = "dark"   # "light" or "dark": the organization pack's light or dark theme
 
 [colors]
 # ground = "#111111"       # page background
@@ -338,6 +342,28 @@ pub fn line_px(cx: &App) -> Pixels {
     px(LINE_HEIGHT * zoom(cx))
 }
 
+/// Uses the organization pack's families for interface, heading and code text from now on. Only the
+/// first call counts: the families are kept for the life of the process.
+pub fn set_families(families: Families) {
+    let leak = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+    FAMILIES.get_or_init(|| (leak(families.sans), leak(families.serif), leak(families.mono)));
+}
+
+/// The family for interface and block text.
+pub fn sans_family() -> &'static str {
+    FAMILIES.get().map_or(SANS, |families| families.0)
+}
+
+/// The family for headings and names, such as the app's and the graph's.
+pub fn serif_family() -> &'static str {
+    FAMILIES.get().map_or(SLAB, |families| families.1)
+}
+
+/// The family for code, source and technical labels.
+pub fn mono_family() -> &'static str {
+    FAMILIES.get().map_or(MONO, |families| families.2)
+}
+
 /// Registers the bundled Roboto faces with the text system.
 pub fn load_fonts(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
@@ -360,14 +386,15 @@ pub fn install(palette: &Palette, cx: &mut App) {
         Theme::change(mode, None, cx);
     }
     let palette = *palette;
+    let radii = Pack::get(cx).radii();
     cx.set_global(palette);
     Theme::update(cx, move |theme| {
-        theme.font_family = SANS.into();
-        theme.mono_font_family = MONO.into();
+        theme.font_family = sans_family().into();
+        theme.mono_font_family = mono_family().into();
         // The Component Library Sets the Window's Rem to This, So It Carries the Zoom.
         theme.font_size = size;
-        theme.radius = px(2.);
-        theme.radius_lg = px(2.);
+        theme.radius = px(radii.base);
+        theme.radius_lg = px(radii.lg);
         theme.shadow = false;
         theme.highlight_theme = crate::syntax::theme(&palette);
         let colors = &mut theme.colors;

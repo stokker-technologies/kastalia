@@ -33,7 +33,7 @@ use crate::clipboard::{self, Copy};
 use crate::components::{Card, Tab, ToolButton, h_stack, label, v_stack};
 use crate::page::agent_badge;
 use crate::settings::Panel;
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 use kastalia_domain::{NodeId, toc};
 
 /* === Constants === */
@@ -404,7 +404,7 @@ fn snippet(id: &'static str, title: &str, content: String, palette: &Palette, cx
                 .bg(palette.plate)
                 .border_1()
                 .border_color(palette.rule)
-                .font_family(MONO)
+                .font_family(mono_family())
                 .text_size(ui(12.))
                 .text_color(palette.ink)
                 .child(content),

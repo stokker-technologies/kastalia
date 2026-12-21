@@ -201,8 +201,10 @@ pub struct Playback {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct Updates {
-    /// Whether to check on launch and every hour, and download and stage new releases in the background.
-    pub automatic: bool,
+    /// Whether to check on launch and every hour, and download and stage new releases in the
+    /// background; unset follows the organization pack's update mode. Read it through [`Updates::automatic`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<bool>,
 
     /// The release feed to ask, when not the project's own; `KASTALIA_UPDATE_FEED` wins over it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -452,10 +454,23 @@ impl Default for Unlock {
     }
 }
 
+impl Updates {
+    /// Whether updates are checked for and staged in the background: the person's choice, else the
+    /// organization pack's mode.
+    pub fn automatic(&self) -> bool {
+        self.automatic.unwrap_or_else(Self::automatic_by_default)
+    }
+
+    /// What the organization pack sets when the person has not chosen.
+    pub fn automatic_by_default() -> bool {
+        crate::pack::update_policy().mode == crate::pack::UpdateMode::Automatic
+    }
+}
+
 impl Default for Updates {
     fn default() -> Self {
         Self {
-            automatic: true,
+            automatic: None,
             feed: None,
             skip: None,
             checked: None,

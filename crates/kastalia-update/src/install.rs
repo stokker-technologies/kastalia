@@ -468,7 +468,7 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let archive = folder.path().join("kastalia-0.1.1-windows-x86_64.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-        for name in ["kastalia.exe", HELPER, "theme/theme.toml"] {
+        for name in ["kastalia.exe", HELPER, "organization/organization.toml"] {
             zip.start_file(format!("kastalia-0.1.1-windows-x86_64/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
             zip.write_all(name.as_bytes()).unwrap();
         }
@@ -479,7 +479,7 @@ mod tests {
         let staged = install.stage(&archive, &version(), &updates).unwrap();
         assert!(staged.path.ends_with("0.1.1/kastalia-0.1.1-windows-x86_64"));
         assert_eq!(staged.target, app);
-        assert!(staged.path.join("theme/theme.toml").is_file());
+        assert!(staged.path.join("organization/organization.toml").is_file());
         assert!(install.pending(&updates, &Version::new(0, 1, 0)).is_some());
 
         // A Helper That Failed Marks It, and the Update Is Dropped Rather Than Tried on Every Launch.

@@ -37,7 +37,7 @@ use std::sync::Arc;
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{LIST_ROW, ListRow, LongList, h_stack, label, matches_words, v_stack};
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 
 /* === Constants === */
 
@@ -122,7 +122,10 @@ impl Outliner {
         let field = |text: &'static str| div().pt_1().child(label(text, &palette));
         let note = |text: String| div().text_size(ui(12.)).text_color(palette.faint).child(text);
         let shown = form.shown.clone().map(|(text, code)| {
-            v_stack().gap_1().child(div().text_size(ui(13.)).child(text)).child(div().font_family(MONO).text_size(ui(20.)).child(code))
+            v_stack()
+                .gap_1()
+                .child(div().text_size(ui(13.)).child(text))
+                .child(div().font_family(mono_family()).text_size(ui(20.)).child(code))
         });
         v_stack()
             .gap_1()
@@ -760,7 +763,7 @@ impl Outliner {
                     Ok(Saved::Session) => this.inform(format!(
                         "{verb} {}. No keychain is available, so you sign in again after {} quits.",
                         joined.graph_name,
-                        crate::product!()
+                        crate::pack::label()
                     )),
                     Err(error) => {
                         tracing::warn!(%error, "a synced graph's sign-in was not saved");

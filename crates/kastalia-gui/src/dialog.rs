@@ -29,7 +29,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::components::{h_stack, v_stack};
-use crate::theme::{MONO, Palette, SLAB, ui};
+use crate::theme::{Palette, mono_family, serif_family, ui};
 
 /* === Constants === */
 
@@ -234,23 +234,44 @@ pub fn confirm(
         .open(window, cx);
 }
 
-/// The About dialog: the theme pack's logo and name, version, licence and links.
+/// The About dialog: the organization pack's logo and name, who provides the build, version,
+/// licence and links. A build under another name also says it is based on Kastalia.
 pub fn about(window: &mut Window, cx: &mut App) {
     let pack = crate::pack::Pack::get(cx);
     open(window, cx, format!("About {}", pack.name()), move |_, cx| {
         let palette = Palette::get(cx);
-        let link = |label: &'static str, url: &'static str| {
-            div().id(label).text_color(palette.link).cursor_pointer().child(label).on_click(move |_, _, cx| cx.open_url(url))
+        let link = |label: SharedString, url: SharedString| {
+            div()
+                .id(ElementId::Name(label.clone()))
+                .text_color(palette.link)
+                .cursor_pointer()
+                .child(label)
+                .on_click(move |_, _, cx| cx.open_url(&url))
         };
         let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, ui(64.));
+        let based = (pack.name() != crate::product!()).then(|| concat!("Based on ", crate::product!(), ", an open-source outliner."));
+        let provider = pack.organization().map(|organization| {
+            let name = match organization.unit.as_deref().filter(|unit| !unit.trim().is_empty()) {
+                Some(unit) => format!("{} · {unit}", organization.name),
+                None => organization.name.clone(),
+            };
+            h_stack().gap_1().child(div().text_color(palette.muted).child("Provided by")).child(
+                match organization.website.clone().filter(|website| website.starts_with("https://")) {
+                    Some(website) => link(name.into(), website.into()).into_any_element(),
+                    None => div().child(name).into_any_element(),
+                },
+            )
+        });
         v_stack()
             .gap_2()
             .text_size(ui(14.))
             .children(logo.map(|logo| img(logo).size(ui(64.))))
-            .child(div().child("A desktop outliner for linked notes, by Stokker Technologies."))
+            .child(div().child("A desktop outliner for linked notes."))
+            .children(based.map(|based| div().text_color(palette.muted).child(based)))
+            .children(provider)
             .child(
                 div()
-                    .font_family(MONO)
+                    .font_family(mono_family())
                     .text_size(ui(12.))
                     .text_color(palette.muted)
                     .child(format!("Version {} · Apache-2.0", env!("CARGO_PKG_VERSION"))),
@@ -259,8 +280,8 @@ pub fn about(window: &mut Window, cx: &mut App) {
                 h_stack()
                     .gap_4()
                     .pt_1()
-                    .child(link("Source", env!("CARGO_PKG_REPOSITORY")))
-                    .child(link("Licence", "https://www.apache.org/licenses/LICENSE-2.0")),
+                    .child(link("Source".into(), env!("CARGO_PKG_REPOSITORY").into()))
+                    .child(link("Licence".into(), "https://www.apache.org/licenses/LICENSE-2.0".into())),
             )
             .into_any_element()
     });
@@ -271,7 +292,7 @@ pub fn about(window: &mut Window, cx: &mut App) {
 /// The dialog every Kastalia dialog shares: its title, width, overlay and keyboard handling.
 fn frame(dialog: Dialog, title: &SharedString, width: f32) -> Dialog {
     dialog
-        .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+        .title(div().font_family(serif_family()).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
         .w(px(width))
         .overlay(true)
         .overlay_closable(true)

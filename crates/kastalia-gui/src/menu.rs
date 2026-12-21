@@ -207,19 +207,19 @@ impl Menus {
                 MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
                 MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::separator(),
-                MenuItem::action(concat!("About ", crate::product!()), About),
+                MenuItem::action(format!("About {}", crate::pack::label()), About),
             ]),
         ]);
         // macOS Takes the First Menu as the Application Menu, Named After the App.
         if cfg!(target_os = "macos") {
             menus.0.insert(
                 0,
-                Menu::new(crate::product!()).items([
-                    MenuItem::action(concat!("About ", crate::product!()), About),
+                Menu::new(crate::pack::label()).items([
+                    MenuItem::action(format!("About {}", crate::pack::label()), About),
                     MenuItem::action("Check for Updates…", CheckForUpdates),
                     MenuItem::action("Settings…", OpenSettings),
                     MenuItem::separator(),
-                    MenuItem::action(concat!("Quit ", crate::product!()), Quit),
+                    MenuItem::action(format!("Quit {}", crate::pack::label()), Quit),
                 ]),
             );
         }

@@ -25,7 +25,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, Route, key};
 use crate::components::{NavRow, Section, h_stack, icon, v_stack};
-use crate::theme::{SLAB, ui};
+use crate::theme::{serif_family, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -102,11 +102,11 @@ impl Outliner {
             .hover(|row| row.bg(palette.plate))
             .child(icon("search", palette.muted, 14.))
             .child(div().flex_1().text_size(ui(13.)).text_color(palette.muted).child("Search"))
-            .child(div().font_family(crate::theme::MONO).text_size(ui(11.)).text_color(palette.faint).child(shortcut))
+            .child(div().font_family(crate::theme::mono_family()).text_size(ui(11.)).text_color(palette.faint).child(shortcut))
             .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
     }
 
-    /// The theme pack's logo and name across the top of the sidebar.
+    /// The organization pack's logo and name across the top of the sidebar.
     fn render_banner(&self, cx: &App) -> impl IntoElement {
         let palette = self.palette;
         let pack = crate::pack::Pack::get(cx);
@@ -120,7 +120,14 @@ impl Outliner {
             .border_b_1()
             .border_color(palette.rule)
             .children(logo.map(|logo| img(logo).size(px(28.)).flex_none()))
-            .child(div().font_family(SLAB).font_weight(FontWeight::BOLD).text_size(px(18.)).text_color(palette.ink).child(pack.name()))
+            .child(
+                div()
+                    .font_family(serif_family())
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .text_color(palette.ink)
+                    .child(pack.name()),
+            )
     }
 
     fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -143,7 +150,11 @@ impl Outliner {
                     .hover(|row| row.bg(palette.plate))
                     .child(
                         v_stack().flex_1().child(
-                            div().font_family(SLAB).font_weight(FontWeight::SEMIBOLD).text_size(ui(15.)).child(self.graph_name.clone()),
+                            div()
+                                .font_family(serif_family())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(ui(15.))
+                                .child(self.graph_name.clone()),
                         ),
                     )
                     .children(self.registry.get(&self.graph_name).and_then(|graph| {

@@ -246,7 +246,7 @@ fn main() -> ExitCode {
         theme::load_fonts(cx);
         pack::install(cx);
         keymap::bind(Some(&settings::config_dir().join("keybindings")), cx);
-        let options = window_options(size(px(1320.), px(860.)), pack::Pack::get(cx).name(), cx);
+        let options = window_options(size(px(1320.), px(860.)), pack::Pack::get(cx).title(), cx);
         gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| Outliner::new(workspace, graph_name, Some(settings::config_dir()), window, cx))
         })
@@ -273,7 +273,7 @@ pub(crate) fn window_options(size: Size<Pixels>, title: impl Into<SharedString>,
             ..Default::default()
         }),
         app_id: Some(APP_ID.to_owned()),
-        icon: window_icon(),
+        icon: window_icon(cx),
         ..Default::default()
     }
 }
@@ -282,15 +282,17 @@ pub(crate) fn window_options(size: Size<Pixels>, title: impl Into<SharedString>,
 /// `kastalia.desktop` and show its icon; it is also the X11 window class.
 const APP_ID: &str = "kastalia";
 
-/// The window icon X11 shows in title bars, docks and the window switcher. Wayland takes the icon
-/// from the desktop entry, Windows from the executable (see `build.rs`) and macOS from the bundle.
-fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+/// The window icon X11 shows in title bars, docks and the window switcher: the organization pack's
+/// app icon, else the compiled-in one. Wayland takes the icon from the desktop entry, Windows from
+/// the executable (see `build.rs`) and macOS from the bundle.
+fn window_icon(cx: &App) -> Option<std::sync::Arc<image::RgbaImage>> {
     if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
         return None;
     }
-    let png = include_bytes!("../../../assets/icons/128x128@2x.png");
+    let pack = pack::Pack::get(cx);
+    let png = pack.icon().unwrap_or(include_bytes!("../../../assets/icons/128x128@2x.png"));
     match image::load_from_memory_with_format(png, image::ImageFormat::Png) {
-        Ok(icon) => Some(std::sync::Arc::new(icon.into_rgba8())),
+        Ok(icon) => Some(std::sync::Arc::new(icon.resize(256, 256, image::imageops::FilterType::Lanczos3).into_rgba8())),
         Err(error) => {
             tracing::warn!(%error, "cannot decode the window icon");
             None

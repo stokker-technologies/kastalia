@@ -31,7 +31,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::math::{Math, Shown};
 use crate::snippet::{self, Snippets};
-use crate::theme::{MONO, Palette, SANS};
+use crate::theme::{Palette, mono_family, sans_family};
 use kastalia_domain::markup::{Color, Inline, InlineKind, PrefixKind, ReferenceKind, Script, Target, parse, script};
 use kastalia_domain::{Graph, Index, NodeId};
 use kastalia_typst::Project;
@@ -197,7 +197,7 @@ impl Rendered {
                 },
             }
             let typst = matches!(inline.kind, InlineKind::Typst | InlineKind::Variable(_));
-            let mut font = font(if style.raw || style.math || typst { MONO } else { SANS });
+            let mut font = font(if style.raw || style.math || typst { mono_family() } else { sans_family() });
             if style.strong {
                 font.weight = FontWeight::BOLD;
             }

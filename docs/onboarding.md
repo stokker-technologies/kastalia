@@ -25,7 +25,7 @@ envelopes, rotation) is designed with the end-to-end encryption work and only su
 - **One recovery step, once.** Before anything first leaves the device, the person picks at least
   one way back in for the day they have no device left: a passkey, a recovery password or a
   printable Recovery Kit. More can be added later. Day to day there are no prompts.
-- **Kastalia stays generic.** "Kastalia Cloud" is a server preset in the default theme pack, not
+- **Kastalia stays generic.** "Kastalia Cloud" is a server preset in the default organization pack, not
   code. Billing lives in a separate service that the open-source app and server never depend on.
   Stoa and Stokker accounts are ordinary OIDC issuers. A fork or an organization ships its own
   presets, or none.
@@ -48,11 +48,11 @@ envelopes, rotation) is designed with the end-to-end encryption work and only su
 ## First Launch
 
 The Welcome screen is a full-window page (not a dialog) shown when the app starts with no
-`settings.toml`. It has the theme pack's logo and name, one sentence, and three large choices:
+`settings.toml`. It has the organization pack's logo and name, one sentence, and three large choices:
 
 | Choice | Shown when | What happens next |
 | --- | --- | --- |
-| **Kastalia Cloud** (the preset's name and blurb) | The theme pack has a server preset marked `welcome = true` | [Sign in](#signing-in) to the preset server, pick a plan, recovery step, sync |
+| **Kastalia Cloud** (the preset's name and blurb) | The organization pack has a server preset marked `welcome = true` | [Sign in](#signing-in) to the preset server, pick a plan, recovery step, sync |
 | **Use My Own Server** | Always | Paste a server address, an invite link or a share link; sign in the way that server allows; recovery step; sync |
 | **Stay Local** | Always | Straight into the default graph. No account, nothing leaves the device |
 
@@ -68,7 +68,7 @@ straight to Use My Own Server with the link filled in.
 
 ### Server Presets
 
-The theme pack (`assets/theme/theme.toml`, installed as `theme/` beside the app) gains an
+The organization pack (`assets/organization/organization.toml`, installed as `organization/` beside the app) gains an
 optional server list:
 
 ```toml
@@ -233,7 +233,7 @@ Lists use `components::LongList`.
 | Hide Content in the Task Switcher | Switch (blurs the window when it loses focus) | Off |
 | Agents While Locked | Keep working / Pause | Keep working |
 
-A locked app draws only the theme pack's logo, the graph name and an Unlock button; nothing else
+A locked app draws only the organization pack's logo, the graph name and an Unlock button; nothing else
 is rendered, and open dialogs close. Unlock uses the OS prompt through `robius-authentication`:
 `UserConsentVerifier` (Windows Hello, else the account password) on Windows and
 `LocalAuthentication` (Touch ID, else the password) on macOS. Linux has no common prompt an app can
@@ -270,7 +270,7 @@ same unlock rules.
 
 | Step | Needs | Notes |
 | --- | --- | --- |
-| 1. Welcome screen, Stay Local, presets in the theme pack | Nothing new | Ships first; Use My Own Server reuses today's Connect dialog |
+| 1. Welcome screen, Stay Local, presets in the organization pack | Nothing new | Ships first; Use My Own Server reuses today's Connect dialog |
 | 2. Settings > Security with app lock and biometrics | Nothing new | Independent of encryption |
 | 3. OIDC sign-in in `kastalia-server` and the app | server-deployment.md Authentication | Required for the Cloud path and for self-hosters with an IdP |
 | 4. Account key, recovery step, device approval | The end-to-end encryption cutover | The crypto core is unlock-agnostic: any method wraps the same account key |

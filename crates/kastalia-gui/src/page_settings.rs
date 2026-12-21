@@ -507,7 +507,7 @@ fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(crate::theme::SLAB)
+                            .font_family(crate::theme::serif_family())
                             .text_size(ui(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Page Settings"),

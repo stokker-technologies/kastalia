@@ -34,7 +34,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner};
 use crate::components::{h_stack, v_stack};
-use crate::theme::{MONO, line_px, text_px, ui};
+use crate::theme::{line_px, mono_family, text_px, ui};
 use kastalia_domain::markup::fence;
 
 /* === Constants === */
@@ -316,7 +316,7 @@ impl Outliner {
                                     this.code_language.update(cx, |field, cx| field.focus(window, cx));
                                 }),
                             )
-                            .font_family(MONO)
+                            .font_family(mono_family())
                             .text_size(ui(11.))
                             .text_color(palette.faint)
                             .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
@@ -325,7 +325,12 @@ impl Outliner {
             )
             .when(help, |code| code.child(self.render_d2_help()))
             .child(
-                Editor::new(&self.code).appearance(false).h(height).font_family(MONO).text_size(text_px(cx) * 0.9).line_height(line_px(cx)),
+                Editor::new(&self.code)
+                    .appearance(false)
+                    .h(height)
+                    .font_family(mono_family())
+                    .text_size(text_px(cx) * 0.9)
+                    .line_height(line_px(cx)),
             )
             .when_some(self.render_query_suggest(cx), |code, list| {
                 code.child(deferred(div().absolute().top_full().left_0().child(list)).with_priority(1))

@@ -38,7 +38,7 @@ use crate::app::{Outliner, key};
 use crate::components::{h_stack, v_stack};
 use crate::problem::{Fix, Problem};
 use crate::settings::Playback;
-use crate::theme::{MONO, Palette, ui, zoom};
+use crate::theme::{Palette, mono_family, ui, zoom};
 use kastalia_domain::{File, NodeId, file_block, markup, recording};
 #[cfg(not(test))]
 use kastalia_media::Player;
@@ -767,7 +767,7 @@ impl Render for Controls {
             .when(!failed, |row| {
                 row.child(
                     div()
-                        .font_family(MONO)
+                        .font_family(mono_family())
                         .flex_shrink_0()
                         .text_size(ui(11.))
                         .text_color(palette.muted)

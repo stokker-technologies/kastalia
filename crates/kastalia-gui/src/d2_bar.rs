@@ -33,7 +33,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use kastalia_diagram::config::{self, DIRECTIONS, LAYOUT_ENGINES, Settings};
 use kastalia_diagram::starter::{GUIDE, PIECES, STARTERS, TOUR, add_starter};
 
@@ -182,7 +182,7 @@ impl Outliner {
             .children(GUIDE.iter().map(|(source, meaning)| {
                 h_stack()
                     .gap_3()
-                    .child(div().w(px(200.)).flex_none().font_family(MONO).text_color(palette.syntax.keyword).child(*source))
+                    .child(div().w(px(200.)).flex_none().font_family(mono_family()).text_color(palette.syntax.keyword).child(*source))
                     .child(div().flex_1().text_color(palette.muted).child(*meaning))
             }))
             .child(
