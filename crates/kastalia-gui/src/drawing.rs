@@ -45,7 +45,7 @@ use crate::app::{Caret, Outliner, key};
 use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, h_stack, icon, v_stack};
-use crate::figure::figure_menu;
+use crate::figure::{align_menu, figure_menu, justify};
 use crate::theme::{Palette, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::EditBlock;
@@ -654,11 +654,8 @@ impl Outliner {
         let inked = self.inks.get(&body);
         let empty = inked.drawing.items.is_empty();
         let (copied, menu_body, outliner) = (body.clone(), body, cx.entity().downgrade());
-        let content = div()
-            .id(("drawing", key(id)))
-            .w_full()
-            .py_1()
-            .cursor_pointer()
+        let align = self.figure_align(id);
+        let content = justify(div().id(("drawing", key(id))).flex().w_full().py_1().cursor_pointer(), align)
             .child(
                 frame(&inked.drawing, cx)
                     .rounded_md()
@@ -686,7 +683,7 @@ impl Outliner {
                 }),
             )
             .context_menu(move |popup, _, _| {
-                let (image, source, delete) = (outliner.clone(), outliner.clone(), outliner.clone());
+                let (image, source, delete, placed) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
                 let image_body = menu_body.clone();
                 let popup = popup
                     .item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
@@ -696,6 +693,7 @@ impl Outliner {
                         source.update(cx, |this, cx| this.edit(id, Caret::End, window, cx)).ok();
                     }))
                     .separator();
+                let popup = align_menu(popup, id, align, placed).separator();
                 figure_menu(popup, id, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
                     delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
                 }))
@@ -717,6 +715,7 @@ impl Outliner {
                 }),
             )
             .export(self.figure_export_button(id, cx))
+            .align(self.figure_align_button(id, cx))
             .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.edit(id, Caret::End, window, cx);
@@ -813,6 +812,8 @@ impl Outliner {
                 )))
             })
             .child(self.figure_export_button(sketch.block, cx))
+            // On the Whiteboard the Board Has No Column to Sit In.
+            .when_some(on_board.is_none().then(|| self.figure_align_button(sketch.block, cx)), |toolbar, align| toolbar.child(align))
             .child(
                 ToolButton::new("undo", "undo-2")
                     .tooltip("Undo")
@@ -821,10 +822,13 @@ impl Outliner {
             .child(separator())
             .child(view)
             .child(separator())
-            .child(board::done(palette, cx, |this, cx| {
-                this.sketch = None;
-                cx.notify();
-            }))
+            .child(board::done(
+                palette,
+                cx.listener(|this, _, _, cx| {
+                    this.sketch = None;
+                    cx.notify();
+                }),
+            ))
     }
 
     fn render_sketch(&self, id: NodeId, sketch: &Sketch, cx: &mut Context<Self>) -> AnyElement {
@@ -850,9 +854,10 @@ impl Outliner {
             .w_full()
             .py_1()
             .gap_1()
-            .child(toolbar)
+            // At the Top Right, Where the Hover Tools Were, as the Code Box Has Its Tools.
+            .child(toolbar.self_end())
             .child(arrange_menu(
-                div().id(("drawing-canvas", key(id))).w_full().child(
+                justify(div().id(("drawing-canvas", key(id))).flex().w_full(), self.figure_align(id)).child(
                     frame(&sketch.inked.drawing, cx)
                         .rounded_md()
                         .border_1()
@@ -948,7 +953,7 @@ fn frame(drawing: &Drawing, cx: &App) -> Div {
 /// On a whiteboard (`board`, with whether the hand is chosen) the canvas follows the board's view
 /// over a dot grid that fills the board, so all of it is drawable; the canvas grows on release to
 /// hold what was drawn. The middle
-/// button, or the left one with the hand, pans; the wheel pans, and zooms with the secondary key.
+/// button, or the left one with the hand, pans; the wheel zooms around the pointer, and pans with Shift or the secondary key.
 fn paint(
     pictures: Rc<Pictures>, inked: Rc<Inked>, outliner: Option<WeakEntity<Outliner>>, current: Vec<Shape>, palette: Palette,
     scale_out: Option<Rc<Cell<f32>>>, board: Option<(Rc<Cell<View>>, bool)>,

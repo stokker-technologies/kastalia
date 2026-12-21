@@ -117,10 +117,6 @@ impl Menus {
                 MenuItem::action("Pages as PDF…", ExportPdf),
                 MenuItem::action("Pages as Markdown…", ExportMarkdown),
                 MenuItem::action("Graph as Markdown…", ExportGraphMarkdown),
-                MenuItem::separator(),
-                MenuItem::action("Drawing or Diagram as PNG…", crate::figure::ExportFigurePng),
-                MenuItem::action("Drawing or Diagram as SVG…", crate::figure::ExportFigureSvg),
-                MenuItem::action("Drawing or Diagram as PDF…", crate::figure::ExportFigurePdf),
             ])),
             MenuItem::submenu(
                 Menu::new("Backups")
@@ -136,16 +132,10 @@ impl Menus {
                 MenuItem::action("Undo", UndoEdit),
                 MenuItem::action("Redo", RedoEdit),
                 MenuItem::separator(),
-                MenuItem::action("Turn Block Into Page", crate::restructure::TurnIntoPage),
-                MenuItem::separator(),
                 MenuItem::action("Find…", Find),
                 MenuItem::action("Find and Replace…", FindAndReplace),
                 MenuItem::action("Find Next", FindNext),
                 MenuItem::action("Find Previous", FindPrevious),
-                #[cfg(feature = "media")]
-                MenuItem::separator(),
-                #[cfg(feature = "media")]
-                MenuItem::action("Insert Timestamp", crate::media::InsertTimestamp),
             ]),
             Menu::new("View").items([
                 MenuItem::action("Right Sidebar", ToggleRightSidebar),
@@ -155,8 +145,6 @@ impl Menus {
                     Panel::Outline => checked(each.title(), ShowOutline, panel == each),
                 }))),
                 MenuItem::separator(),
-                MenuItem::action("Zoom Into Block", ZoomIn),
-                MenuItem::action("Zoom Out of Block", ZoomOut),
                 MenuItem::action("Collapse All Blocks", CollapseAll),
                 MenuItem::action("Expand All Blocks", ExpandAll),
                 MenuItem::action("Document Layout", crate::document::ToggleDocumentLayout),
@@ -261,6 +249,24 @@ impl Menus {
         out
     }
 
+    /// Commands that act on the block being edited or selected. The menu bar holds only app, graph
+    /// and page commands, so these are offered by the command palette, by their keys and by the
+    /// block's own toolbar and menus, never by the bar.
+    pub fn block_commands() -> Vec<(String, String, Box<dyn gpui_kit::Action>)> {
+        #[cfg_attr(not(feature = "media"), allow(unused_mut))]
+        let mut commands: Vec<(&str, Box<dyn gpui_kit::Action>)> = vec![
+            ("Turn Block Into Page", Box::new(crate::restructure::TurnIntoPage)),
+            ("Zoom Into Block", Box::new(ZoomIn)),
+            ("Zoom Out of Block", Box::new(ZoomOut)),
+            ("Export Drawing or Diagram as PNG", Box::new(crate::figure::ExportFigurePng)),
+            ("Export Drawing or Diagram as SVG", Box::new(crate::figure::ExportFigureSvg)),
+            ("Export Drawing or Diagram as PDF", Box::new(crate::figure::ExportFigurePdf)),
+        ];
+        #[cfg(feature = "media")]
+        commands.push(("Insert Timestamp", Box::new(crate::media::InsertTimestamp)));
+        commands.into_iter().map(|(title, action)| (title.to_owned(), "Block".to_owned(), action)).collect()
+    }
+
     /// The menus' names in order.
     #[cfg(test)]
     pub fn names(&self) -> Vec<String> {
@@ -305,5 +311,13 @@ mod tests {
         let menus = Menus::standard(&Settings::default()).add("Go", [MenuItem::separator()]).add("Plugins", []);
         let expected = ["File", "Edit", "View", "Go", "Graph", "Plugins", "Help"];
         assert_eq!(menus.names().iter().rev().take(expected.len()).rev().collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn the_menu_bar_holds_no_block_commands() {
+        let bar = Menus::standard(&Settings::default()).commands();
+        for (title, _, action) in Menus::block_commands() {
+            assert!(!bar.iter().any(|(_, _, shown)| shown.partial_eq(action.as_ref())), "{title} is a block command");
+        }
     }
 }

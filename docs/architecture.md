@@ -13,6 +13,7 @@ Kastalia is twenty-four crates with dependencies pointing down the list, plus th
 | `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
 | `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
+| `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
@@ -267,8 +268,10 @@ TALA), theme and sketch style in `vars: { d2-config: { ... } }` and the flow in 
 source names win over the app's: a named theme replaces the palette's colours, its overrides are
 laid over them, and sketches are labelled in D2's hand-drawn face. `kastalia_diagram::config`
 reads and rewrites these entries on the text alone, without running D2 in the app's process,
-and `kastalia_diagram::starter` holds the starter diagrams, insertable pieces and syntax guide of
-the D2 toolbar.
+and `kastalia_diagram::starter` holds the syntax guide the code box's Help shows. The code box's
+toolbar never writes into the source: what D2 can say is written in D2, and the bar holds only what
+the code cannot, such as where the figure sits across its column (the block's `align` property, a
+Typst alignment that PDF export applies with `#align(..)`, centred by default).
 
 ## Drawings
 
@@ -295,7 +298,8 @@ first pans, zooms or draws. Strokes may go anywhere; on release the stored canva
 them (`Drawing::grow_to_fit`, shifting strokes right or down when they pass the left or top edge)
 while the view shifts with them, so nothing moves on screen and the block shows the whole drawing.
 The board adds the hand tool and zoom out, zoom in, Fit and Exit. The middle button, or the left one
-with the hand, pans; the wheel pans and zooms around the pointer with Ctrl (Cmd on macOS). The view
+with the hand, pans; the wheel zooms around the pointer and pans with Shift or Ctrl (Cmd on macOS),
+the same on a diagram's and an image's full-screen board (`board`, `image_board`). The view
 lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
 again. Escape closes the board, then the drawing.
 
@@ -526,7 +530,7 @@ unchanged.
 | `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
-| `d2_bar` | The toolbar over a D2 code box: Layout, Direction, Theme and Sketch, Insert (starter diagrams and pieces), and the Help guide |
+| `d2_bar` | The code box's toolbar, in the drawing toolbar's strip: for a diagram Align, Export, the Help guide and Expand, then Done; nothing in it writes into the source |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |
@@ -534,6 +538,7 @@ unchanged.
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
 | `text` | Rendering markup to styled runs, or words, formula and snippet images, and mapping clicks back to source offsets |
+| `spelling` | Spell checking in the block editor: loading dictionaries off the UI thread, the right-click guesses, Add to Dictionary, Fix All Spelling in Block, Correct While Typing and Settings > Spelling |
 | `snippet` | Asking `kastalia-math`'s sandboxed worker for Typst snippet images off the UI thread and keeping them at the window's scale |
 | `format` | Formatting while editing: the shortcuts and the toolbar over a selection, block markup from slash commands, and Markdown habits converted as typed |
 | `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |
@@ -545,6 +550,7 @@ unchanged.
 | `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
 | `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
+| `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download and the view tools |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |

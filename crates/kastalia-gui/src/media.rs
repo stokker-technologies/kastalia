@@ -1359,8 +1359,8 @@ mod tests {
         let second = blocks[2];
         let before = view.read_with(cx, |this, _| this.workspace.revision());
         act(window, cx, |window, cx| {
-            window.find(("gallery", key(blocks[0])));
-            window.find(("gallery", key(blocks[3])));
+            window.find(("block", key(blocks[0])));
+            window.find(("block", key(blocks[3])));
             window.find(("audio", key(first)));
             view.update(cx, |this, cx| this.edit(parent, Caret::End, window, cx));
         });
@@ -1531,7 +1531,7 @@ mod tests {
         act(window, cx, |window, cx| {
             assert!(window.try_find(("audio-play", key(blocks[0]))).is_none());
             assert!(window.try_find(("audio-play", key(blocks[2]))).is_none());
-            window.find(("gallery", key(blocks[2])));
+            window.find(("block", key(blocks[2])));
             view.update(cx, |this, cx| {
                 assert_eq!(this.file_problem(Some(&bad), cx).unwrap().title.as_ref(), "This Recording Cannot Be Played");
                 assert!(this.file_problem(None, cx).is_some());

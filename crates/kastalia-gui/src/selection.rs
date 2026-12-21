@@ -12,6 +12,10 @@
 // selects from the edited or selected block to the clicked one. A selection is a run of visible
 // blocks on one page; what it acts on is its top blocks, each with everything beneath it.
 //
+// Ctrl+A selects the edited block's text first and, pressed again once all of it is selected, every
+// block on the page, or under the block zoomed into, as in Logseq; with blocks selected or none being
+// edited, it selects them all at once.
+//
 // With blocks selected, Backspace or Delete deletes them, Tab and Shift+Tab indent and outdent them,
 // Alt+Shift+Up and Down move them, Ctrl+C copies them as a bulleted outline, Ctrl+X cuts them, Enter
 // edits the last one, Up and Down move a one-block selection and Escape clears it. Each of these is one
@@ -42,7 +46,10 @@ pub const SELECTING: &str = "selecting";
 
 /* === Macros === */
 
-gpui_kit::actions!(kastalia, [SelectUp, SelectDown, DeleteSelection, CopySelection, CutSelection, EditSelection, PasteOutline]);
+gpui_kit::actions!(
+    kastalia,
+    [SelectUp, SelectDown, SelectAllBlocks, DeleteSelection, CopySelection, CutSelection, EditSelection, PasteOutline]
+);
 
 /* === Structs === */
 
@@ -81,6 +88,82 @@ impl Outliner {
         self.selection = Some(Selection { anchor: block, head: block });
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Ctrl+A: selects all of the edited block's text, then every block shown with it.
+    pub(crate) fn select_all_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = match (self.editing, self.selection) {
+            (Some(block), _) => {
+                let all = |value: &str, range: std::ops::Range<usize>| value.is_empty() || (range.start == 0 && range.end >= value.len());
+                let whole = match self.coding.is_some() {
+                    true => {
+                        let code = self.code.read(cx);
+                        all(&code.value(), code.selected_range())
+                    }
+                    false => {
+                        let editor = self.editor.read(cx);
+                        all(&editor.value(), editor.selected_range())
+                    }
+                };
+                if !whole {
+                    return window.dispatch_action(Box::new(input::SelectAll), cx);
+                }
+                block
+            }
+            (None, Some(selection)) => selection.head,
+            (None, None) => {
+                let first = match self.route {
+                    crate::app::Route::Page(root) | crate::app::Route::Block(root) => {
+                        self.workspace.read(|graph| graph.visible(root).first().map(|(id, _)| *id))
+                    }
+                    _ => None,
+                };
+                let Some(first) = first else { return };
+                first
+            }
+        };
+        let rows = self.workspace.read(|graph| {
+            let root = match self.route {
+                crate::app::Route::Block(zoomed) if graph.is_within(from, zoomed) && from != zoomed => Some(zoomed),
+                _ => graph.page_of(from),
+            };
+            root.map(|root| graph.visible(root)).unwrap_or_default()
+        });
+        let (Some((first, _)), Some((last, _))) = (rows.first(), rows.last()) else { return };
+        self.commit_text(window, cx);
+        self.stop_editing();
+        self.selection = Some(Selection { anchor: *first, head: *last });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Indents or outdents `block` from its menu: the edited block keeps being edited, a selected one
+    /// moves with the rest of the selection, and any other is selected and moved, so Tab and Shift+Tab
+    /// go on from there.
+    pub(crate) fn shift_block(&mut self, block: NodeId, outdent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editing == Some(block) {
+            true if outdent => self.outdent(block, window, cx),
+            true => self.indent(block, window, cx),
+            false => {
+                if !self.selected_now.contains(&block) {
+                    self.select(block, window, cx);
+                }
+                self.indent_selection(outdent, cx);
+            }
+        }
+    }
+
+    /// Moves `block` past the sibling above or below it from its menu, as Alt+Shift+Up and Down do.
+    pub(crate) fn move_block(&mut self, block: NodeId, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editing == Some(block) {
+            true => self.reorder(block, delta, window, cx),
+            false => {
+                if !self.selected_now.contains(&block) {
+                    self.select(block, window, cx);
+                }
+                self.reorder_selection(delta, cx);
+            }
+        }
     }
 
     pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
@@ -288,8 +371,9 @@ impl Outliner {
             window.dispatch_action(Box::new(input::Paste), cx);
             return;
         };
-        // An Image With No Text Beside It, Such as a Screenshot, Becomes a File Block Under the Block.
-        if text.is_none() && self.paste_image(block, window, cx) {
+        // An Image Becomes a File Block Under the Block When No Text Comes With It, Such as a Screenshot,
+        // or Only Its Address, as a Browser's Copy Image Gives.
+        if crate::clipboard::image_over_text(text.as_deref()) && self.paste_image(block, window, cx) {
             return;
         }
         let blocks: Vec<TextBlock> = text.as_deref().map(outline::parse).unwrap_or_default();
@@ -336,6 +420,7 @@ impl Outliner {
     pub(crate) fn selection_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(|this, _: &SelectUp, window, cx| this.extend_selection(-1, window, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, window, cx| this.extend_selection(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectAllBlocks, window, cx| this.select_all_blocks(window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSelection, _, cx| {
                 this.delete_selection(cx);
             }))

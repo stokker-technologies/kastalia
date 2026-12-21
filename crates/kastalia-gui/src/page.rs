@@ -800,10 +800,12 @@ impl Outliner {
             (crate::format::heading_scale(&value), crate::format::is_heading(&value))
         };
         self.mark_calls(cx);
+        let editor = self.editor.clone();
         div()
             .id("block-editor")
             .key_context("BlockEditor")
             .w_full()
+            .on_action(cx.listener(Self::fix_spelling))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| this.hover_call(event.position, window, cx)))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
@@ -816,7 +818,12 @@ impl Outliner {
             // margins put the caret line exactly where the rendered text sits.
             .child(
                 div().mx(px(-EDITOR_INSET_X)).my(px(-EDITOR_INSET_Y)).child(
-                    Textarea::new(&self.editor).appearance(false).p_0().text_size(text_px(cx) * scale).line_height(line_px(cx) * scale),
+                    Textarea::new(&self.editor)
+                        .appearance(false)
+                        .p_0()
+                        .text_size(text_px(cx) * scale)
+                        .line_height(line_px(cx) * scale)
+                        .context_menu(move |menu, _, cx| crate::spelling::context_menu(menu, &editor, cx)),
                 ),
             )
     }

@@ -8,6 +8,8 @@
  */
 
 // Copying to the system clipboard: text as it is, images as PNG so chat and office apps paste them.
+// Pasting an image keeps PNG, JPEG, GIF and WebP as they come and stores anything else, such as
+// the bitmap a browser's Copy Image puts on the Windows clipboard, as PNG.
 
 /* === Modules === */
 
@@ -76,6 +78,35 @@ pub fn copy(item: Copy, cx: &mut App) -> Result<(), String> {
 /// Whether a file of this media type or extension can be copied as an image.
 pub fn is_image(kind: &str) -> bool {
     format_of(kind).is_some()
+}
+
+/// Whether a pasted image wins over the clipboard's `text`: when there is no text, or only blank
+/// text or the image's own address, as a browser's Copy Image puts beside the picture.
+pub fn image_over_text(text: Option<&str>) -> bool {
+    let Some(text) = text.map(str::trim) else { return true };
+    if text.is_empty() {
+        return true;
+    }
+    !text.contains(char::is_whitespace)
+        && ["http://", "https://", "data:image/", "blob:", "file:"].iter().any(|scheme| text.starts_with(scheme))
+}
+
+/// A pasted image's bytes and extension as stored: kept as they came in a format every app reads,
+/// and re-encoded as PNG otherwise, such as a Windows bitmap.
+pub fn pasted_image(bytes: Vec<u8>, extension: &str) -> Result<(Vec<u8>, String), String> {
+    match format_of(extension) {
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Gif | image::ImageFormat::WebP) => {
+            Ok((bytes, extension.to_owned()))
+        }
+        _ => {
+            let decoded = image::load_from_memory(&bytes).map_err(|error| format!("Cannot read the pasted image: {error}"))?;
+            let mut png = Vec::new();
+            decoded
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .map_err(|error| format!("Cannot encode the pasted image: {error}"))?;
+            Ok((png, "png".to_owned()))
+        }
+    }
 }
 
 /* === Private Functions === */
@@ -196,5 +227,24 @@ mod tests {
         assert_eq!(image::guess_format(&png).unwrap(), image::ImageFormat::Png);
         assert!(is_image("photo.JPG") && !is_image("application/pdf"));
         assert!(super::png(b"%PDF", "application/pdf").is_err());
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_browsers_copied_image_pastes_as_an_image() {
+        assert!(image_over_text(None), "a screenshot has no text");
+        assert!(image_over_text(Some("  ")));
+        assert!(image_over_text(Some("https://example.com/chart.png")), "a browser puts the image's address beside it");
+        assert!(!image_over_text(Some("see https://example.com/chart.png")), "text with an address in it stays text");
+        assert!(!image_over_text(Some("Quarterly numbers")));
+        let mut bmp = Vec::new();
+        image::RgbaImage::new(4, 3).write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp).unwrap();
+        let (stored, extension) = pasted_image(bmp, "bmp").unwrap();
+        assert_eq!(
+            (image::guess_format(&stored).unwrap(), extension.as_str()),
+            (image::ImageFormat::Png, "png"),
+            "a bitmap is stored as PNG"
+        );
+        let (kept, extension) = pasted_image(b"\x89PNG".to_vec(), "png").unwrap();
+        assert_eq!((kept.as_slice(), extension.as_str()), (b"\x89PNG".as_slice(), "png"), "a PNG is stored as it came");
     }
 }

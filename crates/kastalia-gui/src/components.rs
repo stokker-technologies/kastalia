@@ -154,8 +154,8 @@ pub struct ToolButton {
 }
 
 /// Content with a small toolbar in its top-right corner that shows on hover, the same on every
-/// rendered block: Copy, Expand, Export and Edit Source, each where the block has it and always
-/// in that order.
+/// rendered block: Copy, Expand, Export, Align and Edit Source, each where the block has it and
+/// always in that order.
 #[derive(IntoElement)]
 pub struct HoverTools {
     id: ElementId,
@@ -163,6 +163,7 @@ pub struct HoverTools {
     copy: Option<AnyElement>,
     expand: Option<AnyElement>,
     export: Option<AnyElement>,
+    align: Option<AnyElement>,
     edit: Option<AnyElement>,
 }
 
@@ -238,6 +239,7 @@ pub struct Masonry {
     min_column: f32,
     max_column: f32,
     gap: f32,
+    align: kastalia_domain::layout::Align,
     tiles: Vec<Tile>,
 }
 
@@ -484,6 +486,7 @@ impl HoverTools {
             copy: None,
             expand: None,
             export: None,
+            align: None,
             edit: None,
         }
     }
@@ -507,6 +510,12 @@ impl HoverTools {
         self
     }
 
+    /// Places a figure across its column, a button with a menu of placements.
+    pub fn align(mut self, tool: impl IntoElement) -> Self {
+        self.align = Some(tool.into_any_element());
+        self
+    }
+
     /// Opens the block's source for editing.
     pub fn edit(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.edit = Some(ToolButton::new("edit-source", "square-pen").tooltip("Edit Source").on_click(handler).into_any_element());
@@ -517,7 +526,7 @@ impl HoverTools {
 impl RenderOnce for HoverTools {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let tools = [self.copy, self.expand, self.export, self.edit].into_iter().flatten();
+        let tools = [self.copy, self.expand, self.export, self.align, self.edit].into_iter().flatten();
         div().id(self.id).relative().group("hover-tools").child(self.content).child(
             h_stack()
                 .absolute()
@@ -790,8 +799,15 @@ impl Masonry {
             min_column,
             max_column,
             gap,
+            align: kastalia_domain::layout::Align::Left,
             tiles: Vec::new(),
         }
+    }
+
+    /// Where the columns sit across the width when they do not fill it; left unless set.
+    pub fn align(mut self, align: kastalia_domain::layout::Align) -> Self {
+        self.align = align;
+        self
     }
 
     pub fn tiles(mut self, tiles: impl IntoIterator<Item = Tile>) -> Self {
@@ -810,7 +826,7 @@ impl RenderOnce for Masonry {
         let placed = masonry_place(&heights, columns);
         let mut tiles: Vec<Option<AnyElement>> = self.tiles.into_iter().map(|tile| Some((tile.build)(column))).collect();
         let measured = self.width.clone();
-        h_stack()
+        crate::figure::justify(h_stack(), self.align)
             .id(self.id)
             .relative()
             .w_full()

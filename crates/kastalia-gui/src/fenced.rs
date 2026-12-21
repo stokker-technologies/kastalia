@@ -14,8 +14,8 @@
 // moment after typing pauses.
 //
 // A diagram's Expand button shows it over the whole window in full screen, on the same board as a
-// drawing's whiteboard: the pointer pans it, the wheel pans and zooms it with the secondary key, Fit
-// shows all of it and Escape closes it. Zoomed in, it is drawn again from its SVG at the zoom, so it
+// drawing's whiteboard: the pointer pans it, the wheel zooms it, Fit shows all of it and Escape
+// closes it. Zoomed in, it is drawn again from its SVG at the zoom, so it
 // stays sharp.
 
 /* === Modules === */
@@ -41,7 +41,7 @@ use crate::board::{self, View};
 use crate::clipboard::{self, Copy};
 use crate::components::{HoverTools, ToolButton, v_stack};
 use crate::diagram::{Shown, State};
-use crate::figure::figure_menu;
+use crate::figure::{align_menu, figure_menu, justify};
 use crate::theme::{line_px, mono_family, text_px, ui, zoom};
 use kastalia_domain::NodeId;
 use kastalia_domain::edits::DeleteBlock;
@@ -153,7 +153,8 @@ impl Outliner {
             return v_stack().w_full().gap_1().child(editor).child(results).into_any_element();
         }
         let Some(source) = self.preview.clone() else { return editor };
-        let preview = self.render_preview(&source, cx);
+        let align = self.editing.map(|block| self.figure_align(block)).unwrap_or_default();
+        let preview = justify(div().flex().w_full(), align).child(self.render_preview(&source, cx));
         v_stack().w_full().gap_2().child(editor).child(preview).into_any_element()
     }
 
@@ -232,11 +233,8 @@ impl Outliner {
             State::Failed(_) => code_box(source.clone(), String::from(D2), self.highlights.styles(D2, &source), cx).into_any_element(),
         };
         let (copied, expanded, menu_source, outliner) = (source.clone(), source.clone(), source.clone(), cx.entity().downgrade());
-        let content = div()
-            .id(("diagram", key(id)))
-            .w_full()
-            .py_1()
-            .cursor_pointer()
+        let align = self.figure_align(id);
+        let content = justify(div().id(("diagram", key(id))).flex().w_full().py_1().cursor_pointer(), align)
             .child(shown)
             .on_mouse_down(
                 MouseButton::Left,
@@ -247,6 +245,7 @@ impl Outliner {
             )
             .context_menu(move |popup, _, _| {
                 let (expand, image, text, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
+                let placed = outliner.clone();
                 let (expand_source, image_source, text_source) = (menu_source.clone(), menu_source.clone(), menu_source.clone());
                 let popup = popup
                     .item(PopupMenuItem::new("Expand").on_click(move |_, window, cx| {
@@ -260,6 +259,7 @@ impl Outliner {
                         text.update(cx, |this, cx| this.copy_text(text_source.clone(), "diagram source", cx)).ok();
                     }))
                     .separator();
+                let popup = align_menu(popup, id, align, placed).separator();
                 figure_menu(popup, id, outliner.clone()).separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
                     delete.update(cx, |this, cx| this.delete_block(id, window, cx)).ok();
                 }))
@@ -280,6 +280,7 @@ impl Outliner {
                 }),
             )
             .export(self.figure_export_button(id, cx))
+            .align(self.figure_align_button(id, cx))
             .edit(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.edit(id, Caret::End, window, cx);
@@ -417,19 +418,20 @@ impl Outliner {
             }
             // The Last Diagram Stays While the Next One Is Drawn, So the Preview Does Not Flicker.
             State::Pending => match self.last_preview.borrow().clone() {
-                Some(shown) => div().opacity(0.6).child(self.diagram_image(&shown, cx)).into_any_element(),
+                Some(shown) => self.diagram_image(&shown, cx).opacity(0.6).into_any_element(),
                 None => placeholder("Drawing the diagram…", cx).into_any_element(),
             },
             State::Failed(message) => v_stack()
+                .w_full()
                 .gap_1()
-                .children(self.last_preview.borrow().clone().map(|shown| div().opacity(0.4).child(self.diagram_image(&shown, cx))))
+                .children(self.last_preview.borrow().clone().map(|shown| self.diagram_image(&shown, cx).opacity(0.4)))
                 .child(div().text_size(ui(13.)).text_color(palette.danger).child(message))
                 .into_any_element(),
         }
     }
 
     /// A drawn diagram at its own size, shrunk to fit the column without changing its shape.
-    fn diagram_image(&self, shown: &crate::diagram::Shown, cx: &App) -> impl IntoElement {
+    fn diagram_image(&self, shown: &crate::diagram::Shown, cx: &App) -> Div {
         let width = shown.width * zoom(cx);
         div()
             .relative()
@@ -495,7 +497,7 @@ fn code_box(body: String, language: String, styles: crate::syntax::Styles, cx: &
         .px_3()
         .py_2()
         .gap_1()
-        .rounded_md()
+        .rounded_lg()
         .bg(palette.plate)
         .when(!language.is_empty(), |code| {
             code.child(div().font_family(mono_family()).text_size(ui(11.)).text_color(palette.faint).child(language))
@@ -512,7 +514,7 @@ fn code_box(body: String, language: String, styles: crate::syntax::Styles, cx: &
 
 /// Paints the diagram `shown` on a board's dot grid at `view`, with the sharper image drawn for the
 /// zoom when there is one, and asks for a sharper one when the zoom outgrows it. The left or middle
-/// button pans, the wheel pans, and zooms with the secondary key.
+/// button pans and the wheel zooms, as on every board.
 fn paint_diagram(
     shown: Shown, view: Rc<Cell<View>>, sharp: Rc<RefCell<Sharp>>, window_scale: f32, palette: crate::theme::Palette,
     outliner: WeakEntity<Outliner>,
@@ -551,31 +553,7 @@ fn paint_diagram(
                 let rect = Bounds::new(corner, size(px(shown.width * zoom), px(shown.height * zoom)));
                 window.paint_image(bounds, rect, Corners::default(), image, 0, false).ok();
             });
-            let panning = view.get().pan.is_some();
-            window.set_cursor_style(if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }, &hitbox);
-            let (press_view, pressed) = (view.clone(), hitbox.clone());
-            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble
-                    && pressed.is_hovered(window)
-                    && matches!(event.button, MouseButton::Left | MouseButton::Middle)
-                {
-                    cx.stop_propagation();
-                    board::start_pan(&press_view, event.position);
-                    window.refresh();
-                }
-            });
-            let drag_view = view.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble {
-                    board::follow_pan(&drag_view, event.position, window);
-                }
-            });
-            let release_view = view.clone();
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble && board::end_pan(&release_view) {
-                    window.refresh();
-                }
-            });
+            board::pointer_pans(window, &hitbox, &view, true);
             board::on_scroll(window, hitbox, view.clone(), origin, outliner.clone());
         },
     )
