@@ -614,9 +614,23 @@ impl Outliner {
             let own = kastalia_domain::file_block::source(&node.content);
             let files: Vec<File> = node.files.iter().filter(|file| Some(file.hash.as_str()) != own).cloned().collect();
             let document = graph.in_document(id);
-            Some((rendered, !node.children.is_empty(), node.collapsed, files, spacer, graph.task(id), template, number, scale, document))
+            // A Callout Shows Its Body in a Panel of Its Kind's Colour; the Editor Shows the Call.
+            let callout = markup::callout(&node.content).map(|callout| (callout.kind, callout.title));
+            Some((
+                rendered,
+                !node.children.is_empty(),
+                node.collapsed,
+                files,
+                spacer,
+                graph.task(id),
+                template,
+                number,
+                scale,
+                document,
+                callout,
+            ))
         });
-        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale, document)) = shown else {
+        let Some((rendered, parent, collapsed, files, spacer, task, template, number, scale, document, callout)) = shown else {
             return div().into_any_element();
         };
         // While Edited, the Block Takes the Size of the Text Typed, So a New Heading Grows at Once.
@@ -629,7 +643,13 @@ impl Outliner {
         let reveals = self.find_reveals(id, cx);
         let problems = self.block_problems(id, &rendered, cx);
         let text = match rendered {
-            Some(Ok((rendered, scale, heading))) => self.render_text(id, rendered, scale, heading, cx).into_any_element(),
+            Some(Ok((rendered, scale, heading))) => {
+                let text = self.render_text(id, rendered, scale, heading, cx).into_any_element();
+                match callout {
+                    Some((kind, title)) => self.render_callout(id, kind, title, text, cx),
+                    None => text,
+                }
+            }
             Some(Err(AtRest::Fenced(fenced))) => self.render_fenced(id, host, fenced, cx),
             Some(Err(AtRest::Embed(embed))) => self.render_embed(id, embed, hosts, cx),
             Some(Err(AtRest::Layout((kind, tracks)))) => self.render_layout_head(id, kind, tracks, cx),

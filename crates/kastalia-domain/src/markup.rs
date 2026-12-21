@@ -23,6 +23,11 @@
 // A backslash escapes any marker, so `\#` writes a literal hash and `\*` a literal star. Raw and
 // math spans are atomic: nothing inside them is markup or a reference.
 //
+// A block whose whole text is one call to a callout function, `#note[…]`, `#info[…]`, `#tip[…]`,
+// `#success[…]`, `#warning[…]`, `#danger[…]`, `#example[…]` or `#question[…]`, is a coloured panel:
+// [`callout`] reads it, and [`parse`] reads its body as the block's text. Kastalia's Typst helpers
+// define the functions, so PDF export draws the same panels.
+//
 // A block may open with Typst's block markup: `= ` to `====== ` make it a heading of that level,
 // and `+ ` an item of a numbered list. [`prefix`] reads it and [`parse`] leaves it out of the runs.
 //
@@ -279,6 +284,35 @@ pub enum LayoutKind {
     Grid,
 }
 
+/// A block written as one callout call, such as `#warning[Mind the gap]` or
+/// `#tip(title: "Shortcut")[…]`: a coloured panel with the body read as markup again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Callout<'a> {
+    pub kind: CalloutKind,
+
+    /// The `title:` given as a string, when there is one; the panel shows the kind's name without.
+    pub title: Option<String>,
+
+    /// The call's arguments as written, passed on unchanged when exporting.
+    pub args: Option<&'a str>,
+
+    /// The bytes of the body, between its brackets, in the block's text.
+    pub body: Range<usize>,
+}
+
+/// The kinds of callout panel, each a function of Kastalia's Typst helpers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CalloutKind {
+    Note,
+    Info,
+    Tip,
+    Success,
+    Warning,
+    Danger,
+    Example,
+    Question,
+}
+
 /// What a block written as one `{{embed …}}` shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Embed {
@@ -370,6 +404,43 @@ pub enum Script {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl CalloutKind {
+    pub const ALL: [Self; 8] =
+        [Self::Note, Self::Info, Self::Tip, Self::Success, Self::Warning, Self::Danger, Self::Example, Self::Question];
+
+    /// The Typst function that draws it, such as `warning`, which is also its slash command.
+    pub fn function(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Info => "info",
+            Self::Tip => "tip",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Danger => "danger",
+            Self::Example => "example",
+            Self::Question => "question",
+        }
+    }
+
+    /// The name a panel without a title shows, in Title Case.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Note => "Note",
+            Self::Info => "Info",
+            Self::Tip => "Tip",
+            Self::Success => "Success",
+            Self::Warning => "Warning",
+            Self::Danger => "Danger",
+            Self::Example => "Example",
+            Self::Question => "Question",
+        }
+    }
+
+    pub fn from_function(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.function() == name)
+    }
+}
 
 impl Call<'_> {
     /// Reads the position and optional recording of a timestamp call.
@@ -879,6 +950,12 @@ pub fn parse(text: &str) -> Vec<Inline> {
             source: start..start + fence.body.len(),
         }];
     }
+    // A Callout's Body Is the Block's Text: Its Links, Tags and References Count, and It Shows in Place.
+    if let Some(callout) = callout(text) {
+        let mut parser = Parser::new(text, callout.body.start);
+        parser.end = callout.body.end;
+        return parser.run();
+    }
     let start = prefix(text).map_or(0, |prefix| prefix.len);
     Parser::new(text, start).run()
 }
@@ -1225,6 +1302,27 @@ pub fn layout(text: &str) -> Option<Layout<'_>> {
         kind,
         tracks: tracks.clamp(1, LAYOUT_TRACKS),
         args,
+    })
+}
+
+/// The callout a block whose whole text is one call to a callout function with a single body is,
+/// such as `#note[Read this first]`. Any other call is ordinary Typst, typeset as written.
+pub fn callout(text: &str) -> Option<Callout<'_>> {
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    let call = call(text, start).filter(|call| call.end == end && call.bodies.len() == 1)?;
+    let kind = CalloutKind::from_function(call.name)?;
+    let title = call.args.and_then(|args| {
+        arguments(args).into_iter().find_map(|part| {
+            let (key, value) = part.split_once(':')?;
+            (key.trim() == "title").then(|| string_literal(value.trim())).flatten()
+        })
+    });
+    Some(Callout {
+        kind,
+        title,
+        args: call.args,
+        body: call.bodies[0].clone(),
     })
 }
 
@@ -1744,6 +1842,32 @@ fn closes(text: &str, marker: char, word_boundary: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_block_callout_call_is_a_callout_with_its_body_and_title() {
+        let text = "#warning[Mind *the* gap]";
+        let found = callout(text).unwrap();
+        assert_eq!(found.kind, CalloutKind::Warning);
+        assert_eq!(&text[found.body.clone()], "Mind *the* gap");
+        assert_eq!(found.title, None);
+        let text = "  #tip(title: \"Say \\\"hi\\\"\")[Press Tab] ";
+        let found = callout(text).unwrap();
+        assert_eq!(found.kind, CalloutKind::Tip);
+        assert_eq!(found.title.as_deref(), Some("Say \"hi\""));
+        assert_eq!(&text[found.body.clone()], "Press Tab");
+        assert_eq!(callout("#note[a] and more"), None, "a call inside text stays a snippet");
+        assert_eq!(callout("#note(title: [x])[a]").unwrap().title, None);
+        assert_eq!(callout("#box[a]"), None);
+        assert_eq!(callout("#note"), None, "a bare name is a tag");
+        assert_eq!(callout("#note[a][b]"), None);
+        let inlines = parse("#info[See [[Plans]] now]");
+        assert_eq!(inlines.iter().map(|inline| inline.text.as_str()).collect::<String>(), "See Plans now");
+        assert_eq!(references("#info[See [[Plans]] now]")[0].title, "Plans");
+        assert_eq!(plain("#note[Hello]"), "Hello");
+        for kind in CalloutKind::ALL {
+            assert_eq!(CalloutKind::from_function(kind.function()), Some(kind));
+        }
+    }
 
     #[test]
     fn bodiless_columns_and_grid_calls_are_layouts() {

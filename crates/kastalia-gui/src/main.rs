@@ -32,6 +32,7 @@ mod backups;
 mod blockref;
 mod board;
 mod builtin;
+mod callouts;
 mod calls;
 mod clipboard;
 mod code;

@@ -25,6 +25,7 @@ copies of `typst.toml` and `lib.typ`.
 | `templates/<name>/template.typ` | Named PDF template with its own sibling modules and assets |
 | `bibliography.yml` | Hayagriva sources for use with Typst |
 | `anki.typ` | [Anki note kinds](#anki-notes) for card evaluation, available by import in blocks and PDF exports |
+| `snippets.json` | [Slash snippets](#snippets) in the VS Code and Zed format |
 
 Other modules, images, fonts and data may live in subfolders. For example, put this in
 `lib.typ` and use `#callout[Check the units]` in a block.
@@ -118,8 +119,9 @@ PDF export lists the cited works at the end of the document. See
 ## Built-in Helpers
 
 Every snippet and PDF worker serves the same [built-in module](../crates/kastalia-typst/src/kastalia.typ)
-at `/kastalia.typ`, even without a project. PDF exports import it automatically. In a snippet
-or a project module such as `anki.typ`, import the helpers where you use them.
+at `/kastalia.typ`, even without a project. PDF exports import it automatically. Snippets import
+only the [callouts](#callouts). In a snippet or a project module such as `anki.typ`, import the
+other helpers where you use them.
 
 ```typst
 #import "/kastalia.typ": *
@@ -128,6 +130,61 @@ or a project module such as `anki.typ`, import the helpers where you use them.
 
 The root path is reserved. Both user and graph copies of `kastalia.typ` at the root are
 skipped and reported. A file such as `modules/kastalia.typ` remains an ordinary module.
+
+## Callouts
+
+`/note`, `/info`, `/tip`, `/success`, `/warning`, `/danger`, `/example` and `/question` make the
+block a callout panel, written as a call to the helper of the same name. A block that already has
+text becomes the panel's body, and a callout changes kind in place. Give a title with `title:`.
+
+```typst
+#warning(title: "Before you deploy")[Run the migrations on a copy first.]
+```
+
+A block whose whole text is one such call shows as a panel tinted with the kind's colour, its body
+read as ordinary block text, so links, tags and references in it count. Theme files set the colours
+in a `[callouts]` table. PDF export calls the helpers, which every snippet can also call without an
+import. To restyle a kind in exports, define it again in `lib.typ`, for example with
+`#let warning(title: none, body) = callout("warning", title: title, body)` and your own colours.
+Markdown export writes a callout as an Obsidian and GitHub callout, `> [!WARNING] Title`.
+
+## Snippets
+
+Keep your own Typst snippets in `snippets.json`, in the format VS Code and Zed use, so a
+snippet can be copied between them. The slash menu lists each one under Snippets by its first
+`prefix` and its name. `/edit-snippets` opens the graph's Typst folder, writing a starter file
+first when there is none. Snippets in your own folder apply to every graph; a graph's snippet
+replaces yours of the same name. Comments and trailing commas are allowed.
+
+```json
+{
+  "Definition": {
+    "prefix": "definition",
+    "body": ["#block(stroke: (left: 2pt + gray), inset: 8pt)[", "  *${1:Term}*: $0", "]"],
+    "description": "A term and its meaning"
+  }
+}
+```
+
+In a body, `$1`, `${1:default}` and `${1|one,two|}` are tab stops. The first one's text is selected
+after inserting, and `$0` marks where the caret goes otherwise. `$CURRENT_YEAR`, `$CURRENT_MONTH`,
+`$CURRENT_DATE`, `$CURRENT_HOUR` and the other VS Code date and time variables are filled in.
+A `$` that starts none of these stays a dollar sign, so Typst math such as `$x^2$` needs no escape;
+write `\\$` where a literal dollar sign would otherwise start one. When the file cannot be read,
+Edit Snippets in the slash menu says why. Editing snippets does not typeset any block again.
+
+## Symbols and Completion
+
+`/symbol` writes `#sym.` and lists every Typst symbol with the glyph it writes. Type any part of a
+name to narrow the list, such as `heart` or `arrow.r`, and press `Enter` to insert it, for
+example `#sym.arrow.r`. `#emoji.` lists the emoji the same way. Both work inside math too.
+
+After `#` and the first letters of a name, the list shows the tags in use and then the matching
+callouts and Typst functions. Picking a function writes the call with the caret inside it, in
+brackets for one that takes content first, such as `#strong[…]`, and in parentheses otherwise. A
+name typed inside a call's parentheses lists the parameters the function takes by name, from
+Typst's own documentation, such as `fill` and `size` in `#text(…)`. Completion reads Typst's
+standard library and never runs a block's code; functions from your `lib.typ` are not listed yet.
 
 ## Anki Notes
 

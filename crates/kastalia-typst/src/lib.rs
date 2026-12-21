@@ -12,11 +12,13 @@
 /* === Modules === */
 
 mod editor;
+mod snippets;
 mod watch;
 
 /* === Re-Exports === */
 
 pub use editor::{Editor, open};
+pub use snippets::{Expansion, SNIPPETS, SNIPPETS_START, Snippet, Snippets, expand};
 pub use watch::{Watch, watch};
 
 /* === Imports === */
@@ -84,6 +86,10 @@ pub struct Project {
     citations: Arc<Mutex<Citations>>,
     #[serde(skip)]
     pub skipped: Vec<String>,
+
+    /// The slash snippets of both `snippets.json` files, which typesetting never reads.
+    #[serde(skip)]
+    snippets: Arc<Snippets>,
 }
 
 /// One side of the overlay. A missing directory differs from an empty directory.
@@ -171,6 +177,7 @@ impl Project {
             .filter_map(|path| template_name(path).map(|name| (name.to_owned(), path.clone())))
             .collect();
         let personal_sources = !local.files.contains_key(BIBLIOGRAPHY) && files.contains_key(BIBLIOGRAPHY);
+        let snippets = Arc::new(Snippets::read(files.get(SNIPPETS).map(Vec::as_slice), local.files.get(SNIPPETS).map(Vec::as_slice)));
         files.extend(local.files);
         for name in collisions(files.keys().map(String::as_str)) {
             files.remove(&name);
@@ -182,7 +189,8 @@ impl Project {
         let templates: BTreeMap<_, _> = candidates.into_iter().filter(|(_, path)| files.contains_key(path)).collect();
         let mut hash = Sha256::new();
         for (name, bytes) in &files {
-            if name == BIBLIOGRAPHY || name == ANKI {
+            // Snippets Only Feed the Slash Menu, So Editing Them Typesets Nothing Again.
+            if name == BIBLIOGRAPHY || name == ANKI || name == SNIPPETS {
                 continue;
             }
             for part in [name.as_bytes(), bytes] {
@@ -217,6 +225,7 @@ impl Project {
             citations: Arc::default(),
             fingerprint: hash.finalize().into(),
             skipped,
+            snippets,
         };
         // The project pass runs off the UI thread. Format each key independently
         // so an unrelated work never changes the citation's disambiguation.
@@ -228,6 +237,11 @@ impl Project {
 
     pub fn files(&self) -> &Files {
         &self.files
+    }
+
+    /// The slash snippets of the person's and the graph's `snippets.json`, the graph's winning by name.
+    pub fn snippets(&self) -> &Snippets {
+        &self.snippets
     }
 
     /// Named PDF templates and the winning entry path for each name.
@@ -378,6 +392,16 @@ pub fn check_roots(user: &Path, graph: &Path) -> Result<()> {
 /// Imports are fixed strings. No host filename is interpolated into code.
 pub fn imports(files: &Files) -> String {
     [USER_LIB, LIB].into_iter().filter(|name| files.contains_key(*name)).map(|name| format!("#import \"/{name}\": *\n")).collect()
+}
+
+/// Writes the starter snippets file into `root` unless it has one; true when it wrote it.
+pub fn start_snippets(root: &Path) -> Result<bool> {
+    let path = destination(root, SNIPPETS)?;
+    if path.try_exists()? {
+        return Ok(false);
+    }
+    atomic(&path, SNIPPETS_START.as_bytes())?;
+    Ok(true)
 }
 
 /// Creates only missing starter files. In particular, a graph never gets a shadow template.
@@ -821,6 +845,13 @@ mod tests {
         assert_eq!(loaded.fingerprint(), Project::load(&user, &graph).unwrap().fingerprint());
         fs::write(user.join(LIB), "changed").unwrap();
         assert_ne!(loaded.fingerprint(), Project::load(&user, &graph).unwrap().fingerprint());
+        let loaded = Project::load(&user, &graph).unwrap();
+        assert!(start_snippets(&graph).unwrap() && !start_snippets(&graph).unwrap());
+        fs::write(user.join(SNIPPETS), r#"{"Mine": {"prefix": "mine", "body": "x"}}"#).unwrap();
+        let with_snippets = Project::load(&user, &graph).unwrap();
+        assert_eq!(with_snippets.snippets().list.len(), 1);
+        assert!(with_snippets.snippets().problems.is_empty(), "{:?}", with_snippets.snippets().problems);
+        assert_eq!(loaded.fingerprint(), with_snippets.fingerprint(), "snippets typeset nothing");
     }
 
     #[test]

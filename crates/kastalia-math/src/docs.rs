@@ -119,6 +119,68 @@ pub fn lookup(name: &str) -> Option<FunctionDocs> {
     Some(describe(name, &func))
 }
 
+/// The functions of Typst's standard library a block can call by name, alphabetically, each with
+/// whether its first positional parameter takes content, so a call to it is written `#name[…]`.
+pub fn functions() -> &'static [(String, bool)] {
+    static FUNCTIONS: OnceLock<Vec<(String, bool)>> = OnceLock::new();
+    FUNCTIONS.get_or_init(|| {
+        let mut out: Vec<(String, bool)> = library()
+            .global
+            .scope()
+            .iter()
+            .filter(|(_, binding)| binding.deprecation().is_none())
+            .filter_map(|(name, binding)| match binding.read() {
+                Value::Func(func) => {
+                    let content = describe(name, func)
+                        .params
+                        .first()
+                        .is_some_and(|param| param.positional && param.types.split(" | ").any(|kind| kind == "content"));
+                    Some((name.to_string(), content))
+                }
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out
+    })
+}
+
+/// Every symbol of the Typst module `module`, `sym` or `emoji`, by its full name with modifiers,
+/// such as `sym.arrow.r.long`, with the text it writes, in Typst's order.
+pub fn symbols(module: &str) -> &'static [(String, String)] {
+    static SYM: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    static EMOJI: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    let cell = match module {
+        "sym" => &SYM,
+        "emoji" => &EMOJI,
+        _ => return &[],
+    };
+    cell.get_or_init(|| {
+        let mut out = Vec::new();
+        let Some(Value::Module(found)) = library().global.scope().get(module).map(|binding| binding.read().clone()) else {
+            return out;
+        };
+        for (name, binding) in found.scope().iter() {
+            if binding.deprecation().is_some() {
+                continue;
+            }
+            let Value::Symbol(symbol) = binding.read() else { continue };
+            for (modifiers, text, deprecated) in symbol.variants() {
+                if deprecated.is_some() {
+                    continue;
+                }
+                let mut path = format!("{module}.{name}");
+                for modifier in modifiers {
+                    path.push('.');
+                    path.push_str(modifier);
+                }
+                out.push((path, text.to_owned()));
+            }
+        }
+        out
+    })
+}
+
 /* === Private Functions === */
 
 fn library() -> &'static Library {
@@ -253,6 +315,20 @@ mod tests {
         let attribution = quote.params.iter().find(|param| param.name == "attribution").unwrap();
         assert_eq!(attribution.types, "content | label | none");
         assert!(!attribution.positional && !attribution.required);
+    }
+
+    #[test]
+    fn lists_functions_and_every_symbol_variant() {
+        let functions = functions();
+        assert!(functions.iter().any(|(name, content)| name == "strong" && *content));
+        assert!(functions.iter().any(|(name, content)| name == "image" && !*content));
+        assert!(functions.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let sym = symbols("sym");
+        assert!(sym.len() > 1000, "{}", sym.len());
+        assert!(sym.iter().any(|(name, text)| name == "sym.arrow.r" && text == "→"));
+        assert!(sym.iter().any(|(name, text)| name == "sym.alpha" && text == "α"));
+        assert!(symbols("emoji").iter().any(|(name, text)| name.starts_with("emoji.face") && !text.is_empty()));
+        assert!(symbols("nope").is_empty());
     }
 
     #[test]
