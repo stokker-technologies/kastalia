@@ -199,9 +199,7 @@ fn local_authority() {
     }
 }
 
-#[test]
-fn broken_startup() {
-    let root = temp();
+async fn open_missing_snapshot(root: &Path, workspace: &Workspace) -> Manager {
     let source = temp();
     fs::write(source.path().join("plugin.toml"), SOURCE).unwrap();
     fs::write(source.path().join("test.wasm"), b"module").unwrap();
@@ -209,31 +207,50 @@ fn broken_startup() {
     let mut plugin = Plugin::new(Release::new(&package)).unwrap();
     plugin.approve(&package.digest()).unwrap();
     plugin.enabled = true;
-    let workspace = Workspace::open_in_memory().unwrap();
     let graph_id = workspace.store().graph_id().to_string();
-    let mut registry = Registry::open(root.path(), "here", &graph_id).unwrap();
+    let mut registry = Registry::open(root, "here", &graph_id).unwrap();
     registry.save(ID, Some(plugin)).unwrap();
     drop(registry);
 
+    let (manager, _) = Manager::open_with_secrets(
+        root.into(),
+        "here".into(),
+        workspace.plugin_settings(),
+        kastalia_engine::Host::channel().0,
+        true,
+        std::sync::Arc::new(kastalia_registry::Session::default()),
+        std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
+    )
+    .await
+    .unwrap();
+    manager
+}
+
+#[test]
+fn running_requires_host() {
+    let root = temp();
+    let workspace = Workspace::open_in_memory().unwrap();
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-        let (manager, _) = Manager::open_with_secrets(
-            root.path().into(),
-            "here".into(),
-            workspace.plugin_settings(),
-            kastalia_engine::Host::channel().0,
-            true,
-            std::sync::Arc::new(kastalia_registry::Session::default()),
-            std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
-        )
-        .await
-        .unwrap();
+        let manager = open_missing_snapshot(root.path(), &workspace).await;
+        assert!(manager.list().await[0].enabled);
+        assert!(manager.running().await.is_empty());
+        manager.close().await.unwrap();
+    });
+}
+
+#[test]
+fn broken_startup() {
+    let root = temp();
+    let workspace = Workspace::open_in_memory().unwrap();
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let manager = open_missing_snapshot(root.path(), &workspace).await;
         assert!(matches!(manager.take_diagnostics().await.as_slice(),
             [Diagnostic::Startup { package, error: Error::Io(_) }] if package == ID));
         assert!(matches!(manager.invoke(ID, command("say")).await, Err(Error::Denied(_))));
         // Pruning a missing directory fails after commit. The change still succeeded.
         manager.disable(ID).await.unwrap();
         assert!(matches!(manager.take_diagnostics().await.as_slice(),
-            [Diagnostic::Cleanup { package, .. }] if package == ID));
+            [Diagnostic::Files { package, .. }] if package == ID));
         assert!(!manager.list().await[0].enabled);
         manager.uninstall(ID).await.unwrap();
         manager.close().await.unwrap();
@@ -654,6 +671,7 @@ fn real_guest_lifecycle() {
         assert!(manager.enable(ID).await.is_err());
         manager.approve(ID, &plugin.current.digest).await.unwrap();
         manager.enable(ID).await.unwrap();
+        assert_eq!(manager.running().await, std::collections::BTreeSet::from([ID.to_owned()]));
         manager.invoke(ID, command("say")).await.unwrap();
         let notice = notices.try_recv().unwrap();
         assert_eq!(notice.guest, "fixture");
@@ -731,6 +749,7 @@ fn real_guest_lifecycle() {
         assert!(manager.invoke(ID, command("spin")).await.is_err());
         let trapped = notices.try_recv().unwrap();
         assert!(!manager.is_current(&trapped).await);
+        assert!(manager.running().await.is_empty());
         manager.reload(ID).await.unwrap();
         fs::rename(&registry, &backup).unwrap();
         fs::create_dir(&registry).unwrap();

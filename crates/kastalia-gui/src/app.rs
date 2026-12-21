@@ -2032,7 +2032,6 @@ impl Render for Outliner {
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
         let root = self.vim_actions(root, cx);
-        let root = self.plugin_actions(root, cx);
         #[cfg(feature = "media")]
         let root = root.on_action(cx.listener(Self::on_insert_timestamp));
         root.relative()

@@ -20,10 +20,11 @@ pub(crate) use kastalia_plugins::Surface;
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -47,6 +48,10 @@ use crate::theme::{MONO, Palette, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
+
+/// How long a graph switch waits for cancelled plugin work to let go of the manager.
+const RELEASE_WAIT: Duration = Duration::from_secs(5);
+const RELEASE_POLL: Duration = Duration::from_millis(10);
 
 /* === Macros === */
 
@@ -86,6 +91,9 @@ pub(crate) struct Plugins {
     manager: Option<Rc<Manager>>,
     pub(crate) state: State,
     pub(crate) installed: Vec<Plugin>,
+
+    /// The plugins whose guest runs now.
+    pub(crate) running: BTreeSet<String>,
 
     /// The latest problem with each plugin, such as one that could not start, by package id.
     pub(crate) problems: BTreeMap<String, SharedString>,
@@ -145,13 +153,15 @@ impl Plugins {
         self.notices = None;
         self.pending = 0;
         self.installed.clear();
+        self.running.clear();
         self.problems.clear();
         self.commands.clear();
         self.error = None;
         (self.manager.take(), self.opening.take())
     }
 
-    fn take_snapshot(&mut self, installed: Vec<Plugin>, diagnostics: Vec<Diagnostic>) {
+    fn take_snapshot(&mut self, installed: Vec<Plugin>, running: BTreeSet<String>, diagnostics: Vec<Diagnostic>) {
+        let mut warnings = Vec::new();
         for diagnostic in diagnostics {
             let (package, text) = match diagnostic {
                 Diagnostic::Incompatible { package, reason, .. } => {
@@ -159,15 +169,27 @@ impl Plugins {
                 }
                 Diagnostic::Startup { package, error } => (package, format!("Could not start: {error}")),
                 Diagnostic::Shutdown { package, error } => (package, format!("Did not stop cleanly: {error}")),
-                Diagnostic::Cleanup { package, error } => (package, format!("Could not remove its saved credential: {error}")),
+                // An Uninstalled Plugin Has No Row, So What Its Removal Left Behind Shows Above the List.
+                Diagnostic::Credential { package, error } => {
+                    warnings.push(format!("Could not remove the saved credential of {package}: {error}"));
+                    continue;
+                }
+                Diagnostic::Files { package, error } => {
+                    warnings.push(format!("Could not remove the files of {package}: {error}"));
+                    continue;
+                }
             };
             self.problems.insert(package, text.into());
         }
+        if !warnings.is_empty() {
+            self.error = Some(warnings.join(" ").into());
+        }
         self.problems.retain(|package, _| installed.iter().any(|plugin| plugin.current.manifest.id == *package));
+        // A Started Plugin Clears Any Earlier Failure to Start.
+        self.problems.retain(|package, text| !(running.contains(package) && text.starts_with("Could not start")));
         self.commands = installed
             .iter()
-            .filter(|plugin| plugin.enabled && plugin.approved() && plugin.current.incompatible.is_none())
-            .filter(|plugin| !self.problems.contains_key(&plugin.current.manifest.id))
+            .filter(|plugin| running.contains(&plugin.current.manifest.id))
             .flat_map(|plugin| {
                 let manifest = &plugin.current.manifest;
                 manifest.contributes.commands.iter().map(|command| PluginCommand {
@@ -181,6 +203,7 @@ impl Plugins {
             })
             .collect();
         self.installed = installed;
+        self.running = running;
     }
 }
 
@@ -189,7 +212,7 @@ impl Outliner {
     pub(crate) fn start_plugins(&mut self, host: &Host, window: &mut Window, cx: &mut Context<Self>) {
         let (previous, opening) = self.plugins.reset();
         let generation = self.plugins.generation;
-        let unavailable = if cfg!(test) || std::env::var_os(crate::service::DISABLE).is_some() {
+        let unavailable = if cfg!(test) {
             Some(State::Off)
         } else if self.workspace.path().is_none() {
             Some(State::Unavailable("Plugins run only in a graph saved on this device.".into()))
@@ -199,13 +222,13 @@ impl Outliner {
         if let Some(state) = unavailable {
             self.plugins.state = state;
             if previous.is_some() || opening.is_some() {
-                cx.spawn(async move |_, _| {
+                // The Next Opening Waits for This Shutdown, Like for Any Other.
+                self.plugins.opening = Some(cx.spawn(async move |_, cx| {
                     if let Some(opening) = opening {
                         opening.await;
                     }
-                    close(previous).await;
-                })
-                .detach();
+                    close(previous, cx).await;
+                }));
             }
             return;
         }
@@ -219,11 +242,11 @@ impl Outliner {
             if let Some(opening) = opening {
                 opening.await;
             }
-            close(previous).await;
+            close(previous, cx).await;
             let opened = Manager::open(data, registration, settings, host, developer).await;
             let stale = this.update_in(cx, |this, window, cx| this.plugins_opened(generation, opened, window, cx));
             if let Ok(Some(stale)) = stale {
-                close(Some(Rc::new(stale))).await;
+                close(Some(Rc::new(stale)), cx).await;
             }
         });
         self.plugins.opening = Some(task);
@@ -269,8 +292,8 @@ impl Outliner {
     }
 
     fn show_plugin_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
-        // Badges Are Read From the Manager as Blocks Draw.
-        if notice.badge.is_some() {
+        // Badges Are Read From the Manager as Blocks Draw. Nothing Shows Over the Lock Screen.
+        if notice.badge.is_some() || self.lock.locked {
             return cx.notify();
         }
         let text = notice.message.text.clone();
@@ -317,8 +340,8 @@ impl Outliner {
         self.plugin_work(
             window,
             cx,
-            |manager| async move { (manager.list().await, manager.take_diagnostics().await) },
-            |this, (installed, diagnostics), _, _| this.plugins.take_snapshot(installed, diagnostics),
+            |manager| async move { (manager.list().await, manager.running().await, manager.take_diagnostics().await) },
+            |this, (installed, running, diagnostics), _, _| this.plugins.take_snapshot(installed, running, diagnostics),
         );
     }
 
@@ -332,7 +355,7 @@ impl Outliner {
         self.plugin_work(window, cx, work, |this, result, window, cx| {
             this.plugins.pending = this.plugins.pending.saturating_sub(1);
             if let Err(error) = result {
-                this.plugins.error = Some(error.to_string().into());
+                this.plugins.error = Some(describe(&error));
             }
             this.refresh_plugins(window, cx);
         });
@@ -355,15 +378,23 @@ impl Outliner {
     /// Asks whether this device lets the plugin in `release` have the permissions it lists, for the
     /// open graph. Allowing grants exactly this release, and turns the plugin on when `enable`.
     pub(crate) fn review_plugin(&mut self, release: Release, enable: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock.locked {
+            return;
+        }
         let manifest = release.manifest.clone();
         let title = format!("Allow “{}”?", manifest.name);
         let graph = self.graph_name.clone();
         let outliner = cx.entity().downgrade();
         let (id, digest) = (manifest.id.clone(), release.digest.clone());
+        let generation = self.plugins.generation;
         Form::new(title, move |window, cx| {
             let (id, digest) = (id.clone(), digest.clone());
             outliner
                 .update(cx, |this, cx| {
+                    // An Answer Given After a Graph Switch Belongs to the Graph It Was Asked For.
+                    if this.plugins.generation != generation {
+                        return;
+                    }
                     this.change_plugin(window, cx, move |manager| async move {
                         manager.approve(&id, &digest).await?;
                         if enable { manager.enable(&id).await } else { Ok(()) }
@@ -384,10 +415,16 @@ impl Outliner {
             multiple: false,
             prompt: Some("Install Plugin".into()),
         });
+        let generation = self.plugins.generation;
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            this.update_in(cx, |this, window, cx| this.install_plugin_from(path, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| {
+                if this.plugins.generation == generation {
+                    this.install_plugin_from(path, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -419,19 +456,24 @@ impl Outliner {
     pub(crate) fn confirm_uninstall_plugin(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.plugins.name(&id);
         let outliner = cx.entity().downgrade();
+        let generation = self.plugins.generation;
         crate::dialog::confirm(
             window,
             cx,
             format!("Uninstall “{name}”?"),
             vec![
                 "Removes the plugin, its permissions and its saved credential from this device.".into(),
-                "What it stored in the graph stays, so installing it again picks up where it left off.".into(),
+                "What it stored in the graph stays. Installing it again gives this device a new identity for the plugin.".into(),
             ],
             "Uninstall",
             move |window, cx| {
                 let id = id.clone();
                 outliner
-                    .update(cx, |this, cx| this.change_plugin(window, cx, move |manager| async move { manager.uninstall(&id).await }))
+                    .update(cx, |this, cx| {
+                        if this.plugins.generation == generation {
+                            this.change_plugin(window, cx, move |manager| async move { manager.uninstall(&id).await });
+                        }
+                    })
                     .ok();
             },
         );
@@ -451,19 +493,41 @@ impl Outliner {
     pub(crate) fn run_plugin_command(
         &mut self, command: PluginCommand, surface: Surface, page: Option<NodeId>, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        self.commit_text(window, cx);
-        let request = InvokeCommandRequest {
+        if let Some(request) = self.plugin_request(&command, surface, page, window, cx) {
+            self.send_plugin_command(command, request, window, cx);
+        }
+    }
+
+    /// What a command runs on, read before anything moves focus. A page menu passes its own page;
+    /// otherwise the page is the focused block's, the selection's or the one shown. `None` when the
+    /// edited text could not be saved, so the command never sees older text.
+    pub(crate) fn plugin_request(
+        &mut self, command: &PluginCommand, surface: Surface, page: Option<NodeId>, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Option<InvokeCommandRequest> {
+        if !self.commit_text(window, cx) {
+            return None;
+        }
+        let selection = self.selected();
+        let anchor = self.editing.or_else(|| selection.first().copied());
+        let page =
+            page.or_else(|| anchor.and_then(|block| self.workspace.read(|graph| graph.page_of(block)))).or_else(|| self.shown_page());
+        Some(InvokeCommandRequest {
             command: command.command.clone(),
             block: self.editing.map(|block| block.to_string()),
-            selection: self.selected().iter().map(ToString::to_string).collect(),
-            page: page.or_else(|| self.shown_page()).map(|page| page.to_string()),
+            selection: selection.iter().map(ToString::to_string).collect(),
+            page: page.map(|page| page.to_string()),
             revision: self.workspace.revision(),
             surface: match surface {
                 Surface::Slash => kastalia_protocol::plugin::v1::Surface::Slash,
                 Surface::Palette => kastalia_protocol::plugin::v1::Surface::Palette,
                 Surface::Page => kastalia_protocol::plugin::v1::Surface::Page,
             } as i32,
-        };
+        })
+    }
+
+    pub(crate) fn send_plugin_command(
+        &mut self, command: PluginCommand, request: InvokeCommandRequest, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let package = command.package.clone();
         self.plugin_work(
             window,
@@ -477,14 +541,16 @@ impl Outliner {
         );
     }
 
-    /// Listens for plugin commands run from the command palette.
-    pub(crate) fn plugin_actions(&self, root: Div, cx: &mut Context<Self>) -> Div {
-        root.on_action(cx.listener(|this, action: &RunPluginCommand, window, cx| {
-            let found = this.plugins.commands.iter().find(|command| command.package == action.package && command.command == action.command);
-            if let Some(command) = found.cloned() {
-                this.run_plugin_command(command, Surface::Palette, None, window, cx);
-            }
-        }))
+    /// The palette's plugin command, with what it runs on read before the palette closes and
+    /// editing stops.
+    pub(crate) fn palette_plugin_request(
+        &mut self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Option<(PluginCommand, Option<InvokeCommandRequest>)> {
+        let action = action.as_any().downcast_ref::<RunPluginCommand>()?;
+        let command =
+            self.plugins.commands.iter().find(|command| command.package == action.package && command.command == action.command)?.clone();
+        let request = self.plugin_request(&command, Surface::Palette, None, window, cx);
+        Some((command, request))
     }
 }
 
@@ -544,13 +610,39 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
 
 /* === Private Functions === */
 
-/// Closes a manager no work holds any longer; one still held stops as its last holder lets go.
-async fn close(manager: Option<Rc<Manager>>) {
-    let Some(manager) = manager else { return };
-    if let Ok(manager) = Rc::try_unwrap(manager)
-        && let Err(error) = manager.close().await
-    {
+/// Closes a manager once the cancelled work that held it has let go, which GPUI does soon after
+/// the work is dropped rather than at once.
+async fn close(manager: Option<Rc<Manager>>, cx: &AsyncApp) {
+    let Some(mut manager) = manager else { return };
+    let mut waited = Duration::ZERO;
+    let manager = loop {
+        match Rc::try_unwrap(manager) {
+            Ok(manager) => break manager,
+            Err(held) if waited < RELEASE_WAIT => {
+                manager = held;
+                cx.background_executor().timer(RELEASE_POLL).await;
+                waited += RELEASE_POLL;
+            }
+            Err(_) => {
+                // Dropping the Last Holder Still Stops the Guests and Frees the Registry.
+                tracing::warn!("plugin work still held the manager; it stops when that work ends");
+                return;
+            }
+        }
+    };
+    if let Err(error) = manager.close().await {
         tracing::warn!(%error, "plugins did not stop cleanly");
+    }
+}
+
+/// Why a change failed. One that stopped the plugin without saving says so, since trying again
+/// is the way to make it stick.
+fn describe(error: &kastalia_plugins::runtime::Error) -> SharedString {
+    match error {
+        kastalia_plugins::runtime::Error::Persistence(cause) => {
+            format!("The plugin stopped, but the change was not saved ({cause}). Try again.").into()
+        }
+        error => error.to_string().into(),
     }
 }
 
@@ -664,14 +756,17 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
         .map(ToString::to_string)
         .or_else(|| plugin.current.incompatible.as_ref().map(|reason| format!("Does not work with this version of the app: {reason}")))
         .or_else(|| plugin.pending.as_ref().map(|release| format!("Version {} waits for your review", release.manifest.version)))
-        .or_else(|| (!plugin.approved()).then(|| "Not allowed on this device yet".to_owned()));
+        .or_else(|| (!plugin.approved()).then(|| "Not allowed on this device yet".to_owned()))
+        .or_else(|| {
+            (plugin.enabled && !this.plugins.running.contains(&id))
+                .then(|| if developer { "Not running" } else { "Paused until Developer Mode is on" }.to_owned())
+        });
     let description = match state {
         Some(state) => format!("{} · {state}", manifest.version),
         None => format!("{} · Not signed", manifest.version),
     };
     let enabled = plugin.enabled;
     let can_enable = enabled || (developer && plugin.current.incompatible.is_none());
-    let has_grant = plugin.grant.is_some();
     let outliner = entity.downgrade();
     let switch_id = SharedString::from(format!("plugin-enabled-{id}"));
     let menu_id = SharedString::from(format!("plugin-more-{id}"));
@@ -709,7 +804,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                         .update(cx, |this, cx| this.change_plugin(window, cx, move |manager| async move { manager.reload(&id).await }))
                         .ok();
                 }))
-                .item(PopupMenuItem::new("Revoke Permissions").disabled(!has_grant).on_click(move |_, window, cx| {
+                .item(PopupMenuItem::new("Revoke Permissions").on_click(move |_, window, cx| {
                     let id = revoke_id.clone();
                     revoke
                         .update(cx, |this, cx| this.change_plugin(window, cx, move |manager| async move { manager.revoke(&id).await }))

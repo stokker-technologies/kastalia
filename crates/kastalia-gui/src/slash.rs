@@ -213,11 +213,11 @@ impl Commands {
     }
 
     /// These commands with the enabled plugins' slash commands after them. A built-in or template
-    /// command keeps its name when a plugin asks for the same one.
+    /// command keeps its name, and its aliases, when a plugin asks for the same one.
     pub fn with_plugins(mut self, plugins: &[crate::plugins::PluginCommand]) -> Self {
         for plugin in plugins {
             let Some(slash) = &plugin.slash else { continue };
-            if self.commands.iter().any(|command| command.id == slash.as_str()) {
+            if self.commands.iter().any(|command| command.id == slash.as_str() || command.aliases.contains(&slash.as_str())) {
                 continue;
             }
             self.add(Command {

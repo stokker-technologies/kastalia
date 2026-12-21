@@ -41,7 +41,7 @@ use kastalia_server::{Attached, Config, Server};
 /* === Constants === */
 
 /// Set to any value to keep the app from serving its graph.
-pub(crate) const DISABLE: &str = "KASTALIA_NO_SERVICE";
+const DISABLE: &str = "KASTALIA_NO_SERVICE";
 
 /// The loopback port the app's server tries first, so the MCP address agents are given stays the
 /// same between runs. When another program holds it, the system picks a free port instead.

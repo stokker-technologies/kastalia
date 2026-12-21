@@ -179,6 +179,13 @@ impl Outliner {
             cx.notify();
             return;
         }
+        if let Some((command, request)) = self.palette_plugin_request(action.as_ref(), window, cx) {
+            self.close_palette(window, cx);
+            if let Some(request) = request {
+                self.send_plugin_command(command, request, window, cx);
+            }
+            return;
+        }
         self.close_palette(window, cx);
         window.dispatch_action(action, cx);
     }
