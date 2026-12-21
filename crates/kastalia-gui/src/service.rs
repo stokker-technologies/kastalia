@@ -41,7 +41,7 @@ use kastalia_server::{Attached, Config, Server};
 /* === Constants === */
 
 /// Set to any value to keep the app from serving its graph.
-const DISABLE: &str = "KASTALIA_NO_SERVICE";
+pub(crate) const DISABLE: &str = "KASTALIA_NO_SERVICE";
 
 /// The loopback port the app's server tries first, so the MCP address agents are given stays the
 /// same between runs. When another program holds it, the system picks a free port instead.
@@ -88,6 +88,7 @@ impl Outliner {
         self.agents = Agents::new(approved);
         let (host, mut jobs) = Host::channel();
         let attached = self.attach_service(&host);
+        self.start_plugins(&host, window, cx);
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(job) = jobs.next().await {
                 let ran = this.update_in(cx, |this, window, cx| this.admit(job, window, cx));

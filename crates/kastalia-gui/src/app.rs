@@ -252,6 +252,7 @@ pub struct Outliner {
     pub(crate) service: Option<crate::service::Hosted>,
     /// Agents of the open graph: who may edit, where each last edited, and what it changed.
     pub(crate) agents: crate::agents::Agents,
+    pub(crate) plugins: crate::plugins::Plugins,
     /// Sharing from this PC and following a shared graph's host.
     pub(crate) peers: crate::peers::Peers,
     /// The one redraw scheduled for when outside edits' flashes and cursors fade.
@@ -574,6 +575,7 @@ impl Outliner {
             math: Math::new(),
             service: None,
             agents: crate::agents::Agents::default(),
+            plugins: crate::plugins::Plugins::default(),
             peers: crate::peers::Peers::default(),
             outside_redraw: None,
             updates: crate::updates::Updates::new(),
@@ -2030,6 +2032,7 @@ impl Render for Outliner {
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
         let root = self.vim_actions(root, cx);
+        let root = self.plugin_actions(root, cx);
         #[cfg(feature = "media")]
         let root = root.on_action(cx.listener(Self::on_insert_timestamp));
         root.relative()

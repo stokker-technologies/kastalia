@@ -41,6 +41,7 @@ kastalia-media = { path = "crates/kastalia-media" }
 kastalia-math = { path = "crates/kastalia-math" }
 kastalia-mcp = { path = "crates/kastalia-mcp" }
 kastalia-plugin = { path = "sdk/plugin-rust" }
+kastalia-plugins = { path = "crates/kastalia-plugins" }
 kastalia-protocol = { path = "crates/kastalia-protocol" }
 kastalia-registry = { path = "crates/kastalia-registry" }
 kastalia-runtime = { path = "crates/kastalia-runtime" }

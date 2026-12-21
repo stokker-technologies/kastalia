@@ -6619,6 +6619,7 @@ dependencies = [
  "kastalia-ink",
  "kastalia-math",
  "kastalia-media",
+ "kastalia-plugins",
  "kastalia-protocol",
  "kastalia-registry",
  "kastalia-runtime",
