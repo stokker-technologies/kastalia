@@ -2,7 +2,7 @@
 
 The release notes Kastalia shows on the first start after an update, written as Kastalia pages so
 they can show drawings, diagrams, pictures and animations. Installers put this folder beside the
-app as `whats-new/`, next to the theme pack, so nothing of it lands in the person's data.
+app as `whats-new/`, next to the organization pack, so nothing of it lands in the person's data.
 
 - `pages/<version>.md` holds one version's notes, such as `pages/0.1.8.md`. The file name is the
   version, as in `Cargo.toml`. It is an outline folder like `assets/showcase`: each `- ` bullet is a

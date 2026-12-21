@@ -28,7 +28,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner};
 use crate::components::{h_stack, icon, v_stack};
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use kastalia_domain::template::{TEMPLATE, instantiate};
 use kastalia_domain::{NodeId, Property, PropertyKind, SetProperty};
 use kastalia_runtime::journal;
@@ -130,7 +130,7 @@ impl Outliner {
             .text_size(ui(12.))
             .text_color(palette.muted)
             .child(icon("layout-template", palette.muted, 12.))
-            .child(div().font_family(MONO).child("template"))
+            .child(div().font_family(mono_family()).child("template"))
             .child(div().text_color(palette.ink).child(name))
             .child(
                 div()

@@ -13,10 +13,13 @@
 //
 //     ```file
 //     source blob:<sha-256>
+//     caption A caption shown under it
 //     ```
 //
-// Pasting or dropping files adds one file block per file under the block they land on, in one
-// `InsertFiles` edit. The app shows each by its type, and the file blocks under one parent as a
+// The caption line is optional.
+// Pasting or picking files in a block adds one file block per file beside it, taking its place when
+// it is empty, in one `PlaceFiles` edit; dropping files on a block adds them under it, in one
+// `InsertFiles` edit. Renaming a file or changing its caption is one `EditFileBlock` edit. The app shows each by its type, and the file blocks under one parent as a
 // gallery. A file block moves, nests, references, embeds and exports like any other block.
 
 /* === Modules === */
@@ -30,7 +33,7 @@
 // Third Party Imports
 
 // Local Imports
-use crate::edits::{InsertFiles, NewFile};
+use crate::edits::{EditFileBlock, InsertFiles, NewFile, PlaceFiles};
 use crate::error::Error;
 use crate::graph::{File, Graph, Node, NodeId};
 use crate::markup;
@@ -43,6 +46,9 @@ pub const LANGUAGE: &str = "file";
 
 /// The line of a file block's fence that names its blob, before the `blob:` hash.
 const SOURCE: &str = "source";
+
+/// The line of a file block's fence that holds its caption.
+const CAPTION: &str = "caption";
 
 /* === Public Functions === */
 
@@ -57,6 +63,25 @@ pub fn source(text: &str) -> Option<&str> {
     fence.body.lines().find_map(|line| {
         let mut words = line.split_whitespace();
         (words.next() == Some(SOURCE)).then(|| words.next()).flatten().and_then(|word| markup::blob_refs(word).next())
+    })
+}
+
+/// The text of a file block for the blob `hash` with `caption` under it; an empty caption writes no
+/// caption line, and a caption's line breaks become spaces.
+pub fn fence_with(hash: &str, caption: &str) -> String {
+    let caption = caption.split_whitespace().collect::<Vec<_>>().join(" ");
+    match caption.is_empty() {
+        true => fence(hash),
+        false => format!("```{LANGUAGE}\n{SOURCE} blob:{hash}\n{CAPTION} {caption}\n```"),
+    }
+}
+
+/// The caption a file block's text gives its file, or `None` when it gives none.
+pub fn caption(text: &str) -> Option<&str> {
+    let fence = markup::fence(text).filter(|fence| fence.language == LANGUAGE)?;
+    fence.body.lines().find_map(|line| {
+        let rest = line.trim_start().strip_prefix(CAPTION)?;
+        rest.starts_with(char::is_whitespace).then(|| rest.trim()).filter(|caption| !caption.is_empty())
     })
 }
 
@@ -88,6 +113,63 @@ pub fn insert(graph: &Graph, parent: NodeId, files: Vec<File>) -> Result<InsertF
         })
         .collect();
     Ok(InsertFiles { parent, blocks })
+}
+
+/// The edit that adds a file block for each of `files` where they were pasted or picked in `block`:
+/// in place of `block` when it is an empty leaf, as its first children when its children show, and
+/// right after it otherwise. On a page they go after its blocks.
+pub fn place(graph: &Graph, block: NodeId, files: Vec<File>) -> Result<PlaceFiles, Error> {
+    let node = graph.require(block)?;
+    let next_after = |parent: NodeId| -> Result<Option<String>, Error> {
+        let siblings = &graph.require(parent)?.children;
+        let at = siblings.iter().position(|id| *id == block);
+        Ok(at.and_then(|at| siblings.get(at + 1)).and_then(|id| graph.node(*id)).map(|next| next.order.clone()))
+    };
+    let empty = node.content.trim().is_empty() && node.children.is_empty() && node.files.is_empty() && node.properties.is_empty();
+    let (parent, before, after, remove) = match (node.kind, node.parent) {
+        (crate::graph::Kind::Block, Some(parent)) if empty => (parent, Some(node.order.clone()), next_after(parent)?, Some(block)),
+        (crate::graph::Kind::Block, _) if !node.children.is_empty() && !node.collapsed => {
+            let first = node.children.first().and_then(|id| graph.node(*id)).map(|first| first.order.clone());
+            (block, None, first, None)
+        }
+        (crate::graph::Kind::Block, Some(parent)) => (parent, Some(node.order.clone()), next_after(parent)?, None),
+        _ => {
+            let last = node.children.last().and_then(|id| graph.node(*id)).map(|last| last.order.clone());
+            (block, last, None, None)
+        }
+    };
+    let mut previous = before;
+    let blocks = files
+        .into_iter()
+        .map(|file| {
+            let key = order::between(previous.as_deref(), after.as_deref());
+            previous = Some(key.clone());
+            NewFile {
+                block: NodeId::generate(),
+                order: key,
+                file,
+            }
+        })
+        .collect();
+    Ok(PlaceFiles { parent, blocks, remove })
+}
+
+/// The edit that renames the file of file block `block` to `name` and sets its caption, an empty
+/// caption removing it. The file keeps its type; `None` when `block` is not a file block holding
+/// its file, or `name` is blank.
+pub fn describe(graph: &Graph, block: NodeId, name: &str, caption: &str) -> Option<EditFileBlock> {
+    let node = graph.node(block)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut file = file_of(node)?.clone();
+    file.name = name.to_owned();
+    Some(EditFileBlock {
+        block,
+        content: fence_with(&file.hash, caption),
+        file,
+    })
 }
 
 /// A file no live page uses any more: it sits on a deleted block or page, and nothing live names
@@ -190,6 +272,74 @@ mod tests {
         assert!(is_file_block("```file\nsource nothing\n```"));
         assert_eq!(source(&format!("```media\nsource blob:{HASH}\n```")), None);
         assert_eq!(source("plain text"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn captions_sit_on_their_own_line() {
+        let text = fence_with(HASH, "  A map\nof the valley ");
+        assert_eq!(text, format!("```file\nsource blob:{HASH}\ncaption A map of the valley\n```"));
+        assert_eq!(source(&text), Some(HASH));
+        assert_eq!(caption(&text), Some("A map of the valley"));
+        assert_eq!(fence_with(HASH, " "), fence(HASH));
+        assert_eq!(caption(&fence(HASH)), None);
+        assert_eq!(caption("```file\ncaptioned\n```"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn pasted_files_take_an_empty_blocks_place_or_follow_the_block() {
+        use crate::{CreatePage, Edit, EditBlock, InsertBlock};
+        let mut graph = Graph::default();
+        let (page, first, empty, last) = (NodeId::generate(), NodeId::generate(), NodeId::generate(), NodeId::generate());
+        Edit::from(CreatePage {
+            page,
+            title: "Photos".into(),
+            journal: None,
+            block: first,
+        })
+        .commit_to(&mut graph)
+        .unwrap();
+        Edit::from(EditBlock { block: first, content: "First".into() }).commit_to(&mut graph).unwrap();
+        let order = |graph: &Graph, at: usize| graph.order_at(page, at, None);
+        for (id, content) in [(empty, ""), (last, "Last")] {
+            let len = graph.node(page).unwrap().children.len();
+            let edit = InsertBlock {
+                block: id,
+                parent: page,
+                order: order(&graph, len),
+                content: content.into(),
+            };
+            Edit::from(edit).commit_to(&mut graph).unwrap();
+        }
+        let file = |hash: char| File {
+            id: crate::graph::FileId::generate(),
+            hash: std::iter::repeat_n(hash, 64).collect(),
+            name: format!("{hash}.png"),
+            mime: "image/png".into(),
+            size: 1,
+        };
+        // An Empty Block Gives Way to the Files, at Its Own Level.
+        let edit = place(&graph, empty, vec![file('a'), file('b')]).unwrap();
+        assert_eq!((edit.parent, edit.remove), (page, Some(empty)));
+        Edit::from(edit).commit_to(&mut graph).unwrap();
+        let children = graph.node(page).unwrap().children.clone();
+        assert_eq!(children.len(), 4);
+        assert_eq!((children[0], children[3]), (first, last));
+        assert!(graph.node(empty).is_none());
+        assert!(children[1..3].iter().all(|id| graph.node(*id).is_some_and(|node| file_of(node).is_some())));
+        // A Block With Text Keeps It, and the File Follows at Its Level.
+        let edit = place(&graph, first, vec![file('c')]).unwrap();
+        assert_eq!((edit.parent, edit.remove), (page, None));
+        let added = edit.blocks[0].block;
+        Edit::from(edit).commit_to(&mut graph).unwrap();
+        assert_eq!(graph.node(page).unwrap().children[1], added);
+        // Renaming and Captioning Is One Edit That Keeps the Blob.
+        let edit = describe(&graph, added, " shot.png ", "The view").unwrap();
+        Edit::from(edit).commit_to(&mut graph).unwrap();
+        let node = graph.node(added).unwrap();
+        assert_eq!(file_of(node).map(|file| file.name.as_str()), Some("shot.png"));
+        assert_eq!(caption(&node.content), Some("The view"));
+        assert!(describe(&graph, added, "  ", "").is_none());
+        assert!(describe(&graph, last, "x.png", "").is_none());
     }
 
     #[test]

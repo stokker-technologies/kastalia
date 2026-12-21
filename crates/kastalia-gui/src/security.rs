@@ -38,7 +38,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::settings::{AppLock, Unlock};
 use crate::settings_dialog::{Pick, Row, dropdown, page, switch};
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 
 /* === Constants === */
 
@@ -274,7 +274,7 @@ impl Outliner {
     /// Turns app lock on or off; on needs a way to unlock first.
     fn set_app_lock(&mut self, on: bool, cx: &mut Context<Self>) {
         if on && self.settings.lock.with == Unlock::Pin && !self.has_app_pin() {
-            self.security.lock_note = Some(concat!("Set a PIN first: it is how ", crate::product!(), " unlocks on this computer.").into());
+            self.security.lock_note = Some(format!("Set a PIN first: it is how {} unlocks on this computer.", crate::pack::label()));
             return cx.notify();
         }
         self.settings.lock.enabled = on;
@@ -321,7 +321,7 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
     let lock = this.settings.lock;
     let system = cfg!(any(target_os = "windows", target_os = "macos"));
     let enabled = Row::new(
-        concat!("Lock ", crate::product!()),
+        format!("Lock {}", crate::pack::label()),
         switch(entity, "app-lock", |this| this.settings.lock.enabled, |this, cx| this.set_app_lock(!this.settings.lock.enabled, cx)),
     )
     .description("Start locked and lock again when left alone. Sync and agents keep working while it is locked.")
@@ -346,8 +346,8 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
             dropdown("app-lock-with", choices).into_any_element()
         })
         .description(match system {
-            true => "The system prompt uses your fingerprint, face or the computer's password.",
-            false => concat!("Linux has no common unlock prompt, so ", crate::product!(), " uses a PIN of its own."),
+            true => "The system prompt uses your fingerprint, face or the computer's password.".to_owned(),
+            false => format!("Linux has no common unlock prompt, so {} uses a PIN of its own.", crate::pack::label()),
         })
         .keywords(["biometric", "fingerprint", "face", "windows hello", "touch id"])
     };
@@ -355,12 +355,12 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
         let outliner = entity.downgrade();
         Row::new("Lock After", move |_, _| {
             let choices = [
-                (concat!("When ", crate::product!(), " Loses Focus"), 0),
-                ("1 Minute Idle", 1),
-                ("5 Minutes Idle", 5),
-                ("15 Minutes Idle", 15),
-                ("1 Hour Idle", 60),
-                ("Only at Start", AppLock::NEVER),
+                (format!("When {} Loses Focus", crate::pack::label()), 0),
+                ("1 Minute Idle".to_owned(), 1),
+                ("5 Minutes Idle".to_owned(), 5),
+                ("15 Minutes Idle".to_owned(), 15),
+                ("1 Hour Idle".to_owned(), 60),
+                ("Only at Start".to_owned(), AppLock::NEVER),
             ]
             .into_iter()
             .map(|(name, minutes)| {
@@ -368,7 +368,7 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
                 let pick: Pick = Rc::new(move |_, cx| {
                     outliner.update(cx, |this, cx| this.set_lock_after(minutes, cx)).ok();
                 });
-                (name.to_owned(), minutes == lock.after, pick)
+                (name, minutes == lock.after, pick)
             })
             .collect();
             dropdown("app-lock-after", choices).into_any_element()
@@ -430,10 +430,9 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: 
     let page = page("Security").group(app_lock_group(entity, this));
     if this.registry.servers.is_empty() {
         let none = Row::text("No Server Account")
-            .description(concat!(
-                "Graphs you keep only on this device are not encrypted by ",
-                crate::product!(),
-                "; full-disk encryption covers them. Sign in to a server to set up recovery."
+            .description(format!(
+                "Graphs you keep only on this device are not encrypted by {}; full-disk encryption covers them. Sign in to a server to set up recovery.",
+                crate::pack::label()
             ))
             .keywords(["encryption", "recovery", "end-to-end"]);
         return page.group(SettingGroup::new().item(none.item()));
@@ -501,7 +500,7 @@ fn account_group(entity: &Entity<Outliner>, this: &Outliner, key: (String, Strin
         let fingerprint = kastalia_crypto::fingerprint(&[&public.exchange, &public.signing]);
         group = group.item(
             Row::new("Encryption Fingerprint", move |_, cx| {
-                div().font_family(MONO).text_size(ui(12.)).text_color(Palette::get(cx).muted).child(fingerprint.clone())
+                div().font_family(mono_family()).text_size(ui(12.)).text_color(Palette::get(cx).muted).child(fingerprint.clone())
             })
             .description("The same on every device of this account. Compare it in person to be sure nobody slipped in a key.")
             .keywords(["fingerprint", "safety number", "verify", "encryption"])

@@ -129,6 +129,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Editor::is_default")]
     pub editor: Editor,
 
+    /// Spell checking: whether it is on, its languages and whether it corrects while typing.
+    #[serde(skip_serializing_if = "Spelling::is_default")]
+    pub spelling: Spelling,
+
     /// Text to Speech: the speaking rate and the voice last chosen for each language.
     #[serde(skip_serializing_if = "Speech::is_default")]
     pub speech: Speech,
@@ -136,6 +140,21 @@ pub struct Settings {
     /// The languages Translate last used in each graph, by graph name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub translate: BTreeMap<String, LanguagePair>,
+}
+
+/// The `[spelling]` table.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Spelling {
+    /// Whether misspelled words are underlined while a block is edited.
+    pub enabled: bool,
+
+    /// The languages words are checked in, all at once, by dictionary code such as `de-CH`.
+    pub languages: Vec<String>,
+
+    /// Whether a misspelled word is replaced by its best guess as soon as it is finished, when that
+    /// guess is one letter away.
+    pub autocorrect: bool,
 }
 
 /// The `[speech]` table.
@@ -198,11 +217,13 @@ pub struct Playback {
 }
 
 /// The `[updates]` table.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct Updates {
-    /// Whether to check on launch and every hour, and download and stage new releases in the background.
-    pub automatic: bool,
+    /// Whether to check on launch and every hour, and download and stage new releases in the
+    /// background; unset follows the organization pack's update mode. Read it through [`Updates::automatic`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<bool>,
 
     /// The release feed to ask, when not the project's own; `KASTALIA_UPDATE_FEED` wins over it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -332,6 +353,22 @@ impl Default for Editor {
     }
 }
 
+impl Default for Spelling {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            languages: vec![kastalia_spell::BUNDLED.to_owned()],
+            autocorrect: false,
+        }
+    }
+}
+
+impl Spelling {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl Editor {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -452,14 +489,16 @@ impl Default for Unlock {
     }
 }
 
-impl Default for Updates {
-    fn default() -> Self {
-        Self {
-            automatic: true,
-            feed: None,
-            skip: None,
-            checked: None,
-        }
+impl Updates {
+    /// Whether updates are checked for and staged in the background: the person's choice, else the
+    /// organization pack's mode.
+    pub fn automatic(&self) -> bool {
+        self.automatic.unwrap_or_else(Self::automatic_by_default)
+    }
+
+    /// What the organization pack sets when the person has not chosen.
+    pub fn automatic_by_default() -> bool {
+        crate::pack::update_policy().mode == crate::pack::UpdateMode::Automatic
     }
 }
 

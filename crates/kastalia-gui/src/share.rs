@@ -351,10 +351,9 @@ impl Outliner {
         if remote.as_ref().is_some_and(|remote| remote.auth == Auth::Invite) {
             return div()
                 .text_size(ui(14.))
-                .child(concat!(
-                    "This graph was joined from someone's PC with an older version of ",
-                    crate::product!(),
-                    ". Ask them for a share link, then open it with File > Add Server…."
+                .child(format!(
+                    "This graph was joined from someone's PC with an older version of {}. Ask them for a share link, then open it with File > Add Server….",
+                    crate::pack::label()
                 ))
                 .into_any_element();
         }
@@ -368,7 +367,7 @@ impl Outliner {
         let caption = match &remote {
             Some(remote) => format!("On {} as {}.", remote.url, remote.account),
             None => {
-                format!("Shared from this PC as {}. People sync with it while {} is open here.", self.display_name(), crate::product!())
+                format!("Shared from this PC as {}. People sync with it while {} is open here.", self.display_name(), crate::pack::label())
             }
         };
         let role_button = |id: &'static str, role: Role, selected: bool| {

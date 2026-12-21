@@ -29,7 +29,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use kastalia_domain::NodeId;
 use kastalia_domain::markup::{self, CalloutKind, LAYOUT_TRACKS, LayoutKind, fence};
 use kastalia_domain::task::Status;
@@ -780,9 +780,15 @@ impl Outliner {
                             .gap_2()
                             .items_baseline()
                             .child(div().text_size(ui(14.)).text_color(palette.ink).child(command.name.clone()))
-                            .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.muted).child(format!("/{}", command.id))),
+                            .child(
+                                div()
+                                    .font_family(mono_family())
+                                    .text_size(ui(11.))
+                                    .text_color(palette.muted)
+                                    .child(format!("/{}", command.id)),
+                            ),
                     )
-                    .child(div().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(command.hint.clone()))
+                    .child(div().font_family(mono_family()).text_size(ui(11.)).text_color(palette.faint).child(command.hint.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {

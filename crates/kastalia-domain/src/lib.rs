@@ -41,10 +41,10 @@ pub mod toc;
 
 pub use edits::{
     ArrangePages, AttachFile, CollapseBlocks, ConvertTags, CreateNode, CreatePage, DeleteBlock, DeleteBlocks, DeleteNode, DeletePage,
-    DetachFile, Edit, EditBlock, EditBlocks, Entry, ImportPage, ImportedBlock, InsertBlock, InsertFiles, MergeBlock, MoveBlock, MoveBlocks,
-    NestBlock, NewFile, NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceNode, PropertyChange, Publish, Rebase, Relabel,
-    RenamePage, SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText, SetTitle, SetValue, Settled, Slot, SplitBlock,
-    UndeleteNode, catalog, invert, snapshot,
+    DetachFile, Edit, EditBlock, EditBlocks, EditFileBlock, Entry, ImportPage, ImportedBlock, InsertBlock, InsertFiles, JoinBlock,
+    MergeBlock, MoveBlock, MoveBlocks, NestBlock, NewFile, NewPage, Op, PageParent, PageTitle, PasteBlocks, Patch, PlaceFiles, PlaceNode,
+    PropertyChange, Publish, Rebase, Relabel, RenamePage, SetCollapsed, SetFile, SetFold, SetProperties, SetProperty, SetText, SetTitle,
+    SetValue, Settled, Slot, SplitBlock, UndeleteNode, catalog, invert, snapshot,
 };
 pub use error::Error;
 pub use graph::{File, FileId, Graph, Kind, Node, NodeId, Property, PropertyKind, mime};

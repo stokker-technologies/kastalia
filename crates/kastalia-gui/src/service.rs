@@ -34,7 +34,7 @@ use gpui_kit::*;
 use crate::agents::{Admit, Agents, FLASH, Identity, PRESENCE};
 use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
-use crate::theme::{SLAB, ui};
+use crate::theme::{serif_family, ui};
 use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job};
 use kastalia_server::{Attached, Config, Server};
 
@@ -223,7 +223,7 @@ impl Outliner {
                 }
             };
             dialog
-                .title(div().font_family(SLAB).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Allow Agent Edits?"))
+                .title(div().font_family(serif_family()).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Allow Agent Edits?"))
                 .w(px(440.))
                 .overlay(true)
                 .overlay_closable(true)

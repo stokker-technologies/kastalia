@@ -51,6 +51,7 @@ kastalia-plugins = { workspace = true, features = ["runtime"] }
 kastalia-voice = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-server = { workspace = true }
+kastalia-spell = { workspace = true }
 kastalia-runtime = { workspace = true }
 kastalia-transport = { workspace = true, features = ["tunnel"] }
 kastalia-typst = { workspace = true }
@@ -218,12 +219,12 @@ icons = [
   "../../assets/icons/icon.icns",
   "../../assets/icons/icon.ico",
 ]
-# The Theme Pack Goes Beside the App as `theme/`, and the Built-In Pages as `welcome/` and `whats-new/`: in the
+# The Organization Pack Goes Beside the App as `organization/`, and the Built-In Pages as `welcome/` and `whats-new/`: in the
 # Install Folder on Windows, in Resources on macOS and in /usr/lib/kastalia on Linux, Where the App
 # Looks for Them.
 resources = [
   { src = "../../target/package/notices/*", target = "notices" },
-  { src = "../../assets/theme", target = "theme" },
+  { src = "../../assets/organization", target = "organization" },
   { src = "../../assets/welcome", target = "welcome" },
   { src = "../../assets/whats-new", target = "whats-new" },
 ]
@@ -261,10 +262,10 @@ assets = [
   { source = "../../assets/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/kastalia.png", mode = "644" },
   { source = "../../assets/icons/icon.png", dest = "/usr/share/icons/hicolor/1024x1024/apps/kastalia.png", mode = "644" },
   { source = "../../target/package/notices/*", dest = "/usr/share/doc/kastalia/", mode = "644", doc = true },
-  { source = "../../assets/theme/theme.toml", dest = "/usr/lib/kastalia/theme/theme.toml", mode = "644", config = "noreplace" },
-  { source = "../../assets/theme/themes/*", dest = "/usr/lib/kastalia/theme/themes/", mode = "644", config = "noreplace" },
-  { source = "../../assets/theme/logos/*", dest = "/usr/lib/kastalia/theme/logos/", mode = "644" },
-  { source = "../../assets/theme/icons/*", dest = "/usr/lib/kastalia/theme/icons/", mode = "644" },
+  { source = "../../assets/organization/organization.toml", dest = "/usr/lib/kastalia/organization/organization.toml", mode = "644", config = "noreplace" },
+  { source = "../../assets/organization/themes/*", dest = "/usr/lib/kastalia/organization/themes/", mode = "644", config = "noreplace" },
+  { source = "../../assets/organization/logos/*", dest = "/usr/lib/kastalia/organization/logos/", mode = "644" },
+  { source = "../../assets/organization/icons/*", dest = "/usr/lib/kastalia/organization/icons/", mode = "644" },
   { source = "../../assets/welcome/pages/*", dest = "/usr/lib/kastalia/welcome/pages/", mode = "644" },
   { source = "../../assets/welcome/assets/*", dest = "/usr/lib/kastalia/welcome/assets/", mode = "644" },
   { source = "../../assets/whats-new/pages/*", dest = "/usr/lib/kastalia/whats-new/pages/", mode = "644" },

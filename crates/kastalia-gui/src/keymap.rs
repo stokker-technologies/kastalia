@@ -206,8 +206,10 @@ mod tests {
                 enabled
             );
             assert_eq!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"), enabled);
+            // A Block Command: Offered by the Command Palette, Never by the Menu Bar.
             let menus = crate::menu::Menus::standard(&Default::default());
-            assert_eq!(menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"), enabled);
+            assert!(!menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"));
+            assert_eq!(crate::menu::Menus::block_commands().iter().any(|(name, _, _)| name == "Insert Timestamp"), enabled);
         });
     }
 

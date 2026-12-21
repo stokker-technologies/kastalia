@@ -190,7 +190,7 @@ impl Outliner {
                 Ok(Saved::Session) => this.inform(format!(
                     "Published {name} to {}. No keychain is available, so you sign in again after {} quits.",
                     session.server,
-                    crate::product!()
+                    crate::pack::label()
                 )),
                 Err(error) => this.status = Some(format!("Published {name}, but its sign-in was not saved: {error}").into()),
             }

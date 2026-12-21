@@ -50,7 +50,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner, key};
 use crate::components::{Card, HoverTools, h_stack, icon, v_stack};
-use crate::theme::{MONO, line_px, text_px, ui};
+use crate::theme::{line_px, mono_family, text_px, ui};
 use kastalia_domain::markup::{self, normalize};
 use kastalia_domain::query::{self, Class, Expect, Field, Problem, Statement, View};
 use kastalia_domain::task::{Day, Priority, Status};
@@ -407,7 +407,7 @@ impl Outliner {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(MONO)
+                        .font_family(mono_family())
                         .text_size(ui(13.))
                         .text_color(palette.ink)
                         .child(item.label.clone()),
@@ -467,7 +467,7 @@ impl Outliner {
             .child(format!("Query · {view}"))
             .child("·")
             .child(div().text_color(palette.muted).child(found))
-            .child(div().ml_auto().font_family(MONO).text_size(ui(11.)).child(format!("{:.0} ms", answer.millis.max(1.))))
+            .child(div().ml_auto().font_family(mono_family()).text_size(ui(11.)).child(format!("{:.0} ms", answer.millis.max(1.))))
             .when(!editing, |head| {
                 head.on_mouse_down(
                     MouseButton::Left,

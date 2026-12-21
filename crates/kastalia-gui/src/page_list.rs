@@ -32,7 +32,7 @@ use crate::app::{Outliner, key};
 use crate::components::{Column, Table, TableRow, h_stack, icon};
 use crate::derived::PageRow;
 use crate::page::column;
-use crate::theme::{MONO, Palette, ui};
+use crate::theme::{Palette, mono_family, ui};
 use crate::views::heading;
 use kastalia_domain::Sort;
 use kastalia_domain::query::{self, Expr, Field, Source, Statement};
@@ -323,7 +323,7 @@ fn local_date(ms: i64, offset: time::UtcOffset) -> String {
 
 /// A muted mono cell value, such as a date or a count.
 fn mono(text: String, palette: &Palette) -> Div {
-    div().min_w_0().truncate().font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(text)
+    div().min_w_0().truncate().font_family(mono_family()).text_size(ui(12.5)).text_color(palette.muted).child(text)
 }
 
 /// A property key as a column title, such as `Due Date` for `due-date`.

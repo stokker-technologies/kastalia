@@ -35,7 +35,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner, key};
 use crate::components::{Card, h_stack, icon, v_stack};
-use crate::theme::{MONO, line_px, text_px, ui};
+use crate::theme::{line_px, mono_family, text_px, ui};
 use kastalia_domain::markup::{self, Embed};
 use kastalia_domain::{Kind, NodeId};
 
@@ -159,7 +159,7 @@ impl Outliner {
             .px_1p5()
             .rounded(px(8.))
             .bg(if open { palette.accent.opacity(0.18) } else { palette.plate })
-            .font_family(MONO)
+            .font_family(mono_family())
             .text_size(ui(11.))
             .text_color(if open { palette.ink } else { palette.muted })
             .cursor_pointer()
@@ -278,7 +278,21 @@ impl Outliner {
 pub fn bullet_menu(popup: PopupMenu, block: NodeId, outliner: WeakEntity<crate::app::Outliner>) -> PopupMenu {
     let embed = outliner.clone();
     let page = outliner.clone();
+    let (indent, outdent, up, down) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
     popup
+        .item(PopupMenuItem::new("Indent").on_click(move |_, window, cx| {
+            indent.update(cx, |this, cx| this.shift_block(block, false, window, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Outdent").on_click(move |_, window, cx| {
+            outdent.update(cx, |this, cx| this.shift_block(block, true, window, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Move Up").on_click(move |_, window, cx| {
+            up.update(cx, |this, cx| this.move_block(block, -1, window, cx)).ok();
+        }))
+        .item(PopupMenuItem::new("Move Down").on_click(move |_, window, cx| {
+            down.update(cx, |this, cx| this.move_block(block, 1, window, cx)).ok();
+        }))
+        .separator()
         .item(PopupMenuItem::new("Copy Reference").on_click(move |_, _, cx| {
             outliner.update(cx, |this, cx| this.copy_reference(block, false, cx)).ok();
         }))

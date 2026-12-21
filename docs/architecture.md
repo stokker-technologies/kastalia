@@ -13,6 +13,7 @@ Kastalia is twenty-four crates with dependencies pointing down the list, plus th
 | `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
 | `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
+| `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
@@ -267,8 +268,10 @@ TALA), theme and sketch style in `vars: { d2-config: { ... } }` and the flow in 
 source names win over the app's: a named theme replaces the palette's colours, its overrides are
 laid over them, and sketches are labelled in D2's hand-drawn face. `kastalia_diagram::config`
 reads and rewrites these entries on the text alone, without running D2 in the app's process,
-and `kastalia_diagram::starter` holds the starter diagrams, insertable pieces and syntax guide of
-the D2 toolbar.
+and `kastalia_diagram::starter` holds the syntax guide the code box's Help shows. The code box's
+toolbar never writes into the source: what D2 can say is written in D2, and the bar holds only what
+the code cannot, such as where the figure sits across its column (the block's `align` property, a
+Typst alignment that PDF export applies with `#align(..)`, centred by default).
 
 ## Drawings
 
@@ -295,7 +298,8 @@ first pans, zooms or draws. Strokes may go anywhere; on release the stored canva
 them (`Drawing::grow_to_fit`, shifting strokes right or down when they pass the left or top edge)
 while the view shifts with them, so nothing moves on screen and the block shows the whole drawing.
 The board adds the hand tool and zoom out, zoom in, Fit and Exit. The middle button, or the left one
-with the hand, pans; the wheel pans and zooms around the pointer with Ctrl (Cmd on macOS). The view
+with the hand, pans; the wheel zooms around the pointer and pans with Shift or Ctrl (Cmd on macOS),
+the same on a diagram's and an image's full-screen board (`board`, `image_board`). The view
 lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
 again. Escape closes the board, then the drawing.
 
@@ -526,7 +530,7 @@ unchanged.
 | `vim` | Vim mode: the `[VimNormal]` commands (block-level Normal mode while no block is edited) and the NORMAL/INSERT badge; off by default, switched under View, Settings > Editor or `ToggleVimMode` |
 | `text` | Rendering markup to styled runs and mapping clicks back to source offsets |
 | `code` | The code box fence blocks are edited in: the highlighted code editor, its language field, and leaving the block from it |
-| `d2_bar` | The toolbar over a D2 code box: Layout, Direction, Theme and Sketch, Insert (starter diagrams and pieces), and the Help guide |
+| `d2_bar` | The code box's toolbar, in the drawing toolbar's strip: for a diagram Align, Export, the Help guide and Expand, then Done; nothing in it writes into the source |
 | `syntax` | Syntax highlighting: the D2 grammar, fence language names, the highlight theme from the palette, and cached highlights for blocks at rest |
 | `fenced` | Fenced blocks: D2 diagrams and code, their Copy buttons and right-click menus, and the live diagram preview while a D2 block is edited |
 | `drawing` | Drawing blocks: painting strokes as paths, the drawing tools, pointer input, one edit per stroke, Copy, and the full-window whiteboard |
@@ -534,17 +538,19 @@ unchanged.
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
 | `text` | Rendering markup to styled runs, or words, formula and snippet images, and mapping clicks back to source offsets |
+| `spelling` | Spell checking in the block editor: loading dictionaries off the UI thread, the right-click guesses, Add to Dictionary, Fix All Spelling in Block, Correct While Typing and Settings > Spelling |
 | `snippet` | Asking `kastalia-math`'s sandboxed worker for Typst snippet images off the UI thread and keeping them at the window's scale |
 | `format` | Formatting while editing: the shortcuts and the toolbar over a selection, block markup from slash commands, and Markdown habits converted as typed |
 | `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |
 | `math` | Formula images: typeset by `kastalia-math`, tinted with the theme's ink and cached |
 | `theme` | Palettes, the bundled Roboto fonts and reading theme files |
-| `pack` | The theme pack: finding the installed `theme/` folder, its name, logos and themes, and the compiled-in fallback |
+| `pack` | The organization pack: finding the installed `organization/` folder, its label, organization, logos, icon, themes, fonts, radii and update policy, and the compiled-in fallback |
 | `menu` | The menu bar's commands; `Menus::add` extends a menu for later contributions such as plugins |
 | `keymap` | Binds named commands to keys from the shipped `keybindings/default.toml` and the user's `user.toml`; menus show the bound keys |
 | `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
 | `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
+| `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download and the view tools |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |
@@ -561,7 +567,7 @@ hold an image; a formula that does not typeset stays as styled source.
 Interface text is in Title Case: view and page headings, navigation and sidebar entries,
 buttons, menu items and file dialogs, such as "Graph View" or "Import Logseq Graph". Hints,
 placeholders and status messages are sentences, and user content is shown as written. The
-theme selector offers System, then the theme pack's themes (Light and Dark first), then the user's
+theme selector offers System, then the organization pack's themes (Light and Dark first), then the user's
 theme files, by their own names.
 
 An empty block among siblings is a spacer: it is stored like any block, has no references,
@@ -628,32 +634,68 @@ saves each change to `settings.toml` at once.
 
 Settings live in `settings.toml` in the config directory (`%APPDATA%\Kastalia` on
 Windows, `$XDG_CONFIG_HOME/kastalia` elsewhere, or `KASTALIA_CONFIG`). User themes are
-TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`. They come after the theme pack's themes, `base`
+TOML or JSON files in its `themes` folder; a fresh folder gets `example.toml.sample`. They come after the organization pack's themes, `base`
 names the pack's light or dark theme, and a user theme with a pack theme's name replaces it.
 
-## Theme Pack
+## Organization Pack
 
-The theme pack is the app's look as data: `assets/theme` in the repository, installed beside the
-app as `theme/`, which is where users change it for everyone who runs that install.
+The organization pack is the app's look and display identity as data, in the shape of the
+organization packs of other Stokker desktop apps: `assets/organization` in the repository,
+installed beside the app as `organization/`, which is where an organization or a person changes it
+for everyone who runs that install. The pack carries nothing specific to any organization; the
+default one names Kastalia and the project.
 
 | Path | Holds |
 | --- | --- |
-| `theme.toml` | The manifest: the app's `name`, the `[themes]` `light` and `dark` files the System choice follows, and `[logos.<treatment>]` `on_light` and `on_dark` paths |
+| `organization.toml` | The manifest (below) |
 | `themes/` | Colour themes in the theme file format; every file is offered, the light and dark ones first |
 | `logos/` | Logos named `<treatment>-on-<surface>`: `transparent` has no background, `contained` sits on its own plate; the surface is what it is drawn on, not its ink. The PNGs are exports of the SVGs |
-| `icons/` | Sources of the operating system's app icon. Icons are baked into the executables and installers from `assets/icons` at build time, so the app does not read these |
+| `icons/` | The app icon: `icon.svg` and its 1024 px export `icon.png`, the master `mise run icons` turns into `assets/icons` |
+| `fonts/` | Optional TTF, OTF or TTC faces the manifest's families name |
 
-`pack::locate` takes `KASTALIA_THEME`, else the first folder with a `theme.toml` among `theme`
-beside the executable (Windows installers and portable archives), `../Resources/theme` (macOS
-bundles) and `../lib/kastalia/theme` (deb, rpm and AppImage), and in debug builds the repository's
-`assets/theme`. The same pack is compiled in, and `Pack::load` falls back to it file by file, so a
-missing, unreadable or invalid file costs only that file and the status bar names it. `Pack::get`
-gives views the app's name, `palette(dark)` and `logo(treatment, dark)` as a GPUI image.
+| Manifest key | Effect |
+| --- | --- |
+| `[app] label` | The app's name in the sidebar, window title, menus, About dialog, prompts and installers |
+| `[app] title_template` | The window title; `{app}` is the label |
+| `[app.organization] name`, `unit`, `website` | "Provided by" in the About dialog, linked when `website` is `https://`; the installers' publisher. A pack under another label also says it is based on Kastalia |
+| `[app.artwork] application` | The 1024 px PNG app icon: the Linux window icon at run time, and every installer and executable icon when a build is branded with the pack |
+| `[app.logos.<treatment>] on_light`, `on_dark` | The logos the sidebar, About dialog and lock screen draw |
+| `[theme] light`, `dark` | The themes the System choice follows, also what `base` names in theme files |
+| `[theme.fonts] sans`, `serif`, `mono`, `files` | Families for interface and block text, headings and names, and code; `files` registers the pack's faces. Roboto, Roboto Slab and Roboto Mono are built in |
+| `[theme.corner_radii] base`, `lg` | Control and card radii in pixels, 0 to 24 |
+| `[updates] mode`, `feed` | `automatic`, `manual` or `disabled`, and the release feed (see [Updates](updates.md)) |
+| `[installer] header_image`, `sidebar_image` | BMP images for the Windows setup's header (150 x 57) and Welcome and Finish pages (164 x 314) |
+
+`pack::locate` takes `KASTALIA_ORGANIZATION`, else the first folder with an `organization.toml`
+among `organization` beside the executable (Windows installers and portable archives),
+`../Resources/organization` (macOS bundles) and `../lib/kastalia/organization` (deb, rpm and
+AppImage), and in debug builds the repository's `assets/organization`. The default pack is compiled
+in, and `Pack::load` falls back to it key by key and file by file, so a missing, unreadable or
+invalid file costs only that file and the status bar names it. Paths stay inside the pack: absolute
+paths, `..` and links that lead out are refused. `Pack::get` gives views the label, title,
+organization, `palette(dark)`, `logo(treatment, dark)`, families and radii; `pack::label` and
+`pack::update_policy` read the installed manifest where no `App` exists yet, such as menus and the
+launch-time update install.
+
+What the pack cannot change is the executable's identity: its identifier, binary name, data and
+settings folders, `kastalia://` links and the update signing key stay compiled in, as do the
+Typst and PDF export fonts.
+
+### Branded Builds
+
+`mise run package --organization <folder>` builds installers that carry another pack. The script
+checks the pack (a label, an `application` PNG, BMP installer images, paths inside the pack, no
+links), copies it to `target/organization/pack` and makes the app icons from its artwork with
+`tools/scripts/icons.py`. The build then takes the pack's label as the product name of every
+installer and of the Windows executable's version resource, its organization as the publisher and
+company, its icons everywhere the default ones go, and its installer images in the Windows setup.
+A branded pack that does not set `[updates] mode` ships with `mode = "disabled"`, because the
+project's releases would replace the organization's build with the default one; an organization
+that runs its own feed sets `mode` and `feed`, and signs its releases with its own key through
+`KASTALIA_UPDATE_KEY` at build time.
 
 Installers own the installed pack, so reinstalling or updating restores the shipped files; themes
-meant to survive updates belong in the settings folder's `themes`. The format takes its shape, a
-manifest with logos by treatment and surface beside the theme files, from organization packs in
-other desktop apps, and carries nothing specific to any organization.
+meant to survive updates belong in the settings folder's `themes`.
 
 ## Next Steps
 

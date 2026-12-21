@@ -33,7 +33,7 @@ use crate::add_graph::AddMode;
 use crate::app::Outliner;
 use crate::components::{LIST_ROW, ListRow, LongList, h_stack, icon, label, matches_words, v_stack};
 use crate::page::column;
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use crate::views::{empty, heading};
 
 /* === Constants === */
@@ -230,7 +230,7 @@ impl Outliner {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(MONO)
+                            .font_family(mono_family())
                             .text_size(ui(12.))
                             .text_color(palette.muted)
                             .child(self.library().display().to_string()),

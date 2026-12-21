@@ -41,7 +41,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::Outliner;
 use crate::components::{h_stack, icon, v_stack};
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use kastalia_domain::NodeId;
 use kastalia_domain::markup::{CalloutKind, normalize};
 
@@ -412,7 +412,14 @@ impl Outliner {
                         }),
                 )
                 .children(hint.map(|hint| {
-                    div().flex_none().max_w(ui(120.)).truncate().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(hint)
+                    div()
+                        .flex_none()
+                        .max_w(ui(120.))
+                        .truncate()
+                        .font_family(mono_family())
+                        .text_size(ui(11.))
+                        .text_color(palette.faint)
+                        .child(hint)
                 }))
                 .on_mouse_down(
                     MouseButton::Left,

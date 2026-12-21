@@ -29,7 +29,7 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Caret, Outliner};
 use crate::components::{h_stack, icon, v_stack};
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use kastalia_domain::markup::{normalize, plain};
 use kastalia_domain::{Kind, NodeId};
 
@@ -262,7 +262,14 @@ impl Outliner {
             .child(icon(glyph, palette.muted, 14.))
             .child(div().flex_1().min_w_0().truncate().text_size(ui(14.)).text_color(palette.ink).child(title))
             .children(detail.map(|detail| {
-                div().max_w(ui(200.)).flex_none().truncate().font_family(MONO).text_size(ui(11.)).text_color(palette.faint).child(detail)
+                div()
+                    .max_w(ui(200.))
+                    .flex_none()
+                    .truncate()
+                    .font_family(mono_family())
+                    .text_size(ui(11.))
+                    .text_color(palette.faint)
+                    .child(detail)
             }))
             .on_mouse_down(
                 MouseButton::Left,

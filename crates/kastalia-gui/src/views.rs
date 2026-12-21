@@ -27,7 +27,7 @@ use gpui_kit::*;
 use crate::app::{Outliner, key};
 use crate::components::{Chip, h_stack, v_stack};
 use crate::page::column;
-use crate::theme::{MONO, Palette, SLAB, ui};
+use crate::theme::{Palette, mono_family, serif_family, ui};
 use kastalia_domain::markup::normalize;
 use kastalia_domain::{Graph, NodeId};
 
@@ -302,7 +302,7 @@ impl Outliner {
                     .child(
                         h_stack()
                             .gap_2()
-                            .child(div().font_family(MONO).text_size(ui(13.)).child(name.clone()))
+                            .child(div().font_family(mono_family()).text_size(ui(13.)).child(name.clone()))
                             .child(numeral(uses.len(), &palette)),
                     )
                     .children(uses.into_iter().filter_map(|(id, page, value)| {
@@ -484,12 +484,12 @@ pub(crate) fn heading(title: &str, caption: &str) -> Div {
         .gap_3()
         // Centered on the Title, Since Text Baselines of Two Sizes Do Not Line Up in a Flex Row Here.
         .items_center()
-        .child(div().font_family(SLAB).text_size(ui(30.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
-        .child(div().font_family(MONO).text_size(ui(12.)).opacity(0.6).child(caption.to_owned()))
+        .child(div().font_family(serif_family()).text_size(ui(30.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
+        .child(div().font_family(mono_family()).text_size(ui(12.)).opacity(0.6).child(caption.to_owned()))
 }
 
 fn numeral(value: usize, palette: &Palette) -> Div {
-    div().w(px(90.)).font_family(MONO).text_size(ui(12.5)).text_color(palette.muted).child(value.to_string())
+    div().w(px(90.)).font_family(mono_family()).text_size(ui(12.5)).text_color(palette.muted).child(value.to_string())
 }
 
 pub(crate) fn empty(text: &str, palette: &Palette) -> Div {

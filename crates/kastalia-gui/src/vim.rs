@@ -27,7 +27,7 @@ use gpui_kit::*;
 use crate::app::{Caret, Outliner, Route};
 use crate::components::label;
 use crate::selection::Selection;
-use crate::theme::{MONO, ui};
+use crate::theme::{mono_family, ui};
 use kastalia_domain::NodeId;
 
 /* === Constants === */
@@ -168,7 +168,7 @@ impl Outliner {
                 .border_1()
                 .border_color(palette.rule)
                 .bg(palette.plate)
-                .font_family(MONO)
+                .font_family(mono_family())
                 .text_size(ui(11.))
                 .child(label(if normal { "NORMAL" } else { "INSERT" }, &palette).text_color(if normal {
                     palette.muted

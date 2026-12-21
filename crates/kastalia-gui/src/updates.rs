@@ -172,7 +172,7 @@ impl Outliner {
             cx.background_executor().timer(FIRST_CHECK).await;
             loop {
                 let checked = this.update(cx, |this, cx| {
-                    if this.settings.updates.automatic && matches!(this.updates.phase(), Phase::Idle) {
+                    if this.settings.updates.automatic() && matches!(this.updates.phase(), Phase::Idle) {
                         this.check_for_updates(false, cx);
                     }
                 });
@@ -189,7 +189,7 @@ impl Outliner {
     fn install_on_quit(&mut self) {
         let Phase::Ready { release, staged } = self.updates.phase() else { return };
         self.updates.set(Phase::Idle);
-        match self.updates.install.finish(&staged, false, crate::product!()) {
+        match self.updates.install.finish(&staged, false, crate::pack::label()) {
             Ok(()) => tracing::info!(version = %release.version, "installing the update on quit"),
             Err(error) => tracing::warn!(%error, "cannot install the update on quit"),
         }
@@ -213,7 +213,7 @@ impl Outliner {
         self.updates.set(Phase::Checking);
         let install = self.updates.install.clone();
         // An Automatic Check Fetches a New Release Straight Away, Unless It Was Skipped.
-        let fetch = !manual && self.settings.updates.automatic && self.updates.can_install();
+        let fetch = !manual && self.settings.updates.automatic() && self.updates.can_install();
         let skip = self.settings.updates.skip.clone();
         self.run_update_worker("update-check", None, cx, move |send| match source.check(&current(), &install) {
             Ok(Some(release)) if fetch && release.asset.is_some() && skip.as_deref() != Some(release.version.to_string().as_str()) => {
@@ -265,7 +265,7 @@ impl Outliner {
     }
 
     pub(crate) fn toggle_automatic_updates(&mut self, cx: &mut Context<Self>) {
-        self.settings.updates.automatic = !self.settings.updates.automatic;
+        self.settings.updates.automatic = Some(!self.settings.updates.automatic());
         self.save_settings();
         cx.notify();
     }
@@ -370,7 +370,7 @@ impl Outliner {
     fn restart_into_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Phase::Ready { release, staged } = self.updates.phase() else { return };
         self.commit_text(window, cx);
-        match self.updates.install.finish(&staged, true, crate::product!()) {
+        match self.updates.install.finish(&staged, true, crate::pack::label()) {
             Ok(()) => {
                 tracing::info!(version = %release.version, "restarting into the update");
                 // Already Handed Over; Quitting Must Not Install It a Second Time.
@@ -422,7 +422,7 @@ pub(crate) fn install_pending() -> bool {
         let exe = std::env::current_exe();
         return exe.and_then(|exe| std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn()).is_ok();
     }
-    match install.finish(&staged, true, crate::product!()) {
+    match install.finish(&staged, true, crate::pack::label()) {
         Ok(()) => {
             tracing::info!(version = %staged.version, "installing the update staged before");
             true
@@ -435,18 +435,21 @@ pub(crate) fn install_pending() -> bool {
     }
 }
 
-/// Whether this machine turned updates off.
+/// Whether this machine, or the organization pack it was installed with, turned updates off.
 pub(crate) fn turned_off() -> bool {
-    std::env::var(SWITCH).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
+    let machine =
+        std::env::var(SWITCH).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
+    machine || crate::pack::update_policy().mode == crate::pack::UpdateMode::Disabled
 }
 
-/// The feed to ask: `KASTALIA_UPDATE_FEED`, the setting, the feed this build was made for, or the
-/// project's own.
+/// The feed to ask: `KASTALIA_UPDATE_FEED`, the setting, the organization pack's, the feed this
+/// build was made for, or the project's own.
 pub(crate) fn feed(updates: &settings::Updates) -> String {
     std::env::var(FEED_VARIABLE)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| updates.feed.clone())
+        .or_else(|| crate::pack::update_policy().feed.clone().filter(|feed| !feed.trim().is_empty()))
         .or_else(|| option_env!("KASTALIA_UPDATE_FEED").map(str::to_owned))
         .unwrap_or_else(|| PROJECT_FEED.to_owned())
 }
@@ -458,7 +461,13 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     let page = crate::settings_dialog::page("Updates");
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     if turned_off() {
-        let off = Row::text(version).description(format!("Updates are turned off on this computer by {SWITCH}.")).keywords(["updates"]);
+        let by = match crate::pack::update_policy().mode {
+            crate::pack::UpdateMode::Disabled => {
+                "Updates are turned off for this build; whoever installed it delivers new versions.".to_owned()
+            }
+            _ => format!("Updates are turned off on this computer by {SWITCH}."),
+        };
+        let off = Row::text(version).description(by).keywords(["updates"]);
         return page.group(SettingGroup::new().item(off.item()));
     }
     let checked = match this.settings.updates.checked {
@@ -483,7 +492,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         let (reader, writer, resetter) = (entity.downgrade(), entity.downgrade(), entity.downgrade());
         let modified = entity.downgrade();
         Row::new("Update Automatically", move |_, cx| {
-            let checked = reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic);
+            let checked = reader.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic());
             let writer = writer.clone();
             Switch::new("check-automatically").checked(checked).on_click(move |_, _, cx| {
                 writer.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
@@ -491,12 +500,21 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         })
         .description(format!(
             "Check every hour and download new versions in the background. They install when you restart or quit {}.",
-            crate::product!()
+            crate::pack::label()
         ))
         .resets(
-            move |cx| modified.upgrade().is_some_and(|entity| !entity.read(cx).settings.updates.automatic),
+            move |cx| {
+                let default = settings::Updates::automatic_by_default();
+                modified.upgrade().is_some_and(|entity| entity.read(cx).settings.updates.automatic.is_some_and(|chosen| chosen != default))
+            },
             move |_, cx| {
-                resetter.update(cx, |this, cx| this.toggle_automatic_updates(cx)).ok();
+                resetter
+                    .update(cx, |this, cx| {
+                        this.settings.updates.automatic = None;
+                        this.save_settings();
+                        cx.notify();
+                    })
+                    .ok();
             },
         )
     };
@@ -553,7 +571,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
     let current = env!("CARGO_PKG_VERSION");
     match this.updates.phase() {
         Phase::Idle | Phase::Checking => body.child(text("Checking for updates…".into())),
-        Phase::Current => body.child(text(format!("{} {current} is the newest version.", crate::product!()))),
+        Phase::Current => body.child(text(format!("{} {current} is the newest version.", crate::pack::label()))),
         Phase::Available(release) => {
             let mut buttons = h_stack().gap_2();
             if this.updates.installs(&release) {
@@ -567,7 +585,7 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
                     outliner.update(cx, |this, cx| this.skip_update(&release, window, cx)).ok();
                 })
             };
-            body.child(text(format!("{} {} is available. You have {current}.", crate::product!(), release.version)))
+            body.child(text(format!("{} {} is available. You have {current}.", crate::pack::label(), release.version)))
                 .children(
                     (!this.updates.installs(&release))
                         .then(|| muted(manual_reason(&this.updates.install, this.updates.key.is_some()).into())),
@@ -578,8 +596,8 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
         Phase::Downloading { release, done, total } => {
             let fraction = total.filter(|total| *total > 0).map(|total| (done as f32 / total as f32).clamp(0., 1.));
             let label = match fraction {
-                Some(fraction) => format!("Downloading {} {}… {:.0}%", crate::product!(), release.version, fraction * 100.),
-                None => format!("Downloading {} {}… {:.1} MB", crate::product!(), release.version, done as f32 / 1e6),
+                Some(fraction) => format!("Downloading {} {}… {:.0}%", crate::pack::label(), release.version, fraction * 100.),
+                None => format!("Downloading {} {}… {:.1} MB", crate::pack::label(), release.version, done as f32 / 1e6),
             };
             body.child(text(label)).child(
                 div()
@@ -590,12 +608,12 @@ fn render_dialog(entity: &Entity<Outliner>, cx: &App) -> AnyElement {
                     .child(div().h_full().rounded_full().bg(palette.accent).w(relative(fraction.unwrap_or(0.)))),
             )
         }
-        Phase::Installing(release) => body.child(text(format!("Installing {} {}…", crate::product!(), release.version))),
+        Phase::Installing(release) => body.child(text(format!("Installing {} {}…", crate::pack::label(), release.version))),
         Phase::Ready { release, .. } => body
-            .child(text(format!("{} {} is downloaded, verified and ready to install.", crate::product!(), release.version)))
+            .child(text(format!("{} {} is downloaded, verified and ready to install.", crate::pack::label(), release.version)))
             .child(muted(format!(
                 "Restart Now closes {0}, updates it and opens it again. Otherwise the update goes in when you quit {0}.",
-                crate::product!()
+                crate::pack::label()
             )))
             .children(notes(&release, &palette, cx))
             .child(
