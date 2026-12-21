@@ -37,9 +37,10 @@ use crate::theme::{MONO, Palette, SLAB, line_px, ui};
 pub const INDENT: f32 = 26.;
 const ARROW: f32 = 16.;
 const BULLET: f32 = 18.;
+const TEXT_GAP: f32 = 4.;
 
 /// Where a block's text starts, past its arrow and bullet.
-pub const TEXT_OFFSET: f32 = ARROW + BULLET + 4.;
+pub const TEXT_OFFSET: f32 = ARROW + BULLET + TEXT_GAP;
 
 /// The height of a `ListRow`: a title over a detail line.
 pub const LIST_ROW: f32 = 48.;
@@ -956,13 +957,11 @@ impl RenderOnce for BlockRow {
             .flex_row()
             .items_start()
             .pl(px(self.depth as f32 * INDENT))
-            // A Paragraph's Text Lines Up With the Page Title; Its Arrow and Bullet Sit in the Margin.
-            .when(self.document, |row| row.ml(px(-(ARROW + BULLET))))
             .py(px(if self.document { 4. } else { 1. }))
             .children(guides)
             .child(arrow)
             .child(bullet)
-            .child(div().flex_1().min_w_0().pl_1().child(self.body))
+            .child(div().flex_1().min_w_0().pl(px(TEXT_GAP)).child(self.body))
     }
 }
 

@@ -258,7 +258,7 @@ impl Outliner {
     pub(crate) fn render_tags(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let tags = self.derived.tags(&self.workspace);
-        column()
+        column(cx)
             .pt_10()
             .child(heading("Tags", &format!("{} tags", tags.len())))
             .when(tags.is_empty(), |page| page.child(empty("Write #tag in a block to file it under a tag.", &palette)))
@@ -289,7 +289,7 @@ impl Outliner {
             }
             keys
         });
-        column()
+        column(cx)
             .pt_10()
             .child(heading("Properties", &format!("{} keys", keys.len())))
             .when(keys.is_empty(), |page| {

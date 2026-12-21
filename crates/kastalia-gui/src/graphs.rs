@@ -61,7 +61,7 @@ impl Outliner {
         let palette = self.palette;
         let total = self.registry.graphs.len();
         let shown = self.shown_graphs(cx).len();
-        column()
+        column(cx)
             .pt_10()
             .child(
                 h_stack().child(div().flex_1().child(heading("Graphs", &count(total, "graph", "graphs")))).child(

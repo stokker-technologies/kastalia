@@ -453,7 +453,7 @@ impl Outliner {
                 _ => groups.push((name, vec![listed])),
             }
         }
-        column()
+        column(cx)
             .pt_10()
             .child(heading("Tasks", &counts))
             .child(

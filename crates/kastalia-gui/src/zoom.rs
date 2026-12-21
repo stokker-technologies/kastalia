@@ -26,8 +26,8 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::{JOURNAL_DAYS, Outliner, Route, key};
-use crate::components::{h_stack, v_stack};
-use crate::page::column;
+use crate::components::h_stack;
+use crate::page::{block_tree, column};
 use crate::theme::ui;
 use kastalia_domain::markup::plain;
 use kastalia_domain::{CollapseBlocks, Kind, NodeId};
@@ -159,9 +159,9 @@ impl Outliner {
             steps.reverse();
             (graph.node(block).is_some()).then_some(steps)
         });
-        let Some(trail) = trail else { return column().child("This block no longer exists.").into_any_element() };
+        let Some(trail) = trail else { return column(cx).child("This block no longer exists.").into_any_element() };
         let visible = self.workspace.read(|graph| graph.visible(block));
-        column()
+        column(cx)
             .pt_10()
             .child(h_stack().id("zoom-trail").gap_1p5().flex_wrap().pb_4().text_size(ui(13.)).text_color(palette.muted).children(
                 trail.into_iter().enumerate().flat_map(|(position, (id, kind, text))| {
@@ -181,7 +181,7 @@ impl Outliner {
                     separator.into_iter().chain(std::iter::once(step))
                 }),
             ))
-            .child(v_stack().id(("zoomed", key(block))).child(self.render_block(block, 0, cx)).children(self.render_rows(
+            .child(block_tree().id(("zoomed", key(block))).child(self.render_block(block, 0, cx)).children(self.render_rows(
                 visible.into_iter().map(|(id, depth)| (id, depth + 1)).collect(),
                 &[],
                 cx,

@@ -184,6 +184,9 @@ struct Overrides {
 #[derive(Clone, Copy, Debug)]
 pub struct Zoom(pub f32);
 
+/// Maximum page text width at normal zoom, or no limit in Wide Mode.
+pub struct ContentWidth(pub Option<u16>);
+
 /* === Enums === */
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -200,6 +203,7 @@ enum Base {
 /* === Implementations === */
 
 impl Global for Zoom {}
+impl Global for ContentWidth {}
 
 impl Global for Palette {}
 

@@ -157,7 +157,7 @@ impl Outliner {
         let matching = self.derived.listed(&self.workspace, &filter, &self.page_list.order).len();
         let caption = if matching == total { format!("{total} pages") } else { format!("{matching} of {total} pages") };
         let columns = filter.columns();
-        column()
+        column(cx)
             .pt_10()
             .child(heading("All Pages", &caption))
             .child(div().pb_3().child(Input::new(&self.page_list.filter).small().cleanable(true).text_size(ui(13.))))

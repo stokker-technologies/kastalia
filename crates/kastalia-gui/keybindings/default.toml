@@ -3,7 +3,8 @@
 #
 # Each table is a context: Global works everywhere, Outliner in the window, Editor while a block is
 # being edited, Selection while blocks are selected, VimNormal in Vim mode while no block is being
-# edited (View > Vim Mode; ToggleVimMode can be bound in Global), Search while the search palette is open,
+# edited (View > Vim Mode; both ToggleVimMode and ToggleWideMode can be bound in Global),
+# Search while the search palette is open,
 # Palette while the command palette is open, Find while the find bar has focus and Title while a
 # page title is being renamed. Keys are written like "secondary-z": secondary is Ctrl on Windows
 # and Linux and Cmd on macOS. Values are command names. Restart Kastalia after editing.
@@ -25,6 +26,7 @@
 "secondary-+" = "IncreaseTextSize"
 "secondary--" = "DecreaseTextSize"
 "secondary-0" = "ResetTextSize"
+"secondary-alt-w" = "ToggleWideMode"
 "f11" = "ToggleFullScreen"
 "ctrl-cmd-f" = "ToggleFullScreen"
 "ctrl-alt-b" = "ToggleRightSidebar"
@@ -86,6 +88,7 @@
 "< <" = "OutdentBlock"
 "z c" = "CollapseBlock"
 "z o" = "ExpandBlock"
+"t w" = "ToggleWideMode"
 "/" = "Find"
 ":" = "OpenCommandPalette"
 
