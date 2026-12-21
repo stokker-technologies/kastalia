@@ -95,6 +95,7 @@ pub enum Group {
     Format,
     Templates,
     Snippets,
+    Cards,
     Plugins,
 }
 
@@ -160,6 +161,12 @@ pub enum Action {
 
     /// Opens the graph's snippets file in the Typst editor, writing a starter one first.
     EditSnippets,
+
+    /// Inserts a call to the Anki note kind at this index of the Typst folders' `anki.typ`.
+    Card(usize),
+
+    /// Writes a starter `anki.typ` and imports it in `lib.typ`, so cards show in blocks.
+    SetUpCards,
 }
 
 /* === Traits === */
@@ -177,6 +184,7 @@ impl Group {
             Self::Callouts => "Callouts",
             Self::Templates => "Templates",
             Self::Snippets => "Snippets",
+            Self::Cards => "Anki Cards",
             Self::Plugins => "Plugins",
         }
     }
@@ -243,6 +251,27 @@ impl Commands {
             && let Some(edit) = self.commands.iter_mut().find(|command| command.action == Action::EditSnippets)
         {
             edit.hint = problem.clone().into();
+        }
+        self
+    }
+
+    /// These commands with one Anki Cards command per note kind of `anki.typ`, found by its
+    /// function name, and Set Up Anki Cards showing why `anki.typ` did not read, if it did not.
+    pub fn with_cards(mut self, cards: &kastalia_typst::Snippets) -> Self {
+        for (index, card) in cards.list.iter().enumerate() {
+            self.add(Command {
+                id: card.prefixes[0].to_lowercase().into(),
+                name: card.name.clone().into(),
+                group: Group::Cards,
+                aliases: &["anki", "card", "flashcard"],
+                hint: card.description.clone().unwrap_or_default().into(),
+                action: Action::Card(index),
+            });
+        }
+        if let Some(problem) = cards.problems.first()
+            && let Some(set_up) = self.commands.iter_mut().find(|command| command.action == Action::SetUpCards)
+        {
+            set_up.hint = problem.clone().into();
         }
         self
     }
@@ -537,6 +566,14 @@ impl Default for Commands {
                     "typst/snippets.json",
                     Action::EditSnippets,
                 ),
+                command(
+                    "set-up-anki-cards",
+                    "Set Up Anki Cards",
+                    Group::Cards,
+                    &["anki", "card", "flashcard", "anki.typ"],
+                    "typst/anki.typ",
+                    Action::SetUpCards,
+                ),
             ],
         }
     }
@@ -550,8 +587,12 @@ impl Outliner {
         // The Graph's Templates Are Read Once as the Palette Opens, Not on Every Keystroke.
         if typing && self.slash.is_none() {
             let templates = self.workspace.read(|graph| graph.templates());
-            self.slash_commands =
-                self.commands.with_templates(&templates).with_snippets(self.typst.project.snippets()).with_plugins(&self.plugins.commands);
+            self.slash_commands = self
+                .commands
+                .with_templates(&templates)
+                .with_snippets(self.typst.project.snippets())
+                .with_cards(self.typst.project.cards())
+                .with_plugins(&self.plugins.commands);
         }
         self.slash = match found {
             Some((start, _)) if self.slash_dismissed == Some(start) => None,
@@ -629,6 +670,8 @@ impl Outliner {
             | Action::Callout(_)
             | Action::Snippet(_)
             | Action::EditSnippets
+            | Action::Card(_)
+            | Action::SetUpCards
             | Action::Prefix(_)
             | Action::Layout { .. } => (String::new(), 0),
             Action::Drawing => {
@@ -693,6 +736,15 @@ impl Outliner {
         if command.action == Action::EditSnippets {
             self.commit_text(window, cx);
             self.open_snippets(cx);
+        }
+        if let Action::Card(index) = command.action
+            && let Some(card) = self.typst.project.cards().list.get(index).cloned()
+        {
+            self.insert_snippet(&card, slash.start, window, cx);
+        }
+        if command.action == Action::SetUpCards {
+            self.commit_text(window, cx);
+            self.set_up_cards(cx);
         }
         if let Action::Template(template) = command.action
             && let Some(block) = self.editing
@@ -997,6 +1049,29 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn anki_kinds_join_the_palette_by_name() {
+        let cards = kastalia_typst::Snippets {
+            list: vec![kastalia_typst::Snippet {
+                name: "Ru Noun".into(),
+                prefixes: vec!["ru-noun".into()],
+                body: "#ru-noun[${1:noun}][${2:translation}]".into(),
+                description: Some("anki.typ".into()),
+            }],
+            problems: Vec::new(),
+        };
+        let commands = Commands::default().with_cards(&cards);
+        assert_eq!(commands.matching("ru-noun")[0].action, Action::Card(0));
+        let broken = kastalia_typst::Snippets {
+            list: Vec::new(),
+            problems: vec!["anki.typ: line 2: expected expression".into()],
+        };
+        let commands = Commands::default().with_cards(&broken);
+        let set_up = commands.matching("set-up-anki")[0];
+        assert_eq!(set_up.action, Action::SetUpCards);
+        assert_eq!(set_up.hint.as_ref(), "anki.typ: line 2: expected expression");
+    }
+
+    #[::core::prelude::v1::test]
     fn snippets_join_the_palette_by_prefix_and_name() {
         let file = br#"{"Definition": {"prefix": ["def", "define"], "body": "*$1*: $0"}, "Sign": {"prefix": "sig", "body": "Kind regards", "description": "Closing"}}"#;
         let snippets = kastalia_typst::Snippets::read(None, Some(file));
@@ -1042,7 +1117,7 @@ mod tests {
         let listed: Vec<_> = commands.matching("template").into_iter().map(|command| command.id.to_string()).collect();
         assert_eq!(listed, ["template-daily-review", "template-1-1-meeting", "make-template"]);
         let all: Vec<_> = commands.matching("").into_iter().map(|command| command.name.to_string()).collect();
-        assert_eq!(all[all.len() - 4..], ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets"]);
+        assert_eq!(all[all.len() - 5..], ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets", "Set Up Anki Cards"]);
         assert_eq!(commands.matching("meet")[0].action, Action::Template(NodeId(2)));
         assert_eq!(commands.matching("daily")[0].hint.as_ref(), "Page Template");
     }

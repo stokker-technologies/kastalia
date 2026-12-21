@@ -300,6 +300,34 @@ impl Outliner {
         self.open_typst_folder(cx);
     }
 
+    /// Writes a starter `anki.typ` and imports it in the graph's `lib.typ`, keeping what is there.
+    pub(crate) fn set_up_cards(&mut self, cx: &mut Context<Self>) {
+        if self.read_only() {
+            self.inform("You can only read this graph, so its Typst files stay as they are.");
+            return cx.notify();
+        }
+        let Some(folder) = self.graph_typst_folder() else {
+            self.status = Some("This graph is not saved to a folder, so it has no Typst files.".into());
+            return cx.notify();
+        };
+        if let Some(Err(error)) = self.user_typst_folder().map(|user| kastalia_typst::check_roots(&user, &folder)) {
+            self.status = Some(format!("Cannot set up cards in {}: {error}", folder.display()).into());
+            return cx.notify();
+        }
+        match kastalia_typst::start_anki(&folder) {
+            Ok(started) => self.inform(match (started.created, started.imported) {
+                (true, true) => {
+                    "Added anki.typ with Basic, Basic and Reversed, and Cloze cards, and imported it in lib.typ. Type / and a card's name."
+                }
+                (true, false) => "Added anki.typ with Basic, Basic and Reversed, and Cloze cards. Type / and a card's name.",
+                (false, true) => "Imported anki.typ in lib.typ, so its cards show in blocks.",
+                (false, false) => "Anki cards are set up. Edit anki.typ in the Typst folder to add your own kinds.",
+            }),
+            Err(error) => self.status = Some(format!("Cannot set up Anki cards: {error}").into()),
+        }
+        cx.notify();
+    }
+
     /// Opens the person's own folder, whose files apply to every graph.
     pub(crate) fn open_user_typst_folder(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = self.user_typst_folder() {
