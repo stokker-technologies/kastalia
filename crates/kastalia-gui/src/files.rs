@@ -32,6 +32,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 // Third Party Imports
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;

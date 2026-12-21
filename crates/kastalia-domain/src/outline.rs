@@ -201,7 +201,8 @@ pub fn join(graph: &Graph, block: NodeId, into: NodeId, content: String) -> Resu
         true => {
             let (parent, index) = graph.position(block).ok_or(Error::NotMergeable(block))?;
             let siblings = &graph.require(parent)?.children;
-            let order_of = |at: Option<usize>| at.and_then(|at| siblings.get(at)).and_then(|id| graph.node(*id)).map(|node| node.order.clone());
+            let order_of =
+                |at: Option<usize>| at.and_then(|at| siblings.get(at)).and_then(|id| graph.node(*id)).map(|node| node.order.clone());
             (order_of(index.checked_sub(1)), order_of(Some(index + 1)))
         }
         false => {
@@ -449,7 +450,14 @@ mod tests {
         for (id, parent) in [(b, page), (c, b), (d, b)] {
             let len = graph.node(parent).unwrap().children.len();
             let order = graph.order_at(parent, len, None);
-            Edit::from(InsertBlock { block: id, parent, order, content: "x".into() }).commit_to(&mut graph).unwrap();
+            Edit::from(InsertBlock {
+                block: id,
+                parent,
+                order,
+                content: "x".into(),
+            })
+            .commit_to(&mut graph)
+            .unwrap();
         }
         // Joining c Into Its Parent b: c Has No Children, b Takes the Text.
         Edit::from(join(&graph, c, b, "xx".into()).unwrap()).commit_to(&mut graph).unwrap();

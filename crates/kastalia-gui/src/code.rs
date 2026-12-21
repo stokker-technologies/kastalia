@@ -245,7 +245,7 @@ impl Outliner {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         // Ctrl+A Selects the Code, Then, Pressed Again, Every Block on the Page, as in a Text Block.
-        if keystroke.key == "a" && modifiers.secondary() && !modifiers.alt && !modifiers.shift {
+        if keystroke.key == "a" && modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
             let whole = {
                 let code = self.code.read(cx);
                 let (value, range) = (code.value(), code.selected_range());
@@ -259,7 +259,7 @@ impl Outliner {
         }
         // Tab and Shift+Tab With the Caret at the Very Start of the Code Indent and Outdent the Block;
         // Anywhere Else They Indent and Outdent the Code.
-        if keystroke.key == "tab" && !modifiers.secondary() && !modifiers.alt && self.query_suggest.is_none() {
+        if keystroke.key == "tab" && !modifiers.secondary(cx) && !modifiers.alt && self.query_suggest.is_none() {
             let at_start = {
                 let code = self.code.read(cx);
                 code.selected_range().is_empty() && code.cursor() == 0

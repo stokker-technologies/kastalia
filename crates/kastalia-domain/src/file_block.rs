@@ -296,7 +296,8 @@ mod tests {
             journal: None,
             block: first,
         })
-        .commit_to(&mut graph).unwrap();
+        .commit_to(&mut graph)
+        .unwrap();
         Edit::from(EditBlock { block: first, content: "First".into() }).commit_to(&mut graph).unwrap();
         let order = |graph: &Graph, at: usize| graph.order_at(page, at, None);
         for (id, content) in [(empty, ""), (last, "Last")] {

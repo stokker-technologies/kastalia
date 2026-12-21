@@ -50,8 +50,7 @@ use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::metadata;
 use kastalia_domain::tag;
 use kastalia_domain::{
-    EditBlock, File, FileId, InsertBlock, Kind, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
-    SetProperty, SplitBlock,
+    EditBlock, File, FileId, InsertBlock, Kind, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty, SplitBlock,
 };
 use kastalia_registry::{Graph, Keychain, Registry, Secrets, Session};
 use kastalia_runtime::{Result, Workspace};
@@ -2265,7 +2264,7 @@ fn report_response(render: Duration, elapsed: Duration) {
 #[cfg(test)]
 pub(crate) mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
-    use super::{Outliner, Route, Workspace, key};
+    use super::{Caret, Outliner, Route, UndoEdit, Workspace, key};
     use crate::slash::FileKind;
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
@@ -4497,7 +4496,9 @@ pub(crate) mod tests {
     }
 
     /// A page titled `title` holding top-level blocks with `texts`, then `child` under the last one.
-    fn outline_page(outliner: &Entity<Outliner>, title: &str, texts: &[&str], child: &str, cx: &mut TestAppContext) -> (NodeId, Vec<NodeId>) {
+    fn outline_page(
+        outliner: &Entity<Outliner>, title: &str, texts: &[&str], child: &str, cx: &mut TestAppContext,
+    ) -> (NodeId, Vec<NodeId>) {
         outliner.update(cx, |this, _| {
             let page = this.workspace.page(title).unwrap();
             let first = this.workspace.read(|graph| graph.node(page).unwrap().children[0]);
@@ -4506,13 +4507,27 @@ pub(crate) mod tests {
             for text in &texts[1..] {
                 let block = this.workspace.allocate();
                 let order = this.workspace.read(|graph| graph.order_at(page, blocks.len(), None));
-                this.workspace.apply(InsertBlock { block, parent: page, order, content: (*text).into() }).unwrap();
+                this.workspace
+                    .apply(InsertBlock {
+                        block,
+                        parent: page,
+                        order,
+                        content: (*text).into(),
+                    })
+                    .unwrap();
                 blocks.push(block);
             }
             let parent = *blocks.last().unwrap();
             let block = this.workspace.allocate();
             let order = this.workspace.read(|graph| graph.order_at(parent, 0, None));
-            this.workspace.apply(InsertBlock { block, parent, order, content: child.into() }).unwrap();
+            this.workspace
+                .apply(InsertBlock {
+                    block,
+                    parent,
+                    order,
+                    content: child.into(),
+                })
+                .unwrap();
             blocks.push(block);
             (page, blocks)
         })
@@ -4520,7 +4535,8 @@ pub(crate) mod tests {
 
     fn outline_shape(outliner: &Entity<Outliner>, page: NodeId, cx: &mut TestAppContext) -> Vec<(String, usize)> {
         outliner.read_with(cx, |this, _| {
-            this.workspace.read(|graph| graph.visible(page).into_iter().map(|(id, depth)| (graph.node(id).unwrap().content.clone(), depth)).collect())
+            this.workspace
+                .read(|graph| graph.visible(page).into_iter().map(|(id, depth)| (graph.node(id).unwrap().content.clone(), depth)).collect())
         })
     }
 
@@ -4580,7 +4596,9 @@ pub(crate) mod tests {
         assert_eq!(outline_shape(&outliner, page, cx), [("a".into(), 0), ("b".into(), 1), ("c".into(), 0)], "Indent");
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.move_block(c, -1, window, cx)));
         assert_eq!(outline_shape(&outliner, page, cx), [("c".into(), 0), ("a".into(), 0), ("b".into(), 1)], "Move Up");
-        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.clear_selection(cx)));
+        act(window, cx, |_, cx| {
+            outliner.update(cx, |this, cx| this.clear_selection(cx));
+        });
 
         // Dragging a's Bullet Onto the Top Half of c Puts It, With Its Child, Before c.
         act(window, cx, |window, cx| {
