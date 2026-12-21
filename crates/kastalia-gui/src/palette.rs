@@ -104,6 +104,17 @@ impl Outliner {
                     .map(|shortcut| crate::shortcuts::keys_label(&shortcut.keys, mac));
                 Command { title, path, action, keys }
             })
+            .chain(self.plugins.commands.iter().filter(|plugin| plugin.surfaces.contains(&crate::plugins::Surface::Palette)).map(
+                |plugin| Command {
+                    title: plugin.title.clone(),
+                    path: format!("Plugins › {}", plugin.plugin),
+                    action: Box::new(crate::plugins::RunPluginCommand {
+                        package: plugin.package.clone(),
+                        command: plugin.command.clone(),
+                    }),
+                    keys: None,
+                },
+            ))
             .collect();
         self.palette_state.open = true;
         self.palette_state.input.update(cx, |input, cx| {
@@ -166,6 +177,13 @@ impl Outliner {
             window.focus(&focus, cx);
             window.dispatch_action(action, cx);
             cx.notify();
+            return;
+        }
+        if let Some((command, request)) = self.palette_plugin_request(action.as_ref(), window, cx) {
+            self.close_palette(window, cx);
+            if let Some(request) = request {
+                self.send_plugin_command(command, request, window, cx);
+            }
             return;
         }
         self.close_palette(window, cx);

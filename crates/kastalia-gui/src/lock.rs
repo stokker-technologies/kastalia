@@ -138,6 +138,8 @@ impl Outliner {
         self.commit_text(window, cx);
         self.stop_editing();
         window.close_all_dialogs(cx);
+        // Notifications Can Quote the Graph, So None Stays Over the Lock Screen.
+        window.clear_notifications(cx);
         self.lock.locked = true;
         self.lock.error = None;
         self.lock.pin.update(cx, |input, cx| input.set_value("", window, cx));

@@ -69,6 +69,7 @@ mod page_settings;
 mod palette;
 mod panels;
 mod peers;
+mod plugins;
 mod preview;
 mod problem;
 mod publish;

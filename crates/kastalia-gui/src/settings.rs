@@ -88,6 +88,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, BTreeSet<String>>,
 
+    /// Whether this device installs and runs plugins that no source has signed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plugin_developer_mode: bool,
+
     /// The PDF template chosen before templates moved to the `typst` folder, until it is copied there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_template: Option<String>,

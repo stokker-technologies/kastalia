@@ -176,7 +176,7 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                let [appearance, editor_page, sidebar_page, typst_page, voice_page, graphs, server, security, updates] =
+                let [appearance, editor_page, sidebar_page, typst_page, voice_page, graphs, server, security, plugins, updates] =
                     pages(&entity, window, cx);
                 Settings::new("settings")
                     .state(&state)
@@ -184,7 +184,7 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
                     .with_group_variant(GroupBoxVariant::Outline)
                     .section(SettingSection::new("General").page(appearance).page(editor_page).page(sidebar_page))
                     .section(SettingSection::new("Content").page(typst_page).page(voice_page))
-                    .section(SettingSection::new("System").page(graphs).page(server).page(security).page(updates))
+                    .section(SettingSection::new("System").page(graphs).page(server).page(security).page(plugins).page(updates))
                     .into_any_element()
             }
             None => div().into_any_element(),
@@ -202,7 +202,7 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
 /* === Private Functions === */
 
 /// Every page, in the order the page list shows them.
-fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 9] {
+fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [SettingPage; 10] {
     [
         appearance(entity),
         editor(entity),
@@ -212,6 +212,7 @@ fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [Setti
         graphs(entity),
         crate::server_settings::settings_page(entity, cx),
         crate::security::settings_page(entity, window, cx),
+        crate::plugins::settings_page(entity, cx),
         crate::updates::settings_page(entity, cx),
     ]
 }

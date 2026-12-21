@@ -104,7 +104,8 @@ pub enum Diagnostic {
     Incompatible { package: String, digest: String, reason: String },
     Startup { package: String, error: Error },
     Shutdown { package: String, error: Error },
-    Cleanup { package: String, error: Error },
+    Credential { package: String, error: Error },
+    Files { package: String, error: Error },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -322,6 +323,12 @@ impl Manager {
 
     pub async fn list(&self) -> Vec<Plugin> {
         self.state.lock().await.registry.plugins.values().cloned().collect()
+    }
+
+    /// Package IDs whose guests have a live activation in this session.
+    pub async fn running(&self) -> BTreeSet<String> {
+        let state = self.state.lock().await;
+        state.hosts.iter().filter(|(_, host)| host.active.live()).map(|(id, _)| id.clone()).collect()
     }
 
     /// Drain startup and housekeeping failures after opening or changing packages.
@@ -554,7 +561,7 @@ impl State {
         if let Some(key) = credential {
             let secrets = self.secrets.clone();
             if let Err(error) = tokio::task::spawn_blocking(move || secrets.delete(&key)).await? {
-                self.diagnostics.push(Diagnostic::Cleanup { package: id.into(), error: error.into() });
+                self.diagnostics.push(Diagnostic::Credential { package: id.into(), error: error.into() });
             }
         }
         self.cleanup(id, uninstall);
@@ -570,7 +577,7 @@ impl State {
     fn cleanup(&mut self, id: &str, uninstall: bool) {
         let result = if uninstall { fs_remove_package(&self.registry, id) } else { self.registry.prune(id) };
         if let Err(error) = result {
-            self.diagnostics.push(Diagnostic::Cleanup { package: id.into(), error });
+            self.diagnostics.push(Diagnostic::Files { package: id.into(), error });
         }
     }
 }

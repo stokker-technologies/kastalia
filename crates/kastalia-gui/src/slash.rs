@@ -93,6 +93,7 @@ pub enum Group {
     Layout,
     Format,
     Templates,
+    Plugins,
 }
 
 /// The files accepted by an attachment command.
@@ -145,6 +146,9 @@ pub enum Action {
 
     /// Inserts the template held by this node.
     Template(NodeId),
+
+    /// Runs the enabled plugin command whose slash name is the command's id.
+    Plugin,
 }
 
 /* === Traits === */
@@ -160,6 +164,7 @@ impl Group {
             Self::Format => "Format",
             Self::Layout => "Layout",
             Self::Templates => "Templates",
+            Self::Plugins => "Plugins",
         }
     }
 }
@@ -205,6 +210,26 @@ impl Commands {
             });
         }
         commands
+    }
+
+    /// These commands with the enabled plugins' slash commands after them. A built-in or template
+    /// command keeps its name, and its aliases, when a plugin asks for the same one.
+    pub fn with_plugins(mut self, plugins: &[crate::plugins::PluginCommand]) -> Self {
+        for plugin in plugins {
+            let Some(slash) = &plugin.slash else { continue };
+            if self.commands.iter().any(|command| command.id == slash.as_str() || command.aliases.contains(&slash.as_str())) {
+                continue;
+            }
+            self.add(Command {
+                id: slash.clone().into(),
+                name: plugin.title.clone().into(),
+                group: Group::Plugins,
+                aliases: &[],
+                hint: plugin.plugin.clone().into(),
+                action: Action::Plugin,
+            });
+        }
+        self
     }
 }
 
@@ -410,7 +435,7 @@ impl Outliner {
         // The Graph's Templates Are Read Once as the Palette Opens, Not on Every Keystroke.
         if typing && self.slash.is_none() {
             let templates = self.workspace.read(|graph| graph.templates());
-            self.slash_commands = self.commands.with_templates(&templates);
+            self.slash_commands = self.commands.with_templates(&templates).with_plugins(&self.plugins.commands);
         }
         self.slash = match found {
             Some((start, _)) if self.slash_dismissed == Some(start) => None,
@@ -484,6 +509,7 @@ impl Outliner {
             | Action::Translate
             | Action::MakeTemplate
             | Action::Template(_)
+            | Action::Plugin
             | Action::Prefix(_)
             | Action::Layout { .. } => (String::new(), 0),
             Action::Drawing => {
@@ -541,6 +567,11 @@ impl Outliner {
             && let Some(block) = self.editing
         {
             self.insert_template(template, block, window, cx);
+        }
+        if command.action == Action::Plugin
+            && let Some(plugin) = self.plugins.commands.iter().find(|plugin| plugin.slash.as_deref() == Some(&*command.id)).cloned()
+        {
+            self.run_plugin_command(plugin, crate::plugins::Surface::Slash, None, window, cx);
         }
         // A Block That Is Now a Code or Diagram Fence Moves Into the Code Box, With the Caret Inside.
         if let Action::Wrap { before, .. } = command.action

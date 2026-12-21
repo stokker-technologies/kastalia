@@ -88,6 +88,7 @@ impl Outliner {
         self.agents = Agents::new(approved);
         let (host, mut jobs) = Host::channel();
         let attached = self.attach_service(&host);
+        self.start_plugins(&host, window, cx);
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(job) = jobs.next().await {
                 let ran = this.update_in(cx, |this, window, cx| this.admit(job, window, cx));
