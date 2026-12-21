@@ -21,7 +21,7 @@
 
 // Local Imports
 use kastalia_domain::{EditBlock, InsertBlock, MoveBlock};
-use kastalia_runtime::{Error, Workspace};
+use kastalia_runtime::{Error, SYNC, UPKEEP, Workspace};
 
 /* === Constants === */
 
@@ -116,6 +116,37 @@ fn a_failed_write_is_reported_unsaved_and_saved_without_another_edit() {
     let reopened = Workspace::open(&path).unwrap();
     assert_eq!(reopened.read(|graph| graph.node(first).unwrap().content.clone()), "ownership");
     reopened.close().unwrap();
+}
+
+#[test]
+fn skipped_moves_persist() {
+    for principal in [SYNC, UPKEEP] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.db");
+        let mut workspace = Workspace::open(&path).unwrap();
+        let page = workspace.page("Notes").unwrap();
+        let parent = workspace.read(|graph| graph.nodes[&page].children[0]);
+        let block = workspace.allocate();
+        workspace
+            .apply(InsertBlock {
+                block,
+                parent: page,
+                order: workspace.read(|graph| graph.order_at(page, 1, None)),
+                content: "child".into(),
+            })
+            .unwrap();
+        let order = workspace.read(|graph| graph.order_at(parent, 0, Some(block)));
+        workspace.apply_as(principal, MoveBlock { block, parent, order }).unwrap();
+        assert!(!workspace.undo_as(principal).unwrap());
+        let live = workspace.read(kastalia_domain::Graph::clone);
+        workspace.close().unwrap();
+
+        let reopened = Workspace::open(&path).unwrap();
+        assert_eq!(reopened.read(kastalia_domain::Graph::clone), live, "{principal}");
+        assert_eq!(live.nodes[&page].children, [parent]);
+        assert_eq!(live.nodes[&parent].children, [block]);
+        reopened.close().unwrap();
+    }
 }
 
 #[test]

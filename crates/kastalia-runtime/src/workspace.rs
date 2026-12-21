@@ -432,9 +432,8 @@ impl Workspace {
         }
         // An undo can still own a register after its node has been hidden by a peer.
         // Publish the resolved slot in that case so the write reaches the tombstone too.
-        let direct = policy == HistoryPolicy::Record
-            && batch.direct_patch()
-            && self.read(|graph| graph.project == Some(NodeId::project(self.store.graph_id())));
+        // Same-page moves rely on the patch to update both parents, even when history is skipped.
+        let direct = batch.direct_patch() && self.read(|graph| graph.project == Some(NodeId::project(self.store.graph_id())));
         let edit = direct.then(|| Edit::Patch(kastalia_domain::Patch { ops: ops.to_vec() }));
         self.publish(batch, edit)?;
         for (field, version) in versions {

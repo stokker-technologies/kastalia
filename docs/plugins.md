@@ -249,7 +249,10 @@ the manifest's dotted kebab-case grammar. Device keys are 32 lowercase hex
 digits from 16 random bytes assigned locally per plugin and graph, independent
 of hardware ids. Card keys match `[A-Za-z0-9_-]{1,128}`. A read includes the
 local key, workspace revision and all valid entries for that package across
-devices. A write requires the local device key on each change.
+devices. Reads visit each requested block once, in first-requested order.
+The host rejects the entire read if the estimated response exceeds 1 MiB,
+including space for block ids and protobuf framing. A write requires the
+local device key on each change.
 
 Each value holds up to 4,096 UTF-8 bytes, with LF line endings and no NUL or CR.
 Anki can keep a note id and the hash of the fields last sent together in one

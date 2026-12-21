@@ -187,6 +187,47 @@ fn compare(workspace: &Workspace, seed: u64) {
 }
 
 #[test]
+fn reserved_key_whitespace() {
+    use kastalia_domain::Op;
+    use kastalia_storage::{decode_op, store::encode_op};
+
+    let mut host = Workspace::open_in_memory().unwrap();
+    let page = host.page("Cards").unwrap();
+    let block = host.read(|graph| graph.nodes[&page].children[0]);
+    for key in ["tab", "nbsp", "plugins"] {
+        host.apply(SetProperty {
+            node: block,
+            key: key.into(),
+            value: Some(Property {
+                kind: PropertyKind::Text,
+                value: "text".into(),
+            }),
+        })
+        .unwrap();
+    }
+    // Simulate a legacy peer whose writes predate the reserved namespace.
+    let mut changes = originals(&host);
+    for change in &mut changes {
+        if let Some(Op::Value(mut set)) = decode_op(&change.op) {
+            set.key = match set.key.as_str() {
+                "tab" => "plugin\t/member".into(),
+                "nbsp" => "\u{a0}PLUGIN\u{a0}/member".into(),
+                _ => continue,
+            };
+            change.op = encode_op(&Op::Value(set));
+        }
+    }
+    let mut peer = Workspace::open_in_memory().unwrap();
+    peer.apply_remote(None, &changes).unwrap();
+    peer.read(|graph| {
+        let node = &graph.nodes[&block];
+        assert_eq!(node.properties.len(), 3);
+        assert_eq!(node.visible_properties().count(), 1);
+    });
+    assert_eq!(peer.property_keys().unwrap(), ["plugins"]);
+}
+
+#[test]
 fn plugin_members_sync() {
     use kastalia_domain::plugin::{Entry, Scope};
     let dir = tempfile::tempdir().unwrap();

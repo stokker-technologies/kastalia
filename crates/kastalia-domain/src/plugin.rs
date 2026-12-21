@@ -27,6 +27,12 @@ use crate::{Error, Graph, Node, NodeId, Op, Patch, Property, PropertyKind, SetVa
 
 pub const MAX_VALUE_BYTES: usize = 4096;
 
+// Conservative v1 wire budget. Allow for the local device and revision once,
+// then the block UUID and protobuf tags and lengths on every entry.
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const RESPONSE_OVERHEAD: usize = 64;
+const ENTRY_OVERHEAD: usize = 64;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -77,7 +83,12 @@ impl<'a> Scope<'a> {
     /// Ignore malformed peer data. Splitting from the right prevents package prefix collisions.
     pub fn read(self, graph: &Graph, blocks: &[NodeId]) -> Result<Vec<Entry>, Error> {
         let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut remaining = MAX_RESPONSE_BYTES - RESPONSE_OVERHEAD;
         for &block in blocks {
+            if !seen.insert(block) {
+                continue;
+            }
             let node = live_block(graph, block)?;
             for (key, property) in &node.properties {
                 let Some((owner, card)) = key.strip_prefix("plugin/").and_then(|member| member.rsplit_once('.')) else { continue };
@@ -88,6 +99,8 @@ impl<'a> Scope<'a> {
                     && property.kind == PropertyKind::Text
                     && valid_value(&property.value)
                 {
+                    let bytes = ENTRY_OVERHEAD + device.len() + card.len() + property.value.len();
+                    remaining = remaining.checked_sub(bytes).ok_or(Error::PluginProperty("property response too large"))?;
                     entries.push(Entry {
                         block,
                         device: device.to_owned(),
@@ -209,7 +222,7 @@ mod tests {
             card: "ok".into(),
             value: Some(String::new()),
         };
-        assert_eq!(scope.read(&graph, &[block]).unwrap(), [entry.clone()]);
+        assert_eq!(scope.read(&graph, &[block; 100]).unwrap(), [entry.clone()]);
         for key in ["", ".", "bad/key", "☃", &"a".repeat(129)] {
             entry.card = key.into();
             assert!(scope.patch(&graph, std::slice::from_ref(&entry)).is_err());
@@ -221,5 +234,28 @@ mod tests {
             entry.value = Some(value.into());
             assert!(scope.patch(&graph, std::slice::from_ref(&entry)).is_err());
         }
+    }
+
+    #[test]
+    fn aggregate_read_limit() {
+        let device = "0123456789abcdef0123456789abcdef";
+        let scope = Scope::new("org.notes", device).unwrap();
+        let mut graph = Graph::default();
+        let blocks = [NodeId(2), NodeId(3)];
+        for block in blocks {
+            let mut node = Node::block(NodeId(1), "card");
+            for i in 0..128 {
+                node.properties.insert(
+                    format!("plugin/org.notes.{device}.card{i}"),
+                    Property {
+                        kind: PropertyKind::Text,
+                        value: "é".repeat(MAX_VALUE_BYTES / 2),
+                    },
+                );
+            }
+            graph.nodes.insert(block, node);
+            assert_eq!(scope.read(&graph, &[block]).unwrap().len(), 128);
+        }
+        assert!(matches!(scope.read(&graph, &blocks), Err(Error::PluginProperty(_))));
     }
 }

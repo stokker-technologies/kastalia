@@ -37,6 +37,7 @@
 use std::fmt::Write as _;
 
 // Third Party Imports
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, params_from_iter};
 
@@ -63,7 +64,7 @@ const VIEWS: &str = r"
         LEFT JOIN pages pp ON pp.id = coalesce(b.page, p.id)
         WHERE n.deleted_at IS NULL;
     CREATE TEMP VIEW IF NOT EXISTS query_properties (node, key, member, type, value) AS
-        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL AND lower(trim(key)) <> 'plugin';
+        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL AND kastalia_property_visible(key);
     CREATE TEMP VIEW IF NOT EXISTS query_tags (node, tag) AS
         SELECT source, target_name FROM refs WHERE kind = 'tag'
         UNION ALL
@@ -234,6 +235,10 @@ impl Store {
             // the Disk, and Sorts Stay in Memory.
             self.connection.pragma_update(None, "cache_size", -65_536)?;
             self.connection.pragma_update(None, "temp_store", "MEMORY")?;
+            let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
+            self.connection.create_scalar_function("kastalia_property_visible", 1, flags, |ctx| {
+                Ok(ctx.get_raw(0).as_str().is_ok_and(|key| !kastalia_domain::plugin::reserved(key)))
+            })?;
             self.connection.execute_batch(VIEWS)?;
         }
         Ok(())
