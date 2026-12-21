@@ -1326,25 +1326,6 @@ pub fn callout(text: &str) -> Option<Callout<'_>> {
     })
 }
 
-/// The text a Typst string literal such as `"Say \"hi\""` writes, or `None` when `literal` is not one.
-fn string_literal(literal: &str) -> Option<String> {
-    let inner = literal.strip_prefix('"')?.strip_suffix('"')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                other => out.push(other),
-            },
-            '"' => return None,
-            c => out.push(c),
-        }
-    }
-    Some(out)
-}
-
 /// The top-level arguments of a Typst argument list, split at commas outside brackets and strings.
 fn arguments(args: &str) -> Vec<&str> {
     let mut out = Vec::new();
