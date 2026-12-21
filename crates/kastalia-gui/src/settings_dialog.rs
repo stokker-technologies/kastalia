@@ -208,7 +208,7 @@ fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [Setti
         editor(entity),
         sidebar(entity),
         typst(entity),
-        crate::voice::settings_page(entity),
+        crate::voice::settings_page(entity, cx),
         graphs(entity),
         crate::server_settings::settings_page(entity, cx),
         crate::security::settings_page(entity, window, cx),

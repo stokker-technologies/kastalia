@@ -115,8 +115,15 @@ pub struct VoiceForm {
     error: Option<String>,
     busy: bool,
 
-    /// The block the dialog was opened from, and the range of its text the result replaces.
-    target: Option<(NodeId, Range<usize>)>,
+    /// The block the dialog was opened from, the range of its text the result replaces, and the
+    /// text that range held then.
+    target: Option<(NodeId, Range<usize>, String)>,
+
+    /// The text the shown translation is of.
+    translated: String,
+
+    /// The saved API key, read from the keychain once: `None` until then.
+    key: Option<Option<String>>,
 
     /// Counts requests, so only the answer to the latest one is shown.
     generation: u64,
@@ -156,13 +163,13 @@ impl VoiceForm {
         let voice = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
         let subscriptions = vec![
             cx.subscribe_in(&text, window, Outliner::on_voice_text),
-            cx.subscribe_in(&from, window, |this, _, event: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+            cx.subscribe_in(&from, window, |this, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
                 let SelectEvent::Confirm(code) = event;
-                this.pick_from(code.clone().filter(|code| !code.is_empty()), cx);
+                this.pick_from(code.clone().filter(|code| !code.is_empty()), window, cx);
             }),
-            cx.subscribe_in(&to, window, |this, _, event: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+            cx.subscribe_in(&to, window, |this, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
                 let SelectEvent::Confirm(Some(code)) = event else { return };
-                this.pick_to(code.clone(), cx);
+                this.pick_to(code.clone(), window, cx);
             }),
             cx.subscribe_in(&language, window, |this, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
                 let SelectEvent::Confirm(Some(code)) = event else { return };
@@ -189,6 +196,8 @@ impl VoiceForm {
             error: None,
             busy: false,
             target: None,
+            translated: String::new(),
+            key: None,
             generation: 0,
         };
         (form, subscriptions)
@@ -221,6 +230,7 @@ impl Outliner {
             let form = &this.voice;
             let ready = !form.busy
                 && form.target.is_some()
+                && !this.read_only()
                 && !form.text.read(cx).value().trim().is_empty()
                 && VoiceForm::chosen(&form.voice, cx).is_some();
             Some(Confirm::primary("Add Audio").enabled(ready))
@@ -246,13 +256,17 @@ impl Outliner {
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
             let form = &this.read(cx).voice;
-            let ready = !form.busy && form.target.is_some() && form.result.as_ref().is_some_and(|text| !text.is_empty());
+            let current = form.text.read(cx).value().trim().to_owned();
+            let ready = !form.busy
+                && form.target.is_some()
+                && form.translated == current
+                && form.result.as_ref().is_some_and(|text| !text.is_empty());
             Some(Confirm::primary("Insert").enabled(ready))
         })
         .open(window, cx);
         self.voice.text.update(cx, |input, cx| input.focus(window, cx));
         if start {
-            self.translate_now(cx);
+            self.translate_now(window, cx);
         }
     }
 
@@ -268,6 +282,11 @@ impl Outliner {
             cx.notify();
             return true;
         }
+        if self.editing.is_none() {
+            self.inform("Click into a block first, then run the command again.");
+            cx.notify();
+            return true;
+        }
         if self.voice_services().is_none() {
             self.open_api_key(window, cx);
             return true;
@@ -277,27 +296,28 @@ impl Outliner {
 
     /// The text a dialog starts with, and where its result goes: the selection, or for speech the
     /// whole block when nothing is selected.
-    fn voice_target(&self, speak: bool, cx: &App) -> (String, Option<(NodeId, Range<usize>)>) {
+    fn voice_target(&self, speak: bool, cx: &App) -> (String, Option<(NodeId, Range<usize>, String)>) {
         let Some(block) = self.editing else { return (String::new(), None) };
         let editor = self.editor.read(cx);
         let value = editor.value().to_string();
         let range = editor.selected_range();
         let selected = value.get(range.clone()).unwrap_or_default().to_owned();
-        if !selected.trim().is_empty() {
-            return (plain(&selected), Some((block, range)));
+        if !range.is_empty() {
+            return (plain(&selected), Some((block, range, selected)));
         }
         let text = if speak { plain(&value) } else { String::new() };
-        (text, Some((block, range.end..range.end)))
+        (text, Some((block, range.end..range.end, String::new())))
     }
 
     /// Fills the dialog for `mode`, and loads the provider's languages and voices the first time.
     fn prepare_voice(
-        &mut self, mode: Mode, text: String, target: Option<(NodeId, Range<usize>)>, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, mode: Mode, text: String, target: Option<(NodeId, Range<usize>, String)>, window: &mut Window, cx: &mut Context<Self>,
     ) {
         let form = &mut self.voice;
         form.mode = mode;
         form.target = target;
         (form.result, form.detected, form.error, form.busy) = (None, None, None, false);
+        form.translated.clear();
         form.generation += 1;
         form.text.update(cx, |input, cx| input.set_value(text, window, cx));
         self.fill_voice_menus(window, cx);
@@ -311,18 +331,35 @@ impl Outliner {
     /// Asks the provider for its voices and languages, then fills the menus.
     fn load_voice_lists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(services) = self.voice_services() else { return };
+        let mode = self.voice.mode;
         self.voice.busy = true;
-        let lists = cx.background_spawn(async move { (services.synthesizer.voices(None), services.translator.languages("en")) });
+        let key = services.key.clone();
+        let lists = cx.background_spawn(async move {
+            match mode {
+                Mode::Speak => (Some(services.synthesizer.voices(None)), services.translator.languages("en").ok().map(Ok)),
+                Mode::Translate => (services.synthesizer.voices(None).ok().map(Ok), Some(services.translator.languages("en"))),
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             let (voices, languages) = lists.await;
             this.update_in(cx, |this, window, cx| {
+                // A List for an Older Key Is Dropped; the Dialog Asks Again.
+                if this.voice.services.as_ref().is_none_or(|services| services.key != key) {
+                    return;
+                }
                 this.voice.busy = false;
-                match (voices, languages) {
-                    (Ok(voices), Ok(languages)) => (this.voice.voices, this.voice.languages) = (voices, languages),
-                    (Err(error), _) => this.voice.error = Some(explain(&error, Mode::Speak)),
-                    (_, Err(error)) => this.voice.error = Some(explain(&error, Mode::Translate)),
+                match voices {
+                    Some(Ok(voices)) => this.voice.voices = voices,
+                    Some(Err(error)) if this.voice.mode == Mode::Speak => this.voice.error = Some(explain(&error, Mode::Speak)),
+                    _ => {}
+                }
+                match languages {
+                    Some(Ok(languages)) => this.voice.languages = languages,
+                    Some(Err(error)) if this.voice.mode == Mode::Translate => this.voice.error = Some(explain(&error, Mode::Translate)),
+                    _ => {}
                 }
                 this.fill_voice_menus(window, cx);
+                this.translate_now(window, cx);
                 cx.notify();
             })
             .ok();
@@ -390,16 +427,33 @@ impl Outliner {
 
     /* --- Choices --- */
 
-    fn pick_from(&mut self, code: Option<String>, cx: &mut Context<Self>) {
-        let to = VoiceForm::chosen(&self.voice.to, cx).unwrap_or_else(|| DEFAULT_TARGET.to_owned());
-        self.remember_pair(LanguagePair { from: code, to });
-        self.translate_now(cx);
+    /// The languages to translate between: as chosen, or as remembered while the menus load.
+    fn pair(&self, cx: &App) -> LanguagePair {
+        let remembered = self.settings.translate.get(&self.graph_name).cloned();
+        let remembered = remembered.unwrap_or_else(|| LanguagePair {
+            from: None,
+            to: DEFAULT_TARGET.to_owned(),
+        });
+        let from = match VoiceForm::chosen(&self.voice.from, cx) {
+            Some(code) => Some(code).filter(|code| !code.is_empty()),
+            None => remembered.from,
+        };
+        LanguagePair {
+            from,
+            to: VoiceForm::chosen(&self.voice.to, cx).unwrap_or(remembered.to),
+        }
     }
 
-    fn pick_to(&mut self, code: String, cx: &mut Context<Self>) {
-        let from = VoiceForm::chosen(&self.voice.from, cx).filter(|code| !code.is_empty());
+    fn pick_from(&mut self, code: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let to = self.pair(cx).to;
+        self.remember_pair(LanguagePair { from: code, to });
+        self.translate_now(window, cx);
+    }
+
+    fn pick_to(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.pair(cx).from;
         self.remember_pair(LanguagePair { from, to: code });
-        self.translate_now(cx);
+        self.translate_now(window, cx);
     }
 
     fn pick_language(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -425,32 +479,36 @@ impl Outliner {
 
     /// Swaps the languages, and puts the translation in place of the text.
     fn swap_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let from = VoiceForm::chosen(&self.voice.from, cx).filter(|code| !code.is_empty()).or_else(|| self.voice.detected.clone());
-        let Some(from) = from else { return };
-        let to = VoiceForm::chosen(&self.voice.to, cx).unwrap_or_else(|| DEFAULT_TARGET.to_owned());
+        let pair = self.pair(cx);
+        let Some(from) = pair.from.or_else(|| self.voice.detected.clone()) else { return };
+        let to = pair.to;
         let (from_select, to_select) = (self.voice.from.clone(), self.voice.to.clone());
         from_select.update(cx, |select, cx| select.set_selected_value(&to, window, cx));
         to_select.update(cx, |select, cx| select.set_selected_value(&from, window, cx));
         self.remember_pair(LanguagePair { from: Some(to), to: from });
-        if let Some(result) = self.voice.result.take() {
+        // The Translation Becomes the Text Only While It Is of the Text Shown.
+        let current = self.voice.text.read(cx).value().trim().to_owned();
+        if let Some(result) = self.voice.result.take().filter(|_| self.voice.translated == current) {
             self.voice.text.update(cx, |input, cx| input.set_value(result, window, cx));
         }
-        self.translate_now(cx);
+        self.voice.detected = None;
+        self.translate_now(window, cx);
     }
 
     /* --- Translating --- */
 
-    pub(crate) fn on_voice_text(&mut self, _: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(event, InputEvent::Change) || self.voice.mode != Mode::Translate {
+    pub(crate) fn on_voice_text(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(event, InputEvent::Change) || self.voice.mode != Mode::Translate || !window.has_active_dialog(cx) {
             return;
         }
         self.voice.generation += 1;
         let generation = self.voice.generation;
-        cx.spawn(async move |this, cx| {
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 if this.voice.generation == generation {
-                    this.translate_now(cx);
+                    this.translate_now(window, cx);
                 }
             })
             .ok();
@@ -459,8 +517,9 @@ impl Outliner {
     }
 
     /// Translates the text now, showing only the answer to the latest request.
-    fn translate_now(&mut self, cx: &mut Context<Self>) {
-        if self.voice.mode != Mode::Translate {
+    fn translate_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing Is Sent Once the Dialog Is Closed.
+        if self.voice.mode != Mode::Translate || !window.has_active_dialog(cx) {
             return;
         }
         let Some(services) = self.voice_services() else { return };
@@ -468,14 +527,11 @@ impl Outliner {
         self.voice.generation += 1;
         let generation = self.voice.generation;
         if text.is_empty() {
-            (self.voice.result, self.voice.error, self.voice.busy) = (None, None, false);
+            (self.voice.result, self.voice.detected, self.voice.error, self.voice.busy) = (None, None, None, false);
             return cx.notify();
         }
-        let passage = Passage {
-            text,
-            from: VoiceForm::chosen(&self.voice.from, cx).filter(|code| !code.is_empty()),
-            to: VoiceForm::chosen(&self.voice.to, cx).unwrap_or_else(|| DEFAULT_TARGET.to_owned()),
-        };
+        let LanguagePair { from, to } = self.pair(cx);
+        let passage = Passage { text: text.clone(), from, to };
         self.voice.busy = true;
         cx.notify();
         let translating = cx.background_spawn(async move { services.translator.translate(&passage) });
@@ -489,6 +545,7 @@ impl Outliner {
                 match translated {
                     Ok(translation) => {
                         (this.voice.result, this.voice.detected, this.voice.error) = (Some(translation.text), translation.detected, None);
+                        this.voice.translated = text;
                     }
                     Err(error) => (this.voice.result, this.voice.error) = (None, Some(explain(&error, Mode::Translate))),
                 }
@@ -501,19 +558,19 @@ impl Outliner {
 
     /// Writes the translation where the dialog was opened from.
     fn insert_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(text), Some((block, range))) = (self.voice.result.clone(), self.voice.target.clone()) else { return };
+        let (Some(text), Some((block, range, original))) = (self.voice.result.clone(), self.voice.target.clone()) else { return };
         let exists = self.workspace.read(|graph| graph.node(block).is_some());
         if exists && self.editing != Some(block) {
             self.edit(block, crate::app::Caret::At(range.start), window, cx);
         }
-        if self.editing != Some(block) {
+        // The Text Must Still Read as It Did, or the Range Would Land on Other Words.
+        let unchanged = self.editing == Some(block) && self.editor.read(cx).value().get(range.clone()) == Some(original.as_str());
+        if !unchanged {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.inform("The block is gone, so the translation was copied instead.");
+            self.inform("The block changed, so the translation was copied instead. Paste it where it belongs.");
             return cx.notify();
         }
         self.editor.update(cx, |editor, cx| {
-            let length = editor.value().len();
-            let range = range.start.min(length)..range.end.min(length);
             editor.set_selected_range(range.clone(), cx);
             editor.replace(text.clone(), window, cx);
             editor.set_selected_range(range.start + text.len()..range.start + text.len(), cx);
@@ -527,7 +584,7 @@ impl Outliner {
     /// Adds the clip under the block: one already in the graph, one from this device's cache, or
     /// a new one from the provider.
     fn speak(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(services), Some((block, _))) = (self.voice_services(), self.voice.target.clone()) else { return };
+        let (Some(services), Some((block, ..))) = (self.voice_services(), self.voice.target.clone()) else { return };
         let (Some(language), Some(voice)) = (VoiceForm::chosen(&self.voice.language, cx), VoiceForm::chosen(&self.voice.voice, cx)) else {
             return;
         };
@@ -547,8 +604,10 @@ impl Outliner {
         self.commit_text(window, cx);
         (self.voice.busy, self.voice.error) = (true, None);
         cx.notify();
+        self.voice.generation += 1;
+        let generation = self.voice.generation;
         let speaking = cx.background_spawn(async move {
-            if let Some(bytes) = existing.and_then(|hash| blobs.get(&hash).ok()) {
+            if let Some(bytes) = existing.and_then(|hash| blobs.get(&hash).ok()).filter(|bytes| looks_like_mp3(bytes)) {
                 return Ok((bytes, true));
             }
             services.speaker.speak(&speech).map(|clip| (clip.audio.bytes, clip.cached))
@@ -556,7 +615,15 @@ impl Outliner {
         cx.spawn_in(window, async move |this, cx| {
             let spoken = speaking.await;
             this.update_in(cx, |this, window, cx| {
+                // A Cancelled or Replaced Dialog Adds Nothing; the Clip Stays in the Device Cache.
+                if this.voice.generation != generation || this.voice.mode != Mode::Speak || !window.has_active_dialog(cx) {
+                    return;
+                }
                 this.voice.busy = false;
+                if this.read_only() {
+                    this.voice.error = Some("You can only read this graph now, so the audio was not added.".to_owned());
+                    return cx.notify();
+                }
                 match spoken {
                     Ok((bytes, reused)) => {
                         let added = this.workspace.add_files(block, &[(name, bytes)]);
@@ -588,7 +655,7 @@ impl Outliner {
 
     /// The clients for the saved key, made once per key.
     fn voice_services(&mut self) -> Option<Services> {
-        let key = self.secrets.get(KEY).filter(|key| !key.trim().is_empty())?;
+        let key = self.saved_key()?;
         if let Some(services) = self.voice.services.as_ref().filter(|services| services.key == key) {
             return Some(services.clone());
         }
@@ -604,6 +671,14 @@ impl Outliner {
         (self.voice.voices, self.voice.languages) = (Vec::new(), Vec::new());
         self.voice.services = Some(services.clone());
         Some(services)
+    }
+
+    /// The saved key, read from the keychain the first time only.
+    pub(crate) fn saved_key(&mut self) -> Option<String> {
+        if self.voice.key.is_none() {
+            self.voice.key = Some(self.secrets.get(KEY).filter(|key| !key.trim().is_empty()));
+        }
+        self.voice.key.clone().flatten()
     }
 
     /// Asks for the Google Cloud API key and keeps it in the keychain.
@@ -642,7 +717,7 @@ impl Outliner {
             Ok(_) => self.inform(format!("Saved the key until {} quits. No keychain is available.", crate::product!())),
             Err(error) => self.status = Some(format!("Cannot save the key: {error}").into()),
         }
-        self.voice.services = None;
+        (self.voice.services, self.voice.key) = (None, None);
         cx.notify();
     }
 
@@ -651,7 +726,7 @@ impl Outliner {
             Ok(()) => self.inform("Removed the Google Cloud API key."),
             Err(error) => self.status = Some(format!("Cannot remove the key: {error}").into()),
         }
-        self.voice.services = None;
+        (self.voice.services, self.voice.key) = (None, None);
         cx.notify();
     }
 
@@ -724,12 +799,13 @@ impl Outliner {
 /* === Public Functions === */
 
 /// The Speech and Translation settings page: the API key and the speaking rate.
-pub(crate) fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
+pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingPage {
+    entity.update(cx, |this, _| this.saved_key());
     let key = {
         let outliner = entity.downgrade();
         Row::new("Google Cloud API Key", move |_, cx| {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
-            let saved = entity.read(cx).secrets.get(KEY).is_some_and(|key| !key.trim().is_empty());
+            let saved = entity.read(cx).voice.key.clone().flatten().is_some();
             let (set, remove) = (entity.downgrade(), entity.downgrade());
             h_stack()
                 .gap_2()
@@ -818,12 +894,15 @@ fn title_case(word: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-/// The text a block's markup reads as, for speaking or translating: without links' brackets and
-/// emphasis marks, its spaces collapsed.
+/// The text a block's markup reads as, for speaking or translating, its spaces collapsed.
 fn plain(markup: &str) -> String {
-    let text = markup.replace("[[", "").replace("]]", "");
-    let text: String = text.chars().filter(|char| !matches!(char, '*' | '_' | '`')).collect();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    kastalia_domain::markup::plain(markup).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether bytes found in the graph under a clip's name start like an MP3 file, so another kind
+/// of file given that name is not added as speech.
+fn looks_like_mp3(bytes: &[u8]) -> bool {
+    bytes.len() <= 16 * 1024 * 1024 && (bytes.starts_with(b"ID3") || bytes.len() > 1 && bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0)
 }
 
 /// What went wrong, and what to do about it.
@@ -839,6 +918,9 @@ fn explain(error: &Error, mode: Mode) -> String {
         Error::Quota(_) => "Google's quota for this key is used up for now. Try again later.".to_owned(),
         Error::Network(_) => "Google cannot be reached. Check the connection and try again.".to_owned(),
         Error::InvalidRequest(message) => format!("Google refused the request: {message}"),
+        Error::Invalid(message) => format!("Check the text and try again: {message}."),
+        Error::Cache(_) => "This device's speech cache cannot be used. Check the free disk space and try again.".to_owned(),
+        Error::Server(_) | Error::Http(..) => "Google could not answer just now. Try again in a moment.".to_owned(),
         other => other.to_string(),
     }
 }

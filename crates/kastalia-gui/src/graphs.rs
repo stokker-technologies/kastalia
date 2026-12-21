@@ -338,6 +338,9 @@ impl Outliner {
         if let Some(agents) = self.settings.agents.remove(&old) {
             self.settings.agents.insert(renamed.name.clone(), agents);
         }
+        if let Some(pair) = self.settings.translate.remove(&old) {
+            self.settings.translate.insert(renamed.name.clone(), pair);
+        }
         if self.settings.graph.as_deref().is_some_and(|graph| graph.eq_ignore_ascii_case(name)) {
             self.settings.graph = Some(renamed.name.clone());
         }
