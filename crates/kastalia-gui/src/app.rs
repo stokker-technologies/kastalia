@@ -221,6 +221,9 @@ pub struct Outliner {
 
     /// The Add Bibliography Source dialog.
     pub(crate) source_form: crate::sources::SourceForm,
+
+    /// The Text to Speech and Translate dialogs.
+    pub(crate) voice: crate::voice::VoiceForm,
     pub(crate) page_list: crate::page_list::PageList,
     pub(crate) focus: FocusHandle,
     // The in-window menu bar; macOS shows the menus in the system bar instead.
@@ -405,6 +408,7 @@ impl Outliner {
         };
         let page_form = crate::page_settings::PageForm::new(window, cx);
         let source_form = crate::sources::SourceForm::new(window, cx);
+        let (voice, voice_subscriptions) = crate::voice::VoiceForm::new(window, cx);
         let page_list = crate::page_list::PageList::new(window, cx);
         let task_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter: #project, priority: high, deadline <= today+7d, words"));
@@ -432,6 +436,7 @@ impl Outliner {
             }),
         ];
         subscriptions.extend(page_form.fields().map(|field| cx.subscribe_in(&field, window, Self::on_page_field)));
+        subscriptions.extend(voice_subscriptions);
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
         let is_reader = reader.is_some();
         let settings = reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml")))).unwrap_or_default();
@@ -523,6 +528,7 @@ impl Outliner {
             title_input,
             page_form,
             source_form,
+            voice,
             page_list,
             task_filter,
             focus,
@@ -2104,6 +2110,8 @@ impl Render for Outliner {
             )
             .on_action(cx.listener(|this, _: &crate::unused::ShowUnusedFiles, window, cx| this.open_unused_files(window, cx)))
             .on_action(cx.listener(|this, _: &crate::sources::AddBibliographySource, window, cx| this.open_add_source(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::voice::TextToSpeech, window, cx| this.open_text_to_speech(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::voice::Translate, window, cx| this.open_translate(window, cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenTypstFolder, _, cx| this.open_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenUserTypstFolder, _, cx| this.open_user_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))

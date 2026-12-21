@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 // Third Party Imports
 use kastalia_bibliography::{Bibliography, Problem};
@@ -43,6 +44,8 @@ pub const LIB: &str = "lib.typ";
 pub const TEMPLATE: &str = "template.typ";
 pub const BIBLIOGRAPHY: &str = "bibliography.yml";
 pub const ANKI: &str = "anki.typ";
+/// Optional starting point for the graph's note kinds. Scaffolding leaves it alone.
+pub const ANKI_STARTER: &str = include_str!("anki-starter.typ");
 
 /// Reserved at the virtual root in every worker, including requests without a project.
 pub const HELPERS_PATH: &str = "kastalia.typ";
@@ -50,7 +53,12 @@ pub const HELPERS: &str = include_str!("kastalia.typ");
 
 const MAX_PATH_BYTES: usize = 4096;
 const MANIFEST: &str = "[package]\nname = \"kastalia\"\nversion = \"0.1.0\"\nentrypoint = \"lib.typ\"\n";
-const START: &str = "// Definitions here are available in blocks and PDF exports.\n// #let accent(body) = text(fill: blue, body)\n";
+const START: &str = "\
+// Definitions here are available in blocks and PDF exports.
+// #let accent(body) = text(fill: blue, body)
+// To show cards after creating anki.typ, uncomment the next line.
+// #import \"anki.typ\": *
+";
 
 /* === Type Aliases === */
 
@@ -65,12 +73,12 @@ pub struct Project {
     files: Files,
     templates: BTreeMap<String, String>,
     fingerprint: [u8; 32],
-    #[serde(skip)]
     snippet_fingerprint: [u8; 32],
+    without_anki: [u8; 32],
     #[serde(skip)]
     personal_sources: bool,
     #[serde(skip)]
-    bibliography: std::sync::Arc<Bibliography>,
+    bibliography: Arc<OnceLock<Bibliography>>,
     #[serde(skip)]
     pub skipped: Vec<String>,
 }
@@ -171,7 +179,7 @@ impl Project {
         let templates: BTreeMap<_, _> = candidates.into_iter().filter(|(_, path)| files.contains_key(path)).collect();
         let mut hash = Sha256::new();
         for (name, bytes) in &files {
-            if name == BIBLIOGRAPHY {
+            if name == BIBLIOGRAPHY || name == ANKI {
                 continue;
             }
             for part in [name.as_bytes(), bytes] {
@@ -184,35 +192,31 @@ impl Project {
             hash.update((path.len() as u64).to_le_bytes());
             hash.update(path.as_bytes());
         }
+        let without_anki = hash.clone().finalize().into();
+        if let Some(bytes) = files.get(ANKI) {
+            hash.update(ANKI);
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
         let snippet_fingerprint = hash.clone().finalize().into();
-        let bibliography = if let Some(bytes) = files.get(BIBLIOGRAPHY) {
+        if let Some(bytes) = files.get(BIBLIOGRAPHY) {
             hash.update(BIBLIOGRAPHY);
             hash.update([u8::from(personal_sources)]);
             hash.update(bytes);
-            match std::str::from_utf8(bytes) {
-                Ok(text) => Bibliography::read(text),
-                Err(e) => {
-                    let mut result = Bibliography::default();
-                    result.problems.push(Problem {
-                        key: None,
-                        line: None,
-                        message: e.to_string(),
-                    });
-                    result
-                }
-            }
-        } else {
-            Bibliography::default()
-        };
-        Ok(Self {
+        }
+        let project = Self {
             files,
             templates,
             snippet_fingerprint,
+            without_anki,
             personal_sources,
-            bibliography: bibliography.into(),
+            bibliography: Arc::default(),
             fingerprint: hash.finalize().into(),
             skipped,
-        })
+        };
+        // Populate the index before the UI's first cache lookup.
+        project.bibliography();
+        Ok(project)
     }
 
     pub fn files(&self) -> &Files {
@@ -230,7 +234,23 @@ impl Project {
 
     /// The effective sources, parsed once per overlay.
     pub fn bibliography(&self) -> &Bibliography {
-        &self.bibliography
+        // A selected worker snapshot normally goes straight to Typst. Only parse
+        // its subset if the caller uses that snapshot for a further selection.
+        self.bibliography.get_or_init(|| {
+            let Some(bytes) = self.files.get(BIBLIOGRAPHY) else { return Bibliography::default() };
+            match std::str::from_utf8(bytes) {
+                Ok(text) => Bibliography::read(text),
+                Err(e) => {
+                    let mut result = Bibliography::default();
+                    result.problems.push(Problem {
+                        key: None,
+                        line: None,
+                        message: e.to_string(),
+                    });
+                    result
+                }
+            }
+        })
     }
 
     /// Whether adding a graph bibliography would shadow the user's file.
@@ -243,14 +263,30 @@ impl Project {
         self.snippet_fingerprint
     }
 
+    /// Cache identity for snippets that did not access the optional card module.
+    pub fn without_anki(&self) -> [u8; 32] {
+        self.without_anki
+    }
+
     /// Worker snapshot containing only the selected entries of the bibliography.
     pub fn for_snippet(&self, yaml: Option<&str>) -> Self {
         let mut files: Files =
             self.files.iter().filter(|(path, _)| path.as_str() != BIBLIOGRAPHY).map(|(path, data)| (path.clone(), data.clone())).collect();
+        // Reuse the digest of all non-bibliography files, even for nested selections.
+        let mut hash = Sha256::new();
+        hash.update(self.snippet_fingerprint);
         if let Some(yaml) = yaml {
             files.insert(BIBLIOGRAPHY.into(), yaml.as_bytes().to_vec());
+            hash.update(BIBLIOGRAPHY);
+            hash.update(yaml);
         }
-        Self { files, ..Self::default() }
+        Self {
+            files,
+            fingerprint: hash.finalize().into(),
+            snippet_fingerprint: self.snippet_fingerprint,
+            without_anki: self.without_anki,
+            ..Self::default()
+        }
     }
 
     pub fn imports(&self) -> String {
@@ -612,6 +648,24 @@ mod tests {
     }
 
     #[test]
+    fn snippet_fingerprints() {
+        let project = |value| {
+            let graph = Folder {
+                files: Files::from([(LIB.into(), vec![value])]),
+                ..Folder::default()
+            };
+            Project::overlay(Folder::default(), graph).unwrap()
+        };
+        let a = project(b'a');
+        let first = a.for_snippet(Some("a: {type: Book}"));
+        let second = a.for_snippet(Some("b: {type: Book}"));
+        assert_ne!(first.fingerprint(), second.fingerprint());
+        assert_ne!(first.fingerprint(), a.for_snippet(None).fingerprint());
+        assert_ne!(a.for_snippet(None).fingerprint(), project(b'b').for_snippet(None).fingerprint());
+        assert_eq!(first.for_snippet(None).fingerprint(), a.for_snippet(None).fingerprint());
+    }
+
+    #[test]
     fn identical_graph_copy_changes_the_bibliography_origin() {
         let sources = || Folder {
             files: Files::from([(BIBLIOGRAPHY.into(), b"book: {type: Book}".to_vec())]),
@@ -699,6 +753,7 @@ mod tests {
         fs::write(graph.join("same.txt"), "graph").unwrap();
         scaffold(&graph).unwrap();
         assert!(!graph.join(TEMPLATE).exists());
+        assert!(!graph.join(ANKI).exists());
         let loaded = Project::load(&user, &graph).unwrap();
         assert_eq!(loaded.files()[LIB], b"#let graph = 2");
         assert_eq!(loaded.files()["same.txt"], b"graph");

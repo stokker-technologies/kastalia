@@ -6342,6 +6342,7 @@ dependencies = [
  "kastalia-transport",
  "kastalia-typst",
  "kastalia-update",
+ "kastalia-voice",
  "notify-rust",
  "regex",
  "robius-authentication",
@@ -6397,6 +6398,7 @@ dependencies = [
  "kastalia-typst",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "typst",
@@ -6608,6 +6610,22 @@ version = "0.1.8"
 dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kastalia-voice"
+version = "0.1.8"
+dependencies = [
+ "base64 0.22.1",
+ "lru 0.19.2",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

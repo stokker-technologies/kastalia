@@ -134,6 +134,12 @@ pub enum Action {
     /// Opens the dialog that adds a source to the graph's bibliography.
     AddSource,
 
+    /// Opens Text to Speech, which adds a spoken clip under the block.
+    Speak,
+
+    /// Opens Translate, which inserts a translation at the caret.
+    Translate,
+
     /// Asks for a name and makes the block a template.
     MakeTemplate,
 
@@ -311,6 +317,15 @@ impl Default for Commands {
                     "typst/bibliography.yml",
                     Action::AddSource,
                 ),
+                command(
+                    "text-to-speech",
+                    "Text to Speech",
+                    Group::Insert,
+                    &["tts", "speak", "audio", "pronunciation", "voice"],
+                    "Add Spoken Audio",
+                    Action::Speak,
+                ),
+                command("translate", "Translate", Group::Insert, &["translation", "language"], "Insert a Translation", Action::Translate),
                 command("audio", "Audio", Group::Insert, &["recording", "sound"], "Add a Recording", Action::Attach(FileKind::Audio)),
                 command("video", "Video", Group::Insert, &["movie", "film"], "Add a Video", Action::Attach(FileKind::Video)),
                 command("timestamp", "Insert Timestamp", Group::Insert, &["time", "timecode"], "#time( … )", Action::Timestamp),
@@ -465,6 +480,8 @@ impl Outliner {
             Action::Attach(_)
             | Action::Task(_)
             | Action::AddSource
+            | Action::Speak
+            | Action::Translate
             | Action::MakeTemplate
             | Action::Template(_)
             | Action::Prefix(_)
@@ -495,6 +512,12 @@ impl Outliner {
         if command.action == Action::AddSource {
             self.commit_text(window, cx);
             self.open_add_source(window, cx);
+        }
+        if command.action == Action::Speak {
+            self.open_text_to_speech(window, cx);
+        }
+        if command.action == Action::Translate {
+            self.open_translate(window, cx);
         }
         if command.action == Action::MakeTemplate
             && let Some(block) = self.editing

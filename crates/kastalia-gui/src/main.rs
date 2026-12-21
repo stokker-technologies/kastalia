@@ -102,6 +102,7 @@ mod unused;
 mod updates;
 mod views;
 mod vim;
+mod voice;
 mod welcome;
 mod whats_new;
 mod zoom;

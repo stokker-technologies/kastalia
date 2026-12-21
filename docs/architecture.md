@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is twenty-two crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
+Kastalia is twenty-three crates with dependencies pointing down the list, plus the client SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -10,6 +10,7 @@ Kastalia is twenty-two crates with dependencies pointing down the list, plus the
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `kastalia-media` | Local audio decoding, mixing, resampling and device output |
+| `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
 | `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
@@ -294,7 +295,7 @@ The app calls `kastalia_export::worker::dispatch()` at startup before normal ini
 PDF and figure compilation runs in a separate `--render-pdf` process with a 30-second
 deadline and a 1536 MiB allocation limit. The parent prepares a document and passes its
 images and project bytes through pipes. The worker imports the built-in helpers, the
-libraries and finally the template. A missing template leaves the default in force.
+libraries, the effective `anki.typ` and finally the template. A missing template leaves the default in force.
 
 ## Bibliography
 
@@ -322,7 +323,7 @@ Typst, which the view centres on a line of its own. In the app's process formula
 an unescaped `#` is refused there, so typesetting one always finishes. Formulas that use code and
 Typst function calls go to `kastalia_math::snippet` instead, which typesets them in a worker, the
 app's own executable started with `--render-typst`, in a world with only the supplied project files and no packages, network
-or clock. The worker is stopped after 3 seconds, and it arms the app's global allocator
+or clock. A snippet has a 3-second deadline, and the worker arms the app's global allocator
 (`snippet::Limited`, which only reads one atomic per allocation until armed) so an allocation
 past 512 MB ends it. Its answer is a coloured image on the text's baseline, kept per project fingerprint, source, size,
 scale and ink; the GUI's `snippet` module asks for missing ones off the UI thread. The
@@ -331,6 +332,10 @@ theme colour, so a frame that draws a block again only looks both up; a new wind
 cache limit hands the old images back to the window. Formulas are set 1.2 times the text size so
 their lowercase matches Roboto's x-height. The math font is bundled, so nothing is fetched or read
 from the system.
+
+`Snippets::evaluate` uses the same worker to compile up to 64 independent blocks per batch
+and read labelled [Anki notes](typst.md#anki-notes) in document order. The deadline grows
+with the batch up to 15 seconds, and the cache keys each result by source, helpers and project.
 
 ## Export
 
@@ -608,7 +613,7 @@ other desktop apps, and carries nothing specific to any organization.
 
 ## Next Steps
 
-Flashcards and spaced repetition are out of scope.
+Card review and spaced repetition stay in Anki.
 
 - Expose the graph service to plugins through Harmos operations ([design](plugins.md)).
 - Group multi-step commands, such as split, into one undo step.
