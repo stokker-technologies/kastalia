@@ -4,9 +4,10 @@
 the `kastalia-plugins` manifest parser, and the [Rust guest SDK](../sdk/plugin-rust)
 with an AnkiConnect probe. PR 2 adds a headless development host behind
 `kastalia-plugins/runtime`. PR 3 adds the engine API for [own properties](#properties-and-history)
-and separates personal and external history. The GUI does not yet load plugins. Only `ShowMessage`
-is served today. Other admitted calls return “not available yet”. The graph,
-HTTP, settings sync, UI and distribution sections describe planned behavior.
+and separates personal and external history. PR 4 adds synced graph preferences,
+device-local credentials and the `GetSettings` handler. The GUI does not yet
+load plugins. The host serves `ShowMessage` and `GetSettings`. Other admitted
+calls return “not available yet”.
 
 ## Try the Rust guest
 
@@ -126,11 +127,6 @@ A copied graph cannot inherit approval from its id. Ask again when permissions
 widen, the publisher changes or executable trust changes. Agent approval grants
 no plugin access. Disallow guest-to-guest calls in v1.
 
-Sync typed settings through workspace edits and a versioned graph register, with
-graph format compatibility checks. Project validated values into the per-graph
-Harmos manager. A synced value cannot change a grant, endpoint or executable.
-Keep secrets in the OS keychain behind narrowly scoped host actions.
-
 Each network entry names an exact scheme, host, port and method. V1 serves POST
 at `/` only. Generic JSON APIs may add `json = { field = "op", values = ["read"] }`.
 The host must parse the body before sending and reject missing, duplicate, non-string
@@ -144,6 +140,42 @@ Build the URL from the grant. Disable proxies, redirects, cookies, arbitrary
 headers and transparent decompression. Prevent DNS resolution from bypassing
 loopback restrictions. Bound reads while streaming. Initial budgets are 12 MiB
 per request, 4 MiB per response, one second to connect and ten seconds overall.
+
+## Graph settings
+
+Use the current installed manifest from `Manager::list` for the Settings form.
+On the workspace thread, `Manifest::list_settings(&workspace)` returns one
+`Preference` per declaration in order, including its title, type and default
+via `field`, its effective `value`, whether an override exists and a diagnostic
+for invalid data. Call `set_setting(&mut workspace, id, value)` to save an
+explicit choice or `reset_setting(&mut workspace, id)` to follow the default
+again. Both are personal edits. Undo and redo use the same version guards as
+other choices. A guest cannot write preferences through the host API.
+
+Each schema declares 1–32 fields. Identifiers are at most 128 ASCII bytes.
+Text accepts up to 4,094 UTF-8 bytes without NUL or carriage returns. Flags
+are booleans and integers are signed 64-bit values. The same checks apply to
+defaults, user input and synced data. Keep the schema number for compatible
+changes. Incrementing it starts a fresh set of fields and preserves the old
+ones for peers and rollback. Absent fields use their defaults. Invalid values
+produce a diagnostic without their contents and fall back without a repair edit.
+
+The guest registers matching Harmos `SettingsDeclarations` including names,
+titles and typed defaults in manifest order. See the [guest fixture](../crates/kastalia-plugins/examples/guest_fixture.rs).
+Kastalia validates the declarations at install and projects effective values
+into the guest's private Harmos entry on activation and before each command.
+Each `GetSettings` in a command sees the same snapshot. A guest without a
+schema receives version zero and an empty list. Rebuilding the in-memory
+entry when its receipt budget fills keeps the graph authoritative.
+
+Settings are untrusted guest data. They never supply grants, network routing,
+component bytes or initialization configuration. Never declare a credential
+as a field. For an optional key such as AnkiConnect's, use the host-only
+`Manager::set_secret`, `has_secret` and `clear_secret` with the installed
+package id. The registry keychain holds one credential per local registration,
+graph and plugin installation. Check the returned `Saved` to warn when only
+session storage is available. Uninstall attempts deletion and reports cleanup
+failures. A fresh install gets a new key. No guest operation exposes the secret.
 
 ## Runtime and lifecycle
 
@@ -164,7 +196,7 @@ the larger host operations.
 ### Local development API
 
 1. Call `runtime::Manager::open` with the app data directory, stable local
-   registration, graph id and explicit developer mode. Retain the notice receiver.
+   registration, `workspace.plugin_settings()` and explicit developer mode. Retain the notice receiver.
    Only one manager may own that registration and graph at a time.
    Call `take_diagnostics` after opening to see which enabled packages failed
    startup. They remain installed and inactive. Repair and reload them or
@@ -201,6 +233,10 @@ The local registry lives at `plugins/<graph-scope>/registry.json` beneath app
 data. The scope hashes the local registration and graph id together. Each
 release has a digest-named directory under `packages/<id>/`. On startup Kastalia
 rechecks the snapshot and reconstructs the Harmos entry from the saved bytes.
+If an installed manifest fails validation, `list` marks that release as
+incompatible and `take_diagnostics` reports its digest and the reason.
+An incompatible current release stays disabled and can be uninstalled.
+An incompatible pending or previous release leaves the current one running.
 
 ### Runtime verification
 
@@ -294,8 +330,7 @@ Verify before unpacking. Cap archives at 32 MiB compressed, 64 MiB expanded and
 compression. Stage and activate atomically. Unsigned development installs require
 developer mode, a warning, separate trust, a digest snapshot and explicit reload.
 
-PRs 3–5 add property isolation, synced settings and host
-adapters. PRs 6–7 add desktop commands, settings and feedback. PRs 8–11 cover
+PR 5 adds the remaining host adapters. PRs 6–7 add desktop commands, settings and feedback. PRs 8–11 cover
 review, guarded revert and signed distribution. V1 has no background retry.
 PR 12 adds coalesced post-commit events, suppression of self-generated events
 and bounded local retry with reconciliation of uncertain Anki outcomes.

@@ -13,15 +13,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use harmos_protocol::model::{self, setting_value};
+use harmos_protocol::model;
 use harmos_runtime::guest::{PluginGeneration, PluginScope};
 use harmos_runtime::operations::{ExecutionContext, Lane, ProtobufOperation, Registration, ServingError, Visibility};
 use kastalia_protocol::plugin::{DESCRIPTORS, v1};
 use prost::Message;
 use tokio::sync::{Notify, mpsc};
 
+use crate::Manifest;
 use crate::runtime::{Error, Notice, Result};
-use crate::{Manifest, Value};
 
 /* === Constants === */
 
@@ -31,7 +31,7 @@ const HOST: &str = "kastalia.host.v1.HostService/";
 /* === Macros === */
 
 macro_rules! operations {
-    ($($name:ident($request:ident, $response:ident)),+ $(,)?) => {
+    ($($name:ident($request:ident, $response:ident, $handler:ident)),+ $(,)?) => {
         $(
             struct $name;
 
@@ -44,8 +44,9 @@ macro_rules! operations {
                 const VISIBILITY: Visibility = Visibility::Public;
 
                 async fn run(context: ExecutionContext, request: Self::Request, _: &()) -> std::result::Result<Self::Response,ServingError> {
-                    serve(&context, Self::ID, &request).map_err(|e| ServingError::Native(Arc::new(e)))?;
-                    Ok(Self::Response::default())
+                    authorize(&context, Self::ID)
+                        .and_then(|command| $handler(command, Self::ID, request))
+                        .map_err(|e| ServingError::Native(Arc::new(e)))
                 }
             }
         )+
@@ -56,17 +57,23 @@ macro_rules! operations {
 }
 
 operations! {
-    HttpPostJson(HttpPostJsonRequest,HttpPostJsonResponse),
-    ReadAttachment(ReadAttachmentRequest,ReadAttachmentResponse),
-    EvaluateAnkiNotes(EvaluateAnkiNotesRequest,EvaluateAnkiNotesResponse),
-    GetOwnProperties(GetOwnPropertiesRequest,GetOwnPropertiesResponse),
-    SetOwnProperties(SetOwnPropertiesRequest,SetOwnPropertiesResponse),
-    GetSettings(GetSettingsRequest,GetSettingsResponse),
-    SetBadge(SetBadgeRequest,SetBadgeResponse),
-    ShowMessage(ShowMessageRequest,ShowMessageResponse),
+    HttpPostJson(HttpPostJsonRequest,HttpPostJsonResponse, unavailable),
+    ReadAttachment(ReadAttachmentRequest,ReadAttachmentResponse, unavailable),
+    EvaluateAnkiNotes(EvaluateAnkiNotesRequest,EvaluateAnkiNotesResponse, unavailable),
+    GetOwnProperties(GetOwnPropertiesRequest,GetOwnPropertiesResponse, unavailable),
+    SetOwnProperties(SetOwnPropertiesRequest,SetOwnPropertiesResponse, unavailable),
+    GetSettings(GetSettingsRequest,GetSettingsResponse, get_settings),
+    SetBadge(SetBadgeRequest,SetBadgeResponse, unavailable),
+    ShowMessage(ShowMessageRequest,ShowMessageResponse, show_message),
 }
 
 /* === Structs === */
+
+/// A command's settings travel with its authenticated activation. No guest request selects a package.
+pub(crate) struct Invocation {
+    pub active: Arc<Activation>,
+    pub settings: v1::GetSettingsResponse,
+}
 
 pub(crate) struct Activation {
     pub manifest: Manifest,
@@ -90,9 +97,10 @@ impl Activation {
 
 /* === Private Functions === */
 
-fn serve(context: &ExecutionContext, id: &str, request: &dyn std::any::Any) -> Result<()> {
+fn authorize<'a>(context: &'a ExecutionContext, id: &str) -> Result<&'a Invocation> {
     let scope = context.resource::<PluginScope>().map_err(|_| Error::Denied("missing caller scope"))?;
-    let active = context.call.get::<Arc<Activation>>().ok_or(Error::Denied("missing activation"))?;
+    let command = context.call.get::<Invocation>().ok_or(Error::Denied("missing activation"))?;
+    let active = &command.active;
     if !scope.is_ready()
         || scope.owner() != active.manifest.guest
         || scope.generation() != active.generation
@@ -100,22 +108,36 @@ fn serve(context: &ExecutionContext, id: &str, request: &dyn std::any::Any) -> R
     {
         return Err(Error::Denied("unauthorized caller"));
     }
+    if !active.live() {
+        return Err(Error::Denied("revoked activation"));
+    }
+    Ok(command)
+}
+
+fn unavailable<Q, R>(_: &Invocation, id: &str, _: Q) -> Result<R> {
+    Err(Error::Unavailable(id.to_owned()))
+}
+
+fn get_settings(command: &Invocation, _: &str, _: v1::GetSettingsRequest) -> Result<v1::GetSettingsResponse> {
+    Ok(command.settings.clone())
+}
+
+fn show_message(command: &Invocation, _: &str, message: v1::ShowMessageRequest) -> Result<v1::ShowMessageResponse> {
+    let active = &command.active;
     let sender = active.notices.lock().expect("notice sender");
     let sender = sender.as_ref().ok_or(Error::Denied("revoked activation"))?;
-    let Some(message) = request.downcast_ref::<v1::ShowMessageRequest>() else {
-        return Err(Error::Unavailable(id.to_owned()));
-    };
     if message.text.len() > 4096 || message.text.contains(char::is_control) || message.severity() == v1::Severity::Unspecified {
         return Err(Error::Denied("invalid message"));
     }
     sender
         .try_send(Notice {
             package: active.manifest.id.clone(),
-            guest: scope.owner().into(),
-            generation: scope.generation().get(),
-            message: message.clone(),
+            guest: active.manifest.guest.clone(),
+            generation: active.generation.get(),
+            message,
         })
-        .map_err(|_| Error::Denied("notice channel unavailable"))
+        .map_err(|_| Error::Denied("notice channel unavailable"))?;
+    Ok(v1::ShowMessageResponse {})
 }
 
 fn allowed(manifest: &Manifest, id: &str) -> bool {
@@ -173,18 +195,11 @@ pub(crate) fn verify(manifest: &Manifest, guest: &harmos_protocol::plugin::Guest
             let expected: Vec<_> = settings
                 .fields
                 .iter()
-                .map(|field| {
-                    let value = match &field.default {
-                        Value::Text(v) => setting_value::Value::Text(v.clone()),
-                        Value::Flag(v) => setting_value::Value::Flag(*v),
-                        Value::Integer(v) => setting_value::Value::Integer(*v),
-                    };
-                    model::SettingDeclaration {
-                        name: field.id.clone(),
-                        title: field.title.clone(),
-                        default: Some(model::SettingValue { value: Some(value) }),
-                        ..Default::default()
-                    }
+                .map(|field| model::SettingDeclaration {
+                    name: field.id.clone(),
+                    title: field.title.clone(),
+                    default: Some(field.default.harmos()),
+                    ..Default::default()
                 })
                 .collect();
             if actual.values != expected {
@@ -218,11 +233,9 @@ mod tests {
         let mut forged = CallContext::default();
         forged.insert(String::from("fixture")).unwrap();
         let context = ExecutionContext::new(ResourceSet::new(), forged);
-        let message = v1::ShowMessageRequest {
-            severity: v1::Severity::Info as i32,
-            text: "plugin:fixture".into(),
-        };
-        assert!(matches!(serve(&context, ShowMessage::ID, &message), Err(Error::Denied("missing caller scope"))));
+        for id in [ShowMessage::ID, GetSettings::ID] {
+            assert!(matches!(authorize(&context, id), Err(Error::Denied("missing caller scope"))));
+        }
     }
 
     #[test]

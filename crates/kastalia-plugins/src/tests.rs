@@ -177,6 +177,8 @@ fn rejects_ambiguous_contributions_and_invalid_defaults() {
         ("palette", "unknown"),
         ("slash = \"anki-probe\"", "slash = '/probe'"),
         ("schema = 1", "schema = 0"),
+        ("id = \"deck\"", &format!("id = '{}'", "a".repeat(129))),
+        ("default = \"Default\"", &format!("default = '{}'", "a".repeat(4095))),
         ("default = false", "default = 'false'"),
         ("id = \"deck\"", "id = 'limit'"),
         ("[[contributes.badges]]", "[[contributes.badges]]\nid = 'sync'\n[[contributes.badges]]"),

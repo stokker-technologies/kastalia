@@ -7,7 +7,7 @@
  * ***
  */
 
-// Reserved block properties owned by a plugin package.
+// Reserved block properties and graph settings owned by a plugin package.
 
 /* === Modules === */
 
@@ -21,7 +21,7 @@ use std::collections::HashSet;
 // Third Party Imports
 
 // Local Imports
-use crate::{Error, Graph, Node, NodeId, Op, Patch, Property, PropertyKind, SetValue};
+use crate::{CreateNode, Error, Graph, Kind, Node, NodeId, Op, Patch, Property, PropertyKind, SetValue};
 
 /* === Constants === */
 
@@ -38,6 +38,9 @@ const ENTRY_OVERHEAD: usize = 64;
 /* === Type Aliases === */
 
 /* === Structs === */
+
+/// A graph preference cannot collide with a device/card member or address another node.
+pub struct SettingKey(String);
 
 /// Identity supplied by the host, never taken from a guest request.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +63,52 @@ pub struct Entry {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl SettingKey {
+    pub fn new(package: &str, schema: u32, field: &str) -> Result<Self, Error> {
+        if !package.contains('.')
+            || !package.split('.').all(segment)
+            || schema == 0
+            || !field.starts_with(|c: char| c.is_ascii_lowercase())
+            || !field.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(Error::PluginProperty("invalid setting key"));
+        }
+        Ok(Self(format!("plugin/settings/{package}/{schema}/{field}")))
+    }
+
+    pub fn read<'a>(&self, graph: &'a Graph, graph_id: NodeId) -> Result<Option<&'a str>, Error> {
+        let owner = NodeId::project(graph_id);
+        let Some(node) = graph.node(owner).or_else(|| graph.tombstone(owner)) else { return Ok(None) };
+        if node.kind != Kind::Page {
+            return Err(Error::PluginProperty("invalid settings carrier"));
+        }
+        match node.properties.get(&self.0) {
+            None => Ok(None),
+            Some(p) if p.kind == PropertyKind::Text && valid_value(&p.value) => Ok(Some(&p.value)),
+            Some(_) => Err(Error::PluginProperty("invalid setting value")),
+        }
+    }
+
+    pub fn patch(&self, graph: &Graph, graph_id: NodeId, value: Option<String>) -> Result<Patch, Error> {
+        if value.as_deref().is_some_and(|s| !valid_value(s)) {
+            return Err(Error::PluginProperty("invalid setting value"));
+        }
+        let owner = NodeId::project(graph_id);
+        let mut ops = Vec::new();
+        match graph.node(owner).or_else(|| graph.tombstone(owner)) {
+            Some(node) if node.kind != Kind::Page => return Err(Error::PluginProperty("invalid settings carrier")),
+            None => ops.push(Op::Create(CreateNode::project(graph_id))),
+            _ => {}
+        }
+        ops.push(Op::Value(SetValue {
+            node: owner,
+            key: self.0.clone(),
+            value: value.map(|value| Property { kind: PropertyKind::Text, value }),
+        }));
+        Ok(Patch { ops })
+    }
+}
 
 impl Node {
     /// Properties available to ordinary readers and copies, including multi-valued members.

@@ -15,7 +15,9 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::Path;
 
+use kastalia_domain::{NodeId, plugin::SettingKey};
 use kastalia_protocol::plugin::v1::{InvokeCommandRequest, Surface};
+use kastalia_runtime::Workspace;
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 
@@ -23,6 +25,7 @@ use crate::grants::{Plugin, Registry, Release};
 use crate::host;
 use crate::package::{COMPONENT, MIB, Package};
 use crate::runtime::{Diagnostic, Error, Manager};
+use crate::{Manifest, Value};
 
 /* === Constants === */
 
@@ -47,6 +50,9 @@ surfaces=["palette"]
 id="spin"
 title="Loop"
 surfaces=["palette"]
+[contributes.settings]
+schema=1
+fields=[{id="deck", title="Deck", type="text", default="Default"}]
 "#;
 
 /* === Private Functions === */
@@ -203,12 +209,22 @@ fn broken_startup() {
     let mut plugin = Plugin::new(Release::new(&package)).unwrap();
     plugin.approve(&package.digest()).unwrap();
     plugin.enabled = true;
-    let mut registry = Registry::open(root.path(), "here", "g").unwrap();
+    let workspace = Workspace::open_in_memory().unwrap();
+    let graph_id = workspace.store().graph_id().to_string();
+    let mut registry = Registry::open(root.path(), "here", &graph_id).unwrap();
     registry.save(ID, Some(plugin)).unwrap();
     drop(registry);
 
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-        let (manager, _) = Manager::open(root.path().into(), "here".into(), "g".into(), true).await.unwrap();
+        let (manager, _) = Manager::open_with_secrets(
+            root.path().into(),
+            "here".into(),
+            workspace.plugin_settings(),
+            true,
+            std::sync::Arc::new(kastalia_registry::Session::default()),
+        )
+        .await
+        .unwrap();
         assert!(matches!(manager.take_diagnostics().await.as_slice(),
             [Diagnostic::Startup { package, error: Error::Io(_) }] if package == ID));
         assert!(matches!(manager.invoke(ID, command("say")).await, Err(Error::Denied(_))));
@@ -223,14 +239,357 @@ fn broken_startup() {
 }
 
 #[test]
+fn incompatible_releases() {
+    let root = temp();
+    let workspace = Workspace::open_in_memory().unwrap();
+    let mut registry = Registry::open(root.path(), "here", &workspace.store().graph_id().to_string()).unwrap();
+    let release = |manifest, digit: &str| Release {
+        manifest,
+        digest: digit.repeat(64),
+        incompatible: None,
+    };
+    let mut old = preferences();
+    old.contributes.settings.as_mut().unwrap().fields[0].default = Value::Text("x".repeat(4095));
+    let mut installed = Plugin::new(release(old, "a")).unwrap();
+    installed.approve(&"a".repeat(64)).unwrap();
+    installed.enabled = true;
+    registry.save(ID, Some(installed)).unwrap();
+    let package = registry.packages().join(ID);
+    fs::create_dir_all(&package).unwrap();
+
+    let mut valid = preferences();
+    valid.id = "other.plugin".into();
+    valid.guest = "other".into();
+    let mut other = Plugin::new(release(valid.clone(), "b")).unwrap();
+    other.approve(&"b".repeat(64)).unwrap();
+    other.enabled = true;
+    let fields = &mut valid.contributes.settings.as_mut().unwrap().fields;
+    while fields.len() < 33 {
+        fields.push(crate::Setting {
+            id: format!("field_{}", fields.len()),
+            ..fields[0].clone()
+        });
+    }
+    other.pending = Some(release(valid.clone(), "c"));
+    other.previous = Some(release(valid, "d"));
+    registry.save("other.plugin", Some(other)).unwrap();
+    drop(registry);
+
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let (manager, _) = Manager::open_with_secrets(
+            root.path().into(),
+            "here".into(),
+            workspace.plugin_settings(),
+            true,
+            std::sync::Arc::new(kastalia_registry::Session::default()),
+        )
+        .await
+        .unwrap();
+        let diagnostics = manager.take_diagnostics().await;
+        assert_eq!(diagnostics.iter().filter(|d| matches!(d, Diagnostic::Incompatible { .. })).count(), 3);
+        // Only the compatible current release tries to load its (missing) snapshot.
+        assert!(diagnostics.iter().any(|d| matches!(d, Diagnostic::Startup { package, .. } if package == "other.plugin")));
+        assert_eq!(diagnostics.len(), 4);
+        let plugins = manager.list().await;
+        let old = plugins.iter().find(|p| p.current.manifest.id == ID).unwrap();
+        assert!(!old.enabled && old.current.incompatible.is_some());
+        assert!(diagnostics.iter().any(|d| matches!(d, Diagnostic::Incompatible { package, digest, reason }
+            if package == ID && digest == &old.current.digest && !reason.is_empty())));
+        assert!(matches!(manager.enable(ID).await, Err(Error::Denied(_))));
+        assert!(matches!(manager.approve("other.plugin", &"c".repeat(64)).await, Err(Error::Denied(_))));
+        manager.uninstall(ID).await.unwrap();
+        assert!(!package.exists());
+        let remaining = manager.list().await;
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].enabled && remaining[0].current.incompatible.is_none());
+        manager.uninstall("other.plugin").await.unwrap();
+        manager.close().await.unwrap();
+    });
+}
+
+#[test]
 fn disabled_development() {
+    let workspace = Workspace::open_in_memory().unwrap();
     let root = temp();
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-        let (manager, _) = Manager::open(root.path().into(), "here".into(), "g".into(), false).await.unwrap();
+        let (manager, _) = Manager::open(root.path().into(), "here".into(), workspace.plugin_settings(), false).await.unwrap();
         assert!(matches!(manager.install_local(root.path().into()).await, Err(Error::Denied(_))));
         assert!(manager.uninstall("../escape").await.is_err());
         manager.close().await.unwrap();
     });
+}
+
+pub(crate) fn preferences() -> Manifest {
+    Manifest::parse(&SOURCE.replace(
+        "default=\"Default\"}]",
+        r#"default="Default"},
+        {id="sync", title="Sync", type="flag", default=false},
+        {id="limit", title="Limit", type="integer", default=10}]"#,
+    ))
+    .unwrap()
+}
+
+#[test]
+fn personal_settings() {
+    let manifest = preferences();
+    let mut ws = Workspace::open_in_memory().unwrap();
+    let defaults = manifest.list_settings(&ws).unwrap();
+    assert!(defaults.iter().all(|p| p.value == p.field.default && !p.overridden && p.diagnostic.is_none()));
+    assert!(manifest.set_setting(&mut ws, "sync", Value::Text("true".into())).is_err());
+    assert!(manifest.set_setting(&mut ws, "deck", Value::Text("x".repeat(4095))).is_err());
+    for id in ["grant", "module", "endpoint", "anki_key", "deck/other"] {
+        assert!(manifest.set_setting(&mut ws, id, Value::Text("x".into())).is_err());
+        assert!(manifest.reset_setting(&mut ws, id).is_err());
+    }
+    assert_eq!(ws.revision(), 0);
+    manifest.set_setting(&mut ws, "sync", Value::Flag(true)).unwrap();
+    assert!(ws.read(|g| g.pages().is_empty()));
+    let log = ws.store().changes_since(0).unwrap();
+    assert_eq!(log.len(), 2);
+    assert!(log.iter().all(|r| r.actor == "local" && r.batch == log[0].batch));
+    assert!(!ws.undo_as("plugin:registry.json").unwrap());
+    assert!(ws.undo().unwrap());
+    assert_eq!(manifest.list_settings(&ws).unwrap(), defaults);
+    assert!(ws.read(|g| g.node(NodeId::project(ws.store().graph_id())).is_some()));
+    assert!(!ws.undo().unwrap());
+    assert!(ws.redo().unwrap());
+    manifest.reset_setting(&mut ws, "sync").unwrap();
+    assert_eq!(manifest.list_settings(&ws).unwrap(), defaults);
+    assert!(ws.undo().unwrap());
+    assert_eq!(manifest.list_settings(&ws).unwrap()[1].value, Value::Flag(true));
+    assert!(ws.redo().unwrap());
+    assert_eq!(manifest.list_settings(&ws).unwrap(), defaults);
+}
+
+#[test]
+fn viewer_settings() {
+    let manifest = preferences();
+    let mut ws = Workspace::open_in_memory().unwrap();
+    let link = ws.store_mut().add_link("host", "account").unwrap();
+    let role = |ws: &mut Workspace, role| ws.store_mut().connected(link, "one", 0, role, "graph").unwrap();
+    role(&mut ws, "viewer");
+    assert!(matches!(manifest.set_setting(&mut ws, "sync", Value::Flag(true)), Err(Error::Workspace(kastalia_runtime::Error::ReadOnly))));
+    assert!(manifest.reset_setting(&mut ws, "sync").is_err());
+    assert_eq!(ws.revision(), 0);
+    assert!(ws.store().unsent(link, 10).unwrap().is_empty());
+
+    role(&mut ws, "editor");
+    manifest.set_setting(&mut ws, "sync", Value::Flag(true)).unwrap();
+    let before = ws.store().last_change().unwrap();
+    role(&mut ws, "viewer");
+    assert!(matches!(ws.undo(), Err(kastalia_runtime::Error::ReadOnly)));
+    assert_eq!(ws.store().last_change().unwrap(), before);
+    role(&mut ws, "editor");
+    assert!(ws.undo().unwrap());
+    let before = ws.store().last_change().unwrap();
+    role(&mut ws, "viewer");
+    assert!(matches!(ws.redo(), Err(kastalia_runtime::Error::ReadOnly)));
+    assert_eq!(ws.store().last_change().unwrap(), before);
+    role(&mut ws, "editor");
+    assert!(ws.redo().unwrap());
+    assert_eq!(manifest.list_settings(&ws).unwrap()[1].value, Value::Flag(true));
+}
+
+#[test]
+fn late_carrier() {
+    let manifest = preferences();
+    let mut a = Workspace::open_in_memory().unwrap();
+    let mut b = Workspace::open_in_memory().unwrap();
+    b.store_mut().adopt_graph_id(a.store().graph_id()).unwrap();
+    manifest.set_setting(&mut a, "deck", Value::Text("Remote".into())).unwrap();
+    let remote = a.store().unsent(1, 10).unwrap();
+    b.apply_remote(None, &remote[1..]).unwrap();
+    assert!(!manifest.list_settings(&b).unwrap()[0].overridden);
+    manifest.set_setting(&mut b, "deck", Value::Text("Local".into())).unwrap();
+    assert!(b.undo().unwrap());
+    b.apply_remote(None, &remote[..1]).unwrap();
+    a.apply_remote(None, &b.store().unsent(1, 10).unwrap()).unwrap();
+    assert_eq!(manifest.list_settings(&b).unwrap()[0].value, Value::Text("Remote".into()));
+    assert_eq!(manifest.list_settings(&a).unwrap(), manifest.list_settings(&b).unwrap());
+}
+
+#[test]
+fn malformed_properties() {
+    use kastalia_protocol::model::v1::{Date, op::Op, property_value::Value as Wire};
+
+    let manifest = preferences();
+    let dir = temp();
+    let path = dir.path().join("graph.db");
+    let mut sender = Workspace::open_in_memory().unwrap();
+    let mut ws = Workspace::open(&path).unwrap();
+    ws.store_mut().adopt_graph_id(sender.store().graph_id()).unwrap();
+    manifest.set_setting(&mut sender, "sync", Value::Flag(true)).unwrap();
+    manifest.set_setting(&mut sender, "deck", Value::Text("Cards".into())).unwrap();
+    let mut remote = sender.store().unsent(1, 10).unwrap();
+    let invalid = [Wire::Node("b:true".into()), Wire::Date(Date { year: -1, month: 13, day: 0 })];
+    for (envelope, value) in remote[1..].iter_mut().zip(invalid) {
+        let Some(Op::Value(write)) = &mut envelope.op.op else { panic!("expected a setting") };
+        write.value.as_mut().unwrap().value = Some(value);
+    }
+    ws.apply_remote(None, &remote).unwrap();
+    let fallback = manifest.list_settings(&ws).unwrap();
+    assert!(fallback[..2].iter().all(|p| p.diagnostic.is_some() && p.value == p.field.default));
+    ws.close().unwrap();
+    let mut ws = Workspace::open(&path).unwrap();
+    assert_eq!(manifest.list_settings(&ws).unwrap(), fallback);
+    for (field, original) in ["sync", "deck"].into_iter().zip(&remote[1..]) {
+        manifest.reset_setting(&mut ws, field).unwrap();
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.store().unsent(1, 10).unwrap().last().unwrap().op, original.op);
+    }
+    let mut peer = Workspace::open_in_memory().unwrap();
+    peer.store_mut().adopt_graph_id(ws.store().graph_id()).unwrap();
+    peer.apply_remote(None, &ws.store().unsent(1, 10).unwrap()).unwrap();
+    assert_eq!(manifest.list_settings(&peer).unwrap(), fallback);
+}
+
+#[test]
+fn existing_project() {
+    let dir = temp();
+    let project = dir.path().join("typst");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("lib.typ"), "hello").unwrap();
+    let db = dir.path().join("graph.db");
+    let user = dir.path().join("user");
+    let mut ws = Workspace::open(&db).unwrap();
+    ws.sync_project(&user, false).unwrap();
+    let owner = NodeId::project(ws.store().graph_id());
+    let files = ws.read(|g| g.node(owner).unwrap().files.clone());
+    assert!(!files.is_empty());
+    ws.close().unwrap();
+
+    let mut ws = Workspace::open(&db).unwrap();
+    let before = ws.store().last_change().unwrap();
+    let manifest = preferences();
+    let defaults = manifest.list_settings(&ws).unwrap();
+    assert!(defaults.iter().all(|p| !p.overridden));
+    manifest.set_setting(&mut ws, "deck", Value::Text("Cards".into())).unwrap();
+    assert_eq!(ws.store().changes_since(before).unwrap().len(), 1);
+    assert!(ws.undo().unwrap());
+    assert_eq!(manifest.list_settings(&ws).unwrap(), defaults);
+    assert_eq!(ws.read(|g| g.node(owner).unwrap().files.clone()), files);
+}
+
+#[test]
+fn concurrent_settings() {
+    let dir = temp();
+    let path = dir.path().join("graph.db");
+    let manifest = preferences();
+    let mut a = Workspace::open(&path).unwrap();
+    let mut b = Workspace::open_in_memory().unwrap();
+    b.store_mut().adopt_graph_id(a.store().graph_id()).unwrap();
+    manifest.set_setting(&mut a, "sync", Value::Flag(true)).unwrap();
+    manifest.set_setting(&mut b, "limit", Value::Integer(i64::MIN)).unwrap();
+    manifest.set_setting(&mut a, "deck", Value::Text("A".into())).unwrap();
+    manifest.set_setting(&mut b, "deck", Value::Text("B".into())).unwrap();
+    let mut left = a.store().unsent(1, 10).unwrap();
+    let right = b.store().unsent(1, 10).unwrap();
+    let x = left.last().unwrap();
+    let y = right.last().unwrap();
+    let a_wins = (x.hlc, x.device, x.counter) > (y.hlc, y.device, y.counter);
+    left.reverse();
+    a.apply_remote(None, &right).unwrap();
+    b.apply_remote(None, &left).unwrap();
+    b.apply_remote(None, &left).unwrap();
+    let merged = manifest.list_settings(&a).unwrap();
+    assert_eq!(merged, manifest.list_settings(&b).unwrap());
+    assert_eq!(merged[0].value, Value::Text(if a_wins { "A" } else { "B" }.into()));
+    assert_eq!(merged[1].value, Value::Flag(true));
+    assert_eq!(merged[2].value, Value::Integer(i64::MIN));
+    let loser = if a_wins { &mut b } else { &mut a };
+    assert!(loser.undo().unwrap());
+    assert_eq!(manifest.list_settings(loser).unwrap(), merged);
+    a.close().unwrap();
+    let mut reopened = Workspace::open(&path).unwrap();
+    assert_eq!(manifest.list_settings(&reopened).unwrap(), merged);
+    assert!(!reopened.undo().unwrap());
+    manifest.reset_setting(&mut reopened, "deck").unwrap();
+    b.apply_remote(None, &reopened.store().unsent(1, 20).unwrap()).unwrap();
+    assert!(!manifest.list_settings(&b).unwrap()[0].overridden);
+}
+
+#[test]
+fn invalid_peer_settings() {
+    let manifest = preferences();
+    let mut a = Workspace::open_in_memory().unwrap();
+    let mut b = Workspace::open_in_memory().unwrap();
+    b.store_mut().adopt_graph_id(a.store().graph_id()).unwrap();
+    let defaults = manifest.list_settings(&b).unwrap();
+    for (field, raw) in [("sync", "t:true"), ("limit", "i:9223372036854775808"), ("deck", "malformed")] {
+        a.set_plugin_setting(&SettingKey::new(ID, 1, field).unwrap(), Some(raw.into())).unwrap();
+    }
+    b.apply_remote(None, &a.store().unsent(1, 10).unwrap()).unwrap();
+    let count = b.store().last_change().unwrap();
+    let current = manifest.list_settings(&b).unwrap();
+    assert!(current.iter().all(|p| p.overridden && p.diagnostic.is_some() && p.value == p.field.default));
+    assert_eq!(b.store().last_change().unwrap(), count);
+    assert!(!b.undo().unwrap());
+    let mut newer = manifest.clone();
+    newer.contributes.settings.as_mut().unwrap().schema = 2;
+    assert_eq!(newer.list_settings(&b).unwrap(), defaults);
+    let mut sibling = manifest.clone();
+    sibling.id.push_str(".child");
+    assert_eq!(sibling.list_settings(&b).unwrap(), defaults);
+    manifest.reset_setting(&mut b, "deck").unwrap();
+    assert_eq!(manifest.list_settings(&b).unwrap()[0], defaults[0]);
+    assert!(b.undo().unwrap());
+    assert_eq!(manifest.list_settings(&b).unwrap(), current);
+}
+
+#[test]
+fn local_secrets() {
+    use kastalia_registry::{Saved, Secrets, Session};
+    use std::sync::Arc;
+    let root = temp();
+    let path = root.path().join("graph.db");
+    let mut ws = Workspace::open(&path).unwrap();
+    let other = Workspace::open_in_memory().unwrap();
+    let manifest = preferences();
+    manifest.set_setting(&mut ws, "deck", Value::Text("Biology".into())).unwrap();
+    let count = ws.store().last_change().unwrap();
+    let session = Arc::new(Session::default());
+    let plugin = Plugin::new(Release {
+        manifest,
+        digest: "a".repeat(64),
+        incompatible: None,
+    })
+    .unwrap();
+    let install = |workspace: &Workspace| {
+        let mut registry = Registry::open(root.path(), "here", &workspace.store().graph_id().to_string()).unwrap();
+        registry.save(ID, Some(plugin.clone())).unwrap();
+        let mut sibling = plugin.clone();
+        sibling.current.manifest.id = "org.other".into();
+        sibling.current.manifest.guest = "other".into();
+        registry.save("org.other", Some(sibling)).unwrap();
+        registry.secret_key(ID).unwrap()
+    };
+    let key = install(&ws);
+    assert_ne!(key, install(&other));
+    let credential = "secret-test-unique-19853";
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let open =
+            |ws: &Workspace| Manager::open_with_secrets(root.path().into(), "here".into(), ws.plugin_settings(), false, session.clone());
+        let (manager, _) = open(&ws).await.unwrap();
+        assert_eq!(manager.set_secret(ID, credential.into()).await.unwrap(), Saved::Session);
+        assert_eq!(session.get(&key).as_deref(), Some(credential));
+        assert!(manager.has_secret(ID).await.unwrap());
+        assert!(!manager.has_secret("org.other").await.unwrap());
+        let (other, _) = open(&other).await.unwrap();
+        assert!(!other.has_secret(ID).await.unwrap());
+        other.close().await.unwrap();
+        manager.clear_secret(ID).await.unwrap();
+        assert!(!manager.has_secret(ID).await.unwrap());
+        manager.set_secret(ID, credential.into()).await.unwrap();
+        manager.uninstall(ID).await.unwrap();
+        assert!(session.get(&key).is_none());
+        manager.close().await.unwrap();
+    });
+    assert_eq!(ws.store().last_change().unwrap(), count);
+    for change in ws.store().changes_since(0).unwrap() {
+        assert!(!format!("{change:?}").contains(credential));
+    }
+    ws.close().unwrap();
+    assert!(!fs::read(path).unwrap().windows(credential.len()).any(|s| s == credential.as_bytes()));
 }
 
 #[test]
@@ -241,7 +600,19 @@ fn real_guest_lifecycle() {
     let folder = temp();
     let source = folder.path().join("plugin.toml");
     fs::write(folder.path().join("test.wasm"), &bytes).unwrap();
-    let open = || Manager::open(root.path().into(), "here".into(), "g".into(), true);
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    let manifest = crate::Manifest::parse(SOURCE).unwrap();
+    manifest.set_setting(&mut workspace, "deck", crate::Value::Text("Biology".into())).unwrap();
+    let graph_id = workspace.store().graph_id().to_string();
+    let open = || {
+        Manager::open_with_secrets(
+            root.path().into(),
+            "here".into(),
+            workspace.plugin_settings(),
+            true,
+            std::sync::Arc::new(kastalia_registry::Session::default()),
+        )
+    };
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
         let (manager, mut notices) = open().await.unwrap();
         fs::write(&source, SOURCE.replace("fixture", "spoof")).unwrap();
@@ -257,8 +628,8 @@ fn real_guest_lifecycle() {
         assert_eq!(notice.package, ID);
         assert_eq!(notice.message.text, "plugin:spoof");
         assert!(manager.is_current(&notice).await);
-        let refused = manager.invoke(ID, command("settings")).await.unwrap_err();
-        assert!(refused.to_string().contains("not available yet"), "{refused:?}");
+        manager.invoke(ID, command("settings")).await.unwrap();
+        assert_eq!(notices.try_recv().unwrap().message.text, r#"1:deck:Some(Text("Biology"))"#);
         let mut too_many = command("say");
         too_many.selection = vec!["b".into(); 101];
         assert!(manager.invoke(ID, too_many).await.is_err());
@@ -301,7 +672,7 @@ fn real_guest_lifecycle() {
         manager.close().await.unwrap();
         // A missing snapshot sorted before the healthy guest must not prevent its startup.
         {
-            let mut registry = Registry::open(root.path(), "here", "g").unwrap();
+            let mut registry = Registry::open(root.path(), "here", &graph_id).unwrap();
             let mut missing = plugin.clone();
             missing.current.manifest.id = "broken.guest".into();
             missing.current.manifest.guest = "missing".into();
@@ -347,7 +718,7 @@ fn real_guest_lifecycle() {
         manager.uninstall(ID).await.unwrap();
         assert!(manager.list().await.is_empty());
         manager.close().await.unwrap();
-        let registry = Registry::open(root.path(), "here", "g").unwrap();
+        let registry = Registry::open(root.path(), "here", &graph_id).unwrap();
         assert!(!registry.packages().join(ID).exists());
         assert!(registry.plugins.is_empty());
     });

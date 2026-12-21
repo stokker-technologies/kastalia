@@ -22,6 +22,7 @@ use harmos_runtime::{Application, Identifier, Lifecycle, Runtime, Setup, Startup
 use harmos_storage::memory::{Backend, RecoveryBackend};
 use harmos_storage::{StorageFilesystemSettings, StorageRequestSettings, StorageResponseSettings, StorageSettings, StoreHistory};
 use kastalia_protocol::plugin::v1;
+use kastalia_runtime::workspace::PluginSettings;
 use prost::Message;
 use tokio::sync::{Semaphore, mpsc};
 
@@ -43,6 +44,7 @@ struct Model;
 pub(crate) struct Host {
     runtime: Arc<Runtime<Model>>,
     pub active: Arc<Activation>,
+    entries: manager::Manager,
     slot: Arc<Semaphore>,
 }
 
@@ -71,7 +73,7 @@ impl Drop for Host {
 }
 
 impl Host {
-    pub async fn start(root: &Path, plugin: &Plugin, notices: mpsc::Sender<Notice>) -> Result<Self> {
+    pub async fn start(root: &Path, plugin: &Plugin, graph: &PluginSettings, notices: mpsc::Sender<Notice>) -> Result<Self> {
         if !plugin.approved() {
             return Err(Error::Denied("approval required"));
         }
@@ -81,8 +83,13 @@ impl Host {
         if package.digest() != release.digest || package.manifest != release.manifest {
             return Err(Error::Denied("installed snapshot changed"));
         }
-        let runtime = start_runtime(&directory.join("manager")).await?;
-        let result = register(&runtime, &package).await;
+        let (runtime, entries) = start_runtime(&directory.join("manager")).await?;
+        let result = async {
+            let generation = register(&runtime, &package).await?;
+            crate::settings::project(&entries, &package.manifest, graph).await?;
+            Ok(generation)
+        }
+        .await;
         let generation = match result {
             Ok(generation) => generation,
             Err(e) => {
@@ -98,12 +105,13 @@ impl Host {
         });
         Ok(Self {
             runtime,
+            entries,
             active,
             slot: Arc::new(Semaphore::new(1)),
         })
     }
 
-    pub fn invoke(&self, request: v1::InvokeCommandRequest) -> Result<tokio::task::JoinHandle<Result<()>>> {
+    pub async fn invoke(&self, graph: &PluginSettings, request: &v1::InvokeCommandRequest) -> Result<tokio::task::JoinHandle<Result<()>>> {
         let permit = self.slot.clone().try_acquire_owned().map_err(|_| Error::Busy)?;
         let surface = match request.surface() {
             v1::Surface::Slash => crate::Surface::Slash,
@@ -125,14 +133,16 @@ impl Host {
         }
         let active = self.active.clone();
         let mut context = CallContext::default();
-        context.insert(active.clone()).map_err(Error::host)?;
+        let settings = crate::settings::project(&self.entries, &active.manifest, graph).await?;
+        context.insert(operations::Invocation { active: active.clone(), settings }).map_err(Error::host)?;
         let operations = self.runtime.operations.with_context(context);
+        let encoded = request.encode_to_vec();
         Ok(tokio::spawn(async move {
             let _permit = permit;
             if !active.live() {
                 return Err(Error::Denied("inactive plugin"));
             }
-            let mut invocation = operations.submit_encoded(operations::COMMAND, request.encode_to_vec())?;
+            let mut invocation = operations.submit_encoded(operations::COMMAND, encoded)?;
             let reason = tokio::select! {
                 biased;
                 _ = active.cancelled.notified() => Error::Denied("revoked activation"),
@@ -216,7 +226,7 @@ async fn register(runtime: &Runtime<Model>, package: &Package) -> Result<guest::
         .ok_or(Error::Denied("guest failed to start"))
 }
 
-async fn start_runtime(directory: &Path) -> Result<Arc<Runtime<Model>>> {
+async fn start_runtime(directory: &Path) -> Result<(Arc<Runtime<Model>>, manager::Manager)> {
     std::fs::create_dir_all(directory)?;
     let catalog = manager::catalog();
     let history = StoreHistory {
@@ -298,7 +308,7 @@ async fn start_runtime(directory: &Path) -> Result<Arc<Runtime<Model>>> {
         runtime.stop().await?;
         return Err(Error::host(error));
     }
-    Ok(runtime)
+    Ok((runtime, entries))
 }
 
 fn nz(n: usize) -> NonZeroUsize {
@@ -315,7 +325,7 @@ mod tests {
     fn unauthenticated_host_call() {
         let directory = tempfile::tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")).unwrap();
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(async {
-            let runtime = start_runtime(directory.path()).await.unwrap();
+            let (runtime, _entries) = start_runtime(directory.path()).await.unwrap();
             let request = v1::ShowMessageRequest {
                 severity: v1::Severity::Info as i32,
                 text: "fixture".into(),

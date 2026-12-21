@@ -20,6 +20,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kastalia_protocol::plugin::v1::{InvokeCommandRequest, ShowMessageRequest};
+use kastalia_registry::{Saved, Secrets};
+use kastalia_runtime::workspace::PluginSettings;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::{Mutex, mpsc};
 
@@ -50,6 +52,8 @@ pub struct Notice {
 }
 
 struct State {
+    graph: PluginSettings,
+    secrets: Arc<dyn Secrets>,
     registry: Registry,
     developer_mode: bool,
     hosts: BTreeMap<String, Host>,
@@ -62,6 +66,7 @@ struct State {
 /// Per-package failures independent of the result of a registry change.
 #[derive(Debug)]
 pub enum Diagnostic {
+    Incompatible { package: String, digest: String, reason: String },
     Startup { package: String, error: Error },
     Shutdown { package: String, error: Error },
     Cleanup { package: String, error: Error },
@@ -91,6 +96,10 @@ pub enum Error {
         #[source]
         source: Box<harmos_runtime::Error>,
     },
+    #[error(transparent)]
+    Workspace(#[from] kastalia_runtime::Error),
+    #[error(transparent)]
+    Secret(#[from] kastalia_registry::Error),
     #[error("plugin host: {0}")]
     Host(String),
     #[error("invalid package: {0}")]
@@ -99,6 +108,8 @@ pub enum Error {
     Denied(&'static str),
     #[error("{0} is not available yet")]
     Unavailable(String),
+    #[error("the Harmos settings receipt log is full")]
+    ProjectionFull,
     #[error("plugin already running a command")]
     Busy,
     #[error("command deadline exceeded")]
@@ -133,31 +144,48 @@ impl From<harmos_runtime::Error> for Error {
 }
 
 impl Manager {
-    /// Pass the app data directory, local registration identity and immutable graph id.
+    /// Pass the app data directory, local registration identity and the workspace’s live settings handle.
     /// Developer mode must be explicitly enabled for unsigned installs and execution.
-    pub async fn open(data: PathBuf, registration: String, graph: String, developer_mode: bool) -> Result<(Self, mpsc::Receiver<Notice>)> {
+    pub async fn open(
+        data: PathBuf, registration: String, graph: PluginSettings, developer_mode: bool,
+    ) -> Result<(Self, mpsc::Receiver<Notice>)> {
+        Self::open_with_secrets(data, registration, graph, developer_mode, Arc::new(kastalia_registry::Keychain::default())).await
+    }
+
+    pub(crate) async fn open_with_secrets(
+        data: PathBuf, registration: String, graph: PluginSettings, developer_mode: bool, secrets: Arc<dyn Secrets>,
+    ) -> Result<(Self, mpsc::Receiver<Notice>)> {
         let executor = Executor(Some(Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-plugins").enable_all().build()?));
         let (notices, receiver) = mpsc::channel(64);
         let state = executor
             .get()
             .spawn(async move {
-                let registry = Registry::open(&data, &registration, &graph)?;
+                let registry = Registry::open(&data, &registration, &graph.graph_id().to_string())?;
                 let mut state = State {
                     registry,
+                    graph,
+                    secrets,
                     developer_mode,
                     hosts: BTreeMap::new(),
                     notices,
                     diagnostics: Vec::new(),
                 };
-                if developer_mode {
-                    for (id, plugin) in &state.registry.plugins {
-                        if plugin.enabled {
-                            match Host::start(&state.registry.packages(), plugin, state.notices.clone()).await {
-                                Ok(host) => {
-                                    state.hosts.insert(id.clone(), host);
-                                }
-                                Err(error) => state.diagnostics.push(Diagnostic::Startup { package: id.clone(), error }),
+                for (id, plugin) in &state.registry.plugins {
+                    for release in plugin.releases() {
+                        if let Some(reason) = &release.incompatible {
+                            state.diagnostics.push(Diagnostic::Incompatible {
+                                package: id.clone(),
+                                digest: release.digest.clone(),
+                                reason: reason.clone(),
+                            });
+                        }
+                    }
+                    if developer_mode && plugin.enabled {
+                        match Host::start(&state.registry.packages(), plugin, &state.graph, state.notices.clone()).await {
+                            Ok(host) => {
+                                state.hosts.insert(id.clone(), host);
                             }
+                            Err(error) => state.diagnostics.push(Diagnostic::Startup { package: id.clone(), error }),
                         }
                     }
                 }
@@ -171,6 +199,34 @@ impl Manager {
             },
             receiver,
         ))
+    }
+
+    /// One optional credential per local plugin installation. No guest operation returns its bytes.
+    pub async fn set_secret(&self, id: &str, secret: String) -> Result<Saved> {
+        self.credential(id, move |secrets, key| Ok(secrets.set(key, &secret)?)).await
+    }
+
+    pub async fn has_secret(&self, id: &str) -> Result<bool> {
+        self.credential(id, |secrets, key| Ok(secrets.get(key).is_some())).await
+    }
+
+    pub async fn clear_secret(&self, id: &str) -> Result<()> {
+        self.credential(id, |secrets, key| Ok(secrets.delete(key)?)).await
+    }
+
+    async fn credential<T: Send + 'static>(
+        &self, id: &str, action: impl FnOnce(&dyn Secrets, &str) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let state = self.state.clone();
+        let id = id.to_owned();
+        self.executor
+            .get()
+            .spawn_blocking(move || {
+                let state = state.blocking_lock();
+                let key = state.registry.secret_key(&id)?;
+                action(state.secrets.as_ref(), &key)
+            })
+            .await?
     }
 
     pub async fn list(&self) -> Vec<Plugin> {
@@ -226,7 +282,19 @@ impl Manager {
         let task = self
             .executor
             .get()
-            .spawn(async move { state.lock().await.hosts.get(&id).ok_or(Error::Denied("plugin inactive"))?.invoke(command) })
+            .spawn(async move {
+                let mut state = state.lock().await;
+                let host = state.hosts.get(&id).ok_or(Error::Denied("plugin inactive"))?;
+                match host.invoke(&state.graph, &command).await {
+                    // The in-memory Harmos catalog retains mutation receipts until retired.
+                    // Rebuild from the approved snapshot and graph when its budget is spent.
+                    Err(Error::ProjectionFull) => {
+                        state.change(&id, Change::Reload).await?;
+                        state.hosts[&id].invoke(&state.graph, &command).await
+                    }
+                    result => result,
+                }
+            })
             .await??;
         task.await?
     }
@@ -313,10 +381,13 @@ impl State {
             Change::Reload => {}
         }
         self.require_developer()?;
+        if plugin.current.incompatible.is_some() {
+            return Err(Error::Denied("incompatible plugin release"));
+        }
         // Only the clone has the proposed release and grant. Validate disabled
         // updates in isolation too, without publishing a command target.
         let candidate = if plugin.enabled || plugin.current.digest != installed.current.digest {
-            let host = Host::start(&self.registry.packages(), &plugin, self.notices.clone()).await?;
+            let host = Host::start(&self.registry.packages(), &plugin, &self.graph, self.notices.clone()).await?;
             if plugin.enabled {
                 Some(host)
             } else {
@@ -354,8 +425,15 @@ impl State {
         // On write failure keep the session fail-closed and the record retryable,
         // even for uninstall. Never delete files still referenced on disk.
         let uninstall = matches!(change, Change::Uninstall);
+        let credential = uninstall.then(|| self.registry.secret_key(id)).transpose()?;
         self.registry.plugins.insert(id.into(), plugin.clone());
         self.registry.save(id, (!uninstall).then_some(plugin)).map_err(|e| Error::Persistence(Box::new(e)))?;
+        if let Some(key) = credential {
+            let secrets = self.secrets.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || secrets.delete(&key)).await? {
+                self.diagnostics.push(Diagnostic::Cleanup { package: id.into(), error: error.into() });
+            }
+        }
         self.cleanup(id, uninstall);
         Ok(())
     }

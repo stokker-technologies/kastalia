@@ -411,12 +411,20 @@ impl Store {
 /// Encodes a domain property as the stored protobuf value. Text that fails to parse as its kind is
 /// kept as text, so nothing typed is lost.
 pub fn encode_property(property: &Property) -> proto::PropertyValue {
+    encode_member("", property)
+}
+
+fn encode_member(key: &str, property: &Property) -> proto::PropertyValue {
     use proto::property_value::Value;
     let text = || Value::Text(property.value.clone());
     let value = match property.kind {
         PropertyKind::Text => text(),
         PropertyKind::Number => property.value.trim().parse().map_or_else(|_| text(), Value::Number),
         PropertyKind::Checkbox => Value::Checkbox(property.value.trim() == "true"),
+        // Non-text plugin values came from peers. A text fallback could make them
+        // valid settings on disk or in the change log when undo restores them.
+        PropertyKind::Node if kastalia_domain::plugin::reserved(key) => Value::Node(property.value.clone()),
+        PropertyKind::Date if kastalia_domain::plugin::reserved(key) => date_parts(&property.value).map_or_else(text, Value::Date),
         PropertyKind::Date => parse_date(&property.value).map_or_else(text, Value::Date),
         PropertyKind::Node => NodeId::parse(property.value.trim()).map_or_else(text, |id| Value::Node(id.to_string())),
         PropertyKind::Clock => TimeLog::parse(&property.value).map_or_else(text, |clock| {
@@ -486,7 +494,7 @@ pub fn encode_op(op: &Op) -> proto::Op {
         Op::Value(op) => Variant::Value(proto::SetValue {
             node: id(op.node),
             key: op.key.clone(),
-            value: op.value.as_ref().map(encode_property),
+            value: op.value.as_ref().map(|property| encode_member(&op.key, property)),
         }),
         Op::Delete(op) => Variant::Delete(proto::DeleteNode { node: id(op.node) }),
         Op::Undelete(op) => Variant::Undelete(proto::UndeleteNode { node: id(op.node) }),
@@ -762,7 +770,7 @@ fn write_properties(transaction: &Transaction<'_>, key: &str, node: &Node) -> Re
         }
     }
     for (name, property) in &node.properties {
-        let value = encode_property(property);
+        let value = encode_member(name, property);
         let projection = decode_property(&value).unwrap_or_else(|| property.clone());
         if stored.get(name).is_some_and(|previous| previous.as_ref() == Some(&projection)) {
             continue;
@@ -791,10 +799,15 @@ pub(crate) const fn node_kind(kind: Kind) -> proto::NodeKind {
 }
 
 fn parse_date(text: &str) -> Option<proto::Date> {
-    let mut parts = text.trim().splitn(3, '-');
+    date_parts(text).filter(|date| date.year >= 0 && (1..=12).contains(&date.month) && (1..=31).contains(&date.day))
+}
+
+fn date_parts(text: &str) -> Option<proto::Date> {
+    // Split from the right so a negative protobuf year survives the round trip.
+    let mut parts = text.trim().rsplitn(3, '-');
+    let day = parts.next()?.parse().ok()?;
+    let month = parts.next()?.parse().ok()?;
     let year = parts.next()?.parse().ok()?;
-    let month = parts.next()?.parse().ok().filter(|month| (1..=12).contains(month))?;
-    let day = parts.next()?.parse().ok().filter(|day| (1..=31).contains(day))?;
     Some(proto::Date { year, month, day })
 }
 

@@ -11,7 +11,7 @@
 
 /* === Imports === */
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -27,6 +27,9 @@ use crate::{Manifest, Permissions};
 pub struct Release {
     pub manifest: Manifest,
     pub digest: String,
+    /// Recomputed on open against this build's manifest rules.
+    #[serde(skip)]
+    pub incompatible: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -48,6 +51,7 @@ pub struct Plugin {
 
 pub(crate) struct Registry {
     root: PathBuf,
+    scope: String,
     pub plugins: BTreeMap<String, Plugin>,
     _lock: File,
 }
@@ -59,11 +63,11 @@ impl Release {
         Self {
             manifest: package.manifest.clone(),
             digest: package.digest(),
+            incompatible: None,
         }
     }
 
-    fn validate(&self, id: &str, guest: &str) -> Result<()> {
-        self.manifest.validate()?;
+    fn check_installed(&mut self, id: &str, guest: &str) -> Result<()> {
         if self.manifest.id != id
             || self.manifest.guest != guest
             || self.digest.len() != 64
@@ -71,6 +75,7 @@ impl Release {
         {
             return Err(Error::Invalid("invalid installed release"));
         }
+        self.incompatible = self.manifest.validate().err().map(|error| error.to_string());
         Ok(())
     }
 }
@@ -114,7 +119,7 @@ impl Plugin {
         Ok(())
     }
 
-    fn releases(&self) -> impl Iterator<Item = &Release> {
+    pub(crate) fn releases(&self) -> impl Iterator<Item = &Release> {
         std::iter::once(&self.current).chain(&self.previous).chain(&self.pending)
     }
 }
@@ -125,22 +130,39 @@ impl Registry {
             return Err(Error::Invalid("missing graph registration or graph id"));
         }
         let identity = serde_json::to_vec(&(registration, graph))?;
-        let root = std::path::absolute(data)?.join("plugins").join(harmos_runtime::bundle::digest(&identity));
+        let scope = harmos_runtime::bundle::digest(&identity);
+        let root = std::path::absolute(data)?.join("plugins").join(&scope);
         fs::create_dir_all(&root)?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(root.join("lock"))?;
         lock.try_lock().map_err(|_| Error::Denied("plugin manager already open"))?;
-        let plugins: BTreeMap<String, Plugin> = match File::open(root.join("registry.json")) {
+        let mut plugins: BTreeMap<String, Plugin> = match File::open(root.join("registry.json")) {
             Ok(file) => serde_json::from_reader(file)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e.into()),
         };
-        Manifest::validate_set(plugins.values().map(|p| &p.current.manifest))?;
-        for (id, plugin) in &plugins {
-            for release in plugin.releases() {
-                release.validate(id, &plugin.current.manifest.guest)?;
+        let mut guests = HashSet::new();
+        for (id, plugin) in &mut plugins {
+            // Cleanup still uses the package id as a directory name.
+            plugin.current.manifest.validate_id()?;
+            let guest = plugin.current.manifest.guest.clone();
+            if !guests.insert(guest.clone()) {
+                return Err(Error::Invalid("duplicate guest id"));
+            }
+            for release in std::iter::once(&mut plugin.current).chain(&mut plugin.previous).chain(&mut plugin.pending) {
+                release.check_installed(id, &guest)?;
+            }
+            if plugin.current.incompatible.is_some() {
+                plugin.enabled = false;
             }
         }
-        Ok(Self { root, plugins, _lock: lock })
+        Ok(Self { root, scope, plugins, _lock: lock })
+    }
+
+    // An uninstall/reinstall gets a new device key even if credential cleanup failed.
+    pub fn secret_key(&self, id: &str) -> Result<String> {
+        let plugin = self.get(id)?;
+        let identity = serde_json::to_vec(&(&self.scope, id, &plugin.device_key))?;
+        Ok(format!("plugin/{}", harmos_runtime::bundle::digest(&identity)))
     }
 
     pub fn packages(&self) -> PathBuf {

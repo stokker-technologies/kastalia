@@ -653,18 +653,7 @@ impl Task {
             }
         }
         if !ops.is_empty() && !self.exists {
-            ops.insert(
-                0,
-                Op::Create(CreateNode {
-                    id: owner,
-                    kind: Kind::Page,
-                    parent: None,
-                    order: String::new(),
-                    title: NodeId::project_title(self.graph),
-                    content: String::new(),
-                    journal: None,
-                }),
-            );
+            ops.insert(0, Op::Create(CreateNode::project(self.graph)));
         }
         // A restore invalidates directory timestamps. Verify what is about to be published
         // against the refreshed snapshot, including detaches.
