@@ -94,6 +94,7 @@ impl Outliner {
         self.palette_state.commands = Menus::standard(&self.settings)
             .commands()
             .into_iter()
+            .chain(Menus::block_commands())
             // The Palette Does Not List Itself.
             .filter(|(_, _, action)| action.name() != OpenCommandPalette.name())
             .map(|(title, path, action)| {

@@ -53,6 +53,7 @@ mod files;
 mod find;
 mod format;
 mod graphs;
+mod image_board;
 mod keymap;
 mod layouts;
 mod lock;

@@ -7,7 +7,7 @@
  * ***
  */
 
-// Turning a block into a page (the bullet menu and Edit > Turn Block Into Page) and merging a page
+// Turning a block into a page (the bullet menu and the command palette's Turn Block Into Page) and merging a page
 // into another (the page menu's Merge Into Page…). Both are one edit, so Edit > Undo takes them back.
 
 /* === Modules === */

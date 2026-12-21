@@ -9,13 +9,18 @@
 
 // Saving one drawing or diagram block as a PNG, SVG or PDF file. The commands sit in the block's
 // right-click menu, in the Export menu of its toolbar (open drawing, whiteboard, diagram in full
-// screen) and under File > Export, where the command palette finds them; those act on the diagram
-// in full screen, the open drawing, or the drawing or diagram block being edited or selected.
+// screen) and in the command palette's Block commands, never in the menu bar; the palette's act on
+// the diagram in full screen, the open drawing, or the drawing or diagram block being edited or selected.
 //
 // A figure saves as it shows: in the current theme, on its background. The PNG is drawn at twice
 // its size so it stays sharp, the SVG is the vector picture itself (a drawing's pictures embedded),
 // and the PDF is one page the size of the picture, typeset by `kastalia-export`. Reading the block
 // and its pictures runs here; drawing and writing the file run in the background.
+//
+// A figure, a diagram, a drawing or an image, also sits left, centred or right across its column.
+// The block's `align` property holds that as a Typst alignment (see `kastalia_domain::layout`),
+// centred when it has none, so PDF export places it the same way. The Align tool on its hover
+// toolbar and its editing toolbar sets it; a gallery of images is placed as one, by its first block.
 
 /* === Modules === */
 
@@ -39,6 +44,7 @@ use crate::fenced::D2;
 use crate::system;
 use crate::theme::Palette;
 use kastalia_domain::NodeId;
+use kastalia_domain::layout::{self, Align};
 use kastalia_domain::markup::fence;
 use kastalia_export::{Exporter, Standard};
 use kastalia_ink::Drawing;
@@ -235,6 +241,34 @@ impl Outliner {
     }
 
     /// The Export button of a figure's toolbar, with a menu of the formats for `block`.
+    /// Where the figure `block` sits across its column.
+    pub(crate) fn figure_align(&self, block: NodeId) -> Align {
+        self.workspace.read(|graph| graph.node(block).map(layout::align)).unwrap_or_default()
+    }
+
+    /// Places the figure `block` at `align`, as one edit that undo takes back.
+    pub(crate) fn set_figure_align(&mut self, block: NodeId, align: Align, cx: &mut Context<Self>) {
+        if self.figure_align(block) == align {
+            return;
+        }
+        let result = self.workspace.apply(layout::set_align(block, align));
+        self.report(result);
+        cx.notify();
+    }
+
+    /// The Align tool of a figure's toolbars: its icon shows where the figure `block` sits, and its
+    /// menu places it.
+    pub(crate) fn figure_align_button(&self, block: NodeId, cx: &mut Context<Self>) -> AnyElement {
+        let (outliner, current) = (cx.entity().downgrade(), self.figure_align(block));
+        crate::components::menu_tool(
+            "align-figure",
+            align_icon(current),
+            "Align",
+            move |menu, _, _| align_menu(menu, block, current, outliner.clone()),
+            cx,
+        )
+    }
+
     pub(crate) fn figure_export_button(&self, block: NodeId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let outliner = cx.entity().downgrade();
         crate::components::menu_tool(
@@ -260,7 +294,45 @@ pub fn figure_menu(mut menu: PopupMenu, block: NodeId, outliner: WeakEntity<Outl
     menu
 }
 
+/// Adds the three placements of the figure `block`, `current` checked, to `menu`.
+pub fn align_menu(mut menu: PopupMenu, block: NodeId, current: Align, outliner: WeakEntity<Outliner>) -> PopupMenu {
+    for align in Align::ALL {
+        let outliner = outliner.clone();
+        menu = menu.item(PopupMenuItem::new(align_title(align)).checked(current == align).on_click(move |_, _, cx| {
+            outliner.update(cx, |this, cx| this.set_figure_align(block, align, cx)).ok();
+        }));
+    }
+    menu
+}
+
+/// Lays `row`'s content out across it at `align`; the content should cap its own width.
+pub fn justify<E: Styled>(row: E, align: Align) -> E {
+    match align {
+        Align::Left => row.justify_start(),
+        Align::Center => row.justify_center(),
+        Align::Right => row.justify_end(),
+    }
+}
+
 /* === Private Functions === */
+
+/// The menu title of a placement.
+fn align_title(align: Align) -> &'static str {
+    match align {
+        Align::Left => "Align Left",
+        Align::Center => "Align Center",
+        Align::Right => "Align Right",
+    }
+}
+
+/// The icon of a placement: the figure's box against the edge it sits by, or the middle.
+fn align_icon(align: Align) -> &'static str {
+    match align {
+        Align::Left => "align-horizontal-justify-start",
+        Align::Center => "align-horizontal-justify-center",
+        Align::Right => "align-horizontal-justify-end",
+    }
+}
 
 /// The file a figure of the page titled `title` is offered as, such as `Stations Diagram.png`.
 fn file_name(title: &str, noun: &str, format: FigureFormat) -> String {
