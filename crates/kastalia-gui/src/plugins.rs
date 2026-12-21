@@ -28,16 +28,18 @@ use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use kastalia_engine::Host;
 use kastalia_plugins::runtime::{Diagnostic, Manager, Notice, Plugin, Release};
-use kastalia_plugins::{Attachments, GraphAccess, Manifest, Properties, Scheme};
-use kastalia_protocol::plugin::v1::{InvokeCommandRequest, Severity};
+use kastalia_plugins::{Attachments, GraphAccess, Kind, Manifest, Properties, Scheme, Value};
+use kastalia_protocol::plugin::v1::{BadgeState, InvokeCommandRequest, SetBadgeRequest, Severity};
 
 // Local Imports
 use crate::app::Outliner;
@@ -107,6 +109,9 @@ pub(crate) struct Plugins {
     /// How many changes are on their way to the manager.
     pending: usize,
 
+    /// Whether an install is on its way.
+    installing: bool,
+
     /// Work that holds the manager; dropping it cancels the work, so a graph switch can stop it.
     runs: BTreeMap<u64, Task<()>>,
     next_run: u64,
@@ -114,6 +119,25 @@ pub(crate) struct Plugins {
 
     /// Opening the manager, which the next opening waits for, so one registry is never held twice.
     opening: Option<Task<()>>,
+
+    /// The text and number fields of plugin settings, by package and field id.
+    inputs: BTreeMap<(String, String), (Entity<InputState>, Subscription)>,
+
+    /// Why a plugin setting was not saved, shown under its field.
+    field_errors: BTreeMap<(String, String), SharedString>,
+
+    /// The badges plugins set on blocks, by block, then package and badge id.
+    badges: BTreeMap<NodeId, BTreeMap<(String, String), Badge>>,
+
+    /// The activation whose badges show, by package; a newer one replaces them all.
+    badge_generations: BTreeMap<String, u64>,
+}
+
+/// One badge a plugin set on a block.
+#[derive(Clone, Debug, PartialEq)]
+struct Badge {
+    state: BadgeState,
+    hover: String,
 }
 
 /* === Enums === */
@@ -152,11 +176,16 @@ impl Plugins {
         self.runs.clear();
         self.notices = None;
         self.pending = 0;
+        self.installing = false;
         self.installed.clear();
         self.running.clear();
         self.problems.clear();
         self.commands.clear();
         self.error = None;
+        self.inputs.clear();
+        self.field_errors.clear();
+        self.badges.clear();
+        self.badge_generations.clear();
         (self.manager.take(), self.opening.take())
     }
 
@@ -203,7 +232,49 @@ impl Plugins {
             })
             .collect();
         self.installed = installed;
+        // A Plugin That Stopped Takes Its Badges With It.
+        self.badges.retain(|_, set| {
+            set.retain(|(package, _), _| running.contains(package));
+            !set.is_empty()
+        });
+        self.badge_generations.retain(|package, _| running.contains(package));
         self.running = running;
+    }
+
+    fn forget_badges(&mut self, package: &str) {
+        self.badges.retain(|_, set| {
+            set.retain(|(owner, _), _| owner != package);
+            !set.is_empty()
+        });
+        self.badge_generations.remove(package);
+    }
+
+    /// Applies a badge change from the activation that sent it; one from an older activation is
+    /// dropped, and the first from a newer one replaces that plugin's badges.
+    fn apply_badge(&mut self, package: &str, generation: u64, request: &SetBadgeRequest) {
+        let Some(block) = NodeId::parse(&request.block) else { return };
+        match self.badge_generations.get(package) {
+            Some(shown) if *shown > generation => return,
+            Some(shown) if *shown == generation => {}
+            _ => {
+                self.forget_badges(package);
+                self.badge_generations.insert(package.to_owned(), generation);
+            }
+        }
+        let key = (package.to_owned(), request.badge.clone());
+        match request.state() {
+            BadgeState::Clear | BadgeState::Unspecified => {
+                if let Some(set) = self.badges.get_mut(&block) {
+                    set.remove(&key);
+                    if set.is_empty() {
+                        self.badges.remove(&block);
+                    }
+                }
+            }
+            state => {
+                self.badges.entry(block).or_default().insert(key, Badge { state, hover: request.hover.clone() });
+            }
+        }
     }
 }
 
@@ -292,9 +363,13 @@ impl Outliner {
     }
 
     fn show_plugin_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
-        // Badges Are Read From the Manager as Blocks Draw. Nothing Shows Over the Lock Screen.
-        if notice.badge.is_some() || self.lock.locked {
+        if let Some(badge) = &notice.badge {
+            self.plugins.apply_badge(&notice.package, notice.generation, badge);
             return cx.notify();
+        }
+        // Nothing Shows Over the Lock Screen.
+        if self.lock.locked {
+            return;
         }
         let text = notice.message.text.clone();
         let note = match notice.message.severity() {
@@ -346,16 +421,18 @@ impl Outliner {
     }
 
     /// Makes a change the person asked for, then reads the plugins again. A failure shows on the page.
-    fn change_plugin<F>(&mut self, window: &mut Window, cx: &mut Context<Self>, work: impl FnOnce(Rc<Manager>) -> F)
+    fn change_plugin<F>(&mut self, package: String, window: &mut Window, cx: &mut Context<Self>, work: impl FnOnce(Rc<Manager>) -> F)
     where
         F: Future<Output = kastalia_plugins::runtime::Result<()>> + 'static,
     {
         self.plugins.error = None;
         self.plugins.pending += 1;
-        self.plugin_work(window, cx, work, |this, result, window, cx| {
+        self.plugin_work(window, cx, work, move |this, result, window, cx| {
             this.plugins.pending = this.plugins.pending.saturating_sub(1);
-            if let Err(error) = result {
-                this.plugins.error = Some(describe(&error));
+            match result {
+                // A Change Replaces or Stops the Plugin's Activation, and With It Its Badges.
+                Ok(()) => this.plugins.forget_badges(&package),
+                Err(error) => this.plugins.error = Some(describe(&error)),
             }
             this.refresh_plugins(window, cx);
         });
@@ -366,12 +443,12 @@ impl Outliner {
     /// review first.
     pub(crate) fn set_plugin_enabled(&mut self, id: String, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !enabled {
-            return self.change_plugin(window, cx, move |manager| async move { manager.disable(&id).await });
+            return self.change_plugin(id.clone(), window, cx, move |manager| async move { manager.disable(&id).await });
         }
         let Some(plugin) = self.plugins.installed.iter().find(|plugin| plugin.current.manifest.id == id) else { return };
         match plugin.pending_approval() {
             Some(release) => self.review_plugin(release.clone(), true, window, cx),
-            None => self.change_plugin(window, cx, move |manager| async move { manager.enable(&id).await }),
+            None => self.change_plugin(id.clone(), window, cx, move |manager| async move { manager.enable(&id).await }),
         }
     }
 
@@ -395,7 +472,7 @@ impl Outliner {
                     if this.plugins.generation != generation {
                         return;
                     }
-                    this.change_plugin(window, cx, move |manager| async move {
+                    this.change_plugin(id.clone(), window, cx, move |manager| async move {
                         manager.approve(&id, &digest).await?;
                         if enable { manager.enable(&id).await } else { Ok(()) }
                     })
@@ -405,6 +482,16 @@ impl Outliner {
         .body(move |_, cx| review_body(&manifest, &digest_label(&release.digest), &graph, cx))
         .action(Confirm::primary("Allow"))
         .open(window, cx);
+    }
+
+    /// Shows what the running release may do, which this device already allowed.
+    pub(crate) fn view_plugin_permissions(&mut self, release: Release, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.graph_name.clone();
+        let manifest = release.manifest.clone();
+        let digest = digest_label(&release.digest);
+        crate::dialog::open(window, cx, format!("“{}” Permissions", manifest.name), move |_, cx| {
+            review_body(&manifest, &digest, &graph, cx)
+        });
     }
 
     /// Asks for a plugin folder or `.kastalia-plugin` file and installs it, then opens its review.
@@ -432,12 +519,14 @@ impl Outliner {
     fn install_plugin_from(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins.error = None;
         self.plugins.pending += 1;
+        self.plugins.installing = true;
         self.plugin_work(
             window,
             cx,
             move |manager| async move { manager.install_local(path).await },
             |this, installed, window, cx| {
                 this.plugins.pending = this.plugins.pending.saturating_sub(1);
+                this.plugins.installing = false;
                 match installed {
                     Ok(plugin) => {
                         if let Some(release) = plugin.pending_approval() {
@@ -471,7 +560,7 @@ impl Outliner {
                 outliner
                     .update(cx, |this, cx| {
                         if this.plugins.generation == generation {
-                            this.change_plugin(window, cx, move |manager| async move { manager.uninstall(&id).await });
+                            this.change_plugin(id.clone(), window, cx, move |manager| async move { manager.uninstall(&id).await });
                         }
                     })
                     .ok();
@@ -507,13 +596,20 @@ impl Outliner {
         if !self.commit_text(window, cx) {
             return None;
         }
-        let selection = self.selected();
-        let anchor = self.editing.or_else(|| selection.first().copied());
+        let mut selection = self.selected();
+        let mut block = self.editing;
+        // A Page Menu Names Its Own Page, So Only Blocks on That Page Go With It.
+        if let Some(page) = page {
+            let on_page = |id: &NodeId| self.workspace.read(|graph| graph.page_of(*id)) == Some(page);
+            selection.retain(on_page);
+            block = block.filter(on_page);
+        }
+        let anchor = block.or_else(|| selection.first().copied());
         let page =
             page.or_else(|| anchor.and_then(|block| self.workspace.read(|graph| graph.page_of(block)))).or_else(|| self.shown_page());
         Some(InvokeCommandRequest {
             command: command.command.clone(),
-            block: self.editing.map(|block| block.to_string()),
+            block: block.map(|block| block.to_string()),
             selection: selection.iter().map(ToString::to_string).collect(),
             page: page.map(|page| page.to_string()),
             revision: self.workspace.revision(),
@@ -533,9 +629,11 @@ impl Outliner {
             window,
             cx,
             move |manager| async move { manager.invoke(&package, request).await },
-            move |this, result, _, _| {
+            move |this, result, window, cx| {
                 if let Err(error) = result {
                     this.status = Some(format!("{} could not run {}: {error}", command.plugin, command.title).into());
+                    // A Failed Command Can Stop Its Plugin, Which Then Loses Its Commands and Badges.
+                    this.refresh_plugins(window, cx);
                 }
             },
         );
@@ -551,6 +649,121 @@ impl Outliner {
             self.plugins.commands.iter().find(|command| command.package == action.package && command.command == action.command)?.clone();
         let request = self.plugin_request(&command, Surface::Palette, None, window, cx);
         Some((command, request))
+    }
+
+    /// The badges plugins set on `block`, at the end of its first line, each named in words so its
+    /// state does not rest on color alone.
+    pub(crate) fn render_plugin_badges(&self, block: NodeId) -> Option<AnyElement> {
+        let set = self.plugins.badges.get(&block)?;
+        let palette = self.palette;
+        let pills = set.iter().map(|((package, badge), shown)| {
+            let label = match shown.state {
+                BadgeState::New => "New",
+                BadgeState::Sent => "Sent",
+                BadgeState::Changed => "Changed",
+                BadgeState::Waiting => "Waiting",
+                _ => "Error",
+            };
+            let error = shown.state == BadgeState::Error;
+            let plugin = self.plugins.name(package);
+            let tip = if shown.hover.is_empty() { plugin } else { format!("{plugin}: {}", shown.hover) };
+            div()
+                .id(ElementId::NamedInteger(format!("plugin-badge-{package}-{badge}").into(), crate::app::key(block)))
+                .flex_none()
+                .px_1p5()
+                .rounded(px(8.))
+                .bg(if error { palette.danger.opacity(0.14) } else { palette.plate })
+                .text_size(ui(11.))
+                .text_color(if error { palette.danger } else { palette.muted })
+                .child(label)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        });
+        Some(h_stack().gap_1().ml_2().mt(px(3.)).children(pills).into_any_element())
+    }
+
+    /// Keeps a text field for each text or number setting the Plugins page shows. A field nobody is
+    /// typing in follows the graph, so undo, sync and resets show at once and leaving an untouched
+    /// field writes nothing. A field saves on Enter and when it loses focus.
+    pub(crate) fn plugin_setting_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut shown = BTreeMap::new();
+        for plugin in &self.plugins.installed {
+            let manifest = &plugin.current.manifest;
+            let Ok(preferences) = manifest.list_settings(&self.workspace) else { continue };
+            for preference in preferences {
+                let value = shown_value(&preference.value);
+                // A Single-Line Field Would Drop Line Breaks and Tabs, So Such a Value Is Only Shown.
+                if preference.field.kind != Kind::Flag && !value.contains(['\n', '\t']) {
+                    shown.insert((manifest.id.clone(), preference.field.id.clone()), value);
+                }
+            }
+        }
+        self.plugins.inputs.retain(|key, _| shown.contains_key(key));
+        for (key, value) in shown {
+            if let Some((input, _)) = self.plugins.inputs.get(&key) {
+                let input = input.clone();
+                let typing = input.read(cx).focus_handle(cx).is_focused(window);
+                if !typing && input.read(cx).value() != value.as_str() {
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+                continue;
+            }
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let (owner, id) = key.clone();
+            let subscription = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let text = input.read(cx).value().to_string();
+                    this.save_plugin_setting(&owner, &id, Some(text), window, cx);
+                }
+            });
+            self.plugins.inputs.insert(key, (input, subscription));
+        }
+    }
+
+    /// Writes a plugin setting for the whole graph, or resets it to the plugin's default with `None`.
+    /// Text is read as the field's kind. A value that does not fit, or a write the graph refuses,
+    /// shows under the field, and the field shows the graph's value again once it loses focus.
+    pub(crate) fn save_plugin_setting(&mut self, package: &str, field: &str, text: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+        let key = (package.to_owned(), field.to_owned());
+        let Some(manifest) = self
+            .plugins
+            .installed
+            .iter()
+            .find(|plugin| plugin.current.manifest.id == package)
+            .map(|plugin| plugin.current.manifest.clone())
+        else {
+            return;
+        };
+        let Some(setting) =
+            manifest.contributes.settings.as_ref().and_then(|settings| settings.fields.iter().find(|setting| setting.id == field))
+        else {
+            return;
+        };
+        self.plugins.field_errors.remove(&key);
+        let result = match text {
+            None => manifest.reset_setting(&mut self.workspace, field),
+            Some(text) => {
+                let value = match setting.kind {
+                    Kind::Text => Some(Value::Text(text)),
+                    Kind::Integer => text.trim().parse().ok().map(Value::Integer),
+                    Kind::Flag => text.parse().ok().map(Value::Flag),
+                };
+                let Some(value) = value else {
+                    self.plugins.field_errors.insert(key, "Enter a whole number.".into());
+                    return cx.notify();
+                };
+                let current = manifest.list_settings(&self.workspace).ok().and_then(|preferences| {
+                    preferences.into_iter().find(|preference| preference.field.id == field).map(|preference| preference.value)
+                });
+                if current.as_ref() == Some(&value) {
+                    return cx.notify();
+                }
+                manifest.set_setting(&mut self.workspace, field, value)
+            }
+        };
+        if let Err(error) = result {
+            self.plugins.field_errors.insert(key, format!("Not saved: {error}").into());
+        }
+        cx.notify();
     }
 }
 
@@ -571,7 +784,8 @@ pub(crate) fn page_items(menu: PopupMenu, commands: Vec<PluginCommand>, page: No
 }
 
 /// The Plugins page of Settings: developer mode, installing, and each installed plugin.
-pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage {
+pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> SettingPage {
+    entity.update(cx, |this, cx| this.plugin_setting_inputs(window, cx));
     let this = entity.read(cx);
     let developer = {
         let outliner = entity.downgrade();
@@ -605,7 +819,11 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
             }
         }
     };
-    page.group(installed)
+    let page = page.group(installed);
+    this.plugins.installed.iter().fold(page, |page, plugin| match settings_group(entity, this, plugin) {
+        Some(group) => page.group(group),
+        None => page,
+    })
 }
 
 /* === Private Functions === */
@@ -643,6 +861,15 @@ fn describe(error: &kastalia_plugins::runtime::Error) -> SharedString {
             format!("The plugin stopped, but the change was not saved ({cause}). Try again.").into()
         }
         error => error.to_string().into(),
+    }
+}
+
+/// A setting's value as its field shows it.
+fn shown_value(value: &Value) -> String {
+    match value {
+        Value::Text(text) => text.clone(),
+        Value::Integer(number) => number.to_string(),
+        Value::Flag(flag) => flag.to_string(),
     }
 }
 
@@ -713,11 +940,12 @@ fn review_body(manifest: &Manifest, digest: &str, graph: &str, cx: &App) -> AnyE
 fn install_row(entity: &Entity<Outliner>, this: &Outliner) -> SettingItem {
     let developer = this.settings.plugin_developer_mode;
     let busy = this.plugins.pending > 0;
+    let installing = this.plugins.installing;
     let outliner = entity.downgrade();
     Row::new("Install Plugin", move |_, _| {
         let outliner = outliner.clone();
         Button::new("plugin-install")
-            .label(if busy { "Installing…" } else { "Install…" })
+            .label(if installing { "Installing…" } else { "Install…" })
             .small()
             .outline()
             .dropdown_caret(true)
@@ -737,6 +965,88 @@ fn install_row(entity: &Entity<Outliner>, this: &Outliner) -> SettingItem {
     .item()
 }
 
+/// A plugin's settings, which sync with the graph, one row per field in the plugin's order.
+fn settings_group(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Option<SettingGroup> {
+    let manifest = &plugin.current.manifest;
+    let preferences = manifest.list_settings(&this.workspace).ok().filter(|preferences| !preferences.is_empty())?;
+    // A Copy That May Not Edit the Graph's Settings Shows Them Without Controls That Would Fail.
+    let read_only = !this.workspace.store().can_edit_project().unwrap_or(false);
+    let group = SettingGroup::new().title(manifest.name.clone()).description(if read_only {
+        "These settings sync with the graph. This copy can only read them."
+    } else {
+        "These settings sync with the graph, for everyone who uses it."
+    });
+    Some(preferences.into_iter().fold(group, |group, preference| {
+        let (package, field) = (manifest.id.clone(), preference.field.id.clone());
+        let outliner = entity.downgrade();
+        let row = match preference.field.kind {
+            Kind::Flag => {
+                let (package, field, outliner) = (package.clone(), field.clone(), outliner.clone());
+                let on = preference.value == Value::Flag(true);
+                let id = SharedString::from(format!("plugin-setting-{package}-{field}"));
+                Row::new(preference.field.title.clone(), move |_, _| {
+                    let (package, field, outliner) = (package.clone(), field.clone(), outliner.clone());
+                    Switch::new(id.clone())
+                        .checked(on)
+                        .disabled(read_only)
+                        .on_click(move |checked, window, cx| {
+                            let text = checked.to_string();
+                            outliner.update(cx, |this, cx| this.save_plugin_setting(&package, &field, Some(text), window, cx)).ok();
+                        })
+                        .into_any_element()
+                })
+            }
+            Kind::Text | Kind::Integer => {
+                let input = this.plugins.inputs.get(&(package.clone(), field.clone())).map(|(input, _)| input.clone());
+                let value = shown_value(&preference.value);
+                Row::new(preference.field.title.clone(), move |_, cx| match &input {
+                    Some(input) => div().w(ui(220.)).child(Input::new(input).small().disabled(read_only)).into_any_element(),
+                    None => div()
+                        .max_w(ui(220.))
+                        .truncate()
+                        .text_size(ui(13.))
+                        .text_color(Palette::get(cx).muted)
+                        .child(value.replace(['\n', '\t'], " "))
+                        .into_any_element(),
+                })
+            }
+        };
+        let multiline = preference.field.kind == Kind::Text && shown_value(&preference.value).contains(['\n', '\t']);
+        let error = this.plugins.field_errors.get(&(package.clone(), field.clone())).cloned();
+        let description = error
+            .or_else(|| preference.diagnostic.map(SharedString::from))
+            .or_else(|| multiline.then(|| SharedString::from("Has line breaks or tabs, which this field cannot edit.")));
+        let row = match description {
+            Some(description) => row.description(description),
+            None => row,
+        };
+        if read_only {
+            return group.item(row.keywords(["plugin"]).item());
+        }
+        let (reset_package, reset_field) = (package.clone(), field.clone());
+        let (read, reset) = (outliner.clone(), outliner);
+        let row = row.keywords(["plugin"]).resets(
+            move |cx| {
+                read.upgrade().is_some_and(|entity| {
+                    let this = entity.read(cx);
+                    this.plugins
+                        .installed
+                        .iter()
+                        .find(|plugin| plugin.current.manifest.id == package)
+                        .and_then(|plugin| plugin.current.manifest.list_settings(&this.workspace).ok())
+                        .is_some_and(|preferences| {
+                            preferences.iter().any(|preference| preference.field.id == field && preference.overridden)
+                        })
+                })
+            },
+            move |window, cx| {
+                reset.update(cx, |this, cx| this.save_plugin_setting(&reset_package, &reset_field, None, window, cx)).ok();
+            },
+        );
+        group.item(row.item())
+    }))
+}
+
 /// Why the last change failed, under the control that made it.
 fn error_item(error: SharedString) -> SettingItem {
     SettingItem::render(move |_, _, cx| div().text_size(ui(13.)).text_color(Palette::get(cx).danger).child(error.clone()))
@@ -749,6 +1059,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
     let developer = this.settings.plugin_developer_mode;
     let busy = this.plugins.pending > 0;
     let pending = plugin.pending_approval().cloned();
+    let granted = plugin.current.clone();
     let state: Option<String> = this
         .plugins
         .problems
@@ -779,7 +1090,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                 toggle.update(cx, |this, cx| this.set_plugin_enabled(id, *checked, window, cx)).ok();
             })
         };
-        let pending = pending.clone();
+        let (pending, granted) = (pending.clone(), granted.clone());
         let more = Button::new(menu_id.clone())
             .icon(Icon::empty().path("icons/ellipsis.svg"))
             .ghost()
@@ -790,24 +1101,32 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                 let (review, reload, revoke, remove) =
                     (menu_outliner.clone(), menu_outliner.clone(), menu_outliner.clone(), menu_outliner.clone());
                 let (reload_id, revoke_id, remove_id) = (id.clone(), id.clone(), id.clone());
-                let pending = pending.clone();
-                menu.item(PopupMenuItem::new("Review Permissions…").disabled(pending.is_none() || !developer).on_click(
-                    move |_, window, cx| {
-                        if let Some(release) = pending.clone() {
+                let (pending, granted) = (pending.clone(), granted.clone());
+                let label = if pending.is_some() { "Review Permissions…" } else { "View Permissions…" };
+                menu.item(PopupMenuItem::new(label).disabled(pending.is_some() && !developer).on_click(move |_, window, cx| {
+                    match pending.clone() {
+                        Some(release) => {
                             review.update(cx, |this, cx| this.review_plugin(release, false, window, cx)).ok();
                         }
-                    },
-                ))
+                        None => {
+                            review.update(cx, |this, cx| this.view_plugin_permissions(granted.clone(), window, cx)).ok();
+                        }
+                    }
+                }))
                 .item(PopupMenuItem::new("Reload").disabled(!enabled || !developer).on_click(move |_, window, cx| {
                     let id = reload_id.clone();
                     reload
-                        .update(cx, |this, cx| this.change_plugin(window, cx, move |manager| async move { manager.reload(&id).await }))
+                        .update(cx, |this, cx| {
+                            this.change_plugin(id.clone(), window, cx, move |manager| async move { manager.reload(&id).await })
+                        })
                         .ok();
                 }))
                 .item(PopupMenuItem::new("Revoke Permissions").on_click(move |_, window, cx| {
                     let id = revoke_id.clone();
                     revoke
-                        .update(cx, |this, cx| this.change_plugin(window, cx, move |manager| async move { manager.revoke(&id).await }))
+                        .update(cx, |this, cx| {
+                            this.change_plugin(id.clone(), window, cx, move |manager| async move { manager.revoke(&id).await })
+                        })
                         .ok();
                 }))
                 .separator()

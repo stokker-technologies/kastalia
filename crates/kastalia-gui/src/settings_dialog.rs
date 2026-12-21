@@ -212,7 +212,7 @@ fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [Setti
         graphs(entity),
         crate::server_settings::settings_page(entity, cx),
         crate::security::settings_page(entity, window, cx),
-        crate::plugins::settings_page(entity, cx),
+        crate::plugins::settings_page(entity, window, cx),
         crate::updates::settings_page(entity, cx),
     ]
 }
