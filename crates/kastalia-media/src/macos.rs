@@ -9,7 +9,7 @@
 
 // Extended Audio File services convert system codecs to interleaved floats.
 
-#![expect(unsafe_code, reason = "AudioToolbox uses the Core Audio C ABI.")]
+#![expect(unsafe_code, reason = "Core Audio and AVFoundation expose C and Objective-C interfaces.")]
 
 /* === Modules === */
 
@@ -25,7 +25,10 @@ use std::{
 };
 
 // Third Party Imports
+use block2::RcBlock;
+use objc2::runtime::Bool;
 use objc2_audio_toolbox::*;
+use objc2_av_foundation::{AVCaptureDevice, AVMediaTypeAudio};
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, kAudioFormatFlagIsFloat, kAudioFormatFlagIsPacked, kAudioFormatLinearPCM,
 };
@@ -101,6 +104,25 @@ impl Decoder for Reader {
 }
 
 /* === Public Functions === */
+
+// Core Audio can deliver silence on denial. Wait for the first-use prompt before starting the timer.
+pub(super) fn authorize_microphone() -> Result<()> {
+    let (sender, answer) = std::sync::mpsc::channel();
+    let handler = RcBlock::new(move |granted: Bool| {
+        let _ = sender.send(granted.as_bool());
+    });
+    // SAFETY: Audio is a valid capture media type. The block owns its thread-safe sender.
+    unsafe {
+        let audio = AVMediaTypeAudio.ok_or(Error::NoInputDevice)?;
+        AVCaptureDevice::requestAccessForMediaType_completionHandler(audio, &handler);
+    }
+    drop(handler);
+    match answer.recv() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Error::MicrophonePermissionDenied),
+        Err(_) => Err(Error::InputDevice),
+    }
+}
 
 pub(super) fn open(path: &Path, kind: Container) -> Result<(Format, Box<dyn Decoder>)> {
     let hint = match kind {

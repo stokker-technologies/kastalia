@@ -7,7 +7,7 @@
  * ***
  */
 
-//! Blocking speech synthesis and translation. Share providers and their caches across worker threads.
+//! Blocking speech synthesis, recognition and translation. Share providers and their caches across worker threads.
 #![deny(missing_docs)]
 
 /* === Modules === */
@@ -21,7 +21,7 @@ mod google;
 
 pub use cache::{Clip, ClipKey, Speaker, Translations, clip_key};
 pub use error::{Error, Result};
-pub use google::{GoogleSpeech, GoogleTranslate};
+pub use google::{GoogleRecognize, GoogleSpeech, GoogleTranslate};
 
 /* === Imports === */
 
@@ -70,6 +70,35 @@ pub struct Speech {
 
     /// Speed relative to normal, from 0.25 through 2.0.
     pub rate: f32,
+}
+
+/// Mono audio and language hints for recognition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recording {
+    /// Signed 16-bit samples without a file header.
+    pub pcm: Vec<i16>,
+
+    /// Samples per second.
+    pub sample_rate: u32,
+
+    /// Primary BCP-47 language tag.
+    pub language: String,
+
+    /// Additional candidate language tags, at most three for Google.
+    pub alternatives: Vec<String>,
+}
+
+/// Recognized speech in recording order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transcript {
+    /// Best hypothesis for each segment, or empty if no speech was recognized.
+    pub text: String,
+
+    /// Provider score for the first segment, if supplied. Google's latest models do not calibrate this value.
+    pub confidence: Option<f32>,
+
+    /// Language reported for the first segment, if available.
+    pub language: Option<String>,
 }
 
 /// An encoded audio file.
@@ -176,6 +205,15 @@ pub trait Synthesizer: Send + Sync {
 
     /// Read the supplied text into a complete audio file.
     fn synthesize(&self, speech: &Speech) -> Result<Audio>;
+}
+
+/// A blocking speech recognition provider.
+pub trait Recognizer: Send + Sync {
+    /// Service identity for display.
+    fn provider(&self) -> &Provider;
+
+    /// Transcribe a complete recording.
+    fn recognize(&self, recording: &Recording) -> Result<Transcript>;
 }
 
 /// A blocking translation provider.

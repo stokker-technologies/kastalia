@@ -28,7 +28,10 @@ use serde_json::{Value, json};
 
 // Local Imports
 use super::mp3;
-use kastalia_voice::{AudioFormat, Error, GoogleSpeech, GoogleTranslate, Language, Passage, Speech, Synthesizer, Translator};
+use kastalia_voice::{
+    AudioFormat, Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Recording, Speech, Synthesizer,
+    Transcript, Translator,
+};
 
 /* === Constants === */
 
@@ -120,6 +123,15 @@ fn speech() -> Speech {
     }
 }
 
+fn recording() -> Recording {
+    Recording {
+        pcm: vec![i16::MIN, -1, 0, 0x1234],
+        sample_rate: 16000,
+        language: "en-US".into(),
+        alternatives: vec!["de-DE".into(), "fr-FR".into(), "it-IT".into()],
+    }
+}
+
 fn passage() -> Passage {
     Passage {
         text: "bread & butter".into(),
@@ -129,6 +141,81 @@ fn passage() -> Passage {
 }
 
 /* === Tests === */
+
+#[test]
+fn recognize_segments() {
+    let (base, request) = mock(
+        200,
+        json!({"results": [
+            {"languageCode": "fr-FR", "alternatives": [{"transcript": " Bonjour.", "confidence": 0.8}, {"transcript": "Ignored"}]},
+            {"alternatives": []},
+            {"alternatives": [{"transcript": "  Ça va ? ", "confidence": 0.5}]}
+        ]}),
+    );
+    let client = GoogleRecognize::with_base_url(KEY, &base).unwrap();
+    assert!(!format!("{client:?}").contains(KEY));
+    assert_eq!(client.provider().id, "google-recognize");
+    assert_eq!(
+        client.recognize(&recording()).unwrap(),
+        Transcript {
+            text: "Bonjour. Ça va ?".into(),
+            language: Some("fr-FR".into()),
+            confidence: Some(0.8),
+        }
+    );
+    let request = request.join().unwrap();
+    assert_eq!(request.line, "POST /v1/speech:recognize HTTP/1.1");
+    assert_eq!(
+        request.body,
+        json!({
+            "config": {
+                "encoding": "LINEAR16", "sampleRateHertz": 16000, "languageCode": "en-US",
+                "alternativeLanguageCodes": ["de-DE", "fr-FR", "it-IT"],
+                "enableAutomaticPunctuation": true, "model": "latest_short"
+            },
+            "audio": {"content": STANDARD.encode([0, 128, 255, 255, 0, 0, 0x34, 0x12])}
+        })
+    );
+}
+
+#[test]
+fn recognition_limits() {
+    let (base, request) = mock(200, json!({}));
+    let client = GoogleRecognize::with_base_url(KEY, &base).unwrap();
+    let mut clip = Recording {
+        pcm: vec![0; 60 * 8000 + 1],
+        sample_rate: 8000,
+        ..recording()
+    };
+    assert_eq!(client.recognize(&clip), Err(Error::RecordingTooLong));
+    clip.pcm.pop();
+    clip.alternatives.push("es-ES".into());
+    assert!(matches!(client.recognize(&clip), Err(Error::Invalid(_))));
+    clip.alternatives.clear();
+    clip.language = "\"".repeat(5_000_000);
+    assert!(matches!(client.recognize(&clip), Err(Error::Invalid(message)) if message.contains("10 MB")));
+    clip.language = "en-US".into();
+    assert_eq!(
+        client.recognize(&clip).unwrap(),
+        Transcript {
+            text: String::new(),
+            language: None,
+            confidence: None
+        }
+    );
+    assert_eq!(request.join().unwrap().body["config"]["model"], "latest_long");
+}
+
+#[test]
+fn recognition_model() {
+    for (samples, model) in [(15 * 16000 - 1, "latest_short"), (15 * 16000, "latest_long")] {
+        let (base, request) = mock(403, json!({"error":{"message":KEY,"details":[{"reason":"SERVICE_DISABLED"}]}}));
+        let client = GoogleRecognize::with_base_url(KEY, &base).unwrap();
+        let clip = Recording { pcm: vec![0; samples], ..recording() };
+        assert_eq!(client.recognize(&clip), Err(Error::ApiNotEnabled("[redacted]".into())));
+        assert_eq!(request.join().unwrap().body["config"]["model"], model);
+    }
+}
 
 #[test]
 fn synthesize_mp3() {
@@ -273,6 +360,10 @@ fn disconnected_server() {
 #[test]
 fn bounded_responses() {
     let oversized_error = Error::Response("Google response exceeds size limit");
+    let (base, request) = oversized(200, 1024 * 1024);
+    assert_eq!(GoogleRecognize::with_base_url(KEY, &base).unwrap().recognize(&recording()).unwrap_err(), oversized_error);
+    request.join().unwrap();
+
     let (base, request) = oversized(200, 16 * 1024 * 1024);
     assert_eq!(GoogleSpeech::with_base_url(KEY, &base).unwrap().synthesize(&speech()).unwrap_err(), oversized_error);
     request.join().unwrap();

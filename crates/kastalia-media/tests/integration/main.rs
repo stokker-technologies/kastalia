@@ -22,7 +22,7 @@ use std::{fs, path::PathBuf, time::Duration};
 use tempfile::TempDir;
 
 // Local Imports
-use kastalia_media::{Error, Recording};
+use kastalia_media::{Error, Recording, decode_for_speech};
 
 /* === Constants === */
 
@@ -69,6 +69,11 @@ fn check(name: &str, rate: u32, channels: usize, tolerance: f64) {
     } else {
         fs::copy(fixture(name), &path).unwrap();
     }
+    let audio = decode_for_speech(&path).unwrap();
+    assert_eq!(audio.sample_rate, 16000);
+    assert!((audio.pcm.len() as f64 / 16000. - 1.).abs() < tolerance);
+    pitch(&audio.pcm.iter().map(|&sample| f32::from(sample)).collect::<Vec<_>>(), audio.sample_rate);
+
     let mut recording = Recording::open(path).unwrap();
     let format = recording.format();
 
@@ -115,6 +120,18 @@ fn pitch(samples: &[f32], rate: u32) {
 }
 
 /* === Tests === */
+
+#[test]
+fn attachment_cutoff() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("blob");
+    let mut bytes = wav(8000);
+    bytes.resize(44 + 62 * 8000 * 2, 0);
+    bytes[4..8].copy_from_slice(&(36 + 62 * 8000 * 2u32).to_le_bytes());
+    bytes[40..44].copy_from_slice(&(62 * 8000 * 2u32).to_le_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(decode_for_speech(path).unwrap().pcm.len(), 61 * 16000);
+}
 
 #[test]
 fn wave() {
