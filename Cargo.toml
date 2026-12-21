@@ -78,12 +78,14 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 # Utilities
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+lru = { version = "0.19.2", default-features = false }
 # Update Signatures Are Minisign, as cargo-packager's Signer Writes Them; minisign Signs Only in Tests.
 minisign = { version = "0.11.0", default-features = false }
 minisign-verify = { version = "0.3.2", default-features = false }
 semver = { version = "1.0.28", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.3", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "local-offset", "macros", "parsing", "std"] }
+unicode-normalization = { version = "0.1.26", default-features = false }
 uuid = { version = "1.28.0", default-features = false, features = ["std", "v5", "v7"] }
 
 # Serialization
@@ -106,6 +108,7 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate-flate
 windows-sys = { version = "0.61.2", default-features = false }
 
 # Parsing
+html-escape = { version = "0.2.15", default-features = false, features = ["std"] }
 # Find and Replace's Regular Expressions.
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
 # D2 Diagrams, a Pure-Rust Port of D2 (MPL-2.0), Pinned Because Its Go-Shaped APIs Change Before 1.0.
