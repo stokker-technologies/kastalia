@@ -109,6 +109,9 @@ pub(crate) struct Plugins {
     /// How many changes are on their way to the manager.
     pending: usize,
 
+    /// Whether an install is on its way.
+    installing: bool,
+
     /// Work that holds the manager; dropping it cancels the work, so a graph switch can stop it.
     runs: BTreeMap<u64, Task<()>>,
     next_run: u64,
@@ -173,6 +176,7 @@ impl Plugins {
         self.runs.clear();
         self.notices = None;
         self.pending = 0;
+        self.installing = false;
         self.installed.clear();
         self.running.clear();
         self.problems.clear();
@@ -480,6 +484,16 @@ impl Outliner {
         .open(window, cx);
     }
 
+    /// Shows what the running release may do, which this device already allowed.
+    pub(crate) fn view_plugin_permissions(&mut self, release: Release, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.graph_name.clone();
+        let manifest = release.manifest.clone();
+        let digest = digest_label(&release.digest);
+        crate::dialog::open(window, cx, format!("“{}” Permissions", manifest.name), move |_, cx| {
+            review_body(&manifest, &digest, &graph, cx)
+        });
+    }
+
     /// Asks for a plugin folder or `.kastalia-plugin` file and installs it, then opens its review.
     pub(crate) fn install_plugin(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
@@ -505,12 +519,14 @@ impl Outliner {
     fn install_plugin_from(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins.error = None;
         self.plugins.pending += 1;
+        self.plugins.installing = true;
         self.plugin_work(
             window,
             cx,
             move |manager| async move { manager.install_local(path).await },
             |this, installed, window, cx| {
                 this.plugins.pending = this.plugins.pending.saturating_sub(1);
+                this.plugins.installing = false;
                 match installed {
                     Ok(plugin) => {
                         if let Some(release) = plugin.pending_approval() {
@@ -580,13 +596,20 @@ impl Outliner {
         if !self.commit_text(window, cx) {
             return None;
         }
-        let selection = self.selected();
-        let anchor = self.editing.or_else(|| selection.first().copied());
+        let mut selection = self.selected();
+        let mut block = self.editing;
+        // A Page Menu Names Its Own Page, So Only Blocks on That Page Go With It.
+        if let Some(page) = page {
+            let on_page = |id: &NodeId| self.workspace.read(|graph| graph.page_of(*id)) == Some(page);
+            selection.retain(on_page);
+            block = block.filter(on_page);
+        }
+        let anchor = block.or_else(|| selection.first().copied());
         let page =
             page.or_else(|| anchor.and_then(|block| self.workspace.read(|graph| graph.page_of(block)))).or_else(|| self.shown_page());
         Some(InvokeCommandRequest {
             command: command.command.clone(),
-            block: self.editing.map(|block| block.to_string()),
+            block: block.map(|block| block.to_string()),
             selection: selection.iter().map(ToString::to_string).collect(),
             page: page.map(|page| page.to_string()),
             revision: self.workspace.revision(),
@@ -917,11 +940,12 @@ fn review_body(manifest: &Manifest, digest: &str, graph: &str, cx: &App) -> AnyE
 fn install_row(entity: &Entity<Outliner>, this: &Outliner) -> SettingItem {
     let developer = this.settings.plugin_developer_mode;
     let busy = this.plugins.pending > 0;
+    let installing = this.plugins.installing;
     let outliner = entity.downgrade();
     Row::new("Install Plugin", move |_, _| {
         let outliner = outliner.clone();
         Button::new("plugin-install")
-            .label(if busy { "Installing…" } else { "Install…" })
+            .label(if installing { "Installing…" } else { "Install…" })
             .small()
             .outline()
             .dropdown_caret(true)
@@ -1035,6 +1059,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
     let developer = this.settings.plugin_developer_mode;
     let busy = this.plugins.pending > 0;
     let pending = plugin.pending_approval().cloned();
+    let granted = plugin.current.clone();
     let state: Option<String> = this
         .plugins
         .problems
@@ -1065,7 +1090,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                 toggle.update(cx, |this, cx| this.set_plugin_enabled(id, *checked, window, cx)).ok();
             })
         };
-        let pending = pending.clone();
+        let (pending, granted) = (pending.clone(), granted.clone());
         let more = Button::new(menu_id.clone())
             .icon(Icon::empty().path("icons/ellipsis.svg"))
             .ghost()
@@ -1076,14 +1101,18 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                 let (review, reload, revoke, remove) =
                     (menu_outliner.clone(), menu_outliner.clone(), menu_outliner.clone(), menu_outliner.clone());
                 let (reload_id, revoke_id, remove_id) = (id.clone(), id.clone(), id.clone());
-                let pending = pending.clone();
-                menu.item(PopupMenuItem::new("Review Permissions…").disabled(pending.is_none() || !developer).on_click(
-                    move |_, window, cx| {
-                        if let Some(release) = pending.clone() {
+                let (pending, granted) = (pending.clone(), granted.clone());
+                let label = if pending.is_some() { "Review Permissions…" } else { "View Permissions…" };
+                menu.item(PopupMenuItem::new(label).disabled(pending.is_some() && !developer).on_click(move |_, window, cx| {
+                    match pending.clone() {
+                        Some(release) => {
                             review.update(cx, |this, cx| this.review_plugin(release, false, window, cx)).ok();
                         }
-                    },
-                ))
+                        None => {
+                            review.update(cx, |this, cx| this.view_plugin_permissions(granted.clone(), window, cx)).ok();
+                        }
+                    }
+                }))
                 .item(PopupMenuItem::new("Reload").disabled(!enabled || !developer).on_click(move |_, window, cx| {
                     let id = reload_id.clone();
                     reload
