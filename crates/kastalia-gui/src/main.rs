@@ -263,11 +263,12 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// A window of `size`, centred, titled `title`, with the app's id and icon.
+/// A maximized window titled `title`, with the app's id and icon; un-maximizing restores it to
+/// `size`, centred.
 pub(crate) fn window_options(size: Size<Pixels>, title: impl Into<SharedString>, cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size, cx);
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             ..Default::default()
