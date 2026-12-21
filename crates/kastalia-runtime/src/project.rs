@@ -59,6 +59,13 @@ pub struct Report {
     pub skipped: Vec<String>,
 }
 
+/// Changes installed in the graph's Typst folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartAnki {
+    pub created: bool,
+    pub imported: bool,
+}
+
 /// Snapshot of the carrier and the right to publish at one revision.
 pub struct Task {
     database: PathBuf,
@@ -249,6 +256,71 @@ impl Workspace {
 }
 
 impl Task {
+    /// Install Anki starters off the UI thread, then schedule a normal publication pass.
+    pub fn start_anki(self) -> Result<StartAnki> {
+        if !self.writable {
+            return Err(Error::Project("read-only graph".into()));
+        }
+        let pending = || Error::Project("Typst files are still syncing. Wait for downloads to finish and try again.".into());
+        if self.waiting {
+            return Err(pending());
+        }
+        let _gate = self.backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = &self.root;
+        project::check_roots(&self.user, root)?;
+        let owner = NodeId::project(self.graph);
+        let (base, _, restores) = read_base(&self.state, owner, self.device)?;
+        let mut ownership = project::Stamp::default();
+        ownership.record(&root.join(project::OWNER))?;
+        if project::directory(root)? {
+            check_owner(root, owner)?;
+        }
+        let disk = project::scan_for_sync(root, &BTreeMap::new())?;
+        // A missing or out-of-date local copy may still be awaiting a restore,
+        // even when there are no withheld operations.
+        for file in &self.files {
+            if !self.blobs.has(&file.hash)?
+                || !disk.files.contains_key(&file.name)
+                || (base.get(&file.name) != Some(&file.hash) && kastalia_blobs::hash(&disk.files[&file.name]) != file.hash)
+            {
+                return Err(pending());
+            }
+        }
+        if !restores.is_empty() {
+            return Err(pending());
+        }
+        let changes = project::anki_starters(&disk.files)?;
+        let mut sizes: BTreeMap<_, _> = disk.files.iter().map(|(path, bytes)| (path.clone(), bytes.len() as u64)).collect();
+        for (name, bytes) in &changes {
+            if disk
+                .skipped
+                .iter()
+                .chain(&disk.limited)
+                .chain(disk.files.keys().filter(|path| *path != name))
+                .any(|path| path.eq_ignore_ascii_case(name))
+            {
+                return Err(Error::Project(format!("cannot safely update {name} in the Typst folder")));
+            }
+            if !fits(&sizes, name, bytes.len() as u64) {
+                return Err(project::Error::Limit.into());
+            }
+            sizes.insert(name.clone(), bytes.len() as u64);
+        }
+        if !disk.stamp.current() {
+            return Err(Error::Project("Typst folder changed during Anki setup, retry".into()));
+        }
+        for (name, bytes) in &changes {
+            let expected = disk.files.get(name).map(Vec::as_slice);
+            if !ownership.current() || !install(root, name, expected, Some(bytes), &mut Report::default())? {
+                return Err(Error::Project(format!("{name} or its folder changed during Anki setup, retry")));
+            }
+        }
+        Ok(StartAnki {
+            created: changes.contains_key(project::ANKI),
+            imported: changes.contains_key(project::LIB),
+        })
+    }
+
     /// Append to the exact overlay the form was opened against. Run off the UI thread.
     /// Schedule the usual project pass afterwards to publish and reload the change.
     pub fn add_sources(
@@ -1272,6 +1344,8 @@ mod tests {
         let link = ws.store_mut().add_link("host", "editor").unwrap();
         ws.store_mut().connected(link, "one", 1, "editor", "graph").unwrap();
         ws.store_mut().wait_for_blobs(link, 1).unwrap();
+        assert!(ws.prepare_project(&user, false).unwrap().start_anki().unwrap_err().to_string().contains("downloads"));
+        assert!(!tmp.path().join("typst").exists());
         project::scaffold(&tmp.path().join("typst")).unwrap();
         let report = ws.sync_project(&user, false).unwrap();
         assert_eq!(report.pending, ["lib.typ", "typst.toml"]);

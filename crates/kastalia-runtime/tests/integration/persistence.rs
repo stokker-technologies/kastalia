@@ -44,6 +44,45 @@ use kastalia_runtime::{Error, SYNC, UPKEEP, Workspace};
 /* === Tests === */
 
 #[test]
+fn staged_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut ws = Workspace::open(&path).unwrap();
+    let parents = ["A", "B", "C"].map(|title| {
+        let page = ws.page(title).unwrap();
+        ws.read(|graph| graph.node(page).unwrap().children[0])
+    });
+    let mut batch = ws.file_batch();
+    for parent in parents {
+        batch.stage(parent, "clip.mp3", b"audio").unwrap();
+    }
+    let counts = |ws: &Workspace| ws.read(|g| parents.map(|id| g.node(id).unwrap().children.len()));
+    assert_eq!(counts(&ws), [0, 0, 0]);
+    batch.retain(|parent| parent != parents[1]);
+    batch.commit(&mut ws).unwrap();
+    assert_eq!(counts(&ws), [1, 0, 1]);
+    assert!(ws.undo().unwrap());
+    assert_eq!(counts(&ws), [0, 0, 0]);
+    let mut unsaved = ws.file_batch();
+    unsaved.stage(parents[0], "clip.mp3", b"audio").unwrap();
+    let revision = ws.revision();
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    disk.execute_batch("CREATE TRIGGER full BEFORE INSERT ON changes BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+    assert!(unsaved.commit(&mut ws).is_err());
+    assert!(!ws.is_saved());
+    assert_ne!(ws.revision(), revision);
+    assert_eq!(counts(&ws), [1, 0, 0]);
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    ws.save_pending().unwrap();
+    let mut stale = ws.file_batch();
+    stale.stage(parents[0], "old.mp3", b"old").unwrap();
+    ws.close().unwrap();
+    let mut reopened = Workspace::open(&path).unwrap();
+    assert!(matches!(stale.commit(&mut reopened), Err(Error::StaleSession)));
+    assert_eq!(counts(&reopened), [1, 0, 0]);
+}
+
+#[test]
 fn a_write_that_fails_is_stored_with_the_next_one() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.db");

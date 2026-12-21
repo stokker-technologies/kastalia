@@ -95,6 +95,14 @@ struct Key {
 
 /* === Enums === */
 
+/// Every note on a block shares the same audio attachment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BlockSpeech {
+    Silent,
+    Words(String),
+    Different,
+}
+
 /// Where one snippet stands.
 #[derive(Clone, Debug)]
 pub enum State {
@@ -272,14 +280,18 @@ impl AnkiEvaluator for Evaluator {
 }
 
 impl Evaluator {
-    /// The text each block's first card speaks, `None` for blocks whose cards speak nothing.
-    pub(crate) fn speech(&self, contents: &[String], within: Duration) -> Vec<Result<Option<String>, String>> {
+    pub(crate) fn speech(&self, project: &Arc<Project>, contents: &[&str], within: Duration) -> Vec<Result<BlockSpeech, String>> {
         let deadline = std::time::Instant::now() + within;
-        let contents: Vec<&str> = contents.iter().map(String::as_str).collect();
         let remaining = || deadline.checked_duration_since(std::time::Instant::now()).ok_or(kastalia_math::Error::Stopped);
-        self.notes(&contents, remaining)
+        self.notes_for(project, contents, remaining)
             .into_iter()
-            .map(|notes| notes.map(|notes| notes.into_iter().find_map(|note| note.speak.into_iter().find(|text| !text.trim().is_empty()))))
+            .map(|notes| {
+                notes.map(|notes| {
+                    let mut texts = notes.into_iter().flat_map(|note| note.speak).filter(|text| !text.trim().is_empty());
+                    let Some(first) = texts.next() else { return BlockSpeech::Silent };
+                    if texts.any(|text| text != first) { BlockSpeech::Different } else { BlockSpeech::Words(first) }
+                })
+            })
             .collect()
     }
 
@@ -287,14 +299,23 @@ impl Evaluator {
         self.project.read().unwrap_or_else(|e| e.into_inner()).project.clone()
     }
 
-    fn current_project(&self) -> Option<Arc<Project>> {
+    pub(crate) fn current_project(&self) -> Option<Arc<Project>> {
         let state = self.project.read().unwrap_or_else(|e| e.into_inner());
         state.current.then(|| state.project.clone())
     }
 
     fn notes(&self, blocks: &[&str], remaining: impl Fn() -> kastalia_math::Result<Duration>) -> Vec<Result<Vec<AnkiNote>, String>> {
+        self.notes_for(&self.project(), blocks, remaining)
+    }
+
+    fn notes_for(
+        &self, project: &Arc<Project>, blocks: &[&str], remaining: impl Fn() -> kastalia_math::Result<Duration>,
+    ) -> Vec<Result<Vec<AnkiNote>, String>> {
         let syncing = || vec![Err("Typst files are still syncing; try again in a moment".to_owned()); blocks.len()];
-        let Some(project) = self.current_project() else { return syncing() };
+        let changed = || self.current_project().is_none_or(|latest| !Arc::ptr_eq(project, &latest));
+        if changed() {
+            return syncing();
+        }
         // The renderer compiles each inline separately. Keep those boundaries
         // (including citation selection), then regroup by block for the plugin.
         let mut sources = Vec::new();
@@ -311,7 +332,7 @@ impl Evaluator {
         }
         let overlay = (!project.files().is_empty()).then_some(project.as_ref());
         let cards = self.service.evaluate_with_budget(overlay, &sources, &remaining);
-        if self.current_project().is_none_or(|latest| !Arc::ptr_eq(&project, &latest)) {
+        if changed() {
             return syncing();
         }
         blocks
@@ -323,7 +344,7 @@ impl Evaluator {
                     return Ok(Vec::new());
                 }
                 let cards = cards.as_ref().map_err(|e| e.to_string())?;
-                block_notes(&project, block, &cards[range])
+                block_notes(project, block, &cards[range])
             })
             .collect()
     }
@@ -467,8 +488,18 @@ mod tests {
         let positions = pair.iter().map(|n| (n.card_key.as_str(), n.fields["Front"].as_str())).collect::<Vec<_>>();
         assert_eq!(positions, [("0", "A"), ("1", "B")]);
         assert!(pair[1].speak.is_empty());
-        let spoken = evaluator.speech(&["#word[Hello]".to_owned(), "#pair()".to_owned(), "plain".to_owned()], Duration::from_secs(60));
-        assert_eq!(spoken, [Ok(Some("Hello".to_owned())), Ok(Some("A".to_owned())), Ok(None)]);
+        let snapshot = evaluator.project();
+        let words = ["#word[Hello] #word[Hello]", "#pair()", "plain", "#word[cat] #word[dog]"];
+        let spoken = evaluator.speech(&snapshot, &words, Duration::from_secs(60));
+        assert_eq!(
+            spoken,
+            [
+                Ok(BlockSpeech::Words("Hello".into())),
+                Ok(BlockSpeech::Words("A".into())),
+                Ok(BlockSpeech::Silent),
+                Ok(BlockSpeech::Different)
+            ]
+        );
         let other = &results[3].as_ref().unwrap()[0];
         assert_eq!(other.fields, first[0].fields);
         assert_ne!(other.fingerprint, first[0].fingerprint);
@@ -478,6 +509,7 @@ mod tests {
         reload(kinds);
         assert_eq!(evaluate(), results);
         reload(&kinds.replace("Study", "New"));
+        assert!(evaluator.speech(&snapshot, &words, Duration::from_secs(60)).iter().all(Result::is_err));
         let changed = evaluate();
         let updated = &changed[0].as_ref().unwrap()[0];
         assert_eq!(updated.deck, "New");

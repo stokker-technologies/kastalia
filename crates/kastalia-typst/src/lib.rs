@@ -18,7 +18,7 @@ mod watch;
 
 /* === Re-Exports === */
 
-pub use cards::{StartAnki, start_anki};
+pub use cards::anki_starters;
 pub use editor::{Editor, open};
 pub use snippets::{Expansion, SNIPPETS, SNIPPETS_START, Snippet, Snippets, expand};
 pub use watch::{Watch, watch};

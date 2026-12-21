@@ -19,7 +19,7 @@
 use std::fs;
 
 // Third Party Imports
-use kastalia_typst::{ANKI, ANKI_STARTER, LIB, Project, StartAnki, scaffold, start_anki};
+use kastalia_typst::{ANKI, ANKI_STARTER, LIB, Project, anki_starters, scaffold, scan};
 
 // Local Imports
 
@@ -44,7 +44,7 @@ use kastalia_typst::{ANKI, ANKI_STARTER, LIB, Project, StartAnki, scaffold, star
 /* === Tests === */
 
 #[test]
-fn setup_graph() {
+fn graph_overlay() {
     let temp = tempfile::tempdir().unwrap();
     let user = temp.path().join("user");
     let graph = temp.path().join("graph");
@@ -53,13 +53,13 @@ fn setup_graph() {
     let personal = Project::load(&user, &graph).unwrap();
     assert_eq!(personal.cards().list[0].prefixes, ["personal"]);
 
-    assert_eq!(start_anki(&graph).unwrap(), StartAnki { created: true, imported: true });
+    let changes = anki_starters(&scan(&graph).unwrap().files).unwrap();
+    fs::create_dir(&graph).unwrap();
+    for (name, bytes) in changes {
+        fs::write(graph.join(name), bytes).unwrap();
+    }
     assert_eq!(fs::read_to_string(graph.join(ANKI)).unwrap(), ANKI_STARTER);
-    let starter = fs::read_to_string(user.join(LIB)).unwrap();
-    let library = format!("{starter}#import \"anki.typ\": *\n");
-    assert_eq!(fs::read_to_string(graph.join(LIB)).unwrap(), library);
-    assert_eq!(start_anki(&graph).unwrap(), StartAnki::default());
-    assert_eq!(fs::read_to_string(graph.join(LIB)).unwrap(), library);
+    assert!(anki_starters(&scan(&graph).unwrap().files).unwrap().is_empty());
     let shared = Project::load(&user, &graph).unwrap();
     assert_eq!(shared.cards().list.len(), 3);
     assert_eq!(shared.cards().list[0].prefixes, ["basic"]);
@@ -78,14 +78,15 @@ fn preserve_customizations() {
     let graph = temp.path();
     let selective = "#import \"/anki.typ\": ru-noun";
     fs::write(graph.join(LIB), selective).unwrap();
-    assert_eq!(start_anki(graph).unwrap(), StartAnki { created: true, imported: false });
-    assert_eq!(fs::read_to_string(graph.join(LIB)).unwrap(), selective);
+    let changes = anki_starters(&scan(graph).unwrap().files).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[ANKI], ANKI_STARTER.as_bytes());
 
     let custom = "#let ru-noun(noun, translation) = none";
     fs::write(graph.join(ANKI), custom).unwrap();
     let original = "#let color = blue\r\n// #import \"anki.typ\": *";
     fs::write(graph.join(LIB), original).unwrap();
-    assert_eq!(start_anki(graph).unwrap(), StartAnki { created: false, imported: true });
-    assert_eq!(fs::read_to_string(graph.join(ANKI)).unwrap(), custom);
-    assert_eq!(fs::read_to_string(graph.join(LIB)).unwrap(), format!("{original}\r\n#import \"anki.typ\": *\r\n"));
+    let changes = anki_starters(&scan(graph).unwrap().files).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(std::str::from_utf8(&changes[LIB]).unwrap(), format!("{original}\r\n#import \"anki.typ\": *\r\n"));
 }

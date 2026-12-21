@@ -16,16 +16,15 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
 
 // Third Party Imports
-use typst_syntax::ast::{AstNode, Expr, LetBinding, ModuleImport, Param};
+use typst_syntax::ast::{AstNode, Expr, LetBinding, LetBindingKind, ModuleImport, Param, Pattern};
 use typst_syntax::{DiagSpanKind, LinkedNode, Source, VirtualPath};
 
 // Local Imports
-use crate::{ANKI, ANKI_STARTER, LIB, MAX_BYTES, Result, Snippet, Snippets, Stamp, atomic, destination, read_file, scaffold, stage};
+use crate::{ANKI, ANKI_STARTER, Files, LIB, MANIFEST, Result, START, Snippet, Snippets};
 
 /* === Constants === */
 
@@ -35,16 +34,6 @@ use crate::{ANKI, ANKI_STARTER, LIB, MAX_BYTES, Result, Snippet, Snippets, Stamp
 
 /* === Structs === */
 
-/// Changes made by [`start_anki`] in the graph's Typst folder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StartAnki {
-    /// Wrote the starter kinds to a new `anki.typ`.
-    pub created: bool,
-
-    /// Appended the import to `lib.typ`.
-    pub imported: bool,
-}
-
 /* === Enums === */
 
 /* === Traits === */
@@ -53,36 +42,29 @@ pub struct StartAnki {
 
 /* === Public Functions === */
 
-/// Install the starter if missing and add an import unless the library already has one.
-pub fn start_anki(graph_folder: &Path) -> Result<StartAnki> {
-    let module = destination(graph_folder, ANKI)?;
-    let library = destination(graph_folder, LIB)?;
-    if !library.try_exists()? {
-        scaffold(graph_folder)?;
+/// Only the changes needed to enable Anki for the supplied graph files.
+/// The runtime installs each change against the same snapshot.
+pub fn anki_starters(files: &Files) -> Result<Files> {
+    let mut changes = Files::new();
+    if !files.contains_key(ANKI) {
+        changes.insert(ANKI.into(), ANKI_STARTER.as_bytes().to_vec());
     }
-
-    let mut stamp = Stamp::default();
-    stamp.record(&library)?;
-    let mut text = String::from_utf8(read_file(&library, MAX_BYTES)?).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let created = !module.try_exists()?;
-    if created {
-        atomic(&module, ANKI_STARTER.as_bytes())?;
+    if !files.contains_key(LIB) && !files.contains_key("typst.toml") {
+        changes.insert("typst.toml".into(), MANIFEST.as_bytes().to_vec());
     }
-    let imported = !imports_anki(&text);
-    if imported {
-        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push_str(newline);
-        }
-        text.push_str(&format!("#import \"{ANKI}\": *"));
-        text.push_str(newline);
-        let file = stage(&library, text.as_bytes())?;
-        if !stamp.current() {
-            return Err(io::Error::other("lib.typ changed during Anki setup").into());
-        }
-        file.persist(&library).map_err(|error| error.error)?;
+    let bytes = files.get(LIB).map_or(START.as_bytes(), Vec::as_slice);
+    let text = std::str::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if imports_anki(text) {
+        return Ok(changes);
     }
-    Ok(StartAnki { created, imported })
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut updated = text.to_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        updated.push_str(newline);
+    }
+    updated.push_str(&format!("#import \"{ANKI}\": *{newline}"));
+    changes.insert(LIB.into(), updated.into_bytes());
+    Ok(changes)
 }
 
 /* === Private Functions === */
@@ -118,23 +100,36 @@ pub(super) fn read(bytes: &[u8]) -> Snippets {
     }
 
     let mut prefixes = HashSet::new();
-    let mut titles = HashSet::new();
-    for node in LinkedNode::new(source.root()).children() {
-        let Some(Expr::Closure(function)) = node.get().cast::<LetBinding>().and_then(|binding| binding.init()) else { continue };
-        let Some(name) = function.name() else { continue };
+    let mut titles = HashMap::new();
+    'kind: for node in LinkedNode::new(source.root()).children() {
+        let Some(binding) = node.get().cast::<LetBinding>() else { continue };
+        let Some(mut init) = binding.init() else { continue };
+        while let Expr::Parenthesized(group) = init {
+            init = group.expr();
+        }
+        let Expr::Closure(function) = init else { continue };
+        let name = match binding.kind() {
+            LetBindingKind::Closure(name) | LetBindingKind::Normal(Pattern::Normal(Expr::Ident(name))) => name,
+            _ => continue,
+        };
         let prefix = name.as_str();
         if prefix.starts_with('_') || !prefixes.insert(prefix) {
             continue;
         }
         let comment = comment_above(&source, node.offset());
         let name = comment.clone().unwrap_or_else(|| title(prefix));
-        if !titles.insert(name.clone()) {
-            continue;
-        }
         let mut body = format!("#{prefix}");
         let mut number = 0;
         for param in function.params().children() {
-            if let Param::Pos(pattern) = param {
+            if let Param::Pos(mut pattern) = param {
+                while let Pattern::Parenthesized(group) = pattern {
+                    pattern = group.pattern();
+                }
+                if matches!(pattern, Pattern::Destructuring(_)) {
+                    let line = 1 + source.lines().byte_to_line(node.offset()).unwrap_or_default();
+                    cards.problems.push(format!("{ANKI}: line {line}: {prefix} uses a destructured parameter"));
+                    continue 'kind;
+                }
                 number += 1;
                 placeholder(&mut body, number, &pattern.to_untyped().full_text());
             }
@@ -142,12 +137,18 @@ pub(super) fn read(bytes: &[u8]) -> Snippets {
         if number == 0 {
             body.push_str("()");
         }
+        *titles.entry(name.clone()).or_insert(0) += 1;
         cards.list.push(Snippet {
             name,
             prefixes: vec![prefix.to_owned()],
             body,
             description: Some(comment.unwrap_or_else(|| ANKI.to_owned())),
         });
+    }
+    for card in &mut cards.list {
+        if titles[&card.name] > 1 {
+            card.name.push_str(&format!(" ({})", card.prefixes[0]));
+        }
     }
     cards
 }
@@ -241,18 +242,30 @@ mod tests {
         "#,
         );
         assert!(cards.problems.is_empty(), "{:?}", cards.problems);
-        assert_eq!(cards.list.len(), 2);
-        let noun = &cards.list[0];
+        assert_eq!(cards.list.len(), 4);
+        assert_eq!(expand(&cards.list[0].body, &|_| None).text, "#alias[x]");
+        let noun = &cards.list[1];
         assert_eq!(noun.name, "Ru Noun");
         assert_eq!(noun.prefixes, ["ru-noun"]);
         assert_eq!(noun.body, "#ru-noun[${1:noun}][${2:translation}]");
         let call = expand(&noun.body, &|_| None);
         assert_eq!(call.text, "#ru-noun[noun][translation]");
         assert_eq!(&call.text[call.selection], "noun");
-        let other = &cards.list[1];
-        assert_eq!(other.name, "Custom title");
+        let other = &cards.list[2];
+        assert_eq!(other.name, "Custom title (other)");
+        assert_eq!(cards.list[3].name, "Custom title (duplicate)");
         assert_eq!(other.description.as_deref(), Some("Custom title"));
         assert_eq!(other.body, "#other()");
+    }
+
+    #[test]
+    fn closure_patterns() {
+        let cards = read(b"#let pair((a, b)) = a\n#let word = ((x, y) => x)\n#let bad = ((a, b), y) => a");
+        assert_eq!(cards.list.len(), 1);
+        assert_eq!(expand(&cards.list[0].body, &|_| None).text, "#word[x][y]");
+        assert_eq!(cards.problems.len(), 2);
+        assert!(cards.problems[0].contains("line 1: pair"));
+        assert!(cards.problems[1].contains("line 3: bad"));
     }
 
     #[test]
