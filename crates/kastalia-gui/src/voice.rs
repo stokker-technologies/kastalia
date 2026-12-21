@@ -668,6 +668,11 @@ impl Outliner {
             return cx.notify();
         };
         let rate = speech.rate;
+        // The Block Being Typed In Is Usually the Card to Speak, so Its Text Reaches the Graph First.
+        if !self.commit_text(window, cx) {
+            return cx.notify();
+        }
+        let speaking = format!("{language}, voice {}", voice.strip_prefix(language.as_str()).unwrap_or(&voice).trim_start_matches('-'));
         let blocks: Vec<(NodeId, String)> = self.workspace.read(|graph| {
             let has_clip = |id: &NodeId| graph.node(*id).is_some_and(|node| node.files.iter().any(is_clip));
             graph
@@ -684,8 +689,7 @@ impl Outliner {
             self.inform("No cards on this page need audio.");
             return cx.notify();
         }
-        self.commit_text(window, cx);
-        self.inform("Filling missing audio…");
+        self.inform(format!("Filling missing audio in {speaking}…"));
         cx.notify();
         let evaluator = self.snippets.evaluator();
         let filling = cx.background_spawn(async move {
@@ -758,7 +762,7 @@ impl Outliner {
                         let cards = if added == 1 { "1 card".to_owned() } else { format!("{added} cards") };
                         let reused = if reused > 0 { format!(", {reused} already made") } else { String::new() };
                         let problem = problem.map(|problem| format!(" Some were skipped: {problem}")).unwrap_or_default();
-                        format!("Added audio to {cards}{reused}.{problem}")
+                        format!("Added audio in {speaking} to {cards}{reused}.{problem}")
                     }
                 };
                 this.inform(message);
