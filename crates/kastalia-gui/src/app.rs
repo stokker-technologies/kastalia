@@ -50,8 +50,7 @@ use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::metadata;
 use kastalia_domain::tag;
 use kastalia_domain::{
-    EditBlock, File, FileId, InsertBlock, Kind, MergeBlock, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed,
-    SetProperty, SplitBlock,
+    EditBlock, File, FileId, InsertBlock, Kind, MoveBlock, NestBlock, NodeId, Property, PropertyKind, SetCollapsed, SetProperty, SplitBlock,
 };
 use kastalia_registry::{Graph, Keychain, Registry, Secrets, Session};
 use kastalia_runtime::{Result, Workspace};
@@ -122,6 +121,8 @@ pub struct Outliner {
     /// The Make Template dialog's name field, and the block it names.
     pub(crate) template_name: Entity<InputState>,
     pub(crate) template_target: Option<NodeId>,
+    /// The Name and Caption dialog's fields, and the file block they describe, while it is open.
+    pub(crate) file_details: Option<crate::files::FileDetails>,
     pub(crate) add_location: PathBuf,
     pub(crate) add_error: Option<String>,
     // The Add Server form, and the server account Add Graph lists.
@@ -478,6 +479,7 @@ impl Outliner {
             graph_filter,
             template_name,
             template_target: None,
+            file_details: None,
             add_location: PathBuf::new(),
             add_error: None,
             server,
@@ -1096,7 +1098,7 @@ impl Outliner {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update_in(cx, |this, window, cx| this.attach_picks(block, &paths, kind, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.attach_picks(block, &paths, kind, true, window, cx)).ok();
         })
         .detach();
     }
@@ -1106,11 +1108,15 @@ impl Outliner {
     /// Adds the files at `paths` as file blocks under `block`, in one undoable edit, and reports how
     /// many came in. Several files show as a gallery.
     pub(crate) fn attach_paths(&mut self, block: NodeId, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        self.attach_picks(block, paths, FileKind::Any, window, cx);
+        self.attach_picks(block, paths, FileKind::Any, false, window, cx);
     }
 
-    /// Keeps matching files in picker order. The native picker has no type filter.
-    fn attach_picks(&mut self, block: NodeId, paths: &[PathBuf], kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps matching files in picker order. The native picker has no type filter. Picked files go
+    /// `beside` the block they were picked in, taking its place when it is empty; dropped files go
+    /// under the block they were dropped on.
+    fn attach_picks(
+        &mut self, block: NodeId, paths: &[PathBuf], kind: FileKind, beside: bool, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let prefix = match kind {
             FileKind::Any => "",
             FileKind::Audio => "audio/",
@@ -1137,9 +1143,19 @@ impl Outliner {
             return cx.notify();
         }
         self.commit_text(window, cx);
-        let added = self.workspace.add_file_paths(block, &files).map(|blocks| blocks.len());
-        let Some(added) = self.report(added) else { return cx.notify() };
-        self.collapse_open(block);
+        if beside && self.editing == Some(block) {
+            self.stop_editing();
+        }
+        let added = match beside {
+            true => self.workspace.place_file_paths(block, &files),
+            false => self.workspace.add_file_paths(block, &files),
+        };
+        let Some(blocks) = self.report(added) else { return cx.notify() };
+        let added = blocks.len();
+        match blocks.last() {
+            Some(last) if beside => self.select(*last, window, cx),
+            _ => self.collapse_open(block),
+        }
         let noun = if added == 1 { "file" } else { "files" };
         let mut message = format!("Added {added} {noun}.");
         if skipped {
@@ -1152,7 +1168,8 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Adds the image on the clipboard as a file block under `block`; false when it holds none.
+    /// Adds the image on the clipboard as a file block beside `block`, in its place when it is empty;
+    /// false when the clipboard holds none.
     pub(crate) fn paste_image(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let image = cx.read_from_clipboard().and_then(|item| {
             item.entries().iter().find_map(|entry| match entry {
@@ -1181,9 +1198,14 @@ impl Outliner {
             now.minute(),
             now.second()
         );
-        let added = self.workspace.add_files(block, &[(name, bytes)]);
-        if self.report(added).is_some() {
-            self.collapse_open(block);
+        // The Block Was Committed Above; It May Give Way to the Image, So Editing It Ends Here.
+        self.stop_editing();
+        let added = self.workspace.place_files(block, &[(name, bytes)]);
+        if let Some(added) = self.report(added) {
+            // The New File Block Is Selected, So the Keys Go On Working From Where the Paste Landed.
+            if let Some(last) = added.last() {
+                self.select(*last, window, cx);
+            }
             self.inform("Added the image.".to_owned());
         }
         cx.notify();
@@ -1420,6 +1442,11 @@ impl Outliner {
         if self.peers.read_only() {
             self.notice = Some("You can view this graph but not change it.".into());
             return cx.notify();
+        }
+        // A File Block Has No Text to Type: It Is Selected, Ready to Move, Indent or Delete Like Any Block,
+        // and Its Name and Caption Change in Its Menu. One Naming No File It Holds Still Edits as Source.
+        if self.workspace.read(|graph| graph.node(block).and_then(kastalia_domain::file_block::file_of).is_some()) {
+            return self.select(block, window, cx);
         }
         self.sketch = None;
         self.selection = None;
@@ -1818,7 +1845,7 @@ impl Outliner {
     }
 
     /// Tab: makes the block the last child of its previous sibling.
-    fn indent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn indent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.workspace.read(|graph| {
             let (parent, index) = graph.position(block)?;
             let previous = graph.node(parent)?.children.get(index.checked_sub(1)?).copied()?;
@@ -1833,7 +1860,7 @@ impl Outliner {
     }
 
     /// Shift+Tab: moves the block out to follow its parent.
-    fn outdent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn outdent(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.workspace.read(|graph| {
             let (parent, _) = graph.position(block)?;
             let (grandparent, index) = graph.position(parent)?;
@@ -1847,7 +1874,7 @@ impl Outliner {
     }
 
     /// Alt+Shift+Up/Down: swaps the block with a sibling.
-    fn reorder(&mut self, block: NodeId, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reorder(&mut self, block: NodeId, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.workspace.read(|graph| {
             let (parent, index) = graph.position(block)?;
             let len = graph.node(parent).map_or(0, |node| node.children.len());
@@ -1863,23 +1890,42 @@ impl Outliner {
         self.workspace.read(|graph| graph.page_of(block).map(|page| graph.visible(page)).unwrap_or_default())
     }
 
-    /// Backspace at the start: appends the block's text to the block above and removes it.
+    /// Backspace at the start, as in Logseq: an empty block above is deleted; otherwise the block's
+    /// text joins the end of the block above, its children staying in sight, and the block goes. Above
+    /// a block that is not text, such as a diagram or a file, an empty block is deleted and the one
+    /// above is selected, and a block with text stays as it is.
     fn merge_up(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.workspace.read(|graph| graph.node(block).is_none_or(|node| !node.children.is_empty())) {
-            return false;
-        }
         let visible = self.neighbours(block);
         let Some(position) = visible.iter().position(|(id, _)| *id == block) else { return false };
         let Some(&(previous, _)) = position.checked_sub(1).and_then(|position| visible.get(position)) else { return false };
-        let head = self.workspace.read(|graph| graph.node(previous).map(|node| node.content.clone()).unwrap_or_default());
         let tail = self.editor.read(cx).value().to_string();
-        let caret = head.len();
-        let result = self.workspace.apply(MergeBlock {
-            block,
-            into: previous,
-            content: format!("{head}{tail}"),
+        let (head, previous_empty, previous_text, own_children) = self.workspace.read(|graph| {
+            let above = graph.node(previous);
+            let head = above.map(|node| node.content.clone()).unwrap_or_default();
+            let empty = above.is_some_and(|node| {
+                node.content.trim().is_empty() && node.children.is_empty() && node.files.is_empty() && node.properties.is_empty()
+            });
+            let text = above.is_some_and(|node| node.kind == Kind::Block && crate::page::AtRest::of(&node.content).is_none());
+            (head, empty, text, graph.node(block).is_some_and(|node| !node.children.is_empty()))
         });
+        if previous_empty {
+            self.restructure(block, window, cx, |workspace| workspace.apply(kastalia_domain::DeleteBlock { block: previous }));
+            return true;
+        }
+        if !previous_text {
+            if tail.trim().is_empty() && !own_children {
+                self.stop_editing();
+                let result = self.workspace.apply(kastalia_domain::DeleteBlock { block });
+                if self.report(result).is_some() {
+                    self.select(previous, window, cx);
+                }
+            }
+            return true;
+        }
+        let caret = head.len();
+        let join = self.workspace.read(|graph| kastalia_domain::outline::join(graph, block, previous, format!("{head}{tail}")));
         self.stop_editing();
+        let result = join.map_err(Into::into).and_then(|join| self.workspace.apply(join));
         if self.report(result).is_some() {
             self.edit(previous, Caret::At(caret), window, cx);
         }
@@ -2233,7 +2279,7 @@ fn report_response(render: Duration, elapsed: Duration) {
 #[cfg(test)]
 pub(crate) mod tests {
     // Explicit Imports: GPUI's Glob Would Shadow the Built-In Test Attribute the Harness Expands To.
-    use super::{Outliner, Route, Workspace, key};
+    use super::{Caret, Outliner, Route, UndoEdit, Workspace, key};
     use crate::slash::FileKind;
     use gpui_kit::base::Root;
     use gpui_kit::component::WindowExt as _;
@@ -4083,9 +4129,9 @@ pub(crate) mod tests {
         for (kind, expected, wrong) in [(FileKind::Audio, ["one.OGG", "four.flac"], 1), (FileKind::Video, ["two.mp4", "five.mov"], 0)] {
             act(window, cx, |window, cx| {
                 outliner.update(cx, |this, cx| {
-                    this.attach_picks(block, &paths, kind, window, cx);
+                    this.attach_picks(block, &paths, kind, false, window, cx);
                     assert!(this.notice.as_ref().unwrap().contains("File (/file)"));
-                    this.attach_picks(block, std::slice::from_ref(&paths[wrong]), kind, window, cx);
+                    this.attach_picks(block, std::slice::from_ref(&paths[wrong]), kind, false, window, cx);
                     assert!(this.notice.as_ref().unwrap().contains("No files were added."));
                     this.workspace.read(|graph| {
                         let names: Vec<_> =
@@ -4462,5 +4508,163 @@ pub(crate) mod tests {
         });
         act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.history(true, window, cx)));
         outliner.read_with(cx, |this, _| assert!(this.workspace.read(|graph| graph.node(page).is_some()), "undo brings the page back"));
+    }
+
+    /// A page titled `title` holding top-level blocks with `texts`, then `child` under the last one.
+    fn outline_page(
+        outliner: &Entity<Outliner>, title: &str, texts: &[&str], child: &str, cx: &mut TestAppContext,
+    ) -> (NodeId, Vec<NodeId>) {
+        outliner.update(cx, |this, _| {
+            let page = this.workspace.page(title).unwrap();
+            let first = this.workspace.read(|graph| graph.node(page).unwrap().children[0]);
+            this.workspace.apply(EditBlock { block: first, content: texts[0].into() }).unwrap();
+            let mut blocks = vec![first];
+            for text in &texts[1..] {
+                let block = this.workspace.allocate();
+                let order = this.workspace.read(|graph| graph.order_at(page, blocks.len(), None));
+                this.workspace
+                    .apply(InsertBlock {
+                        block,
+                        parent: page,
+                        order,
+                        content: (*text).into(),
+                    })
+                    .unwrap();
+                blocks.push(block);
+            }
+            let parent = *blocks.last().unwrap();
+            let block = this.workspace.allocate();
+            let order = this.workspace.read(|graph| graph.order_at(parent, 0, None));
+            this.workspace
+                .apply(InsertBlock {
+                    block,
+                    parent,
+                    order,
+                    content: child.into(),
+                })
+                .unwrap();
+            blocks.push(block);
+            (page, blocks)
+        })
+    }
+
+    fn outline_shape(outliner: &Entity<Outliner>, page: NodeId, cx: &mut TestAppContext) -> Vec<(String, usize)> {
+        outliner.read_with(cx, |this, _| {
+            this.workspace
+                .read(|graph| graph.visible(page).into_iter().map(|(id, depth)| (graph.node(id).unwrap().content.clone(), depth)).collect())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn backspace_at_the_start_deletes_an_empty_block_above_then_joins_keeping_children(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Joins", &["x", "", "b"], "c", cx);
+        let [x, _, b, _] = blocks[..] else { unreachable!() };
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(b, Caret::Start, window, cx)));
+        act(window, cx, |window, cx| window.press("backspace", cx));
+        assert_eq!(outline_shape(&outliner, page, cx), [("x".into(), 0), ("b".into(), 0), ("c".into(), 1)], "the empty block above goes");
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(b), "the block stays edited");
+            assert_eq!(this.editor.read(cx).cursor(), 0);
+        });
+        act(window, cx, |window, cx| window.press("backspace", cx));
+        assert_eq!(outline_shape(&outliner, page, cx), [("xb".into(), 0), ("c".into(), 1)], "the text joins and the child stays in sight");
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(x));
+            assert_eq!(this.editor.read(cx).cursor(), 1, "the caret sits where the texts meet");
+        });
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(UndoEdit), cx));
+        assert_eq!(outline_shape(&outliner, page, cx), [("x".into(), 0), ("b".into(), 0), ("c".into(), 1)], "one undo splits them again");
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_a_selects_the_text_then_every_block_on_the_page(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "All", &["one", "two"], "three", cx);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[0], Caret::End, window, cx)));
+        act(window, cx, |window, cx| window.press(&secondary("a"), cx));
+        outliner.read_with(cx, |this, cx| {
+            assert_eq!(this.editing, Some(blocks[0]), "the first press stays in the block");
+            assert_eq!(this.editor.read(cx).selected_range(), 0..3, "and selects its text");
+        });
+        act(window, cx, |window, cx| window.press(&secondary("a"), cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None);
+            assert_eq!(this.selected(), blocks, "the second press selects every block on the page");
+        });
+        // Shift+Tab Then Acts on Them All: Nothing Moves, as They Are Already at the Top Level.
+        act(window, cx, |window, cx| window.press("shift-tab", cx));
+        assert_eq!(outline_shape(&outliner, page, cx), [("one".into(), 0), ("two".into(), 0), ("three".into(), 1)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_bullet_menu_indents_outdents_and_moves_and_bullets_drag(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Moves", &["a", "b"], "c", cx);
+        let [a, b, c] = blocks[..] else { unreachable!() };
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.shift_block(c, true, window, cx)));
+        assert_eq!(outline_shape(&outliner, page, cx), [("a".into(), 0), ("b".into(), 0), ("c".into(), 0)], "Outdent");
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.shift_block(b, false, window, cx)));
+        assert_eq!(outline_shape(&outliner, page, cx), [("a".into(), 0), ("b".into(), 1), ("c".into(), 0)], "Indent");
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.move_block(c, -1, window, cx)));
+        assert_eq!(outline_shape(&outliner, page, cx), [("c".into(), 0), ("a".into(), 0), ("b".into(), 1)], "Move Up");
+        act(window, cx, |_, cx| {
+            outliner.update(cx, |this, cx| this.clear_selection(cx));
+        });
+
+        // Dragging a's Bullet Onto the Top Half of c Puts It, With Its Child, Before c.
+        act(window, cx, |window, cx| {
+            let bullet = window.within(("block", key(a))).find("bullet").bounds();
+            let target = window.find(("block", key(c))).bounds();
+            window.drag(bullet.center(), gpui_kit::point(target.center().x, target.top() + px(3.)), cx);
+        });
+        assert_eq!(outline_shape(&outliner, page, cx), [("a".into(), 0), ("b".into(), 1), ("c".into(), 0)], "drag before");
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_image_takes_the_place_of_the_empty_block_and_selects_like_a_block(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Pictures", &["above", ""], "", cx);
+        let [above, empty, _] = blocks[..] else { unreachable!() };
+        // The Empty Child Under the Empty Block Would Be Lost: Delete It, So the Block Is an Empty Leaf.
+        outliner.update(cx, |this, _| this.workspace.apply(kastalia_domain::DeleteBlock { block: blocks[2] }).unwrap());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(empty, Caret::Start, window, cx)));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        let file = outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| {
+                let children = graph.node(page).unwrap().children.clone();
+                assert_eq!(children.len(), 2, "the image is a sibling, and no empty line is left");
+                assert_eq!(children[0], above);
+                assert!(graph.node(empty).is_none());
+                assert!(kastalia_domain::file_block::file_of(graph.node(children[1]).unwrap()).is_some());
+                children[1]
+            })
+        });
+        // A File Block Is Selected, Not Edited as Source, and Its Name and Caption Change Together.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(file, Caret::Start, window, cx)));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None);
+            assert_eq!(this.selected(), [file]);
+        });
+        act(window, cx, |window, cx| window.press("tab", cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.workspace.read(|graph| graph.node(file).unwrap().parent), Some(above), "Tab indents the selected file block");
+        });
+        outliner.update(cx, |this, cx| this.describe_file(file, "valley.png", "The valley", cx));
+        outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| {
+                let node = graph.node(file).unwrap();
+                assert_eq!(kastalia_domain::file_block::file_of(node).unwrap().name, "valley.png");
+                assert_eq!(kastalia_domain::file_block::caption(&node.content), Some("The valley"));
+            })
+        });
     }
 }

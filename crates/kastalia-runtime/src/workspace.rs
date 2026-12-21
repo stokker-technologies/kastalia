@@ -1038,6 +1038,32 @@ impl Workspace {
     /// children, as one undoable edit; returns the new blocks in order. See
     /// [`kastalia_domain::file_block`].
     pub fn add_files(&mut self, parent: NodeId, files: &[(String, Vec<u8>)]) -> Result<Vec<NodeId>> {
+        let rows = self.store_files(files)?;
+        let edit = self.read(|graph| kastalia_domain::file_block::insert(graph, parent, rows))?;
+        let blocks = edit.blocks.iter().map(|new| new.block).collect();
+        self.apply(edit)?;
+        Ok(blocks)
+    }
+
+    /// Adds a file block for each of `files` where they were pasted or picked in `block`, as one
+    /// undoable edit: in place of `block` when it is empty, else beside it (see
+    /// [`kastalia_domain::file_block::place`]). Returns the new blocks.
+    pub fn place_files(&mut self, block: NodeId, files: &[(String, Vec<u8>)]) -> Result<Vec<NodeId>> {
+        let rows = self.store_files(files)?;
+        let edit = self.read(|graph| kastalia_domain::file_block::place(graph, block, rows))?;
+        let blocks = edit.blocks.iter().map(|new| new.block).collect();
+        self.apply(edit)?;
+        Ok(blocks)
+    }
+
+    /// Like [`Workspace::place_files`], for the files at `paths`, under their file names.
+    pub fn place_file_paths(&mut self, block: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
+        let files = read_paths(paths)?;
+        self.place_files(block, &files)
+    }
+
+    /// Puts the bytes of `files` in the blob store and returns their rows, named as given.
+    fn store_files(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<File>> {
         let mut rows = Vec::with_capacity(files.len());
         for (name, bytes) in files {
             rows.push(File {
@@ -1048,22 +1074,13 @@ impl Workspace {
                 size: bytes.len() as u64,
             });
         }
-        let edit = self.read(|graph| kastalia_domain::file_block::insert(graph, parent, rows))?;
-        let blocks = edit.blocks.iter().map(|new| new.block).collect();
-        self.apply(edit)?;
-        Ok(blocks)
+        Ok(rows)
     }
 
     /// Adds a file block for each file at `paths` under `parent`, under its file name, like
     /// [`Workspace::add_files`].
     pub fn add_file_paths(&mut self, parent: NodeId, paths: &[impl AsRef<Path>]) -> Result<Vec<NodeId>> {
-        let mut files = Vec::with_capacity(paths.len());
-        for path in paths {
-            let path = path.as_ref();
-            let bytes = std::fs::read(path).map_err(kastalia_blobs::Error::from)?;
-            let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
-            files.push((name, bytes));
-        }
+        let files = read_paths(paths)?;
         self.add_files(parent, &files)
     }
 
@@ -1478,6 +1495,18 @@ fn snake(name: &str) -> String {
         out.extend(c.to_lowercase());
     }
     out
+}
+
+/// The names and bytes of the files at `paths`.
+fn read_paths(paths: &[impl AsRef<Path>]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).map_err(kastalia_blobs::Error::from)?;
+        let name = path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned());
+        files.push((name, bytes));
+    }
+    Ok(files)
 }
 
 /* === Tests === */

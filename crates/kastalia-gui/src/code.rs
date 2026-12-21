@@ -12,11 +12,12 @@
 // While a fence is edited, its body is in gpui-kit's code editor, highlighted for its language as it
 // changes, under a caption naming the language; the fence lines themselves are not shown. Every
 // change is mirrored into the block editor as the whole fence text, so committing, undo, the D2
-// preview and leaving the block work exactly as for any other block. Tab indents inside the box;
-// Escape stops editing; Up on the first line and Down on the last line move to the neighbouring
-// blocks. Enter at the very end of the code ends the block and starts a new one below; anywhere
-// else it writes a new line, as Ctrl+Enter and Shift+Enter always do. The box is as tall as its
-// code, with no empty room under the last line, so it never scrolls up and down.
+// preview and leaving the block work exactly as for any other block. Tab indents inside the box, and
+// at the very start of the code it indents the block, as Shift+Tab outdents it; Escape selects the
+// block; Up on the first line and Down on the last line move to the neighbouring blocks. Enter at the
+// very end of the code ends the block and starts a new one below; anywhere else it writes a new line,
+// as Ctrl+Enter and Shift+Enter always do. The box is as tall as its code, with no empty room under
+// the last line, so it never scrolls up and down.
 
 /* === Modules === */
 
@@ -249,7 +250,38 @@ impl Outliner {
     /// Escape, and Up and Down at the box's first and last lines, before the code editor sees them.
     fn code_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() {
+        let modifiers = keystroke.modifiers;
+        // Ctrl+A Selects the Code, Then, Pressed Again, Every Block on the Page, as in a Text Block.
+        if keystroke.key == "a" && modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
+            let whole = {
+                let code = self.code.read(cx);
+                let (value, range) = (code.value(), code.selected_range());
+                value.is_empty() || (range.start == 0 && range.end >= value.len())
+            };
+            if whole {
+                cx.stop_propagation();
+                self.select_all_blocks(window, cx);
+            }
+            return;
+        }
+        // Tab and Shift+Tab With the Caret at the Very Start of the Code Indent and Outdent the Block;
+        // Anywhere Else They Indent and Outdent the Code.
+        if keystroke.key == "tab" && !modifiers.secondary(cx) && !modifiers.alt && self.query_suggest.is_none() {
+            let at_start = {
+                let code = self.code.read(cx);
+                code.selected_range().is_empty() && code.cursor() == 0
+            };
+            if let Some(block) = self.editing.filter(|_| at_start) {
+                cx.stop_propagation();
+                self.mirror_code(window, cx);
+                match modifiers.shift {
+                    true => self.outdent(block, window, cx),
+                    false => self.indent(block, window, cx),
+                }
+                return;
+            }
+        }
+        if modifiers.modified() {
             return;
         }
         // The Query Completion List Takes Its Keys First; Enter Reaches It Through the Enter Action.
@@ -265,12 +297,11 @@ impl Outliner {
             (!value[..cursor].contains('\n'), !value[cursor..].contains('\n'))
         };
         match keystroke.key.as_str() {
+            // Escape Leaves the Block Selected, Ready for Tab, Shift+Tab and the Other Block Keys.
             "escape" => {
                 cx.stop_propagation();
-                self.commit_text(window, cx);
-                self.stop_editing();
-                window.focus(&self.focus, cx);
-                cx.notify();
+                self.mirror_code(window, cx);
+                self.select(block, window, cx);
             }
             "up" if first_line => {
                 cx.stop_propagation();

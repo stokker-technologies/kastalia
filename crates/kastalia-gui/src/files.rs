@@ -11,7 +11,10 @@
 // shown as a tile with its name and size below any image. Adjacent sibling files without children
 // form a gallery that fills across first. Each audio player breaks the gallery and takes a row
 // of its own, with controls above the file caption. A click on a file's name opens it with the system's
-// default app, a right-click offers Open, Download and Delete, and the cross deletes the block.
+// default app, a right-click offers Open, Download, Edit Name and Caption, Indent, Outdent and
+// Delete, and the cross deletes the block. A click elsewhere on a file block's tile selects the
+// block, so the block keys work on it, and dragging the tile moves the block like its bullet would.
+// A lone file block shows its bullet; a caption shows under its picture.
 // A file block that cannot be shown, such as one whose bytes are not on this device, is drawn as
 // a block of its own with an error card under it. File rows a block holds without being a file
 // block, from before files were blocks or from the graph service, show as tiles under the block.
@@ -29,6 +32,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 // Third Party Imports
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -53,6 +58,8 @@ const TILE_GAP: f32 = 12.;
 const IMAGE_MAX_HEIGHT: f32 = 420.;
 /// The height of a file's name row: one line of 13 px text and its padding.
 const CAPTION_HEIGHT: f32 = 33.;
+/// The height of a file block's caption line under its picture.
+const CAPTION_LINE: f32 = 26.;
 
 /* === Macros === */
 
@@ -69,6 +76,13 @@ type ShownAt = (Option<NodeId>, NodeId);
 pub struct Attachments {
     widths: RefCell<HashMap<ShownAt, Rc<Cell<f32>>>>,
     sizes: RefCell<HashMap<String, Option<(u32, u32)>>>,
+}
+
+/// The Name and Caption dialog's fields and the file block they describe.
+pub struct FileDetails {
+    pub block: NodeId,
+    pub name: Entity<InputState>,
+    pub caption: Entity<InputState>,
 }
 
 /* === Enums === */
@@ -127,6 +141,13 @@ impl Outliner {
                 continue;
             }
             if self.gallery_file(id, host, cx).is_none() {
+                out.push(self.render_block_in(id, depth, hosts, cx));
+                at += 1;
+                continue;
+            }
+            // A Lone File Block Is Drawn as a Block, With Its Bullet to Drag, Menu and Indent Guides.
+            let alone = rows.get(at + 1).is_none_or(|(next, level)| *level != depth || self.gallery_file(*next, host, cx).is_none());
+            if alone {
                 out.push(self.render_block_in(id, depth, hosts, cx));
                 at += 1;
                 continue;
@@ -308,7 +329,10 @@ impl Outliner {
                         })),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.open_file(&opened, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_file(&opened, cx);
+            }))
             .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu, editable))
     }
 
@@ -378,6 +402,20 @@ impl Outliner {
             }
         });
         let shows_picture = picture.is_some();
+        let block = match holder {
+            Holder::Block(block) => Some(block),
+            Holder::Row(_) => None,
+        };
+        let described = block.and_then(|block| {
+            self.workspace.read(|graph| graph.node(block).and_then(|node| file_block::caption(&node.content).map(str::to_owned)))
+        });
+        let caption_line = if described.is_some() { CAPTION_LINE * scale } else { 0. };
+        let dragged = block.map(|block| self.dragged(block));
+        let select = cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(block) = block {
+                this.select(block, window, cx);
+            }
+        });
         let tile = move |column: f32| {
             v_stack()
                 .id(SharedString::from(format!("file-tile-{id}")))
@@ -389,11 +427,27 @@ impl Outliner {
                 .border_color(if selected { palette.accent } else { palette.rule })
                 .bg(if shows_picture { palette.ground } else { palette.plate })
                 .when(selected, |tile| tile.bg(palette.accent.opacity(0.14)))
+                .when(block.is_some(), |tile| tile.on_click(select))
+                .when_some(dragged, |tile, dragged| tile.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
                 .children(picture.map(|picture| picture(column)))
+                .when_some(described, |tile, described| {
+                    tile.child(
+                        div()
+                            .h(px(caption_line))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .px_2p5()
+                            .text_size(ui(13.))
+                            .italic()
+                            .text_color(palette.muted)
+                            .child(div().truncate().child(described)),
+                    )
+                })
                 .child(name)
                 .into_any_element()
         };
-        Tile::sized(tile, move |column| if shows_picture { fitted(column).1 + caption } else { caption })
+        Tile::sized(tile, move |column| if shows_picture { fitted(column).1 + caption + caption_line } else { caption + caption_line })
     }
 
     /// Removes a shown file: deletes its file block, or detaches a file row from its block.
@@ -402,6 +456,68 @@ impl Outliner {
             Holder::Block(block) => self.delete_block(block, window, cx),
             Holder::Row(block) => self.detach(block, file, cx),
         }
+    }
+
+    /// Opens the Name and Caption dialog for file block `block`, its fields holding the file's name
+    /// and caption.
+    pub(crate) fn open_file_details(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.workspace.read(|graph| {
+            let node = graph.node(block)?;
+            let file = file_block::file_of(node)?;
+            Some((file.name.clone(), file_block::caption(&node.content).unwrap_or_default().to_owned()))
+        });
+        let Some((name, caption)) = current else { return };
+        let name_field = cx.new(|cx| InputState::new(window, cx).placeholder("File name"));
+        let caption_field = cx.new(|cx| InputState::new(window, cx).placeholder("Shown under the picture"));
+        name_field.update(cx, |field, cx| field.set_value(name, window, cx));
+        caption_field.update(cx, |field, cx| field.set_value(caption, window, cx));
+        self.file_details = Some(FileDetails {
+            block,
+            name: name_field.clone(),
+            caption: caption_field,
+        });
+        let outliner = cx.entity().downgrade();
+        let body = outliner.clone();
+        crate::dialog::Form::new("Edit Name and Caption", move |_, cx| {
+            outliner.update(cx, |this, cx| this.save_file_details(cx)).ok();
+        })
+        .body(move |_, cx| body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_file_details(cx)))
+        .action(crate::dialog::Confirm::primary("Save"))
+        .open(window, cx);
+        name_field.update(cx, |field, cx| field.focus(window, cx));
+    }
+
+    fn render_file_details(&self, _: &App) -> AnyElement {
+        let Some(details) = &self.file_details else { return div().into_any_element() };
+        let palette = self.palette;
+        let label = move |text: &'static str| div().text_size(ui(12.)).text_color(palette.muted).child(text);
+        v_stack()
+            .gap_2()
+            .child(label("File Name"))
+            .child(Input::new(&details.name).small())
+            .child(label("Caption"))
+            .child(Input::new(&details.caption).small())
+            .into_any_element()
+    }
+
+    fn save_file_details(&mut self, cx: &mut Context<Self>) {
+        let Some(details) = self.file_details.take() else { return };
+        let name = details.name.read(cx).value().to_string();
+        let caption = details.caption.read(cx).value().to_string();
+        self.describe_file(details.block, &name, &caption, cx);
+    }
+
+    /// Renames the file of file block `block` and sets its caption, as one undoable edit.
+    pub(crate) fn describe_file(&mut self, block: NodeId, name: &str, caption: &str, cx: &mut Context<Self>) {
+        let edit = self.workspace.read(|graph| file_block::describe(graph, block, name, caption));
+        match edit {
+            Some(edit) => {
+                let result = self.workspace.apply(edit);
+                self.report(result);
+            }
+            None => self.inform("A file needs a name.".to_owned()),
+        }
+        cx.notify();
     }
 
     /// Opens the file of the file block `block`, as the Open File fix on its error card does.
@@ -422,12 +538,17 @@ fn shows_as_image(file: &File) -> bool {
     file.media_type().starts_with("image/") && file.media_type() != "image/svg+xml"
 }
 
-/// A file's right-click menu: Expand for images, then Open, Download, Copy Image for images, and
-/// Delete, which deletes a file block or detaches a file row.
+/// A file's right-click menu: Expand for images, then Open, Download, Copy Image for images, for a
+/// file block Edit Name and Caption, Indent and Outdent, and Delete, which deletes a file block or
+/// detaches a file row.
 fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File, editable: bool) -> PopupMenu {
     let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
     let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
     let (expand, to_expand) = (outliner.clone(), file.clone());
+    let block = match holder {
+        Holder::Block(block) => Some(block),
+        Holder::Row(_) => None,
+    };
     popup
         .when(shows_as_image(file), |popup| {
             popup
@@ -446,6 +567,20 @@ fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, 
             popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
                 copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
             }))
+        })
+        .when_some(block.filter(|_| editable), |popup, block| {
+            let (details, indent, outdent) = (outliner.clone(), outliner.clone(), outliner.clone());
+            popup
+                .separator()
+                .item(PopupMenuItem::new("Edit Name and Caption").on_click(move |_, window, cx| {
+                    details.update(cx, |this, cx| this.open_file_details(block, window, cx)).ok();
+                }))
+                .item(PopupMenuItem::new("Indent").on_click(move |_, window, cx| {
+                    indent.update(cx, |this, cx| this.shift_block(block, false, window, cx)).ok();
+                }))
+                .item(PopupMenuItem::new("Outdent").on_click(move |_, window, cx| {
+                    outdent.update(cx, |this, cx| this.shift_block(block, true, window, cx)).ok();
+                }))
         })
         .when(editable, |popup| {
             popup.separator().item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
