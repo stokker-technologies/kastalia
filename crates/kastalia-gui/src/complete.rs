@@ -404,7 +404,7 @@ impl Outliner {
                         .text_size(ui(14.))
                         .text_color(palette.ink)
                         .when(matches!(item, Item::Symbol { .. } | Item::Parameter { .. }), |name| {
-                            name.font_family(MONO).text_size(ui(13.))
+                            name.font_family(mono_family()).text_size(ui(13.))
                         })
                         .child(match item {
                             Item::Symbol { .. } | Item::Parameter { .. } | Item::Function(_) => SharedString::from(item.title().to_owned()),
