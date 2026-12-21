@@ -2,6 +2,44 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.9] - 2026-12-21
+
+
+### Added
+
+- Outline settings, custom task statuses, document pages and Vim mode (#212)
+- Add Dataview-style query blocks (#213)
+- Use the query language in All Pages, Tasks, gRPC, SDKs and MCP (#215)
+- Show Welcome and What's New as built-in pages in the main window (#217)
+- Highlight Typst calls and describe them on hover (#218)
+- Show how long ago the graph last synced, with sync stats in the tooltip (#220)
+- Add a D2 toolbar with layout, theme, sketch, direction and starters (#219)
+- **Breaking:** Write tags and template variables as plain Typst (#221): write tags and template variables as plain Typst (#221)
+- Show the open status as To-Do (#222)
+- Run the status bar under the sidebar and draw the logo crisp (#223)
+- Lay out child blocks in Typst columns and grids (#224)
+- Take the column count as a number after /columns and /grid (#225)
+- Share one hover toolbar across rendered blocks (#226)
+- Add a Page Settings dialog and drop the property line under titles (#227)
+- Show task chips at the right end of the task line (#228)
+- Give each graph a synced Typst folder (#230)
+- Keep graph sources in typst/bibliography.yml (#231)
+- **Breaking:** Reference blocks by Typst labels (#232): reference blocks by Typst labels (#232)
+- Anki notes in Typst, text to speech and translation (#234)
+- Open the main window maximized (#237)
+
+
+### Changed
+
+- Notes for 0.1.9 (#236)
+
+
+### Fixed
+
+- Build each built-in page opening in its own folder (#229)
+- Close the link preview when the pointer leaves the link (#238)
+- Trash displaced Typst files through the file manager on macOS (#239)
+
 ## [0.1.8] - 2026-12-20
 
 
