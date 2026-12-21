@@ -33,7 +33,8 @@ pub use template::Template;
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 // Third Party Imports
 use kastalia_bibliography::Bibliography;
@@ -229,8 +230,12 @@ impl Compiler {
         let mut current = document.clone();
         let sources = assets.bibliography(problems);
         current.resolve_labels(&sources, problems);
-        current.import_project(&template.files, entry);
         let mut listing = sources.keys().next().is_some();
+        if listing {
+            current.scope_labels(&sources);
+        }
+        current.import_project(&template.files, entry);
+        let mut isolated = false;
         for _ in 0..ATTEMPTS {
             let mut text = current.source.clone();
             if listing {
@@ -256,6 +261,18 @@ impl Compiler {
             let ranges: Vec<_> =
                 errors.iter().filter(|error| error.span.id() == Some(main)).filter_map(|error| sheet.range(error.span)).collect();
             if listing && ranges.iter().any(|range| range.start >= current.source.len()) {
+                if !isolated {
+                    isolated = true;
+                    let failed = self.failed_sources(&current, assets, &sources, problems);
+                    if !failed.is_empty() {
+                        current.literal_citations(&failed);
+                        let yaml =
+                            sources.subset(sources.keys().filter(|key| !failed.contains(key))).map_err(|e| Error::Typst(e.to_string()))?;
+                        listing = yaml.is_some();
+                        assets.files.insert(path_id(BIBLIOGRAPHY), Bytes::new(yaml.unwrap_or_else(|| "{}".into()).into_bytes()));
+                        continue;
+                    }
+                }
                 problems.push(format!("{BIBLIOGRAPHY}: {}", sheet.messages(&errors)));
                 listing = false;
                 continue;
@@ -274,6 +291,55 @@ impl Compiler {
             current = current.with_fallbacks(&failed);
         }
         Err(Error::Typst("too many parts of the page failed to typeset".into()))
+    }
+
+    /// Typst reports a rendering error at the bibliography, without the entry key.
+    /// Split only failing lists in half, keeping all keys available to the same
+    /// document and template. Each round identifies failures by their call span.
+    fn failed_sources<'a>(
+        &self, document: &Document, assets: &Assets, sources: &'a Bibliography, problems: &mut Vec<String>,
+    ) -> HashSet<&'a str> {
+        let keys: Vec<_> = sources.keys().collect();
+        let mut groups = vec![keys.as_slice()];
+        loop {
+            let mut text = document.source.clone();
+            let mut ranges = Vec::new();
+            for group in &groups {
+                let Ok(Some(yaml)) = sources.subset(group.iter().copied()) else { return HashSet::new() };
+                let start = text.len();
+                let _ = writeln!(text, "\n\n#bibliography(bytes({}))", document::string(&yaml));
+                ranges.push(start..text.len());
+            }
+            let sheet = Sheet {
+                exporter: self,
+                source: Source::new(main_id(), text),
+                assets,
+            };
+            let Err(errors) = typst::compile::<PagedDocument>(&sheet).output else { return HashSet::new() };
+            let mut next = Vec::new();
+            let mut failed = Vec::new();
+            for (range, group) in ranges.into_iter().zip(&groups) {
+                let error =
+                    errors.iter().find(|e| e.span.id() == Some(main_id()) && sheet.range(e.span).is_some_and(|r| range.contains(&r.start)));
+                if let Some(error) = error {
+                    if let [key] = *group {
+                        failed.push((*key, &error.message));
+                    } else {
+                        let (left, right) = group.split_at(group.len() / 2);
+                        next.extend([left, right]);
+                        continue;
+                    }
+                }
+                next.push(*group);
+            }
+            if next.len() == groups.len() {
+                for (key, message) in &failed {
+                    problems.push(format!("{BIBLIOGRAPHY} ({key}): {message}"));
+                }
+                return failed.into_iter().map(|(key, _)| key).collect();
+            }
+            groups = next;
+        }
     }
 }
 
@@ -528,6 +594,29 @@ mod tests {
         let (text, problems) = rendered("@decision and @missing[here]", WORKS, None);
         assert!(problems.is_empty());
         assert!(text.contains("Targetand@missing[here]") && !text.contains("Bibliography"), "{text}");
+    }
+
+    #[test]
+    fn unrenderable_sources_leave_other_citations_and_references_intact() {
+        let url = "x".repeat(8100);
+        let yaml = format!(
+            "{WORKS}broken: {{type: Web, url: 'https://example.org/{url}'}}\nalso: {{type: Web, url: 'https://example.net/{url}'}}\n"
+        );
+        let (text, problems) = rendered("@broken[p. 2] and @k then #cite(<also>)", &yaml, None);
+        assert!(text.contains("@broken[p.2]and(Adams2020)then#cite(<also>)"), "{text} {problems:?}");
+        assert!(text.contains("Sunrise") && !text.contains("Unused"), "{text}");
+        for key in ["broken", "also"] {
+            assert!(problems.iter().any(|problem| problem.contains(key) && problem.contains("URL")), "{problems:?}");
+        }
+        let (text, problems) = rendered("#block[@broken and @k then #cite(<also>)]", &yaml, None);
+        assert!(text.contains("@brokenand(Adams2020)then#cite(<also>)") && text.contains("Sunrise"), "{text} {problems:?}");
+    }
+
+    #[test]
+    fn a_local_figure_and_a_source_can_share_a_name_on_the_same_page() {
+        let (text, problems) = rendered("#block[#figure([a], caption: [X]) <k> @k] then @k", WORKS, None);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(text.contains("Figure1then(Adams2020)") && text.contains("Sunrise"), "{text}");
     }
 
     #[test]

@@ -694,7 +694,9 @@ impl Task {
         report.limited.dedup();
         let stamps = vec![state_stamp, std::mem::take(&mut user.stamp), std::mem::take(&mut disk.stamp), ownership];
         let overlay = project::Project::overlay(user, disk)?;
-        let source_keys = overlay.bibliography().keys().map(str::to_owned).collect();
+        // A damaged entry still owns its name while the user repairs it.
+        let sources = overlay.bibliography();
+        let source_keys = sources.keys().map(str::to_owned).chain(sources.problems.iter().filter_map(|p| p.key.clone())).collect();
         let staged = if reset || receipts != deferred || installing || previous.0 != base || previous.1 != published || marker.is_some() {
             let bytes = serde_json::to_vec(&(owner, self.device, base, published, deferred)).map_err(|e| Error::Project(e.to_string()))?;
             Some(project::stage(&self.state, &bytes)?)
@@ -1090,6 +1092,20 @@ mod tests {
         assert_eq!(ws.sync_project(&tmp.path().join("user"), false).unwrap().restored, [project::LIB]);
         assert_eq!(fs::read(root.join(project::LIB)).unwrap(), bytes);
         assert_eq!(ws.revision(), rev);
+    }
+
+    #[test]
+    fn malformed_sources_still_reserve_labels_after_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        fs::create_dir(&user).unwrap();
+        fs::write(user.join(project::BIBLIOGRAPHY), "block: {type: nonsense}\nsmith: {type: nonsense}").unwrap();
+        let mut ws = Workspace::open_with_project(&tmp.path().join("graph.db"), None, &user).unwrap();
+        let page = ws.page("First").unwrap();
+        let first = ws.read(|graph| graph.node(page).unwrap().children[0]);
+        ws.sync_project(&user, false).unwrap();
+        assert_eq!(ws.ensure_label(first).unwrap(), "block-2");
+        assert!(ws.rename_label(first, "smith").is_err());
     }
 
     #[test]

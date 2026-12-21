@@ -799,7 +799,7 @@ impl<'a> Parser<'a> {
         let Some(name) = reference_at(rest) else { return false };
         let after = self.cursor + 1 + name.len();
         if self.text[after..self.end].starts_with('[')
-            && let Some(close) = scan(&self.text[..self.end], after, ']')
+            && let Some(close) = scan(&self.text[..self.end], after, Bracket::Custom)
         {
             let shown = self.text[after + 1..close].to_owned();
             let kind = InlineKind::Label { name: name.to_owned(), custom: true };
@@ -985,13 +985,13 @@ pub fn call(text: &str, at: usize) -> Option<Call<'_>> {
     let mut cursor = at + 1 + name_end;
     let mut args = None;
     if text[cursor..].starts_with('(') {
-        let close = scan(text, cursor, ')')?;
+        let close = scan(text, cursor, Bracket::Arguments)?;
         args = Some(&text[cursor + 1..close]);
         cursor = close + 1;
     }
     let mut bodies = Vec::new();
     while text[cursor..].starts_with('[') {
-        let close = scan(text, cursor, ']')?;
+        let close = scan(text, cursor, Bracket::Content)?;
         bodies.push(cursor + 1..close);
         cursor = close + 1;
     }
@@ -1029,7 +1029,7 @@ pub fn call_tokens(text: &str) -> Vec<CallToken> {
                         kind: CallTokenKind::Function,
                     });
                     if text[after..].starts_with('(')
-                        && let Some(close) = scan(text, after, ')')
+                        && let Some(close) = scan(text, after, Bracket::Arguments)
                     {
                         code_tokens(text, after + 1..close, &mut out);
                         index = close + 1;
@@ -1501,7 +1501,7 @@ fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
             }
             index += len;
         } else if c == '[' {
-            let Some(close) = scan(text, index, ']').filter(|close| *close < range.end) else { break };
+            let Some(close) = scan(text, index, Bracket::Content).filter(|close| *close < range.end) else { break };
             for token in call_tokens(&text[index + 1..close]) {
                 out.push(CallToken {
                     range: token.range.start + index + 1..token.range.end + index + 1,
@@ -1515,11 +1515,20 @@ fn code_tokens(text: &str, range: Range<usize>, out: &mut Vec<CallToken>) {
     }
 }
 
-/// The byte of the bracket closing the one at `open`, `)` or `]` as `close` says. Inside
-/// parentheses Typst is code: strings are skipped, and brackets hold content again. Inside brackets
-/// it is markup: escapes, raw and math spans are skipped, and a nested call returns to code
-/// for its arguments, as in the attribution of a block quote.
-fn scan(text: &str, open: usize, close: char) -> Option<usize> {
+enum Bracket {
+    Arguments,
+    Content,
+    Custom,
+}
+
+/// The byte of the matching bracket. Typst content can contain nested calls,
+/// as in a quote attribution. Custom text in `@name[…]` is plain and leaves
+/// such calls to the inline parser, so a timestamp remains interactive.
+fn scan(text: &str, open: usize, bracket: Bracket) -> Option<usize> {
+    let close = match bracket {
+        Bracket::Arguments => ')',
+        Bracket::Content | Bracket::Custom => ']',
+    };
     let mut stack = vec![close];
     let mut index = open + 1;
     let bytes = text.as_bytes();
@@ -1536,7 +1545,7 @@ fn scan(text: &str, open: usize, close: char) -> Option<usize> {
                 index += end + 2;
                 continue;
             }
-            '#' if markup => {
+            '#' if markup && !matches!(bracket, Bracket::Custom) => {
                 let rest = &text[index + 1..];
                 let name = name_len(rest);
                 if name > 0 && rest[name..].starts_with('(') {

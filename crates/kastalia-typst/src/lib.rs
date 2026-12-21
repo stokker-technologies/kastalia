@@ -218,8 +218,11 @@ impl Project {
             fingerprint: hash.finalize().into(),
             skipped,
         };
-        // Populate the index before the UI's first cache lookup.
-        project.bibliography();
+        // The project pass runs off the UI thread. Format each key independently
+        // so an unrelated work never changes the citation's disambiguation.
+        for key in project.bibliography().keys() {
+            project.citation(key, None);
+        }
         Ok(project)
     }
 
@@ -269,8 +272,9 @@ impl Project {
         }
         let runs: Arc<[Run]> = bibliography.cite(Citation { key, supplement, form: Form::Normal }, DEFAULT_STYLE)?.into();
         let mut entries = cache();
-        if entries.len() >= 2048 {
-            entries.clear();
+        // Only supplements can grow without bound. Keep all warmed entries.
+        if entries.len() >= bibliography.entries().count() + 2048 {
+            entries.retain(|(_, _, supplement), _| supplement.is_none());
         }
         entries.insert(id, runs.clone());
         Some(runs)
@@ -686,6 +690,17 @@ mod tests {
         assert_ne!(first.fingerprint(), a.for_snippet(None).fingerprint());
         assert_ne!(a.for_snippet(None).fingerprint(), project(b'b').for_snippet(None).fingerprint());
         assert_eq!(first.for_snippet(None).fingerprint(), a.for_snippet(None).fingerprint());
+    }
+
+    #[test]
+    fn overlay_warms_every_unsupplemented_citation() {
+        let files = Files::from([(BIBLIOGRAPHY.into(), b"a: {type: Book, author: Adams}\nb: {type: Book, author: Bell}".to_vec())]);
+        let project = Project::overlay(Folder::default(), Folder { files, ..Folder::default() }).unwrap();
+        let cached = project.citations.lock().unwrap().clone();
+        for key in ["a", "b"] {
+            let runs = &cached[&(project.fingerprint(), key.to_owned(), None)];
+            assert!(Arc::ptr_eq(runs, &project.citation(key, None).unwrap()));
+        }
     }
 
     #[test]

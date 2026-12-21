@@ -303,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn timestamps_after_a_reference_stay_interactive_and_follow_renames() {
+        let text = "@decision[Replay #time(01:23, <talk>)]";
+        assert!(markup::parse(text).iter().any(|run| matches!(&run.kind,
+            markup::InlineKind::Timestamp { millis: 83000, target: Some(markup::Target::Label(name)) } if name == "talk")));
+        let mut graph = Graph::default();
+        let (page, talk, replay) = (NodeId(1), NodeId(2), NodeId(3));
+        let mut root = Node::page("Notes", None);
+        root.children = vec![talk, replay];
+        graph.nodes.insert(page, root);
+        let mut block = Node::block(page, "Recording");
+        block.properties.insert("label".into(), set(talk, "talk").value.unwrap());
+        graph.nodes.insert(talk, block);
+        graph.nodes.insert(replay, Node::block(page, text));
+        let edit = rename(&graph, &Index::build(&graph), talk, "meeting").unwrap();
+        assert_eq!(edit.blocks[0].content, "@decision[Replay #time(01:23, <meeting>)]");
+    }
+
+    #[test]
     fn references_by_id_become_references_by_label() {
         let mut graph = Graph::default();
         let page = NodeId::generate();

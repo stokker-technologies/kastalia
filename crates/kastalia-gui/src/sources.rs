@@ -462,10 +462,7 @@ fn note(text: String, palette: &Palette) -> Div {
 
 /// How `key` is cited in a block.
 fn citation(key: &str) -> String {
-    match kastalia_bibliography::valid_key(key) {
-        true => format!("@{key}"),
-        false => format!("#cite(label({key:?}))"),
-    }
+    kastalia_bibliography::at_form(key).unwrap_or_else(|| format!("#cite(label({key:?}))"))
 }
 
 /// The person's own bibliography as it reads now, when it is the one in effect.

@@ -6215,6 +6215,7 @@ name = "kastalia-bibliography"
 version = "0.1.8"
 dependencies = [
  "hayagriva",
+ "kastalia-domain",
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "typst-syntax",

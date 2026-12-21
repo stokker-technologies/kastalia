@@ -56,7 +56,7 @@ pub fn resolver<'a>(graph: &'a Graph, index: &'a Index, project: &'a Project) ->
         match target {
             Target::Id(id) => block(*id),
             Target::Label(name) => match (index.labelled(name), project.bibliography().get(name).is_some()) {
-                (Some(_), true) => Some(Found::Both),
+                (Some(id), true) => Some(Found::Both(id)),
                 (Some(id), false) => block(id),
                 (None, true) => {
                     let runs = project.citation(name, supplement)?;
@@ -137,8 +137,9 @@ pub enum Found {
     /// A source of the bibliography, with its citation as Typst writes it.
     Source(String),
 
-    /// A block label that is also a source key, which Typst refuses.
-    Both,
+    /// A block label that is also a source key, which Typst refuses. A timestamp, which can only
+    /// name a block, still finds it.
+    Both(NodeId),
 }
 
 /* === Traits === */
@@ -269,7 +270,7 @@ impl Rendered {
                         target.as_ref().and_then(|target| match target {
                             Target::Id(id) => Some(*id),
                             Target::Label(_) => match resolve(target, None) {
-                                Some(Found::Block(id, _)) => Some(id),
+                                Some(Found::Block(id, _) | Found::Both(id)) => Some(id),
                                 _ => None,
                             },
                         }),
@@ -676,7 +677,7 @@ mod tests {
             Target::Label(name) if name == "cervantes1605" => {
                 Some(Found::Source(format!("(Cervantes 1605{})", supplement.map(|text| format!(", {text}")).unwrap_or_default())))
             }
-            Target::Label(name) if name == "both" => Some(Found::Both),
+            Target::Label(name) if name == "both" => Some(Found::Both(NodeId::generate())),
             _ => None,
         };
         assert_eq!(Rendered::new("see @cervantes1605 here", &Palette::light(), &source).text, "see (Cervantes 1605) here");

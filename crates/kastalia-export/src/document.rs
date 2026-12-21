@@ -31,6 +31,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 // Third Party Imports
+use typst::syntax::{LinkedNode, SyntaxKind, ast};
 
 // Local Imports
 use kastalia_domain::graph::FAVORITE;
@@ -142,6 +143,88 @@ impl Document {
             let start = output.len() + (fallback.range.start - before);
             fallback.range = start..start + fallback.range.len();
             self.fallbacks.push(fallback);
+        }
+        if before > 0 {
+            output.push_str(&self.source[before..]);
+            self.source = output;
+        }
+    }
+
+    /// A snippet has its own label space in the app. Give definitions that collide
+    /// with sources a private name here, so the same key can still be cited outside it.
+    pub(crate) fn scope_labels(&mut self, sources: &kastalia_bibliography::Bibliography) {
+        let prefix = (0..)
+            .map(|i| format!("kastalia-{i}-"))
+            .find(|prefix| !self.source.contains(prefix) && !sources.keys().any(|key| key.starts_with(prefix)))
+            .unwrap();
+        self.edit_snippets(|index, snippet| {
+            if !snippet.contains('<') {
+                return Vec::new();
+            }
+            let tree = typst::syntax::parse(snippet);
+            let mut stack = vec![LinkedNode::new(&tree)];
+            let mut local = HashSet::new();
+            let mut targets = Vec::new();
+            while let Some(node) = stack.pop() {
+                if let Some(label) = node.cast::<ast::Label>() {
+                    let key = label.get();
+                    if node.parent_kind() == Some(SyntaxKind::Markup) && sources.get(key).is_some() {
+                        local.insert(key.to_owned());
+                    }
+                    targets.push((node.offset() + 1, key.to_owned()));
+                } else if let Some(reference) = node.cast::<ast::Ref>() {
+                    targets.push((node.offset() + 1, reference.target().to_owned()));
+                }
+                stack.extend(node.children().rev());
+            }
+            targets.into_iter().filter(|(_, key)| local.contains(key)).map(|(at, _)| (at..at, format!("{prefix}{index}-"))).collect()
+        });
+    }
+
+    /// Keep working citations in the same content block as a rejected source.
+    /// Top-level calls already have their own literal fallback.
+    pub(crate) fn literal_citations(&mut self, failed: &HashSet<&str>) {
+        self.edit_snippets(|_, snippet| {
+            let tree = typst::syntax::parse(snippet);
+            let mut stack = vec![LinkedNode::new(&tree)];
+            let mut edits = Vec::new();
+            while let Some(node) = stack.pop() {
+                let range = node.range();
+                let range = if node.cast::<ast::Ref>().is_some_and(|r| failed.contains(r.target())) {
+                    range
+                } else if node.kind() == SyntaxKind::FuncCall
+                    && range.start > 1
+                    && node.parent_kind() == Some(SyntaxKind::Markup)
+                    && snippet.as_bytes()[range.start - 1] == b'#'
+                    && snippet[range.clone()].starts_with("cite(")
+                    && kastalia_bibliography::cited_keys(&snippet[range.start - 1..range.end])
+                        .first()
+                        .is_some_and(|key| failed.contains(key.as_str()))
+                {
+                    range.start - 1..range.end
+                } else {
+                    stack.extend(node.children().rev());
+                    continue;
+                };
+                let raw = format!("#raw({})", string(&snippet[range.clone()]));
+                edits.push((range, raw));
+            }
+            edits
+        });
+    }
+
+    /// Apply edits in source order and keep each original fallback around its rewritten snippet.
+    fn edit_snippets(&mut self, edits: impl Fn(usize, &str) -> Vec<(Range<usize>, String)>) {
+        let mut output = String::new();
+        let mut before = 0;
+        for (index, fallback) in self.fallbacks.iter_mut().enumerate() {
+            let start = output.len() + (fallback.range.start - before);
+            for (range, replacement) in edits(index, &self.source[fallback.range.clone()]) {
+                output.push_str(&self.source[before..fallback.range.start + range.start]);
+                output.push_str(&replacement);
+                before = fallback.range.start + range.end;
+            }
+            fallback.range = start..output.len() + (fallback.range.end - before);
         }
         if before > 0 {
             output.push_str(&self.source[before..]);
@@ -684,7 +767,7 @@ fn styled(style: markup::Style, mut expression: String) -> String {
 }
 
 /// `text` as a Typst string literal.
-fn string(text: &str) -> String {
+pub(crate) fn string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for c in text.chars() {
