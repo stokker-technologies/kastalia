@@ -371,8 +371,9 @@ impl Outliner {
             window.dispatch_action(Box::new(input::Paste), cx);
             return;
         };
-        // An Image With No Text Beside It, Such as a Screenshot, Becomes a File Block Under the Block.
-        if text.is_none() && self.paste_image(block, window, cx) {
+        // An Image Becomes a File Block Under the Block When No Text Comes With It, Such as a Screenshot,
+        // or Only Its Address, as a Browser's Copy Image Gives.
+        if crate::clipboard::image_over_text(text.as_deref()) && self.paste_image(block, window, cx) {
             return;
         }
         let blocks: Vec<TextBlock> = text.as_deref().map(outline::parse).unwrap_or_default();

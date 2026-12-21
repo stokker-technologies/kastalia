@@ -487,6 +487,8 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         return;
     }
     let out = &mut *writer.out;
+    // A Diagram, Drawing or Image Sits Where Its Block Places It, Centred Unless It Says Otherwise.
+    let align = kastalia_domain::layout::align(node).typst();
     // A File Block Prints as Its File, Below, Not as the Fence That Names It.
     let empty = node.content.trim().is_empty() || kastalia_domain::file_block::is_file_block(&node.content);
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
@@ -496,9 +498,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         }
         if !empty {
             match fence(&node.content) {
-                Some(fence) if fence.language == kastalia_ink::LANGUAGE => drawing(fence.body, out),
+                Some(fence) if fence.language == kastalia_ink::LANGUAGE => drawing(fence.body, align, out),
                 Some(fence) => match diagrams.get(fence.body).filter(|_| fence.language == DIAGRAM) {
-                    Some(diagram) => self::diagram(diagram, fence.body, out),
+                    Some(diagram) => self::diagram(diagram, fence.body, align, out),
                     None => out.source.push_str(&code(fence.language, fence.body)),
                 },
                 None => {
@@ -566,7 +568,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                 let path = format!("\"/files/{}\"", file.hash);
                 let _ = write!(
                     out.source,
-                    "#layout(size => block(above: 0.6em, below: 0.6em, image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8))))\n\n"
+                    "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8)))))\n\n"
                 );
                 out.fallbacks.push(Fallback {
                     range: start..out.source.len(),
@@ -620,14 +622,15 @@ fn layout(writer: &mut Writer, layout: &Layout, children: &[NodeId], depth: usiz
 }
 
 /// A drawing block in its stacking order: its pictures, and each run of strokes between them as
-/// vector SVG in the light theme's colours, at its own size or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi).
-fn drawing(body: &str, out: &mut Document) {
+/// vector SVG in the light theme's colours, at its own size or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi),
+/// placed across the column at the Typst alignment `align`.
+fn drawing(body: &str, align: &str, out: &mut Document) {
     let drawing = kastalia_ink::Drawing::parse(body);
     let start = out.source.len();
     let pt = |pixels: f32| format!("{:.1}pt", pixels * 0.75);
     let _ = write!(
         out.source,
-        "#layout(size => {{ let s = calc.min(1, size.width / {}); block(above: 0.6em, below: 0.6em, width: {} * s, height: {} * s, {{",
+        "#layout(size => {{ let s = calc.min(1, size.width / {}); align({align}, block(above: 0.6em, below: 0.6em, width: {} * s, height: {} * s, {{",
         pt(drawing.width),
         pt(drawing.width),
         pt(drawing.height)
@@ -657,7 +660,7 @@ fn drawing(body: &str, out: &mut Document) {
             }
         }
     }
-    out.source.push_str("}) })");
+    out.source.push_str("})) })");
     out.fallbacks.push(Fallback {
         range: start..out.source.len(),
         text: "#text(fill: muted)[Drawing]".to_owned(),
@@ -666,11 +669,11 @@ fn drawing(body: &str, out: &mut Document) {
 
 /// A drawn D2 diagram as vector SVG at its own size or the column's width, whichever is smaller,
 /// falling back to its source as code.
-fn diagram(diagram: &Diagram, source: &str, out: &mut Document) {
+fn diagram(diagram: &Diagram, source: &str, align: &str, out: &mut Document) {
     let start = out.source.len();
     let _ = write!(
         out.source,
-        "#layout(size => block(above: 0.6em, below: 0.6em, image(bytes({}), format: \"svg\", width: calc.min({:.1}pt, size.width))))",
+        "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, image(bytes({}), format: \"svg\", width: calc.min({:.1}pt, size.width)))))",
         string(&diagram.svg),
         diagram.width * 0.75
     );

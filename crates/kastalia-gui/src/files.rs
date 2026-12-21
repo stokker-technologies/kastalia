@@ -43,6 +43,7 @@ use crate::app::{Outliner, key};
 use crate::components::{HoverTools, INDENT, Masonry, TEXT_OFFSET, Tile, ToolButton, h_stack, icon, indent_guides, v_stack};
 use crate::problem::{Fix, Problem};
 use crate::theme::{MONO, ui, zoom};
+use kastalia_domain::layout::Align;
 use kastalia_domain::{File, NodeId, file_block};
 
 /* === Constants === */
@@ -182,7 +183,8 @@ impl Outliner {
     fn render_gallery(&self, run: Vec<(NodeId, File)>, depth: usize, host: Option<NodeId>, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let lead = run[0].0;
-        let tiles = run.into_iter().map(|(block, file)| self.file_tile(Holder::Block(block), file, cx)).collect();
+        // A Gallery Is Placed as One, by Its First Block.
+        let tiles = run.into_iter().map(|(block, file)| self.file_tile(Holder::Block(block), file, Some(lead), cx)).collect();
         div()
             .id(("gallery", key(lead)))
             .test_support()
@@ -190,7 +192,7 @@ impl Outliner {
             .w_full()
             .pl(px(depth as f32 * INDENT + TEXT_OFFSET))
             .children(indent_guides(depth, &palette))
-            .child(self.file_masonry(host, lead, tiles, cx))
+            .child(self.file_masonry(host, lead, tiles, self.figure_align(lead), cx))
             .into_any_element()
     }
 
@@ -203,8 +205,8 @@ impl Outliner {
                     let caption = self.file_name(Holder::Block(id), &file, true, cx).into_any_element();
                     return self.audio_tile(id, file, caption, cx);
                 }
-                let tile = self.file_tile(Holder::Block(id), file, cx);
-                self.file_masonry(host, id, vec![tile], cx).into_any_element()
+                let tile = self.file_tile(Holder::Block(id), file, Some(id), cx);
+                self.file_masonry(host, id, vec![tile], self.figure_align(id), cx).into_any_element()
             }
             // The Error Card Under the Block Says What Is Wrong.
             None => div()
@@ -218,8 +220,8 @@ impl Outliner {
 
     /// File rows a block holds without being a file block, as tiles under it.
     pub(crate) fn render_files(&self, block: NodeId, host: Option<NodeId>, files: Vec<File>, cx: &mut Context<Self>) -> impl IntoElement {
-        let tiles = files.into_iter().map(|file| self.file_tile(Holder::Row(block), file, cx)).collect();
-        self.file_masonry(host, block, tiles, cx)
+        let tiles = files.into_iter().map(|file| self.file_tile(Holder::Row(block), file, None, cx)).collect();
+        self.file_masonry(host, block, tiles, Align::Left, cx)
     }
 
     /// What keeps a file from being shown, or `None` when it shows. `None` for the file means the
@@ -255,8 +257,8 @@ impl Outliner {
         self.recording_problem(file, path, cx)
     }
 
-    /// The tiles as a masonry led by `block`, with space above and below it.
-    fn file_masonry(&self, host: Option<NodeId>, block: NodeId, tiles: Vec<Tile>, cx: &App) -> Div {
+    /// The tiles as a masonry led by `block`, placed at `align`, with space above and below it.
+    fn file_masonry(&self, host: Option<NodeId>, block: NodeId, tiles: Vec<Tile>, align: Align, cx: &App) -> Div {
         let scale = zoom(cx);
         div().w_full().pt_2().pb_3().child(
             Masonry::new(
@@ -266,6 +268,7 @@ impl Outliner {
                 TILE_MAX_WIDTH * scale,
                 TILE_GAP * scale,
             )
+            .align(align)
             .tiles(tiles),
         )
     }
@@ -333,8 +336,9 @@ impl Outliner {
             .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu, editable))
     }
 
-    /// One file as a tile: an image above its name, any other file as its name alone.
-    fn file_tile(&self, holder: Holder, file: File, cx: &mut Context<Self>) -> Tile {
+    /// One file as a tile: an image above its name, any other file as its name alone. An image's
+    /// Align tool places the block `placed`, when it shows as a figure.
+    fn file_tile(&self, holder: Holder, file: File, placed: Option<NodeId>, cx: &mut Context<Self>) -> Tile {
         let palette = self.palette;
         let scale = zoom(cx);
         let caption = CAPTION_HEIGHT * scale;
@@ -361,12 +365,14 @@ impl Outliner {
                 None => (column, column * 0.75),
             }
         };
+        let align_tool = placed.filter(|_| editable).map(|block| self.figure_align_button(block, cx));
         let picture = path.filter(|_| image && pixels.is_some()).map(|path| {
-            let (opened, downloaded) = (copied.clone(), copied.clone());
+            let (expanded, downloaded) = (copied.clone(), copied.clone());
             let copy =
                 cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.copy_file(&copied, cx));
-            let open =
-                cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.open_file(&opened, cx));
+            let expand = cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                this.expand_image(expanded.clone(), window, cx)
+            });
             let download = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.download_file(&downloaded, cx)
             });
@@ -388,8 +394,9 @@ impl Outliner {
                                 .object_fit(ObjectFit::Contain),
                         )
                         .copy("Copy Image", copy)
-                        .expand("Open", open)
-                        .export(ToolButton::new("download", "download").tooltip("Download").on_click(download)),
+                        .expand("Expand", expand)
+                        .export(ToolButton::new("download", "download").tooltip("Download").on_click(download))
+                        .when_some(align_tool, |tools, align| tools.align(align)),
                     )
                     .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu, editable))
             }
@@ -531,16 +538,25 @@ fn shows_as_image(file: &File) -> bool {
     file.media_type().starts_with("image/") && file.media_type() != "image/svg+xml"
 }
 
-/// A file's right-click menu: Open, Download, Copy Image for images, for a file block Edit Name and
-/// Caption, Indent and Outdent, and Delete, which deletes a file block or detaches a file row.
+/// A file's right-click menu: Expand for images, then Open, Download, Copy Image for images, for a
+/// file block Edit Name and Caption, Indent and Outdent, and Delete, which deletes a file block or
+/// detaches a file row.
 fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File, editable: bool) -> PopupMenu {
     let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
     let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
+    let (expand, to_expand) = (outliner.clone(), file.clone());
     let block = match holder {
         Holder::Block(block) => Some(block),
         Holder::Row(_) => None,
     };
     popup
+        .when(shows_as_image(file), |popup| {
+            popup
+                .item(PopupMenuItem::new("Expand").on_click(move |_, window, cx| {
+                    expand.update(cx, |this, cx| this.expand_image(to_expand.clone(), window, cx)).ok();
+                }))
+                .separator()
+        })
         .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
             open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
         }))

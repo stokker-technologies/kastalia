@@ -10,8 +10,10 @@
 // Boards: a block shown over the whole window in full screen, on a dot grid that pans and zooms.
 // A drawing's whiteboard (see `drawing`) and a diagram's full-screen view (see `fenced`) share the
 // view, the grid, the pointer's pan and zoom, the toolbar's view tools and the window's full screen,
-// so both feel the same: the wheel pans and zooms with the secondary key, Fit shows all of it, and
-// Escape or the shrink button closes the board.
+// and an image's full-screen view (see `image_board`) share the view, the grid, the pointer's pan
+// and zoom, the toolbar's view tools and the window's full screen, so all feel the same: the wheel
+// zooms around the pointer, a drag with the middle button pans (Shift or the secondary key with the
+// wheel pans too), Fit shows all of it, and Escape or the shrink button closes the board.
 
 /* === Modules === */
 
@@ -146,7 +148,7 @@ impl Default for View {
 impl Outliner {
     /// Whether a board covers the window: a drawing's whiteboard or a diagram in full screen.
     fn board_open(&self) -> bool {
-        self.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()) || self.diagram_board.is_some()
+        self.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()) || self.diagram_board.is_some() || self.image_board.is_some()
     }
 
     /// Puts the window in full screen while a board is open, and back when it closes, unless it was
@@ -211,8 +213,8 @@ pub fn view_tools(
         )
 }
 
-/// The Done button that ends a toolbar.
-pub fn done(palette: Palette, cx: &mut Context<Outliner>, on_click: fn(&mut Outliner, &mut Context<Outliner>)) -> Stateful<Div> {
+/// The Done button that ends a toolbar: an open drawing's, a whiteboard's and the code box's.
+pub fn done(palette: Palette, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     h_stack()
         .id("done")
         .gap_1()
@@ -225,7 +227,7 @@ pub fn done(palette: Palette, cx: &mut Context<Outliner>, on_click: fn(&mut Outl
         .hover(move |done| done.bg(palette.plate))
         .child(icon("check", palette.muted, 16.))
         .child("Done")
-        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+        .on_click(on_click)
 }
 
 /// Paints the dot grid over `bounds` for the view `offset` and `zoom`, leaving out dots while they
@@ -276,8 +278,36 @@ pub fn end_pan(view: &Cell<View>) -> bool {
     panning
 }
 
-/// Pans `view` with the wheel over `hitbox`, and zooms it around the pointer with the secondary
-/// key; the board's corner is at `origin`.
+/// Pans `view` while the middle button, or the left one when `left`, is dragged over `hitbox`,
+/// with the open or closed hand as the pointer.
+pub fn pointer_pans(window: &mut Window, hitbox: &Hitbox, view: &Rc<Cell<View>>, left: bool) {
+    let panning = view.get().pan.is_some();
+    window.set_cursor_style(if panning { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }, hitbox);
+    let (press_view, pressed) = (view.clone(), hitbox.clone());
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        let button = event.button == MouseButton::Middle || (left && event.button == MouseButton::Left);
+        if phase == DispatchPhase::Bubble && button && pressed.is_hovered(window) {
+            cx.stop_propagation();
+            start_pan(&press_view, event.position);
+            window.refresh();
+        }
+    });
+    let drag_view = view.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+        if phase == DispatchPhase::Bubble {
+            follow_pan(&drag_view, event.position, window);
+        }
+    });
+    let release_view = view.clone();
+    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+        if phase == DispatchPhase::Bubble && end_pan(&release_view) {
+            window.refresh();
+        }
+    });
+}
+
+/// Zooms `view` around the pointer with the wheel over `hitbox`, and pans it with the wheel while
+/// Shift or the secondary key is held; the board's corner is at `origin`.
 pub fn on_scroll(window: &mut Window, hitbox: Hitbox, view: Rc<Cell<View>>, origin: Point<Pixels>, outliner: WeakEntity<Outliner>) {
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
@@ -287,16 +317,20 @@ pub fn on_scroll(window: &mut Window, hitbox: Hitbox, view: Rc<Cell<View>>, orig
         let delta = event.delta.pixel_delta(px(20.));
         let mut moved = view.get();
         moved.touched = true;
-        if event.modifiers.secondary(cx) {
-            let factor = 1.002_f32.powf(delta.y.as_f32());
-            moved.zoom_at(factor, ((event.position.x - origin.x).as_f32(), (event.position.y - origin.y).as_f32()));
-        } else {
+        if event.modifiers.shift || event.modifiers.secondary(cx) {
             moved.offset = (moved.offset.0 + delta.x.as_f32(), moved.offset.1 + delta.y.as_f32());
+        } else {
+            moved.zoom_at(wheel_zoom(delta.y.as_f32()), ((event.position.x - origin.x).as_f32(), (event.position.y - origin.y).as_f32()));
         }
         view.set(moved);
         // The Toolbar Shows the Zoom.
         outliner.update(cx, |_, cx| cx.notify()).ok();
     });
+}
+
+/// The zoom factor of a wheel turn of `delta` pixels: up zooms in, down zooms out.
+pub fn wheel_zoom(delta: f32) -> f32 {
+    1.002_f32.powf(delta)
 }
 
 /* === Private Functions === */
@@ -339,5 +373,12 @@ mod tests {
         assert!(!view.follow((800., 600.), extent), "a touched board keeps its view");
         view.step(None, extent);
         assert_eq!(view.zoom, 1.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_wheel_zooms_in_when_turned_up() {
+        assert!(wheel_zoom(120.) > 1.);
+        assert!(wheel_zoom(-120.) < 1.);
+        assert!((wheel_zoom(120.) * wheel_zoom(-120.) - 1.).abs() < 1e-4, "a turn back undoes the zoom");
     }
 }

@@ -162,6 +162,7 @@ impl Outliner {
             .font_family(theme::SANS)
             .child(div().id("main").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.main_scroll).child(body))
             .children(self.render_diagram_board(cx))
+            .children(self.render_image_board(cx))
             .children(self.render_link_preview(cx))
             .into_any_element()
     }
