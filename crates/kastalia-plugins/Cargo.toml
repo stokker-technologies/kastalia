@@ -10,7 +10,7 @@
 
 [package]
 name = "kastalia-plugins"
-description = "Kastalia desktop plugin manifests and permissions."
+description = "Kastalia plugin manifests and optional desktop guest runtime."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,12 +22,25 @@ publish.workspace = true
 
 # === Features === #
 
+[features]
+default = []
+runtime = [
+    "dep:flate2", "dep:getrandom", "dep:harmos-operations", "dep:harmos-protocol", "dep:harmos-runtime",
+    "dep:harmos-storage", "dep:kastalia-protocol", "dep:prost", "dep:serde_json",
+    "dep:sha2", "dep:tempfile", "dep:tokio", "dep:zip",
+]
+
 # === Dependencies === #
 
 [dependencies]
 # Local
+kastalia-protocol = { workspace = true, optional = true, features = ["plugin-host"] }
 
 # Git
+harmos-operations = { workspace = true, optional = true }
+harmos-protocol = { workspace = true, optional = true }
+harmos-runtime = { workspace = true, optional = true, features = ["plugin-guest"] }
+harmos-storage = { workspace = true, optional = true }
 
 # Error Handling
 thiserror = { workspace = true }
@@ -35,21 +48,30 @@ thiserror = { workspace = true }
 # Logging
 
 # Utilities
+getrandom = { workspace = true, optional = true, features = ["std"] }
 semver = { workspace = true, features = ["serde"] }
+sha2 = { workspace = true, optional = true }
 
 # Serialization
+prost = { workspace = true, optional = true }
 serde = { workspace = true }
 
 # Configuration
+serde_json = { workspace = true, optional = true }
 toml = { workspace = true }
 
 # Filesystem
+# Provide the workspace Rust backend for ZIP deflate in standalone plugin builds.
+flate2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
 
 # Parsing
 
 # Concurrency
 
 # Async
+tokio = { workspace = true, optional = true, features = ["macros", "time"] }
 
 # Networking
 
@@ -65,11 +87,19 @@ toml = { workspace = true }
 
 # === Target Dependencies === #
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+# Local
+kastalia-plugin = { workspace = true }
+
 # === Test Targets === #
 
 # === Bench Targets === #
 
 # === Example Targets === #
+
+[[example]]
+name = "guest_fixture"
+crate-type = ["cdylib"]
 
 # === Workspace Lints === #
 
@@ -83,3 +113,7 @@ workspace = true
 # === Patches === #
 
 # === Other === #
+
+# flate2 Is Only Linked to Give zip Its Rust Deflate Backend.
+[package.metadata.cargo-machete]
+ignored = ["flate2"]

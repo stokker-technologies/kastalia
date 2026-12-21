@@ -2,9 +2,10 @@
 
 **Status: in progress.** PR 1 supplies the [protocol](../proto/kastalia/plugin/v1/plugin.proto),
 the `kastalia-plugins` manifest parser, and the [Rust guest SDK](../sdk/plugin-rust)
-with an AnkiConnect probe. You can register a guest and test it against a mock on the
-development machine. Kastalia does not yet load plugins or serve their requests.
-The runtime, grants, persistence and UI below describe planned behavior.
+with an AnkiConnect probe. PR 2 adds a headless development host behind
+`kastalia-plugins/runtime`. The GUI does not yet load plugins. Only `ShowMessage`
+is served today. Other admitted calls return “not available yet”. The graph,
+HTTP, settings sync, UI and distribution sections describe planned behavior.
 
 ## Try the Rust guest
 
@@ -145,12 +146,76 @@ per request, 4 MiB per response, one second to connect and ten seconds overall.
 
 ## Runtime and lifecycle
 
-The desktop host will run a separate Harmos application per open graph, with a
-device-local manager, bounded execution lanes and a background executor.
-The component has one child-operation import and no WASI. Start with 16 MiB
-components, 64 MiB guest memory, bounded fuel, one invocation per plugin,
-100 blocks per request, 8 MiB attachments and a 30-second command deadline.
-Check transfer limits against Harmos before enabling the host.
+The optional host runs on a dedicated two-worker Tokio executor per open graph.
+Each active guest has an isolated Harmos operation catalog so the fixed
+`InvokeCommand` name always selects one plugin. No server or WASI is linked
+into the component. Harmos admits only declared and approved host calls.
+The handler checks the live caller scope against the host-owned activation,
+including guest identity and generation. Notices carry that identity and
+bounded plain text. Recheck `is_current` before presenting queued notices.
+
+The host limits components to 16 MiB, one memory to 64 MiB, each dispatch to
+100 million fuel units and one active command per plugin. Commands have a
+30-second deadline, a 1 MiB encoded limit and up to 100 selected blocks.
+The future attachment budget is 8 MiB. Check transfer sizing before enabling
+the larger host operations.
+
+### Local development API
+
+1. Call `runtime::Manager::open` with the app data directory, stable local
+   registration, graph id and explicit developer mode. Retain the notice receiver.
+   Only one manager may own that registration and graph at a time.
+   Call `take_diagnostics` after opening to see which enabled packages failed
+   startup. They remain installed and inactive. Repair and reload them or
+   uninstall them without interrupting other guests.
+2. Warn that the developer package is unsigned. Call `install_local` with a
+   folder or a flat `.kastalia-plugin` ZIP. The loader reads the root
+   `plugin.toml` (up to 256 KiB) and its named component. ZIP entries must be
+   regular files with portable ASCII names. The expansion limit is 200 times
+   the compressed size per entry. Additional files never reach the cache.
+   The host runs isolated registration and compares it to the stamp, manifest,
+   command and dependency fingerprints, permissions and settings declarations.
+3. Use `list` and `pending_approval` to show the proposed manifest. Pass the
+   reviewed SHA-256 digest to `approve`, then `enable` a new installation.
+   The digest covers the length-prefixed manifest and exact component bytes.
+   Any change, including widened permissions, needs approval. Local grants
+   have no publisher key. They cannot authorize a signed package.
+4. Use `invoke` with a declared command and surface. `reload` restarts the
+   approved snapshot. Call `install_local` again to read changed source.
+   A pending update leaves the current version running. Approval starts the
+   replacement in isolation before atomically publishing the registry and
+   retiring the old activation. For a disabled plugin, approval starts and
+   stops the update in isolation before promotion. The previous snapshot
+   remains cached. Drain `take_diagnostics` after changes for shutdown and
+   cleanup errors. These do not undo a committed change.
+5. `disable` retains approval. `revoke` also clears it. `uninstall` removes the
+   local record, device key and package directory. `close` stops guests on
+   graph switch while preserving enablement for the next open.
+   All three deactivation operations cancel and drain live work before
+   saving. On `Error::Persistence`, the guest stays inactive in this session.
+   Retry the change before reopening the graph because the saved registry
+   can still authorize the previous activation.
+
+The local registry lives at `plugins/<graph-scope>/registry.json` beneath app
+data. The scope hashes the local registration and graph id together. Each
+release has a digest-named directory under `packages/<id>/`. On startup Kastalia
+rechecks the snapshot and reconstructs the Harmos entry from the saved bytes.
+
+### Runtime verification
+
+Run `cargo test --locked -p kastalia-plugins --features runtime` for the headless
+tests. The executable test needs the Wasm target and the same componentization
+step as the probe. Build the fixture with the runtime feature off.
+
+```sh
+cargo build --locked -p kastalia-plugins --example guest_fixture --target wasm32-unknown-unknown --release
+```
+
+Componentize `target/wasm32-unknown-unknown/release/examples/guest_fixture.wasm`
+as above. Set `KASTALIA_TEST_COMPONENT` to the resulting file and run
+`cargo test --locked -p kastalia-plugins --features runtime real_guest_lifecycle -- --ignored`.
+
+### Planned engine integration
 
 Dispatch a command off the GUI thread. Derive `plugin:<id>` from the authenticated
 caller scope. Check operation grants and actual arguments. Send graph calls to
@@ -207,7 +272,7 @@ Verify before unpacking. Cap archives at 32 MiB compressed, 64 MiB expanded and
 compression. Stage and activate atomically. Unsigned development installs require
 developer mode, a warning, separate trust, a digest snapshot and explicit reload.
 
-PRs 2–5 add runtime, local grants, property isolation, synced settings and host
+PRs 3–5 add property isolation, synced settings and host
 adapters. PRs 6–7 add desktop commands, settings and feedback. PRs 8–11 cover
 review, guarded revert and signed distribution. V1 has no background retry.
 PR 12 adds coalesced post-commit events, suppression of self-generated events
