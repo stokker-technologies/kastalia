@@ -437,24 +437,29 @@ impl Outliner {
                 return;
             };
             let target = path.clone();
-            let written = cx
+            let written: Result<Vec<String>, String> = cx
                 .background_spawn(async move {
                     let (prepared, blobs) = prepared.map_err(|error| error.to_string())?;
                     let prepared = prepared.read_images(blobs.as_ref());
-                    let pdf = Exporter::new().export_project(&prepared, &project, template.as_deref(), standard);
-                    std::fs::write(&target, pdf.map_err(|error| error.to_string())?).map_err(|error| error.to_string())
+                    let pdf = Exporter::new().export_project_with_report(&prepared, &project, template.as_deref(), standard);
+                    let pdf = pdf.map_err(|error| error.to_string())?;
+                    std::fs::write(&target, &pdf.bytes).map_err(|error| error.to_string())?;
+                    Ok(pdf.problems)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.export.busy = false;
                 match written {
-                    Ok(()) => {
+                    Ok(problems) => {
                         window.close_dialog(cx);
-                        let note = match undrawn {
+                        let mut note = match undrawn {
                             0 => String::new(),
                             1 => " One diagram could not be drawn and is printed as its source.".to_owned(),
                             count => format!(" {count} diagrams could not be drawn and are printed as their source."),
                         };
+                        if !problems.is_empty() {
+                            note.push_str(&format!(" {}", problems.join(" ")));
+                        }
                         this.inform(format!("Exported {title} to {}.{note}", path.display()));
                     }
                     Err(error) => this.export.error = Some(format!("Export failed: {error}")),

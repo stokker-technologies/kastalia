@@ -18,7 +18,7 @@ use std::time::Duration;
 use kastalia_math::snippet::{Limited, run_worker};
 use kastalia_typst::Files;
 
-use crate::{Compiler, Error, Prepared, Result, Standard, Template};
+use crate::{Compiler, Error, Pdf, Prepared, Result, Standard, Template};
 
 /* === Constants === */
 
@@ -41,15 +41,15 @@ pub fn dispatch() -> Option<ExitCode> {
 
 /* === Private Functions === */
 
-pub(super) fn export(prepared: &Prepared, files: &Files, entry: Option<&str>, standard: Standard) -> Result<Vec<u8>> {
+pub(super) fn export(prepared: &Prepared, files: &Files, entry: Option<&str>, standard: Standard) -> Result<Pdf> {
     ask(Some((prepared, entry)), files, "", standard, TIME_LIMIT)
 }
 
 pub(super) fn figure(svg: &str, standard: Standard) -> Result<Vec<u8>> {
-    ask(None, &Files::new(), svg, standard, TIME_LIMIT)
+    ask(None, &Files::new(), svg, standard, TIME_LIMIT).map(|pdf| pdf.bytes)
 }
 
-fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standard: Standard, timeout: Duration) -> Result<Vec<u8>> {
+fn ask(page: Option<(&Prepared, Option<&str>)>, files: &Files, svg: &str, standard: Standard, timeout: Duration) -> Result<Pdf> {
     // An Unregistered Application Would Open a Second Window Instead of a Worker.
     #[cfg(not(test))]
     if !REGISTERED.load(std::sync::atomic::Ordering::Acquire) {
@@ -87,7 +87,7 @@ fn serve() -> ExitCode {
     let compiler = Compiler::new();
     let answer = match page {
         Some((page, entry)) => compiler.export(&page, &Template { files }, entry.as_deref(), standard),
-        None => compiler.figure(&svg, standard),
+        None => compiler.figure(&svg, standard).map(|bytes| Pdf { bytes, problems: Vec::new() }),
     };
     let mut out = std::io::stdout().lock();
     if bincode::serialize_into(&mut out, &answer).is_err() || out.flush().is_err() {

@@ -84,13 +84,13 @@ pub fn suggest(text: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// The label `block` goes by, and the edit that gives it one first when it has none: a label made
-/// from its words that no block carries yet.
-pub fn ensure(graph: &Graph, index: &Index, block: NodeId) -> Option<(String, Option<SetProperty>)> {
+/// from its words that no block carries and the bibliography does not reserve.
+pub fn ensure(graph: &Graph, index: &Index, block: NodeId, reserved: impl Fn(&str) -> bool) -> Option<(String, Option<SetProperty>)> {
     let node = graph.node(block).filter(|node| node.kind == Kind::Block)?;
     if let Some(name) = label_of(node) {
         return Some((name.to_owned(), None));
     }
-    let name = suggest(&node.content, |name| index.label_taken(name));
+    let name = suggest(&node.content, |name| index.label_taken(name) || reserved(name));
     Some((name.clone(), Some(set(block, &name))))
 }
 
@@ -100,7 +100,7 @@ pub fn ensure(graph: &Graph, index: &Index, block: NodeId) -> Option<(String, Op
 /// before labels were references is escaped so it stays text, when `escape` says the text is from
 /// before (an import's is not). `None` when nothing changes. A reference to a block no longer there
 /// stays as it is.
-pub fn to_labels(graph: &Graph, index: &Index, escape: bool) -> Option<Relabel> {
+pub fn to_labels(graph: &Graph, index: &Index, escape: bool, reserved: impl Fn(&str) -> bool) -> Option<Relabel> {
     let blocks: Vec<NodeId> = graph.pages().into_iter().flat_map(|page| graph.subtree(page).into_iter().skip(1)).collect();
     let mut assigned: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut fresh: HashSet<String> = HashSet::new();
@@ -113,7 +113,7 @@ pub fn to_labels(graph: &Graph, index: &Index, escape: bool) -> Option<Relabel> 
         let name = match label_of(node) {
             Some(name) => name.to_owned(),
             None => {
-                let name = suggest(&node.content, |name| index.label_taken(name) || fresh.contains(name));
+                let name = suggest(&node.content, |name| index.label_taken(name) || reserved(name) || fresh.contains(name));
                 fresh.insert(name.clone());
                 edit.labels.push(set(target, &name));
                 name
@@ -129,7 +129,7 @@ pub fn to_labels(graph: &Graph, index: &Index, escape: bool) -> Option<Relabel> 
             label(reference.id, &mut edit);
         }
     }
-    let known = |name: &str| index.label_taken(name) || assigned.values().any(|assigned| assigned == name);
+    let known = |name: &str| index.label_taken(name) || reserved(name) || assigned.values().any(|assigned| assigned == name);
     for block in blocks {
         let Some(content) = graph.node(block).map(|node| node.content.as_str()) else { continue };
         if markup::fence(content).is_some() || !content.contains(['(', '{', '@']) {
@@ -221,7 +221,9 @@ pub fn labels(graph: &Graph) -> HashMap<String, NodeId> {
         if node.kind != Kind::Block {
             continue;
         }
-        if let Some(name) = label_of(node) {
+        if let Some(name) = label_of(node)
+            && !graph.is_project(*id)
+        {
             let entry = out.entry(name.to_owned()).or_insert(*id);
             *entry = (*entry).min(*id);
         }
@@ -301,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn timestamps_after_a_reference_stay_interactive_and_follow_renames() {
+        let text = "@decision[Replay #time(01:23, <talk>)]";
+        assert!(markup::parse(text).iter().any(|run| matches!(&run.kind,
+            markup::InlineKind::Timestamp { millis: 83000, target: Some(markup::Target::Label(name)) } if name == "talk")));
+        let mut graph = Graph::default();
+        let (page, talk, replay) = (NodeId(1), NodeId(2), NodeId(3));
+        let mut root = Node::page("Notes", None);
+        root.children = vec![talk, replay];
+        graph.nodes.insert(page, root);
+        let mut block = Node::block(page, "Recording");
+        block.properties.insert("label".into(), set(talk, "talk").value.unwrap());
+        graph.nodes.insert(talk, block);
+        graph.nodes.insert(replay, Node::block(page, text));
+        let edit = rename(&graph, &Index::build(&graph), talk, "meeting").unwrap();
+        assert_eq!(edit.blocks[0].content, "@decision[Replay #time(01:23, <meeting>)]");
+    }
+
+    #[test]
     fn references_by_id_become_references_by_label() {
         let mut graph = Graph::default();
         let page = NodeId::generate();
@@ -323,7 +343,14 @@ mod tests {
         );
         graph.nodes.insert(stale, Node::block(page, format!("gone {}", markup::id_ref(NodeId(99)))));
         let index = Index::build(&graph);
-        let edit = to_labels(&graph, &index, true).unwrap();
+        let reserved = |name: &str| matches!(name, "use-sqlite" | "riccardo");
+        assert_eq!(ensure(&graph, &index, target, reserved).unwrap().0, "use-sqlite-2");
+        for escape in [true, false] {
+            let edit = to_labels(&graph, &index, escape, reserved).unwrap();
+            assert_eq!(edit.labels, [set(target, "use-sqlite-2")]);
+            assert!(edit.blocks.iter().any(|edit| edit.content.ends_with("and @riccardo")));
+        }
+        let edit = to_labels(&graph, &index, true, |_| false).unwrap();
         assert_eq!(edit.labels, [set(target, "use-sqlite")]);
         let contents: Vec<(NodeId, &str)> = edit.blocks.iter().map(|edit| (edit.block, edit.content.as_str())).collect();
         assert_eq!(
@@ -335,7 +362,7 @@ mod tests {
         let index = Index::build(&graph);
         assert_eq!(index.labelled("use-sqlite"), Some(target));
         assert_eq!(index.block_reference_count(target), 2);
-        assert!(to_labels(&graph, &index, true).is_none(), "converted text converts to itself");
+        assert!(to_labels(&graph, &index, true, |_| false).is_none(), "converted text converts to itself");
 
         let renamed = rename(&graph, &index, target, "sqlite").unwrap();
         assert_eq!(renamed.labels, [set(target, "sqlite")]);

@@ -35,6 +35,7 @@ use crate::Bibliography;
 pub const DEFAULT_STYLE: Style = Style::ChicagoAuthorDate;
 
 static LOCALES: LazyLock<Vec<Locale>> = LazyLock::new(archive::locales);
+static CHICAGO: LazyLock<citationberg::Style> = LazyLock::new(|| DEFAULT_STYLE.get());
 
 /* === Structs === */
 
@@ -103,7 +104,14 @@ impl Bibliography {
         };
         let mut positions = Vec::new();
         let mut driver = BibliographyDriver::new();
-        let citationberg::Style::Independent(style) = style.get() else { return result };
+        let other;
+        let style = if style == DEFAULT_STYLE {
+            &*CHICAGO
+        } else {
+            other = style.get();
+            &other
+        };
+        let citationberg::Style::Independent(style) = style else { return result };
         for (index, cite) in citations.iter().enumerate() {
             let Some(entry) = self.get(cite.key) else { continue };
             let locator = cite.supplement.map(|text| SpecificLocator(Locator::Custom, LocatorPayload::Str(text)));
@@ -116,12 +124,12 @@ impl Bibliography {
             };
             let item = CitationItem::new(&entry.inner, locator, None, false, purpose);
             positions.push(index);
-            driver.citation(CitationRequest::new(vec![item], &style, None, &LOCALES, Some(positions.len())));
+            driver.citation(CitationRequest::new(vec![item], style, None, &LOCALES, Some(positions.len())));
         }
         if positions.is_empty() {
             return result;
         }
-        let rendered = driver.finish(BibliographyRequest::new(&style, None, &LOCALES));
+        let rendered = driver.finish(BibliographyRequest::new(style, None, &LOCALES));
         for (index, citation) in positions.into_iter().zip(rendered.citations) {
             let mut runs = Vec::new();
             append(&mut runs, citation.citation.0);

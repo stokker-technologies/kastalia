@@ -890,6 +890,21 @@ mod tests {
     }
 
     #[test]
+    fn worker_renders_block_quote_attribution_lines() {
+        let service = worker();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(BIBLIOGRAPHY), "k: {type: Book, author: Adams, date: 2020}").unwrap();
+        let project = Project::load(&tmp.path().join("user"), tmp.path()).unwrap();
+        let body = typeset(&request("#quote(block: true)[Body]")).unwrap();
+        for (attribution, text) in [("[@k]", "(Adams 2020)"), ("[#cite(<k>)]", "(Adams 2020)"), ("<k>", "Adams (2020)")] {
+            let expected = typeset(&request(&format!("#quote(block: true, attribution: [{text}])[Body]"))).unwrap();
+            let actual = service.get(request(&format!("#quote(block: true, attribution: {attribution})[Body]")).with_project(&project));
+            let image = actual.as_ref().as_ref().unwrap();
+            assert!(image.height > body.height && image.rgba == expected.rgba, "{attribution}");
+        }
+    }
+
+    #[test]
     fn worker_cites_only_referenced_sources_and_prefers_local_labels() {
         let service = worker();
         let tmp = tempfile::tempdir().unwrap();

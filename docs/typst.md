@@ -65,11 +65,6 @@ diaz2020:
     issue: 3
 ```
 
-In a typeset block, write `@diaz2020` or `#cite(<diaz2020>)`. A label defined in
-the block takes precedence. Snippets use Chicago author-date and omit the reference
-list. Only literal targets in the block are selected. For keys that cannot follow
-`@`, use `#cite(label("a/b"))`. Computed keys cannot be selected in advance.
-
 A graph file replaces the personal file in the overlay. If only the personal file
 exists, adding or importing sources requires an explicit choice. Copying the personal
 file shares its entire contents, including comments, with graph members. Starting
@@ -89,6 +84,36 @@ in an editor, reload it before retrying. Read-only members cannot add sources.
 
 Independent additions merge by key during sync. Conflicting changes to one key or
 text that cannot be merged without loss follow the normal conflict-copy rules.
+
+## Citations
+
+Write `@diaz2020` to cite a source in a block. Add a supplement in brackets, as in
+`@diaz2020[p. 7]`. The outline and typeset snippets use Chicago author-date.
+
+Kastalia checks the graph's block labels first, then the effective bibliography.
+If a block owns the name, `@name` shows the block text and `@name[text]` shows
+the supplied text. If both a block and a source own it, the reference is ambiguous.
+The app shows it as written in red, and PDF export reports the clash and prints the original reference. Rename the block
+or the source to resolve it. Unknown references stay as written. Automatically
+generated block labels avoid source keys.
+
+Inside Typst code, use `@diaz2020` or `#cite(<diaz2020>)`. A label defined in
+the snippet takes precedence there. For keys that cannot follow `@`, use
+`#cite(label("a/b"))`. Snippets select literal targets in the block and omit the
+reference list. Computed keys cannot be selected in advance.
+
+A block quote places its attribution on a separate line. A label alone uses
+Typst's prose citation form. Use content in brackets to supply your own wording
+or a supplement.
+
+```typst
+#quote(block: true, attribution: <diaz2020>)[A quotation.]
+#quote(block: true, attribution: [@diaz2020[p. 7]])[A quotation.]
+#quote(block: true, attribution: [See #cite(<diaz2020>)])[A quotation.]
+```
+
+PDF export lists the cited works at the end of the document. See
+[PDF templates](pdf-templates.md#citations-and-references) for styling.
 
 ## Built-in Helpers
 

@@ -462,10 +462,7 @@ fn note(text: String, palette: &Palette) -> Div {
 
 /// How `key` is cited in a block.
 fn citation(key: &str) -> String {
-    match kastalia_bibliography::valid_key(key) {
-        true => format!("#cite(<{key}>)"),
-        false => format!("#cite(label({key:?}))"),
-    }
+    kastalia_bibliography::at_form(key).unwrap_or_else(|| format!("#cite(label({key:?}))"))
 }
 
 /// The person's own bibliography as it reads now, when it is the one in effect.
@@ -557,7 +554,7 @@ mod tests {
             identical: Vec::new(),
             refused: vec!["b2".into()],
         };
-        assert_eq!(summary(&added).unwrap_err(), "Added #cite(<a1>). Not added, because another source already has the key: #cite(<b2>).");
+        assert_eq!(summary(&added).unwrap_err(), "Added @a1. Not added, because another source already has the key: @b2.");
         assert_eq!(summary(&Added::default()).unwrap(), "The bibliography already has this.");
     }
 }

@@ -6215,6 +6215,7 @@ name = "kastalia-bibliography"
 version = "0.1.9"
 dependencies = [
  "hayagriva",
+ "kastalia-domain",
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "typst-syntax",
@@ -6305,6 +6306,7 @@ version = "0.1.9"
 dependencies = [
  "bincode",
  "criterion",
+ "kastalia-bibliography",
  "kastalia-blobs",
  "kastalia-domain",
  "kastalia-ink",
@@ -6314,6 +6316,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tracing",
  "typst",
  "typst-layout",
  "typst-pdf",

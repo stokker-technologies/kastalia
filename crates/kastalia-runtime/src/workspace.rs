@@ -130,6 +130,7 @@ pub struct Workspace {
     blobs: Arc<dyn BlobStore>,
     index: Index,
 
+    pub(crate) source_keys: HashSet<String>,
     pub(crate) project_backoff: Arc<std::sync::Mutex<crate::project::Backoff>>,
     revision: u64,
     pending: Option<Batch>,
@@ -179,15 +180,23 @@ impl Workspace {
     /// Opens the graph database at `path` with attached files in `blobs` and edits attributed to
     /// `principal`.
     pub fn open_with_as(path: impl AsRef<Path>, blobs: Box<dyn BlobStore>, principal: &str) -> Result<Self> {
-        Self::open_inner(path.as_ref(), blobs, principal, None)
+        Self::open_inner(path.as_ref(), blobs, principal, None, None)
     }
 
     /// Match the registered accounts before namespace edits and blob collection.
     pub fn open_registered(path: &Path, links: &[(&str, &str)]) -> Result<Self> {
-        Self::open_inner(path, Box::new(Folder::open(files_folder(path))?), LOCAL, Some(links))
+        Self::open_inner(path, Box::new(Folder::open(files_folder(path))?), LOCAL, Some(links), None)
     }
 
-    fn open_inner(path: &Path, blobs: Box<dyn BlobStore>, principal: &str, links: Option<&[(&str, &str)]>) -> Result<Self> {
+    /// Include personal bibliography keys in the one-time reference upgrade and
+    /// in imports before the first project pass. Pass None for an unregistered graph.
+    pub fn open_with_project(path: &Path, links: Option<&[(&str, &str)]>, user: &Path) -> Result<Self> {
+        Self::open_inner(path, Box::new(Folder::open(files_folder(path))?), LOCAL, links, Some(user))
+    }
+
+    fn open_inner(
+        path: &Path, blobs: Box<dyn BlobStore>, principal: &str, links: Option<&[(&str, &str)]>, user: Option<&Path>,
+    ) -> Result<Self> {
         let lock = lock(path)?;
         let (mut store, index) = Store::open_indexed(path)?;
         if let Some(links) = links {
@@ -202,6 +211,7 @@ impl Workspace {
         // Text From Before Kastalia's Markup Was Plain Typst Is Converted Once, Whoever Opens It. A
         // Graph That Cannot Be Converted Still Opens, and the Next Open Tries Again.
         let _ = workspace.upgrade_markup();
+        workspace.source_keys = workspace.opening_source_keys(path, user);
         let _ = workspace.upgrade_block_refs();
         Ok(workspace)
     }
@@ -228,6 +238,7 @@ impl Workspace {
             store,
             blobs: Arc::from(blobs),
             index,
+            source_keys: HashSet::new(),
             project_backoff: Arc::default(),
             revision: 0,
             pending: None,
@@ -732,7 +743,7 @@ impl Workspace {
         let mut changed = 0;
         let edit = {
             let index = &self.index;
-            self.read(|graph| kastalia_domain::label::to_labels(graph, index, true))
+            self.read(|graph| kastalia_domain::label::to_labels(graph, index, true, |name| self.source_keys.contains(name)))
         };
         if let Some(edit) = edit {
             if let Some(path) = &self.path {
@@ -750,7 +761,7 @@ impl Workspace {
     pub fn label_references(&mut self) -> Result<usize> {
         let edit = {
             let index = &self.index;
-            self.read(|graph| kastalia_domain::label::to_labels(graph, index, false))
+            self.read(|graph| kastalia_domain::label::to_labels(graph, index, false, |name| self.source_keys.contains(name)))
         };
         let Some(edit) = edit else { return Ok(0) };
         let changed = edit.labels.len() + edit.blocks.len();
@@ -763,7 +774,7 @@ impl Workspace {
     pub fn ensure_label(&mut self, block: NodeId) -> Result<String> {
         let found = {
             let index = &self.index;
-            self.read(|graph| kastalia_domain::label::ensure(graph, index, block))
+            self.read(|graph| kastalia_domain::label::ensure(graph, index, block, |name| self.source_keys.contains(name)))
         };
         let Some((name, edit)) = found else { return Err(Error::Refused(kastalia_domain::Error::NotABlock(block))) };
         if let Some(edit) = edit {
@@ -774,6 +785,9 @@ impl Workspace {
 
     /// Renames `block`'s label to `name`, rewriting every reference to it, as one undoable edit.
     pub fn rename_label(&mut self, block: NodeId, name: &str) -> Result<()> {
+        if self.source_keys.contains(name.trim()) {
+            return Err(Error::Refused(kastalia_domain::Error::InvalidLabel(name.to_owned())));
+        }
         let edit = {
             let index = &self.index;
             self.read(|graph| kastalia_domain::label::rename(graph, index, block, name))

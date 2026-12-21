@@ -22,13 +22,14 @@ pub use citation::{Citation, Cited, DEFAULT_STYLE, Form, Reference, Run, Style};
 pub use draft::{Draft, Field, FieldError, suggest_key};
 pub use hayagriva::types::EntryType;
 pub use snippet::cited_keys;
-pub use yaml::{Added, append, merge};
+pub use yaml::{Added, append, merge, source_keys};
 
 /* === Imports === */
 
 use std::collections::{HashMap, HashSet};
 
 use hayagriva::{Library, io};
+use kastalia_domain::markup::{self, InlineKind};
 use sha2::{Digest, Sha256};
 
 /* === Structs === */
@@ -172,6 +173,18 @@ pub fn valid_key(key: &str) -> bool {
         && !key.ends_with(['.', ':'])
 }
 
+/// The short form only when the outline reads the entire key as one label.
+/// Otherwise use Typst's explicit `#cite(label("…"))`.
+pub fn at_form(key: &str) -> Option<String> {
+    if !valid_key(key) {
+        return None;
+    }
+    let text = format!("@{key}");
+    let runs = markup::parse(&text);
+    let [run] = runs.as_slice() else { return None };
+    matches!(&run.kind, InlineKind::Label { name, custom: false } if name == key).then_some(text)
+}
+
 /// A single-entry Hayagriva map.
 pub fn entry_yaml(entry: &Entry) -> Result<String, Error> {
     if let Some(source) = &entry.source {
@@ -231,6 +244,16 @@ fn write(library: &Library) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_forms_must_round_trip_through_outline_markup() {
+        for key in ["42", "e\u{301}", "a/b", "k.", "k[other]", ""] {
+            assert_eq!(at_form(key), None, "{key}");
+        }
+        for key in ["élève", "smith2020", "a:b.c"] {
+            assert_eq!(at_form(key), Some(format!("@{key}")));
+        }
+    }
 
     #[test]
     fn keys_match_typst() {

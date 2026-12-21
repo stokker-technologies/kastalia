@@ -167,14 +167,12 @@ pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>)
     // Explicit database paths and outline imports can also name a registered graph.
     let registry = remotes.is_none().then(|| registry::load(&settings::config_dir()));
     let remotes = remotes.or_else(|| registry.as_ref()?.find_path(&path).map(|graph| graph.remotes.as_slice()));
-    let mut workspace = match remotes {
-        None => Workspace::open(&path),
-        Some(remotes) => {
-            let links = remotes.iter().filter(|r| r.is_server()).map(|r| (r.url.as_str(), r.account.as_str())).collect::<Vec<_>>();
-            Workspace::open_registered(&path, &links)
-        }
-    }
-    .map_err(|source| Error::Workspace { path: path.clone(), source })?;
+    // The Person's Own Sources Count Before the First Pass, So No New Block Label Takes Their Keys.
+    let user = kastalia_typst::user_folder(&settings::config_dir().join("settings.toml"));
+    let links =
+        remotes.map(|remotes| remotes.iter().filter(|r| r.is_server()).map(|r| (r.url.as_str(), r.account.as_str())).collect::<Vec<_>>());
+    let mut workspace =
+        Workspace::open_with_project(&path, links.as_deref(), &user).map_err(|source| Error::Workspace { path: path.clone(), source })?;
     collect(&workspace);
     arrange(&mut workspace);
     tracing::info!(path = %path.display(), "opened graph");
