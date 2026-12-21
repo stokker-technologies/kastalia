@@ -24,7 +24,7 @@ copies of `typst.toml` and `lib.typ`.
 | `templates/<name>.typ` | Named PDF template in Page Settings |
 | `templates/<name>/template.typ` | Named PDF template with its own sibling modules and assets |
 | `bibliography.yml` | Hayagriva sources for use with Typst |
-| `anki.typ` | [Anki note kinds](#anki-notes) for card evaluation, available by import in blocks and PDF exports |
+| `anki.typ` | [Anki note kinds](#anki-notes) for slash commands and card evaluation, available by import in blocks and PDF exports |
 | `snippets.json` | [Slash snippets](#snippets) in the VS Code and Zed format |
 
 Other modules, images, fonts and data may live in subfolders. For example, put this in
@@ -188,9 +188,17 @@ standard library and never runs a block's code; functions from your `lib.typ` ar
 
 ## Anki Notes
 
-Define note kinds as Typst functions in `typst/anki.typ`. To show cards in blocks and
-PDF exports, add `#import "anki.typ": *` to `lib.typ`. To bring in just the kinds you
-need, name them in the import, for example `#import "anki.typ": basic, cloze`.
+Run **Set Up Anki Cards** to get `/basic`, `/basic-reversed` and `/cloze` in a new graph.
+The command writes the [starter kinds](../crates/kastalia-typst/src/anki-starter.typ)
+only if the graph has no `anki.typ`. To show cards in blocks and PDF exports, it appends
+`#import "anki.typ": *` to the graph's `lib.typ`, creating the library if needed.
+It keeps any existing import, including a selection such as `#import "/anki.typ": ru-noun`.
+
+Define your own kinds as top-level functions in `anki.typ`. The graph's file replaces
+the entire personal file for this graph. Each function gives a slash command with the
+same name. Start a helper's name with `_` to keep it out of the menu. A `//` comment
+directly above a function supplies the menu title. Without one, `ru-noun` appears as
+**Ru Noun**. A syntax error hides the file's commands until you fix it.
 
 Blocks and PDFs load the personal library first and the graph library second.
 An unused `anki.typ` cannot override library names or break rendering. With an
@@ -213,6 +221,7 @@ and 100 tags. Each string, including each field after HTML escaping, can use up 
 ```typst
 #import "/kastalia.typ": anki-note
 
+// Russian noun
 #let ru-noun(gender: none, noun, translation) = anki-note(
   model: "Russian · Noun", deck: "Russian", speak: noun,
   fields: (Noun: noun, Translation: translation, Gender: gender),
@@ -228,15 +237,15 @@ and 100 tags. Each string, including each field after HTML escaping, can use up 
 }
 ```
 
-Use the functions directly in a block.
+With these definitions, `/ru-noun` inserts `#ru-noun[noun][translation]` and selects
+`noun`. Each positional parameter gets a pair of brackets. Named parameters and argument
+sinks are left out. A function with no positional parameters gets `()` instead. Add
+named arguments such as `gender` or `forms` directly in the block.
 
 ```typst
 #ru-noun(gender: "f")[душа][soul]
 #ru-verb(forms: ("читаю", "читаешь", "читает", "читаем", "читаете", "читают"))[читать][to read]
 ```
-
-For stock note types, copy the [starter kinds](../crates/kastalia-typst/src/anki-starter.typ)
-into `anki.typ`. Creating a starter project leaves this file alone.
 
 ## What Travels
 

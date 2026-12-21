@@ -49,6 +49,7 @@ notify = { workspace = true, default-features = true }
 tempfile = { workspace = true, default-features = true }
 
 # Parsing
+typst-syntax = { workspace = true }
 
 # Concurrency
 
