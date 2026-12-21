@@ -51,6 +51,7 @@ kastalia-plugins = { workspace = true, features = ["runtime"] }
 kastalia-voice = { workspace = true }
 kastalia-registry = { workspace = true }
 kastalia-server = { workspace = true }
+kastalia-spell = { workspace = true }
 kastalia-runtime = { workspace = true }
 kastalia-transport = { workspace = true, features = ["tunnel"] }
 kastalia-typst = { workspace = true }

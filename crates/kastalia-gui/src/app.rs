@@ -169,6 +169,7 @@ pub struct Outliner {
 
     /// The Typst function name under the pointer in the editor, for its docs card.
     pub(crate) call_docs: Option<crate::calls::CallDocs>,
+    pub(crate) spelling: crate::spelling::SpellState,
 
     /// The editor text whose Typst calls are coloured, so they are coloured once per change.
     pub(crate) marked_calls: RefCell<String>,
@@ -359,6 +360,7 @@ impl Outliner {
         this.adopt_all_tags();
         this.prune_journals();
         this.follow_typst_folders(cx);
+        this.load_spelling(cx);
         this.welcome_once(window, cx);
         this.whats_new_once(first_launch, window, cx);
         this.serve(window, cx);
@@ -524,6 +526,7 @@ impl Outliner {
             main_scroll: ScrollHandle::new(),
             link_preview: None,
             call_docs: None,
+            spelling: crate::spelling::SpellState::default(),
             marked_calls: RefCell::default(),
             renaming: None,
             title_input,
@@ -920,6 +923,7 @@ impl Outliner {
             InputEvent::Change => {
                 self.close_brackets(window, cx);
                 self.convert_habit(window, cx);
+                self.autocorrect_typed(window, cx);
                 self.editor_changed(cx);
                 self.follow_marker(window, cx);
                 self.schedule_autosave(window, cx);

@@ -208,7 +208,7 @@ impl Outliner {
 
     /// Writes `text` in place of the editor's `value`, changing only the bytes that differ so one
     /// undo takes it back, and selects `selected`.
-    fn replace_text(&mut self, value: &str, text: String, selected: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn replace_text(&mut self, value: &str, text: String, selected: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let common_start = value.bytes().zip(text.bytes()).take_while(|(left, right)| left == right).count();
         let common_end =
             value[common_start..].bytes().rev().zip(text[common_start..].bytes().rev()).take_while(|(left, right)| left == right).count();

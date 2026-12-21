@@ -22,3 +22,11 @@ BSD 3-Clause license (assets/licenses/libopus-LICENSE.txt).
 Audio playback includes Signalsmith Stretch 1.4.0 and Signalsmith Linear
 under the MIT license (assets/licenses/signalsmith-stretch-LICENSE.txt
 and assets/licenses/signalsmith-linear-LICENSE.txt).
+Spell checking uses unmodified spellbook 0.4.2 under the Mozilla Public
+License 2.0 (assets/licenses/spellbook-LICENSE.txt). Source is available
+at https://github.com/helix-editor/spellbook.
+The bundled English (United States) Hunspell dictionary is derived from
+SCOWL (http://wordlist.aspell.net) under MIT- and BSD-style terms
+(assets/licenses/hunspell-en-US-LICENSE.txt). Dictionaries for other
+languages are not distributed with Kastalia: they are downloaded on request
+from https://github.com/wooorm/dictionaries, each with its own license.
