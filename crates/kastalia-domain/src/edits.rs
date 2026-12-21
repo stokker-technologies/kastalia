@@ -118,6 +118,9 @@ edits! {
     InsertFiles,
     Publish,
     Relabel,
+    PlaceFiles,
+    JoinBlock,
+    EditFileBlock,
 }
 
 /* === Type Aliases === */
@@ -213,6 +216,36 @@ pub struct ConvertTags {
 pub struct Relabel {
     pub labels: Vec<SetProperty>,
     pub blocks: Vec<EditBlock>,
+}
+
+/// Adds a file block for each file beside other blocks as one step, as pasting or picking files in a
+/// block does: like [`InsertFiles`], under `parent` at the given orders, and when `remove` names an
+/// empty block, the files take its place and it is deleted. See [`crate::file_block::place`].
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct PlaceFiles {
+    pub parent: NodeId,
+    pub blocks: Vec<NewFile>,
+    pub remove: Option<NodeId>,
+}
+
+/// Joins a block into another as one step, as Backspace at the start of a block does: `into` takes
+/// `content`, the block's children move as `moves` say, and the block is deleted. Every child must
+/// move, so nothing is deleted with it. See [`crate::outline::join`].
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct JoinBlock {
+    pub block: NodeId,
+    pub into: NodeId,
+    pub content: String,
+    pub moves: Vec<MoveBlock>,
+}
+
+/// Changes a file block's text and its file's row as one step, as renaming a file or editing its
+/// caption does. See [`crate::file_block::describe`].
+#[derive(harmos_runtime::Described, Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct EditFileBlock {
+    pub block: NodeId,
+    pub content: String,
+    pub file: File,
 }
 
 /// Replaces the text of several blocks as one step, as Replace All does.
@@ -930,6 +963,89 @@ impl Lower for InsertFiles {
                 ]
             })
             .collect()
+    }
+}
+
+impl Lower for PlaceFiles {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        InsertFiles {
+            parent: self.parent,
+            blocks: self.blocks.clone(),
+        }
+        .check(graph)?;
+        if let Some(remove) = self.remove {
+            // Only an Empty Leaf Gives Way, So Nothing Is Lost With It.
+            let node = graph.require_block(remove)?;
+            if remove == self.parent || !node.children.is_empty() {
+                return Err(Error::NotMergeable(remove));
+            }
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops = InsertFiles {
+            parent: self.parent,
+            blocks: self.blocks.clone(),
+        }
+        .ops();
+        ops.extend(self.remove.map(|node| Op::Delete(DeleteNode { node })));
+        ops
+    }
+}
+
+impl Lower for JoinBlock {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        graph.require_block(self.into)?;
+        let node = graph.require_block(self.block)?;
+        if self.block == self.into || graph.is_within(self.into, self.block) {
+            return Err(Error::NotMergeable(self.block));
+        }
+        let mut moved = std::collections::HashSet::new();
+        for movement in &self.moves {
+            if !node.children.contains(&movement.block) || !moved.insert(movement.block) || graph.is_within(movement.parent, self.block) {
+                return Err(Error::NotMergeable(self.block));
+            }
+            movement.check(graph)?;
+        }
+        if moved.len() != node.children.len() {
+            return Err(Error::NotMergeable(self.block));
+        }
+        Ok(())
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        let mut ops = vec![Op::Text(SetText {
+            node: self.into,
+            text: self.content.clone(),
+        })];
+        ops.extend(self.moves.iter().flat_map(Lower::ops));
+        ops.push(Op::Delete(DeleteNode { node: self.block }));
+        ops
+    }
+}
+
+impl Lower for EditFileBlock {
+    fn check(&self, graph: &Graph) -> Result<(), Error> {
+        let node = graph.require_block(self.block)?;
+        match node.file(self.file.id).is_some() {
+            true => Ok(()),
+            false => Err(Error::MissingFile(self.file.id)),
+        }
+    }
+
+    fn ops(&self) -> Vec<Op> {
+        vec![
+            Op::Text(SetText {
+                node: self.block,
+                text: self.content.clone(),
+            }),
+            Op::File(SetFile {
+                node: self.block,
+                file: self.file.id,
+                entry: Some(self.file.clone()),
+            }),
+        ]
     }
 }
 

@@ -24,7 +24,7 @@
 // Third Party Imports
 
 // Local Imports
-use crate::edits::{Entry, ImportedBlock, PasteBlocks};
+use crate::edits::{Entry, ImportedBlock, JoinBlock, MoveBlock, PasteBlocks};
 use crate::error::Error;
 use crate::graph::{Graph, NodeId, Property, PropertyKind};
 use crate::order;
@@ -189,6 +189,37 @@ pub fn paste(
         }
     }
     Ok(paste)
+}
+
+/// The edit that joins `block` into `into`, the block shown above it, as Backspace at the start of a
+/// block does: `into` takes `content`, and the block's children stay where they were seen. Under its
+/// own parent they take the block's place; under any other block they follow its children.
+pub fn join(graph: &Graph, block: NodeId, into: NodeId, content: String) -> Result<JoinBlock, Error> {
+    let node = graph.require_block(block)?;
+    graph.require_block(into)?;
+    let (before, after) = match node.parent == Some(into) {
+        true => {
+            let (parent, index) = graph.position(block).ok_or(Error::NotMergeable(block))?;
+            let siblings = &graph.require(parent)?.children;
+            let order_of = |at: Option<usize>| at.and_then(|at| siblings.get(at)).and_then(|id| graph.node(*id)).map(|node| node.order.clone());
+            (order_of(index.checked_sub(1)), order_of(Some(index + 1)))
+        }
+        false => {
+            let last = graph.require(into)?.children.last().and_then(|id| graph.node(*id)).map(|node| node.order.clone());
+            (last, None)
+        }
+    };
+    let mut previous = before;
+    let moves = node
+        .children
+        .iter()
+        .map(|child| {
+            let key = order::between(previous.as_deref(), after.as_deref());
+            previous = Some(key.clone());
+            MoveBlock { block: *child, parent: into, order: key }
+        })
+        .collect();
+    Ok(JoinBlock { block, into, content, moves })
 }
 
 /// Whether pasting `text` should make blocks rather than go into the edited block as text: it holds
@@ -398,6 +429,38 @@ mod tests {
         assert_eq!(parse("- a\n\t- b\n\t\t- c\n\t- d"), [block("a", vec![block("b", vec![block("c", vec![])]), block("d", vec![])])]);
         assert_eq!(blocks[1].content, "```rust\nfn main() {}\n- not a bullet\n```");
         assert_eq!(parse("1. one\n2. two\n   * nested"), [block("one", vec![]), block("two", vec![block("nested", vec![])])]);
+    }
+
+    #[test]
+    fn joining_a_block_keeps_its_children_where_they_were_seen() {
+        use crate::edits::InsertBlock;
+        use harmos_runtime::state::Transaction as _;
+        let mut graph = Graph::default();
+        let (page, a, b, c, d) = (NodeId::generate(), NodeId::generate(), NodeId::generate(), NodeId::generate(), NodeId::generate());
+        Edit::from(CreatePage {
+            page,
+            title: "Joins".into(),
+            journal: None,
+            block: a,
+        })
+        .commit_to(&mut graph)
+        .unwrap();
+        // a, then b with children c and d.
+        for (id, parent) in [(b, page), (c, b), (d, b)] {
+            let len = graph.node(parent).unwrap().children.len();
+            let order = graph.order_at(parent, len, None);
+            Edit::from(InsertBlock { block: id, parent, order, content: "x".into() }).commit_to(&mut graph).unwrap();
+        }
+        // Joining c Into Its Parent b: c Has No Children, b Takes the Text.
+        Edit::from(join(&graph, c, b, "xx".into()).unwrap()).commit_to(&mut graph).unwrap();
+        assert_eq!(graph.node(b).unwrap().children, [d]);
+        assert_eq!(graph.node(b).unwrap().content, "xx");
+        // Joining b Into a, the Block Above: b's Child d Follows Under a.
+        Edit::from(join(&graph, b, a, "axx".into()).unwrap()).commit_to(&mut graph).unwrap();
+        assert!(graph.node(b).is_none());
+        assert_eq!(graph.node(a).unwrap().children, [d]);
+        assert_eq!(graph.node(page).unwrap().children, [a]);
+        assert!(join(&graph, a, d, String::new()).and_then(|edit| Edit::from(edit).check(&graph)).is_err(), "never into its own child");
     }
 
     #[test]
