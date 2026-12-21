@@ -41,9 +41,25 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
 
-    /// The key or the project's API permissions were rejected.
-    #[error("provider access denied: {0}")]
-    Access(String),
+    /// The provider rejected the credential.
+    #[error("invalid API key: {0}")]
+    InvalidKey(String),
+
+    /// The project has not enabled the requested API.
+    #[error("API not enabled: {0}")]
+    ApiNotEnabled(String),
+
+    /// The caller lacks permission for this operation.
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+
+    /// The provider rejected the request parameters.
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+
+    /// The cache could not be checked or locked before synthesis.
+    #[error("speech cache unavailable: {0}")]
+    Cache(std::io::ErrorKind),
 
     /// A usage or rate limit was reached.
     #[error("provider quota exceeded: {0}")]

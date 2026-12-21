@@ -17,6 +17,7 @@
 
 // Standard Library Imports
 use std::fmt;
+use std::io::Read;
 use std::time::Duration;
 
 // Third Party Imports
@@ -32,11 +33,17 @@ use serde_json::{Value, json};
 // Local Imports
 use crate::{
     Audio, AudioFormat, Error, Language, Passage, Provider, ProviderKind, Result, Speech, Synthesizer, Translation, Translator, Voice,
+    normalize,
 };
 
 /* === Constants === */
 
 const TRANSLATE: &str = "/language/translate/v2";
+
+const SYNTHESIS_LIMIT: u64 = 16 * 1024 * 1024;
+const JSON_LIMIT: u64 = 1024 * 1024;
+const ERROR_LIMIT: u64 = 64 * 1024;
+const TRANSLATION_REQUEST_LIMIT: usize = 100_000;
 
 /* === Macros === */
 
@@ -123,7 +130,7 @@ impl fmt::Debug for ApiKey {
 }
 
 impl Google {
-    fn new(api_key: &str, base: &str, id: &'static str, name: &str) -> Result<Self> {
+    fn new(api_key: &str, base: &str, id: &str, name: &str) -> Result<Self> {
         let mut header = HeaderValue::from_str(api_key).map_err(|_| Error::Invalid("invalid API key"))?;
         if api_key.is_empty() || header.to_str().is_err() || api_key.contains(char::is_whitespace) {
             return Err(Error::Invalid("invalid API key"));
@@ -144,7 +151,8 @@ impl Google {
         }
         Ok(Self {
             provider: Provider {
-                id,
+                id: id.into(),
+                revision: String::new(),
                 name: name.into(),
                 kind: ProviderKind::OwnKey,
             },
@@ -158,23 +166,23 @@ impl Google {
         self.client.get(format!("{}{path}", self.base))
     }
 
-    fn post(&self, path: &str, body: Value) -> RequestBuilder {
-        self.client.post(format!("{}{path}", self.base)).json(&body)
+    fn post(&self, path: &str) -> RequestBuilder {
+        self.client.post(format!("{}{path}", self.base))
     }
 
-    fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T> {
+    fn send<T: DeserializeOwned>(&self, request: RequestBuilder, success_limit: u64) -> Result<T> {
         let response = request.header("X-Goog-Api-Key", self.key.0.clone()).send().map_err(network)?;
         let status = response.status();
-        let bytes = response.bytes().map_err(network)?;
+        let limit = if status.is_success() { success_limit } else { ERROR_LIMIT };
+        // Probe one extra byte so chunked responses and missing lengths obey the same cap.
+        let mut bytes = Vec::new();
+        response.take(limit + 1).read_to_end(&mut bytes).map_err(|_| Error::Network("failed to read response"))?;
+        if bytes.len() as u64 > limit {
+            return Err(Error::Response("Google response exceeds size limit"));
+        }
         if !status.is_success() {
             let json: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-            let message = json
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed"));
-            // Google may quote the rejected credential. Never retain the raw response in an error.
-            let message = message.replace(self.key.0.to_str().unwrap(), "[redacted]");
-            return Err(http_error(status, message));
+            return Err(http_error(status, &json["error"], self.key.0.to_str().unwrap()));
         }
         serde_json::from_slice(&bytes).map_err(|_| Error::Response("malformed Google response"))
     }
@@ -202,7 +210,7 @@ impl Synthesizer for GoogleSpeech {
         if let Some(code) = language {
             request = request.query(&[("languageCode", code)]);
         }
-        let response: Voices = self.0.send(request)?;
+        let response: Voices = self.0.send(request, JSON_LIMIT)?;
         let mut voices = Vec::new();
         for voice in response.voices {
             for language in voice.language_codes {
@@ -218,19 +226,17 @@ impl Synthesizer for GoogleSpeech {
     }
 
     fn synthesize(&self, speech: &Speech) -> Result<Audio> {
+        let speech = speech.normalized();
         speech.validate()?;
         if speech.text.len() > 5000 {
             return Err(Error::Invalid("speech text exceeds 5000 UTF-8 bytes"));
         }
-        let request = self.0.post(
-            "/v1/text:synthesize",
-            json!({
-                "input": { "text": speech.text },
-                "voice": { "languageCode": speech.language, "name": speech.voice },
-                "audioConfig": { "audioEncoding": "MP3", "speakingRate": speech.rate },
-            }),
-        );
-        let response: Synthesis = self.0.send(request)?;
+        let request = self.0.post("/v1/text:synthesize").json(&json!({
+            "input": { "text": speech.text },
+            "voice": { "languageCode": speech.language, "name": speech.voice },
+            "audioConfig": { "audioEncoding": "MP3", "speakingRate": speech.rate },
+        }));
+        let response: Synthesis = self.0.send(request, SYNTHESIS_LIMIT)?;
         let bytes = STANDARD.decode(response.audio).map_err(|_| Error::InvalidAudio)?;
         if !AudioFormat::Mp3.accepts(&bytes) {
             return Err(Error::InvalidAudio);
@@ -257,7 +263,8 @@ impl Translator for GoogleTranslate {
     }
 
     fn languages(&self, display: &str) -> Result<Vec<Language>> {
-        let response: Data<Languages> = self.0.send(self.0.get(&format!("{TRANSLATE}/languages")).query(&[("target", display)]))?;
+        let response: Data<Languages> =
+            self.0.send(self.0.get(&format!("{TRANSLATE}/languages")).query(&[("target", display)]), JSON_LIMIT)?;
         Ok(response
             .data
             .languages
@@ -270,18 +277,20 @@ impl Translator for GoogleTranslate {
     }
 
     fn translate(&self, passage: &Passage) -> Result<Translation> {
-        let mut body = json!({ "q": passage.text, "target": passage.to, "format": "text" });
+        let mut body = json!({ "q": normalize(&passage.text), "target": passage.to, "format": "text" });
         if let Some(source) = &passage.from {
             body["source"] = json!(source);
         }
-        let response: Data<Translated> = self.0.send(self.0.post(TRANSLATE, body))?;
-        let entry = response.data.translations.into_iter().next().ok_or(Error::Response("missing translation"))?;
-        let mut text = entry.translated_text;
-        if text.contains('&') && text.contains(';') {
-            text = html_escape::decode_html_entities(&text).into_owned();
+        // Include JSON escaping, language codes and envelope in the on-wire byte count.
+        let body = body.to_string();
+        if body.len() > TRANSLATION_REQUEST_LIMIT {
+            return Err(Error::Invalid("translation request exceeds 100 KB (100,000 UTF-8 bytes including JSON)"));
         }
+        let request = self.0.post(TRANSLATE).header("Content-Type", "application/json").body(body);
+        let response: Data<Translated> = self.0.send(request, JSON_LIMIT)?;
+        let entry = response.data.translations.into_iter().next().ok_or(Error::Response("missing translation"))?;
         Ok(Translation {
-            text,
+            text: entry.translated_text,
             detected: entry.detected_source_language.filter(|_| passage.from.is_none()),
         })
     }
@@ -301,13 +310,49 @@ fn network(error: reqwest::Error) -> Error {
     })
 }
 
-fn http_error(status: StatusCode, message: String) -> Error {
-    match status.as_u16() {
-        403 if message.contains("Daily Limit Exceeded") || message.contains("User Rate Limit Exceeded") => Error::Quota(message),
-        400 | 401 | 403 => Error::Access(message),
-        429 => Error::Quota(message),
-        500..=599 => Error::Server(message),
-        code => Error::Http(code, message),
+fn http_error(status: StatusCode, error: &Value, key: &str) -> Error {
+    // Google may quote the rejected credential. Never retain the raw response in an error.
+    let message =
+        error["message"].as_str().unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed")).replace(key, "[redacted]");
+    let code = error["status"].as_str().unwrap_or_default();
+    // Translation v2 can use the legacy errors array instead of google.rpc.ErrorInfo.
+    let reasons = ["details", "errors"]
+        .into_iter()
+        .filter_map(|field| error[field].as_array())
+        .flatten()
+        .filter_map(|detail| detail["reason"].as_str());
+    for reason in reasons {
+        match reason {
+            "API_KEY_INVALID" | "API_KEY_EXPIRED" | "keyInvalid" => return Error::InvalidKey(message),
+            "SERVICE_DISABLED" | "accessNotConfigured" => return Error::ApiNotEnabled(message),
+            "QUOTA_EXCEEDED"
+            | "RATE_LIMIT_EXCEEDED"
+            | "quotaExceeded"
+            | "dailyLimitExceeded"
+            | "rateLimitExceeded"
+            | "userRateLimitExceeded" => return Error::Quota(message),
+            _ => {}
+        }
+    }
+    match code {
+        "UNAUTHENTICATED" => Error::InvalidKey(message),
+        "RESOURCE_EXHAUSTED" => Error::Quota(message),
+        "INVALID_ARGUMENT" | "OUT_OF_RANGE" | "FAILED_PRECONDITION" => Error::InvalidRequest(message),
+        "INTERNAL" | "UNAVAILABLE" | "DEADLINE_EXCEEDED" => Error::Server(message),
+        _ if status == StatusCode::FORBIDDEN
+            && (message.contains("Daily Limit Exceeded") || message.contains("User Rate Limit Exceeded")) =>
+        {
+            Error::Quota(message)
+        }
+        "PERMISSION_DENIED" => Error::PermissionDenied(message),
+        _ => match status.as_u16() {
+            400 => Error::InvalidRequest(message),
+            401 => Error::InvalidKey(message),
+            403 => Error::PermissionDenied(message),
+            429 => Error::Quota(message),
+            500..=599 => Error::Server(message),
+            code => Error::Http(code, message),
+        },
     }
 }
 

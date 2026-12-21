@@ -12,6 +12,7 @@
 
 /* === Modules === */
 
+mod audio;
 mod cache;
 mod error;
 mod google;
@@ -27,6 +28,7 @@ pub use google::{GoogleSpeech, GoogleTranslate};
 // Standard Library Imports
 
 // Third Party Imports
+use unicode_normalization::UnicodeNormalization;
 
 // Local Imports
 
@@ -42,7 +44,10 @@ pub use google::{GoogleSpeech, GoogleTranslate};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Provider {
     /// Stable cache namespace shared by installations.
-    pub id: &'static str,
+    pub id: String,
+
+    /// Model or engine version for cache identity. Empty for unversioned services.
+    pub revision: String,
 
     /// Display name.
     pub name: String,
@@ -188,8 +193,17 @@ pub trait Translator: Send + Sync {
 /* === Implementations === */
 
 impl Speech {
+    fn normalized(&self) -> Self {
+        Self {
+            text: normalize(&self.text),
+            language: self.language.clone(),
+            voice: self.voice.clone(),
+            rate: self.rate,
+        }
+    }
+
     fn validate(&self) -> Result<()> {
-        if self.text.trim().is_empty() {
+        if self.text.is_empty() {
             return Err(Error::Invalid("speech text is empty"));
         }
         if !(0.25..=2.0).contains(&self.rate) {
@@ -217,14 +231,6 @@ impl AudioFormat {
             Self::Wav => "audio/wav",
         }
     }
-
-    fn accepts(self, bytes: &[u8]) -> bool {
-        match self {
-            Self::Mp3 => bytes.starts_with(b"ID3") || matches!(bytes, [0xff, 0xe0..=0xff, ..]),
-            Self::OggOpus => bytes.starts_with(b"OggS") && bytes.windows(8).any(|part| part == b"OpusHead"),
-            Self::Wav => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
-        }
-    }
 }
 
 impl Audio {
@@ -243,21 +249,8 @@ impl Audio {
 
 /* === Private Functions === */
 
-/* === Tests === */
-
-#[cfg(test)]
-mod tests {
-    use super::AudioFormat;
-
-    #[test]
-    fn container_headers() {
-        let wave = b"RIFF\0\0\0\0WAVE";
-        let opus = b"OggS\0\x02OpusHead";
-        assert!(AudioFormat::Wav.accepts(wave));
-        assert!(AudioFormat::OggOpus.accepts(opus));
-        assert!(!AudioFormat::OggOpus.accepts(b"OggS\0\x02vorbis"));
-        assert!(!AudioFormat::Wav.accepts(b"RIFF\0\0\0\0WEBP"));
-        assert!(!AudioFormat::Mp3.accepts(wave));
-        assert!(!AudioFormat::Mp3.accepts(opus));
-    }
+fn normalize(text: &str) -> String {
+    text.nfc().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+/* === Tests === */

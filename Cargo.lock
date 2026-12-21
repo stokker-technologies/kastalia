@@ -5164,12 +5164,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "html-escape"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9356095b4b41197bba32173600e1582792cda618f65d12f68e2e77d273413c5"
-
-[[package]]
 name = "html5ever"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6622,7 +6616,6 @@ name = "kastalia-voice"
 version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
- "html-escape",
  "lru 0.19.2",
  "reqwest 0.12.28",
  "serde",

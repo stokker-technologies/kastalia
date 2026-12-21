@@ -108,7 +108,6 @@ zip = { version = "9.10.0", default-features = false, features = ["deflate-flate
 windows-sys = { version = "0.61.2", default-features = false }
 
 # Parsing
-html-escape = { version = "0.2.15", default-features = false, features = ["std"] }
 # Find and Replace's Regular Expressions.
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode"] }
 # D2 Diagrams, a Pure-Rust Port of D2 (MPL-2.0), Pinned Because Its Go-Shaped APIs Change Before 1.0.

@@ -17,14 +17,17 @@
 
 // Standard Library Imports
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 // Third Party Imports
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 // Local Imports
+use super::mp3;
 use kastalia_voice::{AudioFormat, Error, GoogleSpeech, GoogleTranslate, Language, Passage, Speech, Synthesizer, Translator};
 
 /* === Constants === */
@@ -53,10 +56,34 @@ struct Request {
 /* === Private Functions === */
 
 fn mock(status: u16, response: Value) -> (String, JoinHandle<Request>) {
+    serve(move |mut stream| {
+        let data = response.to_string();
+        write!(
+            stream,
+            "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+            data.len()
+        )
+        .unwrap();
+    })
+}
+
+fn oversized(status: u16, limit: usize) -> (String, JoinHandle<Request>) {
+    serve(move |mut stream| {
+        // Leave the last chunk unfinished. Reading to EOF would produce a transport failure.
+        write!(stream, "HTTP/1.1 {status} Mock\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", limit + 2).unwrap();
+        let block = [b' '; 16384];
+        for _ in 0..limit / block.len() {
+            stream.write_all(&block).unwrap();
+        }
+        stream.write_all(b" ").unwrap();
+    })
+}
+
+fn serve(reply: impl FnOnce(TcpStream) + Send + 'static) -> (String, JoinHandle<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let worker = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        let (stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let mut reader = BufReader::new(&stream);
         let mut lines = reader.by_ref().lines().map(|line| line.unwrap());
@@ -78,13 +105,7 @@ fn mock(status: u16, response: Value) -> (String, JoinHandle<Request>) {
         assert!(!line.contains(KEY));
         assert!(!String::from_utf8_lossy(&bytes).contains(KEY));
         let body = if length == 0 { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
-        let data = response.to_string();
-        write!(
-            stream,
-            "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
-            data.len()
-        )
-        .unwrap();
+        reply(stream);
         Request { line, body }
     });
     (base, worker)
@@ -111,11 +132,11 @@ fn passage() -> Passage {
 
 #[test]
 fn synthesize_mp3() {
-    let (base, request) = mock(200, json!({"audioContent": "SUQzY2xpcA=="}));
+    let (base, request) = mock(200, json!({"audioContent": STANDARD.encode(mp3())}));
     let client = GoogleSpeech::with_base_url(KEY, &base).unwrap();
     assert!(!format!("{client:?}").contains(KEY));
     let audio = client.synthesize(&speech()).unwrap();
-    assert_eq!(audio.bytes, b"ID3clip");
+    assert_eq!(audio.bytes, mp3());
     assert_eq!(audio.format, AudioFormat::Mp3);
     assert_eq!(audio.extension(), "mp3");
     assert_eq!(audio.mime(), "audio/mpeg");
@@ -133,7 +154,7 @@ fn synthesize_mp3() {
 
 #[test]
 fn speech_limits() {
-    let (base, request) = mock(200, json!({"audioContent": "//uQZA=="}));
+    let (base, request) = mock(200, json!({"audioContent": STANDARD.encode(mp3())}));
     let client = GoogleSpeech::with_base_url(KEY, &base).unwrap();
     for text in [String::new(), "\t \n".into(), "я".repeat(2501)] {
         assert!(matches!(client.synthesize(&Speech { text, ..speech() }), Err(Error::Invalid(_))));
@@ -141,14 +162,19 @@ fn speech_limits() {
     for rate in [0.24, 2.01, f32::NAN] {
         assert!(matches!(client.synthesize(&Speech { rate, ..speech() }), Err(Error::Invalid(_))));
     }
-    let audio = client.synthesize(&Speech { text: "я".repeat(2500), ..speech() }).unwrap();
-    assert_eq!(audio.bytes, [0xff, 0xfb, 0x90, 0x64]);
+    let audio = client
+        .synthesize(&Speech {
+            text: format!("  {}\n", "я".repeat(2500)),
+            ..speech()
+        })
+        .unwrap();
+    assert_eq!(audio.bytes, mp3());
     request.join().unwrap();
 }
 
 #[test]
 fn malformed_audio() {
-    for content in ["???", "bm90IGF1ZGlv", ""] {
+    for content in ["???", "bm90IGF1ZGlv", "", "SUQzY2xpcA==", "//uQZA=="] {
         let (base, request) = mock(200, json!({"audioContent": content}));
         let client = GoogleSpeech::with_base_url(KEY, &base).unwrap();
         assert_eq!(client.synthesize(&speech()), Err(Error::InvalidAudio));
@@ -189,18 +215,17 @@ fn localized_languages() {
 
 #[test]
 fn translation_direction() {
-    for (source, raw, expected) in
-        [(None, "pain &amp; beurre &#39; &amp;lt;", "pain & beurre ' &lt;"), (Some("en"), "pain & beurre <3", "pain & beurre <3")]
-    {
+    for (source, raw) in [(None, "pain &amp; beurre &#39; &amp;lt; &lt;"), (Some("en"), "pain & beurre <3")] {
         let (base, request) = mock(200, json!({"data":{"translations":[{"translatedText":raw,"detectedSourceLanguage":"en"}]}}));
         let client = GoogleTranslate::with_base_url(KEY, &base).unwrap();
         let translated = client
             .translate(&Passage {
+                text: "  bread\n\t&  butter ".into(),
                 from: source.map(str::to_owned),
                 ..passage()
             })
             .unwrap();
-        assert_eq!(translated.text, expected);
+        assert_eq!(translated.text, raw);
         assert_eq!(translated.detected.as_deref(), if source.is_none() { Some("en") } else { None });
         let request = request.join().unwrap();
         assert_eq!(request.line, "POST /language/translate/v2 HTTP/1.1");
@@ -215,8 +240,8 @@ fn translation_direction() {
 #[test]
 fn redacted_failures() {
     for (status, reason, expected) in [
-        (400, "invalid", Error::Access("invalid [redacted]".into())),
-        (403, "disabled", Error::Access("disabled [redacted]".into())),
+        (400, "invalid", Error::InvalidRequest("invalid [redacted]".into())),
+        (403, "disabled", Error::PermissionDenied("disabled [redacted]".into())),
         (403, "User Rate Limit Exceeded", Error::Quota("User Rate Limit Exceeded [redacted]".into())),
         (429, "limit", Error::Quota("limit [redacted]".into())),
         (503, "unavailable", Error::Server("unavailable [redacted]".into())),
@@ -243,4 +268,65 @@ fn disconnected_server() {
     server.join().unwrap();
     assert!(matches!(error, Error::Network(_)));
     assert!(!format!("{error:?} {error}").contains(KEY));
+}
+
+#[test]
+fn bounded_responses() {
+    let oversized_error = Error::Response("Google response exceeds size limit");
+    let (base, request) = oversized(200, 16 * 1024 * 1024);
+    assert_eq!(GoogleSpeech::with_base_url(KEY, &base).unwrap().synthesize(&speech()).unwrap_err(), oversized_error);
+    request.join().unwrap();
+
+    let (base, request) = oversized(200, 1024 * 1024);
+    assert_eq!(GoogleSpeech::with_base_url(KEY, &base).unwrap().voices(None).unwrap_err(), oversized_error);
+    request.join().unwrap();
+
+    let (base, request) = oversized(200, 1024 * 1024);
+    assert_eq!(GoogleTranslate::with_base_url(KEY, &base).unwrap().languages("en").unwrap_err(), oversized_error);
+    request.join().unwrap();
+
+    for (status, limit) in [(200, 1024 * 1024), (400, 64 * 1024), (503, 64 * 1024)] {
+        let (base, request) = oversized(status, limit);
+        assert_eq!(GoogleTranslate::with_base_url(KEY, &base).unwrap().translate(&passage()).unwrap_err(), oversized_error);
+        request.join().unwrap();
+    }
+}
+
+#[test]
+fn translation_limit() {
+    let (base, request) = mock(200, json!({"data":{"translations":[{"translatedText":"ok"}]}}));
+    let client = GoogleTranslate::with_base_url(KEY, &base).unwrap();
+    let overhead = json!({"q":"","target":"fr","format":"text"}).to_string().len();
+    let exact = "a".repeat(100_000 - overhead);
+    for text in [format!("{exact}a"), "\"".repeat(50_000), "я".repeat(50_000)] {
+        assert!(matches!(client.translate(&Passage { text, ..passage() }), Err(Error::Invalid(message)) if message.contains("100 KB")));
+    }
+    client
+        .translate(&Passage {
+            text: format!("\n{exact}  "),
+            ..passage()
+        })
+        .unwrap();
+    assert_eq!(request.join().unwrap().body["q"], exact);
+}
+
+#[test]
+fn structured_errors() {
+    for (status, mut error, expected) in [
+        (400, json!({"status":"INVALID_ARGUMENT","details":[{},{"reason":"API_KEY_INVALID"}]}), Error::InvalidKey as fn(String) -> Error),
+        (401, json!({"status":"UNAUTHENTICATED"}), Error::InvalidKey),
+        (403, json!({"status":"PERMISSION_DENIED","details":[{"reason":"SERVICE_DISABLED"}]}), Error::ApiNotEnabled),
+        (403, json!({"errors":[{"reason":"accessNotConfigured"}]}), Error::ApiNotEnabled),
+        (403, json!({"status":"PERMISSION_DENIED"}), Error::PermissionDenied),
+        (400, json!({"status":"INVALID_ARGUMENT"}), Error::InvalidRequest),
+        (403, json!({"status":"RESOURCE_EXHAUSTED"}), Error::Quota),
+        (403, json!({"errors":[{"reason":"rateLimitExceeded"}]}), Error::Quota),
+        (500, json!({"status":"INTERNAL"}), Error::Server),
+    ] {
+        error["message"] = json!(format!("Google says {KEY}"));
+        let (base, request) = mock(status, json!({"error":error}));
+        let client = GoogleSpeech::with_base_url(KEY, &base).unwrap();
+        assert_eq!(client.voices(None).unwrap_err(), expected("Google says [redacted]".into()));
+        request.join().unwrap();
+    }
 }

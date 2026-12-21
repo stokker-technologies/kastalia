@@ -13,6 +13,8 @@
 
 mod google;
 mod nominal;
+#[path = "../support/mod.rs"]
+mod support;
 
 /* === Re-Exports === */
 
@@ -23,6 +25,7 @@ mod nominal;
 // Third Party Imports
 
 // Local Imports
+use support::mp3;
 
 /* === Constants === */
 

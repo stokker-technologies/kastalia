@@ -4,6 +4,10 @@
 Run them on a worker thread. The caller selects the text, looks up attachments and
 adds the returned audio file or uses the translation. The crate has no UI or graph access.
 
+Before validation, cache lookup or submission, the caches and Google providers normalize
+text to Unicode NFC, trim it and replace each run of whitespace with one space. This
+includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
+
 ## Providers
 
 `Synthesizer` lists voices and reads a `Speech` into an `Audio` file. `GoogleSpeech`
@@ -14,30 +18,63 @@ The text must contain a non-whitespace character and fit in 5,000 UTF-8 bytes.
 `Translator` lists languages and translates a `Passage`. `GoogleTranslate` uses
 [Cloud Translation Basic v2](https://cloud.google.com/translate/docs/reference/rest/v2/translate).
 Omit `from` for automatic detection. `Translation::detected` holds the result when available.
+Plain-text translations preserve literal entities such as `&lt;`. The client enforces
+a [100 KB limit](https://docs.cloud.google.com/translate/quotas) locally, counting
+100,000 UTF-8 bytes for the entire serialized JSON request, including escaped characters.
+
 Wrap the provider in `Translations` with an entry limit to reuse recent results in memory.
-The lookup includes the provider ID, source (including automatic detection), target and
+The lookup includes provider ID and revision, source (including automatic detection), target and
 normalized text. The least recently used entry goes first.
+
+Google response limits apply while reading, including chunked bodies. The client accepts
+up to 16 MiB for synthesis JSON, 1 MiB for voices, languages or translation, and 64 KiB
+for errors. Google errors distinguish an invalid key, a disabled API, permission denial,
+invalid requests, quota exhaustion and server failures. Provider messages retain the
+explanation with the API key redacted. Transport failures are reported separately.
 
 ## Reusing Audio
 
-Before requesting audio, call `clip_key(&speech, provider.id, format)` and look for
+Before requesting audio, call `clip_key(&speech, provider, format)` and look for
 `key.file_name(format)` among existing attachments. Keep that same name for Anki,
-for example `kastalia-<key>.mp3`.
+for example `kastalia-<key>.mp3`. Pass the provider by reference. Use a distinct
+`Provider::id` for each service or local model and change `revision` when a model or
+engine update changes its output. Both Google providers use an empty revision.
 
-The key is lowercase SHA-256 hex over compact UTF-8 JSON. Version 1 uses the following
+The key is lowercase SHA-256 hex over compact UTF-8 JSON. Version 2 uses the following
 field order and eight decimal places for the rate. Format values are `mp3`, `ogg_opus`
-and `wav`. Both caches normalize text to NFC, trim it and collapse runs of whitespace
-to a single space. Case matters, so `Sie` and `sie` remain distinct.
+and `wav`. Version 1 attachments and cache entries have different keys and will
+not be reused automatically.
 
 ```json
-{"format":"mp3","language":"de-DE","provider":"test","rate":"1.00000000","text":"Café Sie","version":1,"voice":"Anna"}
+{"format":"mp3","language":"de-DE","provider":"test","rate":"1.00000000","revision":"","text":"Café Sie","version":2,"voice":"Anna"}
 ```
 
-Share one `Speaker` across threads so concurrent requests for the same key share
-one provider call. Pass the speech folder itself, such as `<cache>/speech`, or `None`
-to disable disk caching. The speaker checks the file header, replaces corrupt clips
-and publishes `<key>.mp3` by renaming a temporary file in that folder. A failed write
-still returns the audio. A later request may then need to synthesize it again.
+### When synthesis is shared
+
+With a shared speech folder such as `<cache>/speech`, cooperating `Speaker` instances
+across threads and processes make **at most one synthesis call per key at a time**.
+After successful publication, they reuse that clip without calling the provider as
+long as it remains present, readable and valid. Different keys can proceed independently.
+
+On a miss, the speaker exclusively locks `<key>.lock`, checks the clip again, and holds
+the lock through synthesis and atomic publication. The filesystem must support file
+locking and atomic replacement. Leave lock files in place while the cache is in use.
+Closing the handle releases the lock, including during panic unwinding. A cache I/O
+error during lookup or locking stops the request before synthesis.
+
+The speaker accepts audio up to 16 MiB and reads only regular cache files. It checks
+the header before reading the rest. For MP3 it skips any ID3v2 tag and requires two
+consecutive complete frames or a single frame ending exactly at EOF. For WAV it checks
+the RIFF, format and data chunk sizes. For Ogg Opus it checks the first page and its
+identification packet. These structural checks cannot detect every decoding error.
+To repair a missing or invalid clip, the speaker writes a temporary file in the same
+folder and atomically replaces the destination only after the new audio is ready.
+
+A failed provider call, process interruption before publication, failed write, eviction
+or corruption can lead to another paid request. If publication fails, the caller still
+receives the generated audio. With disk caching disabled (`None`), only callers sharing
+an in-flight operation on the same `Speaker` share its result, including errors. A later
+call starts fresh.
 
 ## Privacy
 
