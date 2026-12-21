@@ -53,6 +53,9 @@ use kastalia_voice::{
 /// Where the Google Cloud API key is kept in the keychain.
 const KEY: &str = "google-cloud-api-key";
 
+/// The most cards Fill Missing Audio speaks in one go.
+const FILL_LIMIT: usize = 200;
+
 /// The speaking rates offered.
 const RATES: [f32; 5] = [0.5, 0.75, 1., 1.25, 1.5];
 
@@ -70,7 +73,7 @@ const SELECT_WIDTH: f32 = 220.;
 
 /* === Macros === */
 
-gpui_kit::actions!(kastalia, [TextToSpeech, Translate]);
+gpui_kit::actions!(kastalia, [TextToSpeech, Translate, FillMissingAudio]);
 
 /* === Type Aliases === */
 
@@ -642,6 +645,130 @@ impl Outliner {
         .detach();
     }
 
+    /// Adds a spoken clip under every card of the shown page that speaks and has none yet, in the
+    /// language and voice Text to Speech last used. A word already spoken comes from the cache.
+    pub(crate) fn fill_missing_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            self.inform("You can only read this graph, so no audio was added.");
+            return cx.notify();
+        }
+        let Some(page) = self.shown_page() else {
+            self.inform("Open a page with cards first.");
+            return cx.notify();
+        };
+        let Some(services) = self.voice_services() else {
+            self.inform("Add a Google Cloud API key under Settings > Speech and Translation first.");
+            return cx.notify();
+        };
+        let speech = &self.settings.speech;
+        let Some((language, voice)) =
+            speech.language.clone().and_then(|language| speech.voices.get(&language).cloned().map(|voice| (language, voice)))
+        else {
+            self.inform("Choose a language and voice in Text to Speech first. Fill Missing Audio speaks with them.");
+            return cx.notify();
+        };
+        let rate = speech.rate;
+        let blocks: Vec<(NodeId, String)> = self.workspace.read(|graph| {
+            let has_clip = |id: &NodeId| graph.node(*id).is_some_and(|node| node.files.iter().any(is_clip));
+            graph
+                .subtree(page)
+                .into_iter()
+                .filter_map(|id| {
+                    let node = graph.node(id)?;
+                    let spoken = has_clip(&id) || node.children.iter().any(has_clip);
+                    (!spoken && node.content.contains('#')).then(|| (id, node.content.clone()))
+                })
+                .collect()
+        });
+        if blocks.is_empty() {
+            self.inform("No cards on this page need audio.");
+            return cx.notify();
+        }
+        self.commit_text(window, cx);
+        self.inform("Filling missing audio…");
+        cx.notify();
+        let evaluator = self.snippets.evaluator();
+        let filling = cx.background_spawn(async move {
+            let contents: Vec<String> = blocks.iter().map(|(_, content)| content.clone()).collect();
+            let format = services.synthesizer.format();
+            let mut made = Vec::new();
+            let mut problem = None;
+            for ((block, _), spoken) in blocks.iter().zip(evaluator.speech(&contents, Duration::from_secs(60))) {
+                let text = match spoken {
+                    Ok(Some(text)) => text,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        problem.get_or_insert(error);
+                        continue;
+                    }
+                };
+                if made.len() == FILL_LIMIT {
+                    break;
+                }
+                let speech = Speech {
+                    text,
+                    language: language.clone(),
+                    voice: voice.clone(),
+                    rate,
+                };
+                let name = clip_key(&speech, services.synthesizer.provider(), format).file_name(format);
+                match services.speaker.speak(&speech) {
+                    Ok(clip) => made.push((*block, name, clip.audio.bytes, clip.cached)),
+                    Err(error) => {
+                        problem = Some(explain(&error, Mode::Speak));
+                        break;
+                    }
+                }
+            }
+            (made, problem)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (made, problem) = filling.await;
+            this.update(cx, |this, cx| {
+                if this.read_only() {
+                    this.inform("You can only read this graph now, so no audio was added.");
+                    return cx.notify();
+                }
+                let (mut added, mut reused) = (0, 0);
+                for (block, name, bytes, cached) in made {
+                    // A Block Deleted or Given a Clip While Speaking Is Left as It Is.
+                    let open = this.workspace.read(|graph| {
+                        graph.node(block).is_some_and(|node| {
+                            !node.files.iter().any(is_clip)
+                                && !node
+                                    .children
+                                    .iter()
+                                    .any(|child| graph.node(*child).is_some_and(|child| child.files.iter().any(is_clip)))
+                        })
+                    });
+                    if !open {
+                        continue;
+                    }
+                    let result = this.workspace.add_files(block, &[(name, bytes)]);
+                    if this.report(result).is_none() {
+                        break;
+                    }
+                    added += 1;
+                    reused += usize::from(cached);
+                }
+                let message = match (added, problem) {
+                    (0, Some(problem)) => problem,
+                    (0, None) => "No cards on this page need audio.".to_owned(),
+                    (added, problem) => {
+                        let cards = if added == 1 { "1 card".to_owned() } else { format!("{added} cards") };
+                        let reused = if reused > 0 { format!(", {reused} already made") } else { String::new() };
+                        let problem = problem.map(|problem| format!(" Some were skipped: {problem}")).unwrap_or_default();
+                        format!("Added audio to {cards}{reused}.{problem}")
+                    }
+                };
+                this.inform(message);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Opens a collapsed block, so the clip just added under it shows.
     fn open_block(&mut self, block: NodeId) {
         let collapsed = self.workspace.read(|graph| graph.node(block).is_some_and(|node| node.collapsed));
@@ -892,6 +1019,11 @@ fn title_case(word: &str) -> String {
     let lower = word.to_lowercase();
     let mut chars = lower.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// Whether `file` is a clip Text to Speech or Fill Missing Audio made.
+fn is_clip(file: &kastalia_domain::File) -> bool {
+    file.mime.starts_with("audio/") && file.name.starts_with("kastalia-")
 }
 
 /// The text a block's markup reads as, for speaking or translating, its spaces collapsed.

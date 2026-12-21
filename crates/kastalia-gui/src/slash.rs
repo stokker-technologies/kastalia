@@ -167,6 +167,9 @@ pub enum Action {
 
     /// Writes a starter `anki.typ` and imports it in `lib.typ`, so cards show in blocks.
     SetUpCards,
+
+    /// Adds a spoken clip to every card of the page that speaks and has none.
+    FillAudio,
 }
 
 /* === Traits === */
@@ -574,6 +577,14 @@ impl Default for Commands {
                     "typst/anki.typ",
                     Action::SetUpCards,
                 ),
+                command(
+                    "fill-missing-audio",
+                    "Fill Missing Audio",
+                    Group::Cards,
+                    &["anki", "audio", "tts", "pronunciation", "speak"],
+                    "Speak This Page's Cards",
+                    Action::FillAudio,
+                ),
             ],
         }
     }
@@ -672,6 +683,7 @@ impl Outliner {
             | Action::EditSnippets
             | Action::Card(_)
             | Action::SetUpCards
+            | Action::FillAudio
             | Action::Prefix(_)
             | Action::Layout { .. } => (String::new(), 0),
             Action::Drawing => {
@@ -741,6 +753,9 @@ impl Outliner {
             && let Some(card) = self.typst.project.cards().list.get(index).cloned()
         {
             self.insert_snippet(&card, slash.start, window, cx);
+        }
+        if command.action == Action::FillAudio {
+            self.fill_missing_audio(window, cx);
         }
         if command.action == Action::SetUpCards {
             self.commit_text(window, cx);
@@ -1117,7 +1132,10 @@ mod tests {
         let listed: Vec<_> = commands.matching("template").into_iter().map(|command| command.id.to_string()).collect();
         assert_eq!(listed, ["template-daily-review", "template-1-1-meeting", "make-template"]);
         let all: Vec<_> = commands.matching("").into_iter().map(|command| command.name.to_string()).collect();
-        assert_eq!(all[all.len() - 5..], ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets", "Set Up Anki Cards"]);
+        assert_eq!(
+            all[all.len() - 6..],
+            ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets", "Set Up Anki Cards", "Fill Missing Audio"]
+        );
         assert_eq!(commands.matching("meet")[0].action, Action::Template(NodeId(2)));
         assert_eq!(commands.matching("daily")[0].hint.as_ref(), "Page Template");
     }

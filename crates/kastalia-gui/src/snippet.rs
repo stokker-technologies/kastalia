@@ -263,7 +263,8 @@ impl Snippets {
 
 impl AnkiEvaluator for Evaluator {
     fn evaluate(&self, blocks: &[BlockInfo], context: &EvaluationContext<'_>) -> Vec<Result<Vec<AnkiNote>, String>> {
-        self.notes(blocks, || {
+        let contents: Vec<&str> = blocks.iter().map(|block| block.content.as_str()).collect();
+        self.notes(&contents, || {
             context.check().map_err(|_| kastalia_math::Error::Stopped)?;
             Ok(context.deadline().saturating_duration_since(tokio::time::Instant::now()))
         })
@@ -271,6 +272,17 @@ impl AnkiEvaluator for Evaluator {
 }
 
 impl Evaluator {
+    /// The text each block's first card speaks, `None` for blocks whose cards speak nothing.
+    pub(crate) fn speech(&self, contents: &[String], within: Duration) -> Vec<Result<Option<String>, String>> {
+        let deadline = std::time::Instant::now() + within;
+        let contents: Vec<&str> = contents.iter().map(String::as_str).collect();
+        let remaining = || deadline.checked_duration_since(std::time::Instant::now()).ok_or(kastalia_math::Error::Stopped);
+        self.notes(&contents, remaining)
+            .into_iter()
+            .map(|notes| notes.map(|notes| notes.into_iter().find_map(|note| note.speak.into_iter().find(|text| !text.trim().is_empty()))))
+            .collect()
+    }
+
     fn project(&self) -> Arc<Project> {
         self.project.read().unwrap_or_else(|e| e.into_inner()).project.clone()
     }
@@ -280,7 +292,7 @@ impl Evaluator {
         state.current.then(|| state.project.clone())
     }
 
-    fn notes(&self, blocks: &[BlockInfo], remaining: impl Fn() -> kastalia_math::Result<Duration>) -> Vec<Result<Vec<AnkiNote>, String>> {
+    fn notes(&self, blocks: &[&str], remaining: impl Fn() -> kastalia_math::Result<Duration>) -> Vec<Result<Vec<AnkiNote>, String>> {
         let syncing = || vec![Err("Typst files are still syncing; try again in a moment".to_owned()); blocks.len()];
         let Some(project) = self.current_project() else { return syncing() };
         // The renderer compiles each inline separately. Keep those boundaries
@@ -292,8 +304,8 @@ impl Evaluator {
                 return vec![Err(error.to_string()); blocks.len()];
             }
             let start = sources.len();
-            if AtRest::of(&block.content).is_none() {
-                sources.extend(parse(&block.content).iter().filter_map(source));
+            if AtRest::of(block).is_none() {
+                sources.extend(parse(block).iter().filter_map(source));
             }
             ranges.push(start..sources.len());
         }
@@ -311,7 +323,7 @@ impl Evaluator {
                     return Ok(Vec::new());
                 }
                 let cards = cards.as_ref().map_err(|e| e.to_string())?;
-                block_notes(&project, &block.content, &cards[range])
+                block_notes(&project, block, &cards[range])
             })
             .collect()
     }
@@ -434,7 +446,8 @@ mod tests {
         ];
         let page = graph.create_page("Study", &inputs.map(Outline::new)).unwrap();
         let blocks = graph.children(page).unwrap();
-        let evaluate = || evaluator.notes(&blocks, || Ok(Duration::MAX));
+        let contents: Vec<&str> = blocks.iter().map(|block| block.content.as_str()).collect();
+        let evaluate = || evaluator.notes(&contents, || Ok(Duration::MAX));
         let results = evaluate();
         let first = results[0].as_ref().unwrap();
         assert_eq!(first.len(), 2);
@@ -454,6 +467,8 @@ mod tests {
         let positions = pair.iter().map(|n| (n.card_key.as_str(), n.fields["Front"].as_str())).collect::<Vec<_>>();
         assert_eq!(positions, [("0", "A"), ("1", "B")]);
         assert!(pair[1].speak.is_empty());
+        let spoken = evaluator.speech(&["#word[Hello]".to_owned(), "#pair()".to_owned(), "plain".to_owned()], Duration::from_secs(60));
+        assert_eq!(spoken, [Ok(Some("Hello".to_owned())), Ok(Some("A".to_owned())), Ok(None)]);
         let other = &results[3].as_ref().unwrap()[0];
         assert_eq!(other.fields, first[0].fields);
         assert_ne!(other.fingerprint, first[0].fingerprint);

@@ -98,3 +98,11 @@ Only the text acted on leaves the device with the requested language and voice s
 Listing voices or languages sends no document text. Cache hits make no provider request.
 The device cache holds playable audio under hashed names. Translations stay in memory.
 Neither cache stores the API key.
+
+## Fill Missing Audio
+
+**Graph > Fill Missing Audio** (or `/fill-missing-audio`) speaks every card of the shown page whose `anki-note` has
+`speak:` text and that has no `kastalia-*.mp3` clip on its block or a child yet. It uses the language and voice Text
+to Speech last used and the speaking rate from Settings, at most 200 cards a run. A word already spoken comes from the
+device cache instead of Google. Each clip is added under its block as Text to Speech adds it, so Send to Anki uploads
+it to the note's Audio field.
