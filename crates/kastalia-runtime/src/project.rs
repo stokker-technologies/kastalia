@@ -326,7 +326,7 @@ impl Task {
         let mut retry = false;
         if project::directory(root)? {
             check_owner(root, owner)?;
-            collect_displaced(root, &receipts, &self.files, &mut report, |path| trash::delete(path).map_err(|e| e.to_string()))?;
+            collect_displaced(root, &receipts, &self.files, &mut report, |path| to_trash(path).map_err(|e| e.to_string()))?;
         }
         let files = std::mem::take(&mut self.files);
         let writable = self.writable;
@@ -820,6 +820,20 @@ fn trim_overlay(user: &mut project::Folder, disk: &project::Folder, report: &mut
         remaining -= bytes.len();
         true
     });
+}
+
+/// Moves a displaced file to the trash. On macOS this asks the file manager directly rather than
+/// Finder: Finder needs an automation permission and can leave a `.DS_Store` in the holding folder,
+/// which then cannot be removed.
+fn to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut context = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        context.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    context.delete(path)
 }
 
 /// Only inspect holdings from earlier passes. The original directory entry stays linked
