@@ -198,7 +198,7 @@ pub struct Playback {
 }
 
 /// The `[updates]` table.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub struct Updates {
     /// Whether to check on launch and every hour, and download and stage new releases in the
@@ -464,17 +464,6 @@ impl Updates {
     /// What the organization pack sets when the person has not chosen.
     pub fn automatic_by_default() -> bool {
         crate::pack::update_policy().mode == crate::pack::UpdateMode::Automatic
-    }
-}
-
-impl Default for Updates {
-    fn default() -> Self {
-        Self {
-            automatic: None,
-            feed: None,
-            skip: None,
-            checked: None,
-        }
     }
 }
 

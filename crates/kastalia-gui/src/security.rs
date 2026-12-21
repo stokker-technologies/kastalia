@@ -274,7 +274,7 @@ impl Outliner {
     /// Turns app lock on or off; on needs a way to unlock first.
     fn set_app_lock(&mut self, on: bool, cx: &mut Context<Self>) {
         if on && self.settings.lock.with == Unlock::Pin && !self.has_app_pin() {
-            self.security.lock_note = Some(format!("Set a PIN first: it is how {} unlocks on this computer.", crate::pack::label()).into());
+            self.security.lock_note = Some(format!("Set a PIN first: it is how {} unlocks on this computer.", crate::pack::label()));
             return cx.notify();
         }
         self.settings.lock.enabled = on;
@@ -356,11 +356,11 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
         Row::new("Lock After", move |_, _| {
             let choices = [
                 (format!("When {} Loses Focus", crate::pack::label()), 0),
-                ("1 Minute Idle", 1),
-                ("5 Minutes Idle", 5),
-                ("15 Minutes Idle", 15),
-                ("1 Hour Idle", 60),
-                ("Only at Start", AppLock::NEVER),
+                ("1 Minute Idle".to_owned(), 1),
+                ("5 Minutes Idle".to_owned(), 5),
+                ("15 Minutes Idle".to_owned(), 15),
+                ("1 Hour Idle".to_owned(), 60),
+                ("Only at Start".to_owned(), AppLock::NEVER),
             ]
             .into_iter()
             .map(|(name, minutes)| {
@@ -368,7 +368,7 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
                 let pick: Pick = Rc::new(move |_, cx| {
                     outliner.update(cx, |this, cx| this.set_lock_after(minutes, cx)).ok();
                 });
-                (name.to_owned(), minutes == lock.after, pick)
+                (name, minutes == lock.after, pick)
             })
             .collect();
             dropdown("app-lock-after", choices).into_any_element()

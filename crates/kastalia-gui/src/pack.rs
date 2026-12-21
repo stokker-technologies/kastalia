@@ -89,6 +89,8 @@ struct Inner {
     // Font files the pack brings, registered with the text system by `install`.
     fonts: Vec<Vec<u8>>,
     radii: Radii,
+    // The policy the pack read; the running app reads the installed one through `policy`.
+    #[cfg_attr(not(test), allow(dead_code))]
     updates: UpdatePolicy,
     problems: Vec<String>,
 }
@@ -392,6 +394,7 @@ impl Pack {
     }
 
     /// How this build updates.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn updates(&self) -> &UpdatePolicy {
         &self.0.updates
     }

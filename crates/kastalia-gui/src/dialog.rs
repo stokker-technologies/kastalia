@@ -249,7 +249,7 @@ pub fn about(window: &mut Window, cx: &mut App) {
                 .on_click(move |_, _, cx| cx.open_url(&url))
         };
         let logo = pack.crisp_logo(crate::pack::Treatment::Transparent, palette.dark, ui(64.));
-        let based = (pack.name() != crate::product!()).then(|| concat!("Based on ", crate::product!(), ", an open-source outliner."));
+        let based = (pack.name() != crate::product!()).then_some(concat!("Based on ", crate::product!(), ", an open-source outliner."));
         let provider = pack.organization().map(|organization| {
             let name = match organization.unit.as_deref().filter(|unit| !unit.trim().is_empty()) {
                 Some(unit) => format!("{} · {unit}", organization.name),
