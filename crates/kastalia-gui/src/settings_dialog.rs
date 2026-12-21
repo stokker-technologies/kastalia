@@ -176,8 +176,19 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
         let body = match outliner.upgrade() {
             Some(entity) => {
                 let state = entity.read(cx).settings_state.clone();
-                let [appearance, editor_page, sidebar_page, spelling_page, typst_page, voice_page, graphs, server, security, plugins, updates] =
-                    pages(&entity, window, cx);
+                let [
+                    appearance,
+                    editor_page,
+                    sidebar_page,
+                    spelling_page,
+                    typst_page,
+                    voice_page,
+                    graphs,
+                    server,
+                    security,
+                    plugins,
+                    updates,
+                ] = pages(&entity, window, cx);
                 Settings::new("settings")
                     .state(&state)
                     .sidebar_width(sidebar)

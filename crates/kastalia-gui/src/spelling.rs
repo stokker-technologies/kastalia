@@ -273,9 +273,12 @@ pub fn context_menu(menu: NativeMenu, editor: &Entity<TextareaState>, cx: &App) 
 pub fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
     let check = Row::new(
         "Check Spelling",
-        switch(entity, "check-spelling", |this| this.settings.spelling.enabled, |this, cx| {
-            this.set_spell_checking(!this.settings.spelling.enabled, cx)
-        }),
+        switch(
+            entity,
+            "check-spelling",
+            |this| this.settings.spelling.enabled,
+            |this, cx| this.set_spell_checking(!this.settings.spelling.enabled, cx),
+        ),
     )
     .description("Underline misspelled words in the block being edited. Code, math, diagrams and Typst calls are never checked.")
     .keywords(["spell", "spelling", "dictionary", "typo"])
@@ -295,9 +298,12 @@ pub fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
     };
     let autocorrect = Row::new(
         "Correct While Typing",
-        switch(entity, "autocorrect", |this| this.settings.spelling.autocorrect, |this, cx| {
-            this.set_autocorrect(!this.settings.spelling.autocorrect, cx)
-        }),
+        switch(
+            entity,
+            "autocorrect",
+            |this| this.settings.spelling.autocorrect,
+            |this, cx| this.set_autocorrect(!this.settings.spelling.autocorrect, cx),
+        ),
     )
     .description("A finished word whose best suggestion is one letter away is replaced at once. Undo puts it back.")
     .keywords(["autocorrect", "autofix", "fix"])
@@ -335,19 +341,16 @@ fn languages(entity: &Entity<Outliner>, cx: &App) -> impl IntoElement {
     choices.sort_by(|(_, left), (_, right)| left.cmp(right));
     let rows = chosen.iter().map(|code| {
         let (outliner, removed) = (entity.downgrade(), code.clone());
-        h_stack()
-            .gap_1()
-            .child(div().text_size(ui(13.)).text_color(palette.ink).child(catalog::name(code)))
-            .child(
-                Button::new(SharedString::from(format!("remove-language-{code}")))
-                    .icon(Icon::empty().path("icons/x.svg"))
-                    .ghost()
-                    .xsmall()
-                    .tooltip("Remove Language")
-                    .on_click(move |_, _, cx| {
-                        outliner.update(cx, |this, cx| this.remove_spelling_language(&removed, cx)).ok();
-                    }),
-            )
+        h_stack().gap_1().child(div().text_size(ui(13.)).text_color(palette.ink).child(catalog::name(code))).child(
+            Button::new(SharedString::from(format!("remove-language-{code}")))
+                .icon(Icon::empty().path("icons/x.svg"))
+                .ghost()
+                .xsmall()
+                .tooltip("Remove Language")
+                .on_click(move |_, _, cx| {
+                    outliner.update(cx, |this, cx| this.remove_spelling_language(&removed, cx)).ok();
+                }),
+        )
     });
     let outliner = entity.downgrade();
     let add = Button::new("add-language").label("Add Language").small().outline().dropdown_caret(true).dropdown_menu_with_anchor(
@@ -384,7 +387,9 @@ fn reader(entity: &Entity<Outliner>, read: impl Fn(&Outliner) -> bool + 'static)
 }
 
 /// Runs `run` on the outliner, if it is still open.
-fn writer(entity: &Entity<Outliner>, run: impl Fn(&mut Outliner, &mut Context<Outliner>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+fn writer(
+    entity: &Entity<Outliner>, run: impl Fn(&mut Outliner, &mut Context<Outliner>) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
     let outliner = entity.downgrade();
     move |_, cx| {
         outliner.update(cx, |this, cx| run(this, cx)).ok();

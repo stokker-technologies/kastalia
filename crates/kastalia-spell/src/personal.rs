@@ -120,7 +120,8 @@ impl Personal {
     fn reload(&self) {
         let Some(path) = &self.path else { return };
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        let read: BTreeSet<String> = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).collect();
+        let read: BTreeSet<String> =
+            text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).map(str::to_owned).collect();
         if let Ok(mut words) = self.words.write() {
             *words = read;
         }
