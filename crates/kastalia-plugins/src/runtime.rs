@@ -66,6 +66,7 @@ struct State {
 /// Per-package failures independent of the result of a registry change.
 #[derive(Debug)]
 pub enum Diagnostic {
+    Incompatible { package: String, digest: String, reason: String },
     Startup { package: String, error: Error },
     Shutdown { package: String, error: Error },
     Cleanup { package: String, error: Error },
@@ -169,15 +170,22 @@ impl Manager {
                     notices,
                     diagnostics: Vec::new(),
                 };
-                if developer_mode {
-                    for (id, plugin) in &state.registry.plugins {
-                        if plugin.enabled {
-                            match Host::start(&state.registry.packages(), plugin, &state.graph, state.notices.clone()).await {
-                                Ok(host) => {
-                                    state.hosts.insert(id.clone(), host);
-                                }
-                                Err(error) => state.diagnostics.push(Diagnostic::Startup { package: id.clone(), error }),
+                for (id, plugin) in &state.registry.plugins {
+                    for release in plugin.releases() {
+                        if let Some(reason) = &release.incompatible {
+                            state.diagnostics.push(Diagnostic::Incompatible {
+                                package: id.clone(),
+                                digest: release.digest.clone(),
+                                reason: reason.clone(),
+                            });
+                        }
+                    }
+                    if developer_mode && plugin.enabled {
+                        match Host::start(&state.registry.packages(), plugin, &state.graph, state.notices.clone()).await {
+                            Ok(host) => {
+                                state.hosts.insert(id.clone(), host);
                             }
+                            Err(error) => state.diagnostics.push(Diagnostic::Startup { package: id.clone(), error }),
                         }
                     }
                 }
@@ -373,6 +381,9 @@ impl State {
             Change::Reload => {}
         }
         self.require_developer()?;
+        if plugin.current.incompatible.is_some() {
+            return Err(Error::Denied("incompatible plugin release"));
+        }
         // Only the clone has the proposed release and grant. Validate disabled
         // updates in isolation too, without publishing a command target.
         let candidate = if plugin.enabled || plugin.current.digest != installed.current.digest {

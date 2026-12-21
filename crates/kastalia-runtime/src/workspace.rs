@@ -445,6 +445,9 @@ impl Workspace {
     fn local(
         &mut self, principal: &str, cause: Cause, edit: &str, ops: &[Op], restore: &BTreeMap<Field, Version>, policy: HistoryPolicy,
     ) -> Result<Compensation> {
+        if policy == HistoryPolicy::Setting && !self.store.can_edit_project()? {
+            return Err(Error::ReadOnly);
+        }
         let mut inverse = Compensation::default();
         if policy != HistoryPolicy::Skip {
             inverse.ops = self.read(|graph| invert(ops, graph));
@@ -452,6 +455,13 @@ impl Workspace {
             // Its birth belongs to the batch, but only the value belongs to personal history.
             if policy == HistoryPolicy::Setting {
                 inverse.ops.retain(|op| matches!(op, Op::Value(_)));
+                // A peer's value can arrive before its page and be absent from the projection.
+                if matches!(ops.first(), Some(Op::Create(_)))
+                    && let [Op::Value(write)] = inverse.ops.as_mut_slice()
+                    && let Some(previous) = self.store.merge().value_candidate(write)
+                {
+                    write.value.clone_from(&previous.value);
+                }
             }
             for op in ops {
                 let field = Field::target(op);

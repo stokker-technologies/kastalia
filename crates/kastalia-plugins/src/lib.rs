@@ -257,10 +257,15 @@ impl Manifest {
         Ok(manifest)
     }
 
-    pub fn validate(&self) -> Result<(), Error> {
+    fn validate_id(&self) -> Result<(), Error> {
         if !self.id.contains('.') || !self.id.split('.').all(kebab) {
             return Err(Error::Invalid("expected a dotted package id"));
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        self.validate_id()?;
         if !identifier(&self.guest) {
             return Err(Error::Invalid("expected a Harmos guest id"));
         }

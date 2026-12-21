@@ -239,6 +239,75 @@ fn broken_startup() {
 }
 
 #[test]
+fn incompatible_releases() {
+    let root = temp();
+    let workspace = Workspace::open_in_memory().unwrap();
+    let mut registry = Registry::open(root.path(), "here", &workspace.store().graph_id().to_string()).unwrap();
+    let release = |manifest, digit: &str| Release {
+        manifest,
+        digest: digit.repeat(64),
+        incompatible: None,
+    };
+    let mut old = preferences();
+    old.contributes.settings.as_mut().unwrap().fields[0].default = Value::Text("x".repeat(4095));
+    let mut installed = Plugin::new(release(old, "a")).unwrap();
+    installed.approve(&"a".repeat(64)).unwrap();
+    installed.enabled = true;
+    registry.save(ID, Some(installed)).unwrap();
+    let package = registry.packages().join(ID);
+    fs::create_dir_all(&package).unwrap();
+
+    let mut valid = preferences();
+    valid.id = "other.plugin".into();
+    valid.guest = "other".into();
+    let mut other = Plugin::new(release(valid.clone(), "b")).unwrap();
+    other.approve(&"b".repeat(64)).unwrap();
+    other.enabled = true;
+    let fields = &mut valid.contributes.settings.as_mut().unwrap().fields;
+    while fields.len() < 33 {
+        fields.push(crate::Setting {
+            id: format!("field_{}", fields.len()),
+            ..fields[0].clone()
+        });
+    }
+    other.pending = Some(release(valid.clone(), "c"));
+    other.previous = Some(release(valid, "d"));
+    registry.save("other.plugin", Some(other)).unwrap();
+    drop(registry);
+
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let (manager, _) = Manager::open_with_secrets(
+            root.path().into(),
+            "here".into(),
+            workspace.plugin_settings(),
+            true,
+            std::sync::Arc::new(kastalia_registry::Session::default()),
+        )
+        .await
+        .unwrap();
+        let diagnostics = manager.take_diagnostics().await;
+        assert_eq!(diagnostics.iter().filter(|d| matches!(d, Diagnostic::Incompatible { .. })).count(), 3);
+        // Only the compatible current release tries to load its (missing) snapshot.
+        assert!(diagnostics.iter().any(|d| matches!(d, Diagnostic::Startup { package, .. } if package == "other.plugin")));
+        assert_eq!(diagnostics.len(), 4);
+        let plugins = manager.list().await;
+        let old = plugins.iter().find(|p| p.current.manifest.id == ID).unwrap();
+        assert!(!old.enabled && old.current.incompatible.is_some());
+        assert!(diagnostics.iter().any(|d| matches!(d, Diagnostic::Incompatible { package, digest, reason }
+            if package == ID && digest == &old.current.digest && !reason.is_empty())));
+        assert!(matches!(manager.enable(ID).await, Err(Error::Denied(_))));
+        assert!(matches!(manager.approve("other.plugin", &"c".repeat(64)).await, Err(Error::Denied(_))));
+        manager.uninstall(ID).await.unwrap();
+        assert!(!package.exists());
+        let remaining = manager.list().await;
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining[0].enabled && remaining[0].current.incompatible.is_none());
+        manager.uninstall("other.plugin").await.unwrap();
+        manager.close().await.unwrap();
+    });
+}
+
+#[test]
 fn disabled_development() {
     let workspace = Workspace::open_in_memory().unwrap();
     let root = temp();
@@ -290,6 +359,88 @@ fn personal_settings() {
     assert_eq!(manifest.list_settings(&ws).unwrap()[1].value, Value::Flag(true));
     assert!(ws.redo().unwrap());
     assert_eq!(manifest.list_settings(&ws).unwrap(), defaults);
+}
+
+#[test]
+fn viewer_settings() {
+    let manifest = preferences();
+    let mut ws = Workspace::open_in_memory().unwrap();
+    let link = ws.store_mut().add_link("host", "account").unwrap();
+    let role = |ws: &mut Workspace, role| ws.store_mut().connected(link, "one", 0, role, "graph").unwrap();
+    role(&mut ws, "viewer");
+    assert!(matches!(manifest.set_setting(&mut ws, "sync", Value::Flag(true)), Err(Error::Workspace(kastalia_runtime::Error::ReadOnly))));
+    assert!(manifest.reset_setting(&mut ws, "sync").is_err());
+    assert_eq!(ws.revision(), 0);
+    assert!(ws.store().unsent(link, 10).unwrap().is_empty());
+
+    role(&mut ws, "editor");
+    manifest.set_setting(&mut ws, "sync", Value::Flag(true)).unwrap();
+    let before = ws.store().last_change().unwrap();
+    role(&mut ws, "viewer");
+    assert!(matches!(ws.undo(), Err(kastalia_runtime::Error::ReadOnly)));
+    assert_eq!(ws.store().last_change().unwrap(), before);
+    role(&mut ws, "editor");
+    assert!(ws.undo().unwrap());
+    let before = ws.store().last_change().unwrap();
+    role(&mut ws, "viewer");
+    assert!(matches!(ws.redo(), Err(kastalia_runtime::Error::ReadOnly)));
+    assert_eq!(ws.store().last_change().unwrap(), before);
+    role(&mut ws, "editor");
+    assert!(ws.redo().unwrap());
+    assert_eq!(manifest.list_settings(&ws).unwrap()[1].value, Value::Flag(true));
+}
+
+#[test]
+fn late_carrier() {
+    let manifest = preferences();
+    let mut a = Workspace::open_in_memory().unwrap();
+    let mut b = Workspace::open_in_memory().unwrap();
+    b.store_mut().adopt_graph_id(a.store().graph_id()).unwrap();
+    manifest.set_setting(&mut a, "deck", Value::Text("Remote".into())).unwrap();
+    let remote = a.store().unsent(1, 10).unwrap();
+    b.apply_remote(None, &remote[1..]).unwrap();
+    assert!(!manifest.list_settings(&b).unwrap()[0].overridden);
+    manifest.set_setting(&mut b, "deck", Value::Text("Local".into())).unwrap();
+    assert!(b.undo().unwrap());
+    b.apply_remote(None, &remote[..1]).unwrap();
+    a.apply_remote(None, &b.store().unsent(1, 10).unwrap()).unwrap();
+    assert_eq!(manifest.list_settings(&b).unwrap()[0].value, Value::Text("Remote".into()));
+    assert_eq!(manifest.list_settings(&a).unwrap(), manifest.list_settings(&b).unwrap());
+}
+
+#[test]
+fn malformed_properties() {
+    use kastalia_protocol::model::v1::{Date, op::Op, property_value::Value as Wire};
+
+    let manifest = preferences();
+    let dir = temp();
+    let path = dir.path().join("graph.db");
+    let mut sender = Workspace::open_in_memory().unwrap();
+    let mut ws = Workspace::open(&path).unwrap();
+    ws.store_mut().adopt_graph_id(sender.store().graph_id()).unwrap();
+    manifest.set_setting(&mut sender, "sync", Value::Flag(true)).unwrap();
+    manifest.set_setting(&mut sender, "deck", Value::Text("Cards".into())).unwrap();
+    let mut remote = sender.store().unsent(1, 10).unwrap();
+    let invalid = [Wire::Node("b:true".into()), Wire::Date(Date { year: -1, month: 13, day: 0 })];
+    for (envelope, value) in remote[1..].iter_mut().zip(invalid) {
+        let Some(Op::Value(write)) = &mut envelope.op.op else { panic!("expected a setting") };
+        write.value.as_mut().unwrap().value = Some(value);
+    }
+    ws.apply_remote(None, &remote).unwrap();
+    let fallback = manifest.list_settings(&ws).unwrap();
+    assert!(fallback[..2].iter().all(|p| p.diagnostic.is_some() && p.value == p.field.default));
+    ws.close().unwrap();
+    let mut ws = Workspace::open(&path).unwrap();
+    assert_eq!(manifest.list_settings(&ws).unwrap(), fallback);
+    for (field, original) in ["sync", "deck"].into_iter().zip(&remote[1..]) {
+        manifest.reset_setting(&mut ws, field).unwrap();
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.store().unsent(1, 10).unwrap().last().unwrap().op, original.op);
+    }
+    let mut peer = Workspace::open_in_memory().unwrap();
+    peer.store_mut().adopt_graph_id(ws.store().graph_id()).unwrap();
+    peer.apply_remote(None, &ws.store().unsent(1, 10).unwrap()).unwrap();
+    assert_eq!(manifest.list_settings(&peer).unwrap(), fallback);
 }
 
 #[test]
@@ -397,7 +548,12 @@ fn local_secrets() {
     manifest.set_setting(&mut ws, "deck", Value::Text("Biology".into())).unwrap();
     let count = ws.store().last_change().unwrap();
     let session = Arc::new(Session::default());
-    let plugin = Plugin::new(Release { manifest, digest: "a".repeat(64) }).unwrap();
+    let plugin = Plugin::new(Release {
+        manifest,
+        digest: "a".repeat(64),
+        incompatible: None,
+    })
+    .unwrap();
     let install = |workspace: &Workspace| {
         let mut registry = Registry::open(root.path(), "here", &workspace.store().graph_id().to_string()).unwrap();
         registry.save(ID, Some(plugin.clone())).unwrap();

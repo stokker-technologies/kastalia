@@ -233,6 +233,10 @@ The local registry lives at `plugins/<graph-scope>/registry.json` beneath app
 data. The scope hashes the local registration and graph id together. Each
 release has a digest-named directory under `packages/<id>/`. On startup Kastalia
 rechecks the snapshot and reconstructs the Harmos entry from the saved bytes.
+If an installed manifest fails validation, `list` marks that release as
+incompatible and `take_diagnostics` reports its digest and the reason.
+An incompatible current release stays disabled and can be uninstalled.
+An incompatible pending or previous release leaves the current one running.
 
 ### Runtime verification
 

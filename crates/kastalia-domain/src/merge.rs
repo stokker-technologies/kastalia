@@ -250,6 +250,16 @@ impl Merge {
         self.registers.ops.get(&version)
     }
 
+    /// Latest explicit property write, including one still waiting for its node's birth.
+    pub fn value_candidate(&self, write: &SetValue) -> Option<&SetValue> {
+        let field = Field::property(write)?;
+        let version = self.registers.candidates.get(&write.node)?.get(&field)?;
+        match self.operation(*version)? {
+            Op::Value(candidate) => Some(candidate),
+            _ => None,
+        }
+    }
+
     /// An explicit write stays indexed even before the birth or first file put
     /// arrives. Only a newer write to the same register can retire its bytes.
     pub fn blob_superseded(&self, version: Version, op: &Op, incoming: &[(Version, Op)]) -> bool {
