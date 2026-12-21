@@ -2196,6 +2196,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &crate::sources::AddBibliographySource, window, cx| this.open_add_source(window, cx)))
             .on_action(cx.listener(|this, _: &crate::voice::TextToSpeech, window, cx| this.open_text_to_speech(window, cx)))
             .on_action(cx.listener(|this, _: &crate::voice::Translate, window, cx| this.open_translate(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::voice::FillMissingAudio, window, cx| this.fill_missing_audio(window, cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenTypstFolder, _, cx| this.open_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::typst_folder::OpenUserTypstFolder, _, cx| this.open_user_typst_folder(cx)))
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomOut, window, cx| this.zoom_out(window, cx)))
