@@ -113,3 +113,7 @@ workspace = true
 # === Patches === #
 
 # === Other === #
+
+# flate2 Is Only Linked to Give zip Its Rust Deflate Backend.
+[package.metadata.cargo-machete]
+ignored = ["flate2"]
