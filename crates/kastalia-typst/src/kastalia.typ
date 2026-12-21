@@ -35,13 +35,13 @@
     let message = "Anki fields hold text, bold and italic. Unsupported: "
     if type(value) != content { panic(message + repr(type(value))) }
     let element = value.func()
-    // Typst represents escaped HTML punctuation as symbols.
-    if element == text or (element == [\<].func() and value.text in ("&", "<", ">")) {
+    // Shorthands and escapes are symbols. Raw text also carries a string.
+    if value.has("text") and type(value.text) == str {
       return convert(value.text, html: html)
     }
     if element == [ ].func() { return " " }
     if element == linebreak { return if html { "<br>" } else { "\n" } }
-    if element == smartquote { return if value.double { "\"" } else { "'" } }
+    if element == smartquote { return if value.at("double", default: true) { "\"" } else { "'" } }
     if element == [].func() {
       return value.children.map(child => convert(child, html: html)).fold("", (a, b) => a + b)
     }

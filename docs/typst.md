@@ -24,7 +24,7 @@ copies of `typst.toml` and `lib.typ`.
 | `templates/<name>.typ` | Named PDF template in Page Settings |
 | `templates/<name>/template.typ` | Named PDF template with its own sibling modules and assets |
 | `bibliography.yml` | Hayagriva sources for use with Typst |
-| `anki.typ` | [Anki note kinds](#anki-notes) available in blocks and PDF exports |
+| `anki.typ` | [Anki note kinds](#anki-notes) for card evaluation, available by import in blocks and PDF exports |
 
 Other modules, images, fonts and data may live in subfolders. For example, put this in
 `lib.typ` and use `#callout[Check the units]` in a block.
@@ -106,16 +106,27 @@ skipped and reported. A file such as `modules/kastalia.typ` remains an ordinary 
 
 ## Anki Notes
 
-Define note kinds as Typst functions in `typst/anki.typ`. Blocks and PDF exports import
-the personal library, the graph library, then the effective `anki.typ` (graph wins).
-Later imports shadow earlier definitions with the same name. PDF exports import the
-built-in helpers first and the chosen template last.
+Define note kinds as Typst functions in `typst/anki.typ`. To show cards in blocks and
+PDF exports, add `#import "anki.typ": *` to `lib.typ`. To bring in just the kinds you
+need, name them in the import, for example `#import "anki.typ": basic, cloze`.
+
+Blocks and PDFs load the personal library first and the graph library second.
+An unused `anki.typ` cannot override library names or break rendering. With an
+explicit import, normal Typst scope and definition order apply. PDFs also load
+the built-in helpers first and the chosen template last.
+
+Card evaluation imports the effective `/anki.typ` when present, after both libraries
+and before the block. It works even if neither library imports the kinds. As with
+snippets, only literal citations in the block select bibliography entries.
 
 `anki-note` takes non-empty strings for `model` and `deck` and a dictionary of `fields`.
 Use strings, numbers or content with text, line breaks, bold and italic. Text is escaped
 for HTML. A value of `none` omits a field. At least one field must remain. The first two
 appear inline. Optional `speak` gives plain text for speech and `tags` takes an array of
-strings. Match the model and field names in Anki.
+strings. Match the model and field names in Anki. Use plain text without markup
+for model, deck, field names, speech and tags. Each note can have up to 200 fields
+and 100 tags. Each string, including each field after HTML escaping, can use up to
+64 KiB of UTF-8. Invalid metadata rejects all notes in that block.
 
 ```typst
 #import "/kastalia.typ": anki-note

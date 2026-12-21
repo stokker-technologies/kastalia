@@ -103,6 +103,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn optional_card_module() {
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = tmp.path();
+        std::fs::write(graph.join("lib.typ"), "#let basic = 42").unwrap();
+        let page = Prepared {
+            document: crate::Document {
+                source: "#import \"/kastalia.typ\": *\n#show: template\n#assert(basic == 42)\nOK".into(),
+                ..crate::Document::default()
+            },
+            images: Vec::new(),
+        };
+        for module in ["#panic()", kastalia_typst::ANKI_STARTER] {
+            std::fs::write(graph.join("anki.typ"), module).unwrap();
+            let project = kastalia_typst::Project::load(&graph.join("user"), graph).unwrap();
+            let pdf = crate::Exporter::new().export_project(&page, &project, None, Standard::Pdf).unwrap();
+            assert!(pdf.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
     fn libraries_and_template() {
         let tmp = tempfile::tempdir().unwrap();
         let user = tmp.path().join("user");
@@ -110,7 +130,7 @@ mod tests {
         std::fs::create_dir(&user).unwrap();
         std::fs::create_dir(&graph).unwrap();
         std::fs::write(user.join("lib.typ"), "#let one() = 1\n#let two() = 0").unwrap();
-        std::fs::write(graph.join("lib.typ"), "#let two() = 2").unwrap();
+        std::fs::write(graph.join("lib.typ"), "#let two() = 2\n#import \"anki.typ\": basic").unwrap();
         std::fs::write(graph.join("anki.typ"), kastalia_typst::ANKI_STARTER).unwrap();
         std::fs::write(user.join("template.typ"), "#let template(title: none, properties: (), body) = panic()").unwrap();
         let template = graph.join("template.typ");
