@@ -220,8 +220,10 @@ fn broken_startup() {
             root.path().into(),
             "here".into(),
             workspace.plugin_settings(),
+            kastalia_engine::Host::channel().0,
             true,
             std::sync::Arc::new(kastalia_registry::Session::default()),
+            std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
         )
         .await
         .unwrap();
@@ -280,8 +282,10 @@ fn incompatible_releases() {
             root.path().into(),
             "here".into(),
             workspace.plugin_settings(),
+            kastalia_engine::Host::channel().0,
             true,
             std::sync::Arc::new(kastalia_registry::Session::default()),
+            std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
         )
         .await
         .unwrap();
@@ -312,7 +316,10 @@ fn disabled_development() {
     let workspace = Workspace::open_in_memory().unwrap();
     let root = temp();
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-        let (manager, _) = Manager::open(root.path().into(), "here".into(), workspace.plugin_settings(), false).await.unwrap();
+        let (manager, _) =
+            Manager::open(root.path().into(), "here".into(), workspace.plugin_settings(), kastalia_engine::Host::channel().0, false)
+                .await
+                .unwrap();
         assert!(matches!(manager.install_local(root.path().into()).await, Err(Error::Denied(_))));
         assert!(manager.uninstall("../escape").await.is_err());
         manager.close().await.unwrap();
@@ -567,8 +574,17 @@ fn local_secrets() {
     assert_ne!(key, install(&other));
     let credential = "secret-test-unique-19853";
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-        let open =
-            |ws: &Workspace| Manager::open_with_secrets(root.path().into(), "here".into(), ws.plugin_settings(), false, session.clone());
+        let open = |ws: &Workspace| {
+            Manager::open_with_secrets(
+                root.path().into(),
+                "here".into(),
+                ws.plugin_settings(),
+                kastalia_engine::Host::channel().0,
+                false,
+                session.clone(),
+                std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
+            )
+        };
         let (manager, _) = open(&ws).await.unwrap();
         assert_eq!(manager.set_secret(ID, credential.into()).await.unwrap(), Saved::Session);
         assert_eq!(session.get(&key).as_deref(), Some(credential));
@@ -601,23 +617,39 @@ fn real_guest_lifecycle() {
     let source = folder.path().join("plugin.toml");
     fs::write(folder.path().join("test.wasm"), &bytes).unwrap();
     let mut workspace = Workspace::open_in_memory().unwrap();
-    let manifest = crate::Manifest::parse(SOURCE).unwrap();
+    let initial = format!("{SOURCE}\n[[contributes.commands]]\nid='read'\ntitle='Read'\nsurfaces=['palette']\n[permissions]\ngraph='read'");
+    let manifest = crate::Manifest::parse(&initial).unwrap();
+    let block = {
+        let mut graph = kastalia_engine::Graph::borrowed(&mut workspace, "local");
+        let page = graph.create_page("Study", &[kastalia_engine::Outline::new("from the workspace")]).unwrap();
+        graph.children(page).unwrap()[0].id
+    };
     manifest.set_setting(&mut workspace, "deck", crate::Value::Text("Biology".into())).unwrap();
     let graph_id = workspace.store().graph_id().to_string();
+    let (queue, mut jobs) = kastalia_engine::Host::channel();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(workspace));
+    let owner = settings.clone();
+    let thread = std::thread::spawn(move || {
+        while let Some(job) = jobs.blocking_next() {
+            job.run(&mut kastalia_engine::Graph::borrowed(&mut owner.lock().unwrap(), "local"));
+        }
+    });
     let open = || {
         Manager::open_with_secrets(
             root.path().into(),
             "here".into(),
-            workspace.plugin_settings(),
+            settings.lock().unwrap().plugin_settings(),
+            queue.clone(),
             true,
             std::sync::Arc::new(kastalia_registry::Session::default()),
+            std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
         )
     };
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
         let (manager, mut notices) = open().await.unwrap();
-        fs::write(&source, SOURCE.replace("fixture", "spoof")).unwrap();
+        fs::write(&source, initial.replace("fixture", "spoof")).unwrap();
         assert!(manager.install_local(folder.path().into()).await.is_err());
-        fs::write(&source, SOURCE).unwrap();
+        fs::write(&source, &initial).unwrap();
         let plugin = manager.install_local(folder.path().into()).await.unwrap();
         assert!(manager.enable(ID).await.is_err());
         manager.approve(ID, &plugin.current.digest).await.unwrap();
@@ -628,13 +660,17 @@ fn real_guest_lifecycle() {
         assert_eq!(notice.package, ID);
         assert_eq!(notice.message.text, "plugin:spoof");
         assert!(manager.is_current(&notice).await);
+        let mut read = command("read");
+        read.block = Some(block.to_string());
+        manager.invoke(ID, read).await.unwrap();
+        assert_eq!(notices.try_recv().unwrap().message.text, "from the workspace");
         manager.invoke(ID, command("settings")).await.unwrap();
         assert_eq!(notices.try_recv().unwrap().message.text, r#"1:deck:Some(Text("Biology"))"#);
         let mut too_many = command("say");
         too_many.selection = vec!["b".into(); 101];
         assert!(manager.invoke(ID, too_many).await.is_err());
         let path = folder.path().join("update.kastalia-plugin");
-        fs::write(&path, archive(&format!("{SOURCE}\n[permissions]\ngraph='read'"), &bytes, &[], false)).unwrap();
+        fs::write(&path, archive(&initial.replace("graph='read'", "graph='write'"), &bytes, &[], false)).unwrap();
         manager.install_local(path).await.unwrap();
         let update = manager.pending_approval(ID).await.unwrap().unwrap();
         assert!(manager.approve(ID, &plugin.current.digest).await.is_err());
@@ -707,7 +743,7 @@ fn real_guest_lifecycle() {
             assert!(matches!(manager.revoke(ID).await, Err(Error::Persistence(_))));
             assert!(!manager.is_current(&started).await);
             let result = invocation.await;
-            assert!(matches!(result, Err(Error::Denied("revoked activation"))), "{result:?}");
+            assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
         }
         assert!(matches!(manager.invoke(ID, command("say")).await, Err(Error::Denied(_))));
         assert!(!manager.list().await[0].approved());
@@ -722,4 +758,6 @@ fn real_guest_lifecycle() {
         assert!(!registry.packages().join(ID).exists());
         assert!(registry.plugins.is_empty());
     });
+    drop(queue);
+    thread.join().unwrap();
 }

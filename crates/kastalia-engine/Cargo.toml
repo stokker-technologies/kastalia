@@ -55,6 +55,7 @@ time = { workspace = true }
 # Async
 tokio = { workspace = true, features = ["macros", "net", "time"] }
 tokio-stream = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 
 # Networking
 tonic = { workspace = true, features = ["codegen", "router", "server"] }

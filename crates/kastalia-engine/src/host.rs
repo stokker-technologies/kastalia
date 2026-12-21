@@ -28,8 +28,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 // Third Party Imports
+use kastalia_runtime::workspace::PluginSettings;
 use kastalia_storage::Log;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 // Local Imports
 use crate::graph::Graph;
@@ -52,7 +54,7 @@ const IDLE: Duration = Duration::from_millis(250);
 /* === Type Aliases === */
 
 /// A call that runs on the graph, or answers that it was declined when given none.
-type Call = Box<dyn for<'w> FnOnce(Option<&mut Graph<'w>>) + Send>;
+type Call = Box<dyn for<'w> FnOnce(Option<&mut Graph<'w>>) -> bool + Send>;
 
 /* === Structs === */
 
@@ -71,6 +73,7 @@ pub struct Jobs {
 /// A counter bumped after every change to the graph, and the follower that watches the database.
 struct Signal {
     changes: watch::Sender<u64>,
+    cancelled: CancellationToken,
 
     /// The follower thread, woken when someone subscribes so it starts checking at once, and
     /// joined when the signal goes, so the graph's files are closed once its last host is.
@@ -80,13 +83,28 @@ struct Signal {
 /// One call for the graph's owner: run it on the graph, or decline it, which answers the caller
 /// with [`Outcome::Declined`].
 pub struct Job {
+    origin: JobOrigin,
     principal: String,
     access: Access,
     call: Call,
     signal: Arc<Signal>,
 }
 
+/// The plugin adapter supplies the authenticated package and a live grant check.
+/// This is never reconstructed from a service header or guest payload.
+pub struct PluginOrigin {
+    pub session: Arc<PluginSettings>,
+    pub package: String,
+    pub generation: u64,
+    pub authorized: Box<dyn Fn(u64) -> bool + Send>,
+}
+
 /* === Enums === */
+
+enum JobOrigin {
+    External,
+    Plugin(PluginOrigin),
+}
 
 /// Whether a call only reads the graph or may change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +128,7 @@ impl Host {
         let (sender, receiver) = mpsc::channel(QUEUE);
         let signal = Arc::new(Signal {
             changes: watch::channel(0).0,
+            cancelled: CancellationToken::new(),
             follower: OnceLock::new(),
         });
         (Host { jobs: sender, signal }, Jobs { jobs: receiver })
@@ -136,12 +155,52 @@ impl Host {
         R: Send + 'static,
         F: for<'w> FnOnce(&mut Graph<'w>) -> R + Send + 'static,
     {
+        if principal.starts_with("plugin:") {
+            return Some(Outcome::Declined);
+        }
+        self.enqueue(principal, JobOrigin::External, access, call).await
+    }
+
+    /// Retire the workspace synchronously, even if its owner task still holds the receiver.
+    pub fn cancel(&self) {
+        self.signal.cancelled.cancel();
+    }
+
+    pub async fn closed(&self) {
+        tokio::select! {
+            _ = self.signal.cancelled.cancelled() => {},
+            _ = self.jobs.closed() => {},
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.signal.cancelled.is_cancelled() || self.jobs.is_closed()
+    }
+
+    pub async fn run_plugin<R, F>(&self, origin: PluginOrigin, access: Access, call: F) -> Option<Outcome<R>>
+    where
+        R: Send + 'static,
+        F: for<'w> FnOnce(&mut Graph<'w>) -> R + Send + 'static,
+    {
+        self.enqueue(format!("plugin:{}", origin.package), JobOrigin::Plugin(origin), access, call).await
+    }
+
+    async fn enqueue<R, F>(&self, principal: String, origin: JobOrigin, access: Access, call: F) -> Option<Outcome<R>>
+    where
+        R: Send + 'static,
+        F: for<'w> FnOnce(&mut Graph<'w>) -> R + Send + 'static,
+    {
+        let plugin = matches!(origin, JobOrigin::Plugin(_));
         let (reply, answer) = oneshot::channel();
         let job = Job {
+            origin,
             principal: principal.clone(),
             access,
             signal: Arc::clone(&self.signal),
             call: Box::new(move |graph: Option<&mut Graph<'_>>| {
+                if plugin && reply.is_closed() {
+                    return false;
+                }
                 let outcome = match graph {
                     Some(graph) => {
                         graph.set_principal(&principal);
@@ -150,10 +209,17 @@ impl Host {
                     None => Outcome::Declined,
                 };
                 let _ = reply.send(outcome);
+                true
             }),
         };
-        self.jobs.send(job).await.ok()?;
-        answer.await.ok()
+        tokio::select! {
+            biased;
+            _ = self.signal.cancelled.cancelled() => None,
+            result = async {
+                self.jobs.send(job).await.ok()?;
+                answer.await.ok()
+            } => result,
+        }
     }
 
     /// Whether the queue to the owner is full, so a new call would wait for room.
@@ -212,6 +278,10 @@ impl Signal {
 }
 
 impl Job {
+    pub fn is_plugin(&self) -> bool {
+        matches!(self.origin, JobOrigin::Plugin(_))
+    }
+
     /// Who asked.
     pub fn principal(&self) -> &str {
         &self.principal
@@ -223,8 +293,16 @@ impl Job {
 
     /// Runs the call on `graph` and answers the caller.
     pub fn run(self, graph: &mut Graph<'_>) {
-        (self.call)(Some(graph));
-        if self.access == Access::Write {
+        if self.signal.cancelled.is_cancelled() {
+            return self.decline();
+        }
+        if let JobOrigin::Plugin(origin) = &self.origin
+            && (!graph.workspace_mut().is_ok_and(|workspace| origin.session.belongs_to(workspace))
+                || !(origin.authorized)(origin.generation))
+        {
+            return self.decline();
+        }
+        if (self.call)(Some(graph)) && self.access == Access::Write {
             self.signal.bump();
         }
     }

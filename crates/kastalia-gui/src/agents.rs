@@ -102,6 +102,11 @@ pub enum Admit {
 /* === Implementations === */
 
 impl Identity {
+    /// Plugin activity may outlive its step in the shared external history.
+    pub fn can_undo(&self, workspace: &kastalia_runtime::Workspace) -> bool {
+        !self.principal.starts_with("plugin:") || workspace.reversals_of(&self.principal).is_ok_and(|r| r.undoable)
+    }
+
     /// An agent's identity from its principal: `agent:claude-code` is "Claude Code", badge "CC".
     pub fn of(principal: &str) -> Self {
         let hash = principal.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
@@ -160,7 +165,9 @@ impl Agents {
 
     /// Whether `principal` may write, must be asked, or was declined.
     pub fn admit(&self, principal: &str) -> Admit {
-        if self.approved.contains(principal) {
+        if principal.starts_with("plugin:") {
+            Admit::Decline
+        } else if self.approved.contains(principal) {
             Admit::Run
         } else if self.declined.contains(principal) {
             Admit::Decline
@@ -217,7 +224,9 @@ impl Agents {
     pub fn record(&mut self, changes: &[Change], describe: impl Fn(NodeId) -> Option<(Option<NodeId>, String)>, now: Instant) {
         for change in changes {
             let Some(node) = change.node else { continue };
-            if change.actor == kastalia_runtime::workspace::LOCAL {
+            if change.actor == kastalia_runtime::workspace::LOCAL
+                || (change.actor.starts_with("plugin:") && change.edit == "set_own_properties")
+            {
                 continue;
             }
             let Some((page, text)) = describe(node) else {
@@ -392,7 +401,8 @@ mod tests {
 
     #[test]
     fn approvals_hold_then_release_calls() {
-        let mut agents = Agents::new(["agent:known".to_owned()]);
+        let mut agents = Agents::new(["agent:known".to_owned(), "plugin:org.example".to_owned()]);
+        assert_eq!(agents.admit("plugin:org.example"), Admit::Decline);
         assert_eq!(agents.admit("agent:known"), Admit::Run);
         assert_eq!(agents.admit("agent:new"), Admit::Ask { open_dialog: true });
         agents.asking = Some("agent:new".into());
@@ -404,6 +414,57 @@ mod tests {
         assert_eq!(agents.admit("agent:new"), Admit::Run);
         agents.revoke("agent:new");
         assert_eq!(agents.admit("agent:new"), Admit::Ask { open_dialog: true });
+    }
+
+    #[test]
+    fn plugin_undo() {
+        let mut workspace = kastalia_runtime::Workspace::open_in_memory().unwrap();
+        let page = workspace.page("Study").unwrap();
+        let block = workspace.read(|g| g.nodes[&page].children[0]);
+        let device = "0123456789abcdef0123456789abcdef";
+        let scope = kastalia_domain::plugin::Scope::new("org.notes", device).unwrap();
+        let identity = Identity::of(&scope.principal());
+        let property = kastalia_domain::plugin::Entry {
+            block,
+            device: device.into(),
+            card: "id".into(),
+            value: Some("42".into()),
+        };
+        workspace.set_own_properties(scope, &[property], workspace.revision()).unwrap();
+        assert!(!identity.can_undo(&workspace));
+        workspace.apply_as(&identity.principal, kastalia_domain::EditBlock { block, content: "front".into() }).unwrap();
+        assert!(identity.can_undo(&workspace));
+        assert!(!Identity::of("plugin:other").can_undo(&workspace));
+        assert!(workspace.undo_as(&identity.principal).unwrap());
+        assert!(!identity.can_undo(&workspace));
+        assert_eq!(workspace.read(|graph| scope.read(graph, &[block])).unwrap()[0].value.as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn plugin_activity() {
+        let (a, b) = (NodeId::generate(), NodeId::generate());
+        let mut agents = Agents::default();
+        let now = Instant::now();
+        let describe = |_| Some((None, "text".to_owned()));
+        let plugin = "plugin:org.notes";
+        let bookkeeping = |seq, node| Change {
+            edit: "set_own_properties".into(),
+            ..change(seq, plugin, OpKind::Value, node)
+        };
+        agents.record(&[bookkeeping(1, a)], describe, now);
+        assert!(agents.is_empty());
+        assert!(agents.cursor_at(a, now).is_none());
+        assert!(agents.flash(a, now).is_none());
+
+        agents.record(&[change(2, plugin, OpKind::Text, a), bookkeeping(3, a), bookkeeping(4, b)], describe, now);
+        let groups = agents.by_agent();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0.principal, plugin);
+        assert_eq!(groups[0].1.len(), 1);
+        assert_eq!(groups[0].1[0].seq, 2);
+        assert_eq!(agents.cursor_at(a, now).unwrap().1, 2);
+        assert_eq!(agents.flash(a, now).unwrap().1, 2);
+        assert!(agents.flash(b, now).is_none());
     }
 
     #[test]

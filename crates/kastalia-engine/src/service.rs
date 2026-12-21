@@ -137,21 +137,8 @@ impl GraphService for GraphServer {
     }
 
     async fn get_page(&self, request: Request<pb::GetPageRequest>) -> CallResult<pb::GetPageResponse> {
-        use pb::get_page_request::Page;
-        let page = request.get_ref().page.clone();
-        self.call(&request, move |graph| {
-            let found = match page {
-                Some(Page::Title(title)) => graph.page(&title),
-                Some(Page::Id(id)) => graph.page_by_id(convert::id(&id)?),
-                Some(Page::Identifier(identifier)) => graph.page_by_identifier(&identifier),
-                Some(Page::Journal(date)) => graph.journal_page(convert::date_from(&date)?),
-                None => return Err(Error::Invalid("name the page by title, id, identifier or journal day".into())),
-            };
-            Ok(pb::GetPageResponse {
-                page: found.as_ref().map(convert::page_info),
-            })
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.call(&request, move |graph| get_page(graph, input)).await
     }
 
     async fn query_pages(&self, request: Request<pb::QueryPagesRequest>) -> CallResult<pb::QueryPagesResponse> {
@@ -181,23 +168,13 @@ impl GraphService for GraphServer {
     }
 
     async fn query_blocks(&self, request: Request<pb::QueryBlocksRequest>) -> CallResult<pb::QueryBlocksResponse> {
-        let query = convert::query(request.get_ref().query.as_ref());
-        self.call(&request, move |graph| {
-            Ok(pb::QueryBlocksResponse {
-                blocks: graph.query_blocks(&query?).iter().map(convert::block_info).collect(),
-            })
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.call(&request, move |graph| query_blocks(graph, input)).await
     }
 
     async fn get_tree(&self, request: Request<pb::GetTreeRequest>) -> CallResult<pb::GetTreeResponse> {
-        let page = request.get_ref().page.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::GetTreeResponse {
-                page: Some(convert::page(&graph.tree(convert::id(&page)?)?)),
-            })
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.call(&request, move |graph| get_tree(graph, input)).await
     }
 
     async fn list_journals(&self, request: Request<pb::ListJournalsRequest>) -> CallResult<pb::ListJournalsResponse> {
@@ -219,34 +196,18 @@ impl GraphService for GraphServer {
     }
 
     async fn get_block(&self, request: Request<pb::GetBlockRequest>) -> CallResult<pb::GetBlockResponse> {
-        let block = request.get_ref().block.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::GetBlockResponse {
-                block: graph.block(convert::id(&block)?).as_ref().map(convert::block_info),
-            })
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.call(&request, move |graph| get_block(graph, input)).await
     }
 
     async fn list_children(&self, request: Request<pb::ListChildrenRequest>) -> CallResult<pb::ListChildrenResponse> {
-        let parent = request.get_ref().parent.clone();
-        self.call(&request, move |graph| {
-            Ok(pb::ListChildrenResponse {
-                blocks: graph.children(convert::id(&parent)?)?.iter().map(convert::block_info).collect(),
-            })
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.call(&request, move |graph| list_children(graph, input)).await
     }
 
     async fn search(&self, request: Request<pb::SearchRequest>) -> CallResult<pb::SearchResponse> {
-        let pb::SearchRequest { query, limit } = request.get_ref().clone();
-        let limit = if limit == 0 { 50 } else { usize::try_from(limit).unwrap_or(usize::MAX) };
-        self.call(&request, move |graph| {
-            Ok(pb::SearchResponse {
-                hits: graph.search(&query, limit).iter().map(convert::hit).collect(),
-            })
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.call(&request, move |graph| search(graph, input)).await
     }
 
     async fn list_tags(&self, request: Request<pb::ListTagsRequest>) -> CallResult<pb::ListTagsResponse> {
@@ -450,16 +411,8 @@ impl GraphService for GraphServer {
     }
 
     async fn set_content(&self, request: Request<pb::SetContentRequest>) -> CallResult<pb::SetContentResponse> {
-        let pb::SetContentRequest { block, content, collapsed } = request.get_ref().clone();
-        self.edit(&request, move |graph| {
-            let block = convert::id(&block)?;
-            match collapsed {
-                Some(collapsed) => graph.set_content_and_collapsed(block, &content, collapsed)?,
-                None => graph.set_content(block, &content)?,
-            }
-            Ok(pb::SetContentResponse {})
-        })
-        .await
+        let input = request.get_ref().clone();
+        self.edit(&request, move |graph| set_content(graph, input)).await
     }
 
     async fn move_block(&self, request: Request<pb::MoveBlockRequest>) -> CallResult<pb::MoveBlockResponse> {
@@ -577,6 +530,68 @@ impl GraphService for GraphServer {
 
 /* === Public Functions === */
 
+// Unary implementations shared by gRPC and authenticated plugin callbacks.
+pub fn get_page(graph: &mut Graph<'_>, request: pb::GetPageRequest) -> crate::Result<pb::GetPageResponse> {
+    use pb::get_page_request::Page;
+    let page = request.page;
+    let found = match page {
+        Some(Page::Title(title)) => graph.page(&title),
+        Some(Page::Id(id)) => graph.page_by_id(convert::id(&id)?),
+        Some(Page::Identifier(identifier)) => graph.page_by_identifier(&identifier),
+        Some(Page::Journal(date)) => graph.journal_page(convert::date_from(&date)?),
+        None => return Err(Error::Invalid("name the page by title, id, identifier or journal day".into())),
+    };
+    Ok(pb::GetPageResponse {
+        page: found.as_ref().map(convert::page_info),
+    })
+}
+
+pub fn get_tree(graph: &mut Graph<'_>, request: pb::GetTreeRequest) -> crate::Result<pb::GetTreeResponse> {
+    let page = request.page;
+    Ok(pb::GetTreeResponse {
+        page: Some(convert::page(&graph.tree(convert::id(&page)?)?)),
+    })
+}
+
+pub fn get_block(graph: &mut Graph<'_>, request: pb::GetBlockRequest) -> crate::Result<pb::GetBlockResponse> {
+    let block = request.block;
+    Ok(pb::GetBlockResponse {
+        block: graph.block(convert::id(&block)?).as_ref().map(convert::block_info),
+    })
+}
+
+pub fn query_blocks(graph: &mut Graph<'_>, request: pb::QueryBlocksRequest) -> crate::Result<pb::QueryBlocksResponse> {
+    let query = convert::query(request.query.as_ref());
+    Ok(pb::QueryBlocksResponse {
+        blocks: graph.query_blocks(&query?).iter().map(convert::block_info).collect(),
+    })
+}
+
+pub fn list_children(graph: &mut Graph<'_>, request: pb::ListChildrenRequest) -> crate::Result<pb::ListChildrenResponse> {
+    let parent = request.parent;
+    Ok(pb::ListChildrenResponse {
+        blocks: graph.children(convert::id(&parent)?)?.iter().map(convert::block_info).collect(),
+    })
+}
+
+pub fn search(graph: &mut Graph<'_>, request: pb::SearchRequest) -> crate::Result<pb::SearchResponse> {
+    let pb::SearchRequest { query, limit } = request;
+    let limit = if limit == 0 { 50 } else { usize::try_from(limit).unwrap_or(usize::MAX) };
+    Ok(pb::SearchResponse {
+        hits: graph.search(&query, limit).iter().map(convert::hit).collect(),
+    })
+}
+
+pub fn set_content(graph: &mut Graph<'_>, request: pb::SetContentRequest) -> crate::Result<pb::SetContentResponse> {
+    let pb::SetContentRequest { block, content, collapsed } = request;
+    let block = convert::id(&block)?;
+    match collapsed {
+        Some(collapsed) => graph.set_content_and_collapsed(block, &content, collapsed)?,
+        None => graph.set_content(block, &content)?,
+    }
+    Ok(pb::SetContentResponse {})
+}
+
 /// The gRPC status for an engine error.
 pub fn status(error: Error) -> Status {
     let message = error.to_string();
@@ -606,6 +621,9 @@ fn principal<T>(request: &Request<T>) -> Result<String, Status> {
     let principal = value.to_str().map_err(|_| Status::invalid_argument("the principal must be ASCII"))?.trim();
     if principal.is_empty() || principal.len() > PRINCIPAL_LIMIT || principal.chars().any(|c| c.is_ascii_control()) {
         return Err(Status::invalid_argument(format!("a principal is 1 to {PRINCIPAL_LIMIT} printable characters")));
+    }
+    if principal.starts_with("plugin:") {
+        return Err(Status::permission_denied("plugin principals require an authenticated guest"));
     }
     if principal == kastalia_runtime::workspace::LOCAL {
         return Err(Status::permission_denied("the local principal belongs to the person using the app"));

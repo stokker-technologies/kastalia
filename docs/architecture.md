@@ -39,7 +39,7 @@ package has its own minimal Harmos application because every guest publishes the
 same command operation. Its entry manager uses a private in-memory catalog and a
 local directory per snapshot. Kastalia restores the approved bytes and enablement
 on reopen. The workspace, graph database and undo stacks are independent of this
-lifecycle. The engine exposes package-scoped block properties for future host jobs.
+lifecycle. The engine exposes package-scoped block properties for authenticated plugin jobs.
 Only the host supplies the package and device. The engine checks the package
 against the graph principal. The workspace validates all members and the
 expected revision before committing one batch under `plugin:<package-id>`.
@@ -47,11 +47,19 @@ expected revision before committing one batch under `plugin:<package-id>`.
 Graph preferences reuse the hidden project page and reserved property members.
 The domain constructs keys and the workspace commits the person's choices as
 `local`. The first edit may also create the page. Only the value participates
-in compensation, so undo preserves files and other preferences. A read-only
-handle to Harmos managed state gives the host a consistent set of declared
-values without borrowing the workspace across an await. The plugin crate
+in compensation, so undo preserves files and other preferences. At activation a read-only
+handle to Harmos managed state supplies declared values. At command admission
+the host captures a fresh snapshot through the workspace queue. The plugin crate
 validates those values and projects them into each guest's own Harmos manager.
 Credentials use the registry keychain and stay outside the graph.
+
+The GUI owns one engine queue per open workspace. It can also attach that
+queue to the embedded server. Plugin calls use a separate trusted job origin
+and bypass agent prompts. The owner checks the workspace instance, graph id
+and live activation before applying a job. The plugin host checks permissions
+at admission and dequeue. Attachment reads, JSON POSTs and note evaluation run
+outside the GUI thread. The Anki worker interface currently has an unavailable
+provider. See [host operations](plugins.md#calling-the-open-graph).
 
 ## Audio
 
@@ -650,6 +658,6 @@ other desktop apps, and carries nothing specific to any organization.
 
 Card review and spaced repetition stay in Anki.
 
-- Expose the graph service to plugins through Harmos operations ([design](plugins.md)).
+- Connect the GUI to the [plugin manager](plugins.md#local-development-api) and its contributions.
 - Group multi-step commands, such as split, into one undo step.
 - Add queries over properties and tags.

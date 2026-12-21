@@ -16,6 +16,8 @@ mod grants;
 #[cfg(feature = "runtime")]
 mod host;
 #[cfg(feature = "runtime")]
+mod http;
+#[cfg(feature = "runtime")]
 mod operations;
 #[cfg(feature = "runtime")]
 mod package;

@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package kastalia.host.v1;
 
+import "kastalia/graph/v1/graph.proto";
 import "kastalia/plugin/v1/plugin.proto";
 
 // Harmos dispatches host dependencies by the host.v1 package segment.
@@ -24,4 +25,22 @@ service HostService {
   rpc SetBadge(kastalia.plugin.v1.SetBadgeRequest) returns (kastalia.plugin.v1.SetBadgeResponse);
   // Shows a plain text notice.
   rpc ShowMessage(kastalia.plugin.v1.ShowMessageRequest) returns (kastalia.plugin.v1.ShowMessageResponse);
+}
+
+// Harmos requires a host executor. Reuse the graph service's unary contracts.
+service GraphService {
+  // See kastalia.graph.v1.GraphService.GetBlock.
+  rpc GetBlock(kastalia.graph.v1.GetBlockRequest) returns (kastalia.graph.v1.GetBlockResponse);
+  // See kastalia.graph.v1.GraphService.GetTree.
+  rpc GetTree(kastalia.graph.v1.GetTreeRequest) returns (kastalia.graph.v1.GetTreeResponse);
+  // See kastalia.graph.v1.GraphService.GetPage.
+  rpc GetPage(kastalia.graph.v1.GetPageRequest) returns (kastalia.graph.v1.GetPageResponse);
+  // See kastalia.graph.v1.GraphService.ListChildren.
+  rpc ListChildren(kastalia.graph.v1.ListChildrenRequest) returns (kastalia.graph.v1.ListChildrenResponse);
+  // See kastalia.graph.v1.GraphService.Search.
+  rpc Search(kastalia.graph.v1.SearchRequest) returns (kastalia.graph.v1.SearchResponse);
+  // See kastalia.graph.v1.GraphService.QueryBlocks.
+  rpc QueryBlocks(kastalia.graph.v1.QueryBlocksRequest) returns (kastalia.graph.v1.QueryBlocksResponse);
+  // See kastalia.graph.v1.GraphService.SetContent.
+  rpc SetContent(kastalia.graph.v1.SetContentRequest) returns (kastalia.graph.v1.SetContentResponse);
 }

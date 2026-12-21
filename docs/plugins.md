@@ -5,9 +5,10 @@ the `kastalia-plugins` manifest parser, and the [Rust guest SDK](../sdk/plugin-r
 with an AnkiConnect probe. PR 2 adds a headless development host behind
 `kastalia-plugins/runtime`. PR 3 adds the engine API for [own properties](#properties-and-history)
 and separates personal and external history. PR 4 adds synced graph preferences,
-device-local credentials and the `GetSettings` handler. The GUI does not yet
-load plugins. The host serves `ShowMessage` and `GetSettings`. Other admitted
-calls return “not available yet”.
+device-local credentials and the `GetSettings` handler. PR 5 connects host
+operations to the open workspace and the network. The GUI owns the queue
+but does not yet load plugins. The default Anki evaluator returns an error
+for each block until the Typst worker is available.
 
 ## Try the Rust guest
 
@@ -99,12 +100,14 @@ dependencies and settings declarations with the approved manifest.
 The [guest service](../proto/kastalia/plugin/v1/plugin.proto) takes
 `InvokeCommand` with a command id, surface, focused block, ordered selection,
 page and revision. The [host service](../proto/kastalia/host/v1/host.proto)
-uses the same message package. Harmos routes operations by the `plugin.v1` and
+uses plugin messages and a subset of the existing graph messages. Harmos routes operations by the `plugin.v1` and
 `host.v1` package segments. These are unary operations inside the component
 boundary. No listener is required.
 
 | Host operation | Result or effect |
 | --- | --- |
+| `GetBlock`, `GetPage`, `GetTree`, `ListChildren`, `Search`, `QueryBlocks` | Read with graph read or write permission |
+| `SetContent` | Edit a block with graph write permission |
 | `HttpPostJson` | POST JSON to an approved endpoint and return HTTP status and bounded body |
 | `ReadAttachment` | Resolve the block and file id together, then return name, media type, bytes and SHA-256 |
 | `EvaluateAnkiNotes` | Evaluate `anki-note` blocks on the host, with model, deck, fields, speech, tags, card key, input fingerprint and per-block Typst errors |
@@ -117,6 +120,9 @@ boundary. No listener is required.
 Run `mise run generate` after changing schemas and `mise run generate --check`
 to verify the checked-in bindings and descriptors. The protocol crate provides
 reflected messages under `plugin-host` and typed Harmos operations under `plugin-sdk`.
+The generator writes the host descriptor set to `v1.bin` and the types reachable
+from each guest message to `sdk.bin`. This keeps guest registration within the
+packaging fuel budget as the catalog grows. Regenerate both files together.
 The Anki evaluator will settle the detailed field and speech semantics.
 
 ## Grants
@@ -190,13 +196,20 @@ bounded plain text. Recheck `is_current` before presenting queued notices.
 The host limits components to 16 MiB, one memory to 64 MiB, each dispatch to
 100 million fuel units and one active command per plugin. Commands have a
 30-second deadline, a 1 MiB encoded limit and up to 100 selected blocks.
-The future attachment budget is 8 MiB. Check transfer sizing before enabling
-the larger host operations.
+The host accepts up to 100 blocks per batch and attachments up to 8 MiB.
+The 8 MiB attachment and 12 MiB HTTP request limits leave space for framing
+within the 16 MiB Harmos guest child call envelope.
+Search and block queries return at most 100 hits. Larger trees and sibling
+lists are refused to avoid presenting incomplete outlines as complete.
+The host resolves the file id on the specified block, reads with a hard byte limit
+on a worker, checks length and SHA-256, and rechecks the file row before
+returning the bytes. A guest cannot request bytes by content hash.
 
 ### Local development API
 
 1. Call `runtime::Manager::open` with the app data directory, stable local
-   registration, `workspace.plugin_settings()` and explicit developer mode. Retain the notice receiver.
+   registration, `workspace.plugin_settings()`, the open graph’s `Host` clone
+   and explicit developer mode. Retain the notice receiver.
    Only one manager may own that registration and graph at a time.
    Call `take_diagnostics` after opening to see which enabled packages failed
    startup. They remain installed and inactive. Repair and reload them or
@@ -252,22 +265,45 @@ Componentize `target/wasm32-unknown-unknown/release/examples/guest_fixture.wasm`
 as above. Set `KASTALIA_TEST_COMPONENT` to the resulting file and run
 `cargo test --locked -p kastalia-plugins --features runtime real_guest_lifecycle -- --ignored`.
 
-### Planned engine integration
+### Calling the open graph
 
-Dispatch a command off the GUI thread. Derive `plugin:<id>` from the authenticated
-caller scope. Check operation grants and actual arguments. Send graph calls to
-the engine's host queue even when the embedded server is disabled. Recheck
-the graph session, activation generation, cancellation and authority on dequeue.
-Reuse the graph service's unary messages and read/write checks. Restrict paths,
-raw logs and file access separately. Run HTTP, blob reads and Typst evaluation
-outside GUI jobs. Capture immutable inputs and check revisions before committing.
-Return structured failures for denial, cancellation, stale input, timeout or an
-unavailable service.
+Use `Manager::invoke(package, InvokeCommandRequest { ... }).await` with the
+command id, surface, current block, selected blocks, page and revision. The
+manager returns `InvokeCommandResponse` or a typed error. Await from a task
+without borrowing the workspace. One command holds the package slot through
+settings projection, any receipt-log rollover and retry, and settlement.
+Dropping the future, closing the queue or revoking the activation cancels pending
+work. A blocking read or evaluation already in progress keeps the host busy
+until the worker exits. A request already processed by a remote service cannot
+be recalled.
 
-Badges belong to an activation and are rebuilt on enable. Escape and bound UI
-text. Disable or switch graphs by revoking the activation first, cancelling work,
-rejecting queued jobs, removing UI contributions and stopping the guest.
-Uninstall also removes local manager state, approvals, cached code and secrets.
+The GUI creates a queue for every workspace, even with `KASTALIA_NO_SERVICE`.
+It cancels that queue synchronously before replacing the workspace.
+Only the listener and agent attachment are optional. Each command first
+captures preferences on that queue. Its subsequent calls use the approved
+manifest and the package mapped to the authenticated Harmos guest and
+generation. Jobs check the workspace instance, graph id, generation, grant,
+deadline and cancellation again before execution. Agent approval cannot
+authorize a plugin and gRPC rejects principals beginning with `plugin:`.
+
+Harmos requires the `host.v1` executor segment. Register dependencies such as
+`Dependency::<kastalia_plugin::graph::GetBlockRequest>::new()` to call
+`kastalia.host.v1.GraphService/GetBlock`. These operations reuse the graph
+service messages and implementations. General graph access does not include
+raw log, path, file or private property operations.
+
+`Manager::open_with_evaluator` accepts a host implementation of `AnkiEvaluator`.
+It receives immutable block snapshots off the GUI thread. An evaluator can
+call `EvaluationContext::check` between stages and use `deadline` to bound waits.
+Responses preserve input order, individual errors, the evaluator’s fingerprint and
+the revision of the snapshot. Use that revision for a guarded bookkeeping edit.
+
+Each notice carries a graph id, package and activation generation. After
+`is_current`, key badge updates by graph, package and block. Apply the
+declared badge state or clear it. Read the current value with `Manager::badge`. Discard that activation’s badges on stop.
+Messages and tooltips are plain text with control characters refused and
+limits of 4,096 and 512 UTF-8 bytes respectively. Render them as text.
+
 **Uninstall keeps stored block values.**
 
 ## Properties and history
@@ -275,7 +311,7 @@ Uninstall also removes local manager state, approvals, cached code and secrets.
 The engine implements `Graph::get_own_properties` and
 `Graph::set_own_properties` with the v1 messages. The host supplies the activated
 package id and its local device key separately from the request. Both methods
-require a graph bound to `plugin:<package-id>`. The guest bridge will call them
+require a graph bound to `plugin:<package-id>`. The guest bridge calls them
 after checking the activation and permissions.
 
 Each block can hold one text value per package, device and card. The domain
@@ -305,7 +341,9 @@ preserve them. Another graph writer can fabricate metadata, so readers ignore
 malformed entries and plugins must treat even well-formed values as untrusted.
 
 Bookkeeping writes retain attribution in the durable change log and leave undo
-and redo intact. The person has a protected 1,024 steps across undo and redo.
+and redo intact. They do not create presence, flashes or Agent Edits entries.
+Plugin content edits appear in Agent Edits with Undo Last available while the
+plugin has an undo step. The person has a protected 1,024 steps across undo and redo.
 All other principals share another 1,024 steps for their ordinary edits.
 
 ### Planned review

@@ -26,9 +26,9 @@ publish.workspace = true
 default = []
 runtime = [
     "dep:flate2", "dep:getrandom", "dep:harmos-operations", "dep:harmos-protocol", "dep:harmos-runtime",
-    "dep:harmos-storage", "dep:kastalia-domain", "dep:kastalia-protocol", "dep:kastalia-registry",
-    "dep:kastalia-runtime", "dep:prost", "dep:serde_json",
-    "dep:sha2", "dep:tracing", "dep:tempfile", "dep:tokio", "dep:zip",
+    "dep:harmos-storage", "dep:kastalia-domain", "dep:kastalia-engine", "dep:kastalia-protocol", "dep:kastalia-registry",
+    "dep:kastalia-runtime", "dep:prost", "dep:reqwest", "dep:serde_json",
+    "dep:sha2", "dep:tempfile", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:zip",
 ]
 
 # === Dependencies === #
@@ -36,6 +36,7 @@ runtime = [
 [dependencies]
 # Local
 kastalia-domain = { workspace = true, optional = true }
+kastalia-engine = { workspace = true, optional = true }
 kastalia-protocol = { workspace = true, optional = true, features = ["plugin-host"] }
 kastalia-registry = { workspace = true, optional = true }
 kastalia-runtime = { workspace = true, optional = true }
@@ -76,9 +77,11 @@ zip = { workspace = true, optional = true }
 # Concurrency
 
 # Async
-tokio = { workspace = true, optional = true, features = ["macros", "time"] }
+tokio = { workspace = true, optional = true, features = ["macros", "net", "time"] }
+tokio-util = { workspace = true, optional = true, features = ["rt"] }
 
 # Networking
+reqwest = { workspace = true, optional = true }
 
 # Storage
 
