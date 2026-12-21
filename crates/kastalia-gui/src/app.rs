@@ -40,7 +40,7 @@ use crate::menu::{
     FocusSearch, GoBack, GoForward, GoGraph, GoJournals, GoPages, GoProperties, GoTags, GoTasks, ImportLogseq, ImportMarkdown,
     IncreaseTextSize, ManageGraphs, Menus, NewGraph, NextTheme, OpenGraph, OpenSettings, PublishGraph, Quit, RenameGraph, ResetTextSize,
     RestoreBackup, ShowAgentEdits, ShowBackups, ShowOutline, ShowPagesPanel, ShowShortcuts, ThemeDark, ThemeLight, ThemeSystem,
-    ToggleFullScreen, ToggleRightSidebar,
+    ToggleFullScreen, ToggleRightSidebar, ToggleWideMode,
 };
 use crate::settings::{self, Choice, Panel, Settings};
 use crate::slash::FileKind;
@@ -625,7 +625,27 @@ impl Outliner {
         cx.notify();
     }
 
+    pub(crate) fn set_content_width(&mut self, width: u16, cx: &mut Context<Self>) {
+        self.settings.set_content_width(width);
+        self.save_settings();
+        self.apply_content_width(cx);
+    }
+
+    pub(crate) fn set_wide_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.wide_mode = on;
+        self.save_settings();
+        self.refresh_menus(cx);
+        self.apply_content_width(cx);
+    }
+
+    fn apply_content_width(&self, cx: &mut Context<Self>) {
+        let width = self.settings.content_width.unwrap_or(settings::DEFAULT_CONTENT_WIDTH);
+        cx.set_global(theme::ContentWidth((!self.settings.wide_mode).then_some(width)));
+        cx.notify();
+    }
+
     pub(crate) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_content_width(cx);
         self.apply_zoom(window, cx);
         self.refresh_menus(cx);
         self.palette = self.chosen_palette(window, cx);
@@ -648,7 +668,7 @@ impl Outliner {
         if self.reader {
             return;
         }
-        Menus::standard(&self.settings.theme, self.settings.panel, self.settings.editor.vim).install(cx);
+        Menus::standard(&self.settings).install(cx);
         if cfg!(target_os = "macos") {
             return;
         }
@@ -2105,6 +2125,7 @@ impl Render for Outliner {
             .on_action(cx.listener(|this, _: &crate::zoom::ZoomIn, window, cx| this.zoom_in(window, cx)))
             .on_action(cx.listener(|this, _: &crate::restructure::TurnIntoPage, window, cx| this.turn_current_into_page(window, cx)))
             .on_action(cx.listener(|this, _: &crate::document::ToggleDocumentLayout, _, cx| this.toggle_current_document(cx)))
+            .on_action(cx.listener(|this, _: &ToggleWideMode, _, cx| this.set_wide_mode(!this.settings.wide_mode, cx)))
             .on_action(
                 cx.listener(|this, _: &crate::page_settings::OpenPageSettings, window, cx| this.open_current_page_settings(window, cx)),
             )
@@ -2361,6 +2382,61 @@ pub(crate) mod tests {
         outliner.read_with(cx, |this, _| {
             let error = this.share.error.as_deref().unwrap_or_default();
             assert!(error.starts_with("Sign in to this graph's server again"), "no token for the server, so nothing to ask: {error}")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn appearance_steps_and_resets_page_width_and_wide_mode(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let config = tempfile::tempdir().unwrap();
+        outliner.update(cx, |this, _| this.config_dir = Some(config.path().to_owned()));
+        let saved = || crate::settings::Settings::load(&config.path().join("settings.toml"));
+        act(window, cx, |window, cx| window.press(&secondary(","), cx));
+        act(window, cx, |window, cx| window.click("width-increase", cx));
+        assert_eq!(saved().content_width, Some(1040));
+        act(window, cx, |window, cx| window.click("width-decrease", cx));
+        assert_eq!(saved().content_width, None);
+        act(window, cx, |window, cx| window.click("width-decrease", cx));
+        act(window, cx, |window, cx| window.click("wide-mode", cx));
+        assert!(saved().wide_mode);
+        assert_eq!(saved().content_width, Some(880));
+        act(window, cx, |window, cx| window.click("reset-Wide Mode", cx));
+        act(window, cx, |window, cx| window.click("reset-Content Width", cx));
+        assert!(!saved().wide_mode);
+        assert_eq!(saved().content_width, None);
+    }
+
+    #[gpui_kit::test]
+    fn page_text_aligns_with_the_title_and_wide_mode_preserves_its_zoomed_width(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (today, block) = outliner.update(cx, |this, cx| {
+            this.set_content_width(640, cx);
+            this.set_vim(true, cx);
+            let today = this.workspace.today().unwrap();
+            (today, this.workspace.read(|graph| graph.node(today).unwrap().children[0]))
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(today, window, cx)));
+        let text_width = |window: &Window| {
+            let title = window.find("page-title").bounds();
+            let row = window.find(("block", key(block))).bounds();
+            assert_eq!(row.left() + px(crate::components::TEXT_OFFSET), title.left());
+            row.right() - title.left()
+        };
+        act(window, cx, |window, _| assert_eq!(text_width(window), px(640.)));
+        cx.simulate_keystrokes(window.into(), &secondary("="));
+        // At 110% the two padding edges land on fractional pixels and round independently.
+        act(window, cx, |window, _| assert!((f32::from(text_width(window)) - 704.).abs() <= 1.));
+        cx.simulate_keystrokes(window.into(), &secondary("alt-w"));
+        act(window, cx, |window, _| assert!(text_width(window) > px(704.)));
+        outliner.read_with(cx, |this, _| {
+            assert!(this.settings.wide_mode);
+            assert!(crate::menu::Menus::standard(&this.settings).commands().iter().any(|(name, _, _)| name == "Wide Mode"));
+        });
+        cx.simulate_keystrokes(window.into(), "t w");
+        act(window, cx, |window, _| assert!((f32::from(text_width(window)) - 704.).abs() <= 1.));
+        outliner.read_with(cx, |this, _| {
+            assert!(!this.settings.wide_mode);
+            assert_eq!(this.settings.content_width, Some(640));
         });
     }
 
@@ -4208,7 +4284,7 @@ pub(crate) mod tests {
         assert_eq!(selected(cx), Some(last));
 
         // The Menu and Settings Turn It Off; Then j Does Nothing
-        let menus = crate::menu::Menus::standard(&Default::default(), Default::default(), true);
+        let menus = outliner.read_with(cx, |this, _| crate::menu::Menus::standard(&this.settings));
         assert!(menus.commands().iter().any(|(name, _, _)| name == "Vim Mode"));
         act(window, cx, |window, cx| window.dispatch_action(Box::new(crate::vim::ToggleVimMode), cx));
         outliner.read_with(cx, |this, _| assert!(!this.settings.editor.vim));

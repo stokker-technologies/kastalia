@@ -24,7 +24,7 @@ use gpui_kit::{App, Menu, MenuItem};
 // Local Imports
 use crate::app::{RedoEdit, UndoEdit};
 use crate::find::{Find, FindAndReplace, FindNext, FindPrevious};
-use crate::settings::{Choice, Panel};
+use crate::settings::{Choice, Panel, Settings};
 use crate::zoom::{CollapseAll, ExpandAll, ZoomIn, ZoomOut};
 
 /* === Constants === */
@@ -52,6 +52,7 @@ gpui_kit::actions!(
         OpenSettings,
         Quit,
         ToggleRightSidebar,
+        ToggleWideMode,
         ShowPagesPanel,
         ShowAgentEdits,
         ShowOutline,
@@ -93,8 +94,9 @@ pub struct Menus(Vec<Menu>);
 /* === Implementations === */
 
 impl Menus {
-    /// File, Edit, View, Go, Graph and Help, with `theme`, the right sidebar's `panel` and Vim mode checked under View.
-    pub fn standard(theme: &Choice, panel: Panel, vim: bool) -> Self {
+    /// File, Edit, View, Go, Graph and Help, with the current settings checked under View.
+    pub fn standard(settings: &Settings) -> Self {
+        let (theme, panel) = (&settings.theme, settings.panel);
         let named = |name: &str| matches!(theme, Choice::Named(current) if current == name);
         let file = Menu::new("File").items([
             MenuItem::action("New Graph…", NewGraph),
@@ -158,9 +160,10 @@ impl Menus {
                 MenuItem::action("Collapse All Blocks", CollapseAll),
                 MenuItem::action("Expand All Blocks", ExpandAll),
                 MenuItem::action("Document Layout", crate::document::ToggleDocumentLayout),
+                checked("Wide Mode", ToggleWideMode, settings.wide_mode),
                 MenuItem::action("Page Settings…", crate::page_settings::OpenPageSettings),
                 MenuItem::separator(),
-                checked("Vim Mode", crate::vim::ToggleVimMode, vim),
+                checked("Vim Mode", crate::vim::ToggleVimMode, settings.editor.vim),
                 MenuItem::separator(),
                 MenuItem::action("Increase Text Size", IncreaseTextSize),
                 MenuItem::action("Decrease Text Size", DecreaseTextSize),
@@ -299,7 +302,7 @@ mod tests {
 
     #[test]
     fn additions_join_their_menu_or_go_before_help() {
-        let menus = Menus::standard(&Choice::System, Panel::Pages, false).add("Go", [MenuItem::separator()]).add("Plugins", []);
+        let menus = Menus::standard(&Settings::default()).add("Go", [MenuItem::separator()]).add("Plugins", []);
         let expected = ["File", "Edit", "View", "Go", "Graph", "Plugins", "Help"];
         assert_eq!(menus.names().iter().rev().take(expected.len()).rev().collect::<Vec<_>>(), expected);
     }

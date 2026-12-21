@@ -91,7 +91,7 @@ impl Outliner {
         self.commit_text(window, cx);
         let shortcuts = cx.try_global::<Shortcuts>().map(|shortcuts| shortcuts.0.clone()).unwrap_or_default();
         let mac = cfg!(target_os = "macos");
-        self.palette_state.commands = Menus::standard(&self.settings.theme, self.settings.panel, self.settings.editor.vim)
+        self.palette_state.commands = Menus::standard(&self.settings)
             .commands()
             .into_iter()
             // The Palette Does Not List Itself.

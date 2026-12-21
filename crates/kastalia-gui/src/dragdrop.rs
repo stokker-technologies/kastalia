@@ -26,7 +26,7 @@ use gpui_kit::*;
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::INDENT;
+use crate::components::{INDENT, TEXT_OFFSET};
 use crate::theme::{Palette, ui};
 use kastalia_domain::{MoveBlock, MoveBlocks, NodeId, order};
 
@@ -34,9 +34,6 @@ use kastalia_domain::{MoveBlock, MoveBlocks, NodeId, order};
 
 /// How far right of a block's text start the pointer must be to drop beneath it.
 const NEST_OFFSET: f32 = 56.;
-
-/// The width of the bullet column before a block's text, from the row's indent.
-const TEXT_START: f32 = 34.;
 
 /* === Structs === */
 
@@ -115,7 +112,7 @@ impl Outliner {
         let place = if inside {
             None
         } else {
-            let text_start = bounds.left() + px(depth as f32 * INDENT + TEXT_START);
+            let text_start = bounds.left() + px(depth as f32 * INDENT + TEXT_OFFSET);
             Some(match position.y < bounds.top() + bounds.size.height / 2. {
                 true => Place::Before,
                 false if position.x > text_start + px(NEST_OFFSET) => Place::Child,
@@ -192,7 +189,7 @@ pub fn moves(graph: &kastalia_domain::Graph, blocks: &[NodeId], target: NodeId, 
 
 /// The line that shows where a drop lands, inside a block row shown at `depth`.
 pub fn drop_line(place: Place, depth: usize, palette: &Palette) -> Div {
-    let indent = depth as f32 * INDENT + TEXT_START + if place == Place::Child { INDENT } else { 0. };
+    let indent = depth as f32 * INDENT + TEXT_OFFSET + if place == Place::Child { INDENT } else { 0. };
     let line = div().absolute().left(px(indent)).right_0().h(px(2.)).rounded_full().bg(palette.accent);
     match place {
         Place::Before => line.top(px(-1.)),

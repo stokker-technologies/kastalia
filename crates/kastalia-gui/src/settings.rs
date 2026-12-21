@@ -31,6 +31,11 @@ use serde::{Deserialize, Serialize};
 /// How many recent pages the sidebar keeps per graph.
 pub const RECENT: usize = 12;
 
+/// Page text width in pixels at normal text size, excluding the margins.
+pub const DEFAULT_CONTENT_WIDTH: u16 = 960;
+pub const CONTENT_WIDTH_RANGE: (u16, u16) = (640, 1600);
+pub const CONTENT_WIDTH_STEP: u16 = 80;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -62,6 +67,14 @@ pub struct Settings {
     /// How large text is drawn, in percent of normal; none is normal size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoom: Option<u16>,
+
+    /// The preferred text width, retained while Wide Mode is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_width: Option<u16>,
+
+    /// Whether pages fill the available width.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wide_mode: bool,
 
     /// The Graph Library: the folder new graphs are created in, when not the data folder's `graphs`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -322,6 +335,13 @@ impl Editor {
 }
 
 impl Settings {
+    /// Snap hand-edited values to the same steps as the Appearance controls.
+    pub fn set_content_width(&mut self, width: u16) {
+        let (low, high) = CONTENT_WIDTH_RANGE;
+        let width = (width.clamp(low, high) + CONTENT_WIDTH_STEP / 2) / CONTENT_WIDTH_STEP * CONTENT_WIDTH_STEP;
+        self.content_width = (width != DEFAULT_CONTENT_WIDTH).then_some(width);
+    }
+
     /// Reads the settings, falling back to defaults when the file is missing or unreadable. A file
     /// that exists but does not parse, such as one with a typo from a hand edit, is first copied aside
     /// as `settings.toml.broken`, so the next save cannot overwrite the only copy of it.
@@ -336,6 +356,9 @@ impl Settings {
             }
         }
         let mut settings: Self = parsed.and_then(Result::ok).unwrap_or_default();
+        if let Some(width) = settings.content_width {
+            settings.set_content_width(width);
+        }
         let playback = &mut settings.playback;
         playback.volume = if playback.volume.is_nan() { 1. } else { playback.volume.clamp(0., 1.) };
         playback.speed = if playback.speed.is_nan() { 1. } else { playback.speed.clamp(0.5, 3.) };
@@ -542,9 +565,24 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn content_width_is_optional_stepped_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.toml");
+        for (width, expected) in [(0, Some(640)), (919, Some(880)), (920, None), (960, None), (1000, Some(1040)), (u16::MAX, Some(1600))] {
+            std::fs::write(&path, format!("content_width = {width}")).unwrap();
+            assert_eq!(Settings::load(&path).content_width, expected);
+        }
+        let defaults = toml::to_string(&Settings::default()).unwrap();
+        assert!(!defaults.contains("content_width"));
+        assert!(!defaults.contains("wide_mode"));
+    }
+
+    #[::core::prelude::v1::test]
     fn settings_round_trip_and_recent_stays_bounded() {
         let mut settings = Settings {
             theme: Choice::Named("Dark".into()),
+            content_width: Some(1120),
+            wide_mode: true,
             ..Settings::default()
         };
         for index in 0..20 {

@@ -53,8 +53,8 @@ use kastalia_domain::{File, NodeId};
 /// How many attributes the summary under a page's title shows before `+N More`.
 const SUMMARY_ATTRIBUTES: usize = 4;
 
-/// The readable column width of a page.
-const COLUMN: f32 = 780.;
+/// Space on each side of the text, including room for hanging bullets on the left.
+const COLUMN_PADDING: f32 = 48.;
 
 /// Horizontal text inset of a medium gpui-component multi-line editor.
 const EDITOR_INSET_X: f32 = 10.;
@@ -231,11 +231,11 @@ impl Outliner {
             ))
         });
         let Some((title, path, description, tags, properties, aliases, journal)) = shown else {
-            return column().child("This page no longer exists.");
+            return column(cx).child("This page no longer exists.");
         };
         let favorite = self.derived.favorites(&self.workspace).contains(&page);
         let is_tag = self.workspace.read(|graph| graph.node(page).is_some_and(kastalia_domain::tag::is_tag));
-        column()
+        column(cx)
             .pt_10()
             .when(!path.is_empty(), |column| column.child(self.render_path(&path, cx)))
             .child(
@@ -346,7 +346,7 @@ impl Outliner {
                 page_column.child(self.render_summary(page, &aliases, properties, cx))
             })
             .child(div().h_px().bg(palette.rule).mb_3())
-            .child(self.render_outline(page, cx))
+            .child(block_tree().child(self.render_outline(page, cx)))
             .child(self.render_child_pages(page, cx))
             // A Built-In Page Is in No Graph, So Nothing Can Reference It.
             .when(!self.reader, |view| view.child(self.render_references(page, cx)))
@@ -514,7 +514,7 @@ impl Outliner {
         let days: Vec<(NodeId, String)> = self
             .workspace
             .read(|graph| journals.iter().take(JOURNAL_DAYS).filter_map(|page| Some((*page, graph.node(*page)?.name.clone()))).collect());
-        column().pt_10().children(days.into_iter().enumerate().map(|(index, (page, title))| {
+        column(cx).pt_10().children(days.into_iter().enumerate().map(|(index, (page, title))| {
             v_stack()
                 .id(("journal", key(page)))
                 .when(index > 0, |day| day.mt_8().pt_8().border_t_1().border_color(palette.rule))
@@ -531,7 +531,7 @@ impl Outliner {
                         .on_click(self.opener(page, cx))
                         .context_menu(self.page_menu(page, cx)),
                 )
-                .child(self.render_outline(page, cx))
+                .child(block_tree().child(self.render_outline(page, cx)))
         }))
     }
 
@@ -1105,9 +1105,19 @@ fn agent_cursor(id: NodeId, depth: usize, identity: &Identity, seq: i64) -> impl
     )
 }
 
-/// The centred, width-limited page column.
-pub fn column() -> Div {
-    div().flex().flex_col().w_full().max_w(px(COLUMN)).mx_auto().px_12().pb_16()
+/// The centred page column. Measure both the text and its padding in zoomed UI units.
+pub fn column(cx: &App) -> Div {
+    v_stack()
+        .w_full()
+        .when_some(cx.global::<crate::theme::ContentWidth>().0, |column, width| column.max_w(ui(f32::from(width) + 2. * COLUMN_PADDING)))
+        .mx_auto()
+        .px(ui(COLUMN_PADDING))
+        .pb_16()
+}
+
+/// Hang the whole tree in the main column's padding so all row-relative geometry moves with it.
+pub(crate) fn block_tree() -> Div {
+    v_stack().ml(px(-TEXT_OFFSET))
 }
 
 /* === Private Functions === */

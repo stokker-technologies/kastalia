@@ -39,7 +39,7 @@ use gpui_kit::*;
 
 use crate::app::{Outliner, Route};
 use crate::components::{h_stack, v_stack};
-use crate::settings::{Choice, TypstEditor};
+use crate::settings::{CONTENT_WIDTH_RANGE, CONTENT_WIDTH_STEP, Choice, DEFAULT_CONTENT_WIDTH, TypstEditor};
 use crate::sidebar::NAVIGATION;
 use crate::theme::{MONO, Palette, ui};
 
@@ -268,7 +268,21 @@ fn writer(
     }
 }
 
-/// Appearance: the theme and the text size.
+/// The two size controls share their buttons and value display.
+fn stepper(value: String, minus: Button, plus: Button, cx: &App) -> AnyElement {
+    let button = |button: Button, icon: &str| button.icon(Icon::empty().path(format!("icons/{icon}.svg"))).ghost().small();
+    h_stack()
+        .gap_1()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius)
+        .child(button(minus, "minus"))
+        .child(div().min_w(ui(48.)).flex().justify_center().font_family(MONO).text_size(ui(13.)).child(value))
+        .child(button(plus, "plus"))
+        .into_any_element()
+}
+
+/// Appearance: the theme, text size and page width.
 fn appearance(entity: &Entity<Outliner>) -> SettingPage {
     let theme = {
         let outliner = entity.downgrade();
@@ -302,23 +316,18 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
             let zoom = crate::theme::zoom(cx);
             let (low, high) = crate::theme::ZOOM_RANGE;
-            let step = |id: &'static str, icon: &'static str, by: f32, disabled: bool| {
+            let step = |id: &'static str, by: f32, disabled: bool| {
                 let outliner = entity.downgrade();
-                Button::new(id).icon(Icon::empty().path(format!("icons/{icon}.svg"))).ghost().small().disabled(disabled).on_click(
-                    move |_, window, cx| {
-                        outliner.update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) + by, window, cx)).ok();
-                    },
-                )
+                Button::new(id).disabled(disabled).on_click(move |_, window, cx| {
+                    outliner.update(cx, |this, cx| this.set_zoom(crate::theme::zoom(cx) + by, window, cx)).ok();
+                })
             };
-            h_stack()
-                .gap_1()
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded(cx.theme().radius)
-                .child(step("zoom-out", "minus", -crate::theme::ZOOM_STEP, zoom <= low + 0.001))
-                .child(div().w(ui(48.)).flex().justify_center().font_family(MONO).text_size(ui(13.)).child(format!("{:.0}%", zoom * 100.)))
-                .child(step("zoom-in", "plus", crate::theme::ZOOM_STEP, zoom >= high - 0.001))
-                .into_any_element()
+            stepper(
+                format!("{:.0}%", zoom * 100.),
+                step("zoom-out", -crate::theme::ZOOM_STEP, zoom <= low + 0.001),
+                step("zoom-in", crate::theme::ZOOM_STEP, zoom >= high - 0.001),
+                cx,
+            )
         })
         .description("Scales all text in the app.")
         .keywords(["zoom", "font"])
@@ -327,7 +336,40 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
             writer(entity, |this, window, cx| this.set_zoom(1., window, cx)),
         )
     };
-    let page = page("Appearance").group(SettingGroup::new().item(theme.item()).item(text_size.item()));
+    let content_width = {
+        let outliner = entity.downgrade();
+        Row::new("Content Width", move |_, cx| {
+            let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+            let width = entity.read(cx).settings.content_width.unwrap_or(DEFAULT_CONTENT_WIDTH);
+            let (low, high) = CONTENT_WIDTH_RANGE;
+            let step = |id: &'static str, next: u16, disabled: bool| {
+                let outliner = entity.downgrade();
+                Button::new(id).disabled(disabled).on_click(move |_, _, cx| {
+                    outliner.update(cx, |this, cx| this.set_content_width(next, cx)).ok();
+                })
+            };
+            stepper(
+                format!("{width} px"),
+                step("width-decrease", width - CONTENT_WIDTH_STEP, width <= low),
+                step("width-increase", width + CONTENT_WIDTH_STEP, width >= high),
+                cx,
+            )
+        })
+        .description("How wide the page text is. Wide Mode (View menu) fills the window instead.")
+        .keywords(["width", "wide", "layout", "column"])
+        .resets(
+            reader(entity, false, |this, _| this.settings.content_width.is_some()),
+            writer(entity, |this, _, cx| this.set_content_width(DEFAULT_CONTENT_WIDTH, cx)),
+        )
+    };
+    let wide_mode = Row::new(
+        "Wide Mode",
+        switch(entity, "wide-mode", |this| this.settings.wide_mode, |this, cx| this.set_wide_mode(!this.settings.wide_mode, cx)),
+    )
+    .description("Fill the window width.")
+    .resets(reader(entity, false, |this, _| this.settings.wide_mode), writer(entity, |this, _, cx| this.set_wide_mode(false, cx)));
+    let page = page("Appearance")
+        .group(SettingGroup::new().item(theme.item()).item(text_size.item()).item(content_width.item()).item(wide_mode.item()));
     #[cfg(feature = "media")]
     let page = page.group(playback(entity));
     page

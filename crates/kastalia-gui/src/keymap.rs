@@ -206,7 +206,7 @@ mod tests {
                 enabled
             );
             assert_eq!(std::fs::read_to_string(dir.path().join("default.toml")).unwrap().contains("InsertTimestamp"), enabled);
-            let menus = crate::menu::Menus::standard(&Default::default(), Default::default(), false);
+            let menus = crate::menu::Menus::standard(&Default::default());
             assert_eq!(menus.commands().iter().any(|(name, _, _)| name == "Insert Timestamp"), enabled);
         });
     }
