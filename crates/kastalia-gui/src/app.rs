@@ -298,6 +298,7 @@ pub struct Outliner {
 
     /// The diagram shown over the whole window, when one is.
     pub(crate) diagram_board: Option<crate::fenced::DiagramBoard>,
+    pub(crate) image_board: Option<crate::image_board::ImageBoard>,
 
     /// Open time logs, the Tasks view's filter, and the ticker that repaints running clocks.
     pub(crate) tasks: crate::tasks::Tasks,
@@ -572,6 +573,7 @@ impl Outliner {
             highlights: crate::syntax::Highlights::default(),
             sketch: None,
             diagram_board: None,
+            image_board: None,
             tasks: crate::tasks::Tasks::default(),
             _ticker: Self::start_ticker(cx),
             board_fullscreen: false,
@@ -1029,7 +1031,7 @@ impl Outliner {
     }
 
     fn on_stop(&mut self, _: &StopEditing, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_completion(cx) || self.dismiss_slash(cx) || self.close_diagram(cx) || self.stop_sketch(cx) {
+        if self.dismiss_completion(cx) || self.dismiss_slash(cx) || self.close_diagram(cx) || self.close_image(cx) || self.stop_sketch(cx) {
             return;
         }
         if self.clear_selection(cx) {
@@ -1159,6 +1161,14 @@ impl Outliner {
             })
         });
         let Some((bytes, extension)) = image else { return false };
+        let (bytes, extension) = match crate::clipboard::pasted_image(bytes, &extension) {
+            Ok(stored) => stored,
+            Err(error) => {
+                self.status = Some(error.into());
+                cx.notify();
+                return true;
+            }
+        };
         self.commit_text(window, cx);
         let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
         let now = time::OffsetDateTime::now_utc().to_offset(offset);
@@ -2188,6 +2198,7 @@ impl Render for Outliner {
             .children(self.render_status())
             .children(self.render_whiteboard(cx))
             .children(self.render_diagram_board(cx))
+            .children(self.render_image_board(cx))
             .children(self.render_search(cx))
             .children(self.render_palette(cx))
             .children(self.render_link_preview(cx))

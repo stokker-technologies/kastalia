@@ -14,8 +14,9 @@
 // change is mirrored into the block editor as the whole fence text, so committing, undo, the D2
 // preview and leaving the block work exactly as for any other block. Tab indents inside the box;
 // Escape stops editing; Up on the first line and Down on the last line move to the neighbouring
-// blocks; Enter ends the block and starts a new one below, and Ctrl+Enter or Shift+Enter writes a
-// new line.
+// blocks. Enter at the very end of the code ends the block and starts a new one below; anywhere
+// else it writes a new line, as Ctrl+Enter and Shift+Enter always do. The box is as tall as its
+// code, with no empty room under the last line, so it never scrolls up and down.
 
 /* === Modules === */
 
@@ -39,9 +40,8 @@ use kastalia_domain::markup::fence;
 
 /* === Constants === */
 
-/// The fewest and most lines the box shows before it scrolls.
-const MIN_LINES: usize = 3;
-const MAX_LINES: usize = 30;
+/// The fewest lines the box shows; past them it grows with its code.
+const MIN_LINES: usize = 2;
 
 /// The editor's own vertical padding, in pixels.
 const PADDING: f32 = 16.;
@@ -82,7 +82,8 @@ impl Coding {
 impl Outliner {
     /// The code editor fence blocks are edited in.
     pub(crate) fn code_editor(window: &mut Window, cx: &mut Context<Self>) -> Entity<EditorState> {
-        cx.new(|cx| EditorState::new(window, cx).line_number(false).folding(false))
+        // No Room Below the Last Line and No Wrapping, So the Box Is Exactly as Tall as Its Lines.
+        cx.new(|cx| EditorState::new(window, cx).line_number(false).folding(false).soft_wrap(false).scroll_beyond_last_line(Some(0)))
     }
 
     /// The field naming the code box's language.
@@ -155,8 +156,9 @@ impl Outliner {
         switched
     }
 
-    /// Enter in the code box, before the code editor sees it: Enter ends the block and starts a new
-    /// one below, as in every block; Ctrl+Enter writes a new line, as Shift+Enter does.
+    /// Enter in the code box, before the code editor sees it: Enter at the very end of the code ends
+    /// the block and starts a new one below; anywhere else it writes a new line, as Ctrl+Enter and
+    /// Shift+Enter always do.
     fn code_enter(&mut self, action: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         if self.coding.is_none() || action.shift || !self.code.focus_handle(cx).is_focused(window) {
             return;
@@ -165,7 +167,12 @@ impl Outliner {
         if !action.secondary && self.query_suggest_key("enter", window, cx) {
             return;
         }
-        if action.secondary {
+        let at_end = {
+            let code = self.code.read(cx);
+            let selected = code.selected_range();
+            selected.is_empty() && code.cursor() >= code.value().len()
+        };
+        if action.secondary || !at_end {
             new_line(window, cx);
         } else {
             self.leave_code(window, cx);
@@ -277,24 +284,23 @@ impl Outliner {
         }
     }
 
-    /// The code box: the language caption, with the toolbar for D2, over the highlighted editor,
-    /// sized to its lines.
+    /// The code box: the language caption and the toolbar over the highlighted editor, sized to
+    /// its lines.
     pub(crate) fn render_code_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let d2 = self.coding.as_ref().filter(|coding| coding.language == crate::fenced::D2);
-        let help = d2.is_some_and(|coding| coding.help);
-        let bar = d2.is_some().then(|| self.render_d2_bar(cx));
-        let lines = self.code.read(cx).value().lines().count().max(1) + 1;
-        let height = line_px(cx) * lines.clamp(MIN_LINES, MAX_LINES) as f32 + px(PADDING);
+        let help = self.coding.as_ref().is_some_and(|coding| coding.language == crate::fenced::D2 && coding.help);
+        let bar = self.render_code_bar(cx);
+        let lines = self.code.read(cx).value().split('\n').count();
+        let height = line_px(cx) * lines.max(MIN_LINES) as f32 + px(PADDING);
         v_stack()
             .key_context("CodeBlock")
             .w_full()
             .my_0p5()
             .px_1()
             .py_1()
-            .gap_0p5()
+            .gap_1()
             .relative()
-            .rounded_md()
+            .rounded_lg()
             .bg(palette.plate)
             .track_focus(&self.code_box)
             .capture_key_down(cx.listener(Self::code_key))
@@ -305,8 +311,7 @@ impl Outliner {
                     .child(
                         div()
                             .id("code-language")
-                            // Narrow Beside the D2 Toolbar, Which Needs the Room; "d2" Is All It Holds There.
-                            .w(px(if d2.is_some() { 56. } else { 140. }))
+                            .w(px(120.))
                             .flex_none()
                             .cursor_text()
                             .on_mouse_down(
@@ -321,7 +326,8 @@ impl Outliner {
                             .text_color(palette.faint)
                             .child(Input::new(&self.code_language).appearance(false).small().px_2().py_0()),
                     )
-                    .children(bar),
+                    .child(div().flex_1())
+                    .child(bar),
             )
             .when(help, |code| code.child(self.render_d2_help()))
             .child(
