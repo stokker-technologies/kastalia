@@ -506,6 +506,12 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                         PrefixKind::Heading(level) => Some(level),
                         PrefixKind::Numbered => None,
                     });
+                    // A Callout Prints as the Helper Call It Is Written As, Around Its Body Written as Text.
+                    let callout = markup::callout(&node.content);
+                    if let Some(callout) = &callout {
+                        let args = callout.args.map(|args| format!("({args})")).unwrap_or_default();
+                        let _ = write!(out.source, "#{}{args}[", callout.kind.function());
+                    }
                     if let Some(level) = heading {
                         let _ = write!(out.source, "#heading(level: {level}, outlined: false)[");
                     }
@@ -552,6 +558,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                         self::inline(&inline, snippets, out);
                     }
                     if heading.is_some() {
+                        out.source.push(']');
+                    }
+                    if callout.is_some() {
                         out.source.push(']');
                     }
                 }
@@ -857,6 +866,25 @@ mod tests {
         assert_eq!(source.matches("#reference(\"The decision\")").count(), 2, "{source}");
         assert_eq!(source.matches("Its reason").count(), 2, "the embed writes the block's children too");
         assert!(!source.contains(&embed.to_string()));
+    }
+
+    #[::core::prelude::v1::test]
+    fn callouts_print_as_their_helper_around_their_body() {
+        use kastalia_domain::Node;
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        graph.nodes.insert(page, Node::page("Notes", None));
+        for text in ["#warning(title: \"Careful\")[Mind [[Notes]] and *this*]", "#tip[$x$ #box[y]]"] {
+            let id = NodeId::generate();
+            graph.nodes.get_mut(&page).unwrap().children.push(id);
+            graph.nodes.insert(id, Node::block(page, text));
+        }
+        assert_eq!(snippet_sources_of(&graph, &[page]), ["#box[y]"], "only the body's snippets run in the sandbox");
+        let source = write(&graph, page).unwrap().source;
+        assert!(source.contains("#warning(title: \"Careful\")["), "{source}");
+        assert!(source.contains("#reference(\"Notes\")"), "{source}");
+        assert!(source.contains("#tip["), "{source}");
+        assert!(!source.contains("#warning(title: \"Careful\")[Mind [[Notes]]"), "{source}");
     }
 
     #[test]

@@ -15,6 +15,49 @@
 // A #tag.
 #let tag(body) = text(fill: tag-color, body)
 
+// Callout panels, which the `/note`, `/warning`, … slash commands write: a tinted box with a rule
+// in the kind's colour on its left, a title, which is the kind's name unless one is given, and the
+// body. The app draws a block written as one such call the same way, in the theme's colours.
+// Redefine a kind in lib.typ to restyle it in exports, such as
+// `#let warning(title: none, body) = callout("warning", title: title, body)` with other colours.
+#let callout-colors = (
+  note: rgb("#5f6b7a"),
+  info: rgb("#2f5a96"),
+  tip: rgb("#2e7d6b"),
+  success: rgb("#3c6e40"),
+  warning: rgb("#a8741a"),
+  danger: rgb("#a6463f"),
+  example: rgb("#6b4f8a"),
+  question: rgb("#8c6f3f"),
+)
+
+#let callout(kind, title: none, body) = {
+  let color = callout-colors.at(kind, default: muted)
+  let name = if title == none { upper(kind.first()) + kind.slice(1) } else { title }
+  block(
+    width: 100%,
+    above: 0.8em,
+    below: 0.8em,
+    fill: color.lighten(91%),
+    stroke: (left: 2.5pt + color),
+    radius: (right: 3pt),
+    inset: (left: 10pt, right: 10pt, y: 8pt),
+    {
+      block(below: 0.5em, sticky: true, text(fill: color, weight: "bold", size: 0.92em, name))
+      body
+    },
+  )
+}
+
+#let note(title: none, body) = callout("note", title: title, body)
+#let info(title: none, body) = callout("info", title: title, body)
+#let tip(title: none, body) = callout("tip", title: title, body)
+#let success(title: none, body) = callout("success", title: title, body)
+#let warning(title: none, body) = callout("warning", title: title, body)
+#let danger(title: none, body) = callout("danger", title: title, body)
+#let example(title: none, body) = callout("example", title: title, body)
+#let question(title: none, body) = callout("question", title: title, body)
+
 // Emit one note for the worker and show its first two populated fields inline.
 #let anki-note(model: none, deck: none, fields: (:), speak: none, tags: ()) = {
   if type(model) != str or model.trim() == "" { panic("Anki model must be a non-empty string") }

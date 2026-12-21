@@ -234,6 +234,12 @@ pub fn to_markdown(text: &str) -> String {
     if let Some((open, label)) = link {
         out.push_str(&format!("[{label}]({open})"));
     }
+    // A Callout Is the Quote Obsidian and GitHub Draw as One, `> [!WARNING] Title`; Logseq Shows a Quote.
+    if let Some(callout) = markup::callout(text) {
+        let title = callout.title.map(|title| format!(" {}", escape(&title, None))).unwrap_or_default();
+        let body: Vec<String> = out.lines().map(|line| format!("> {line}")).collect();
+        return format!("> [!{}]{title}\n{}", callout.kind.function().to_uppercase(), body.join("\n"));
+    }
     out
 }
 
@@ -578,6 +584,7 @@ mod tests {
             "## Plan ~~old~~ **==key==** [see *it*](https://a.b) H<sub>2</sub>O `#box[x]`"
         );
         assert_eq!(to_markdown("+ first"), "1. first");
+        assert_eq!(to_markdown("#warning(title: \"Mind\")[the *gap*]"), "> [!WARNING] Mind\n> the **gap**");
     }
 
     #[test]

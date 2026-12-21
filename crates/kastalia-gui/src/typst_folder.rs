@@ -283,6 +283,23 @@ impl Outliner {
         }
     }
 
+    /// Opens the graph's folder to edit its slash snippets, writing a starter `snippets.json` first
+    /// when it has none.
+    pub(crate) fn open_snippets(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.graph_typst_folder() else {
+            return self.open_typst_folder(cx);
+        };
+        if let Some(Err(error)) = self.user_typst_folder().map(|user| kastalia_typst::check_roots(&user, &folder)) {
+            self.status = Some(format!("Cannot open {}: {error}", folder.display()).into());
+            return cx.notify();
+        }
+        if let Err(error) = kastalia_typst::start_snippets(&folder) {
+            self.status = Some(format!("Cannot write {}: {error}", kastalia_typst::SNIPPETS).into());
+            return cx.notify();
+        }
+        self.open_typst_folder(cx);
+    }
+
     /// Opens the person's own folder, whose files apply to every graph.
     pub(crate) fn open_user_typst_folder(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = self.user_typst_folder() {

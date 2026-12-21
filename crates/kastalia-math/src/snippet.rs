@@ -79,6 +79,9 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../../assets/fonts/newcm-math.otf"),
 ];
 
+/// The callout functions of the built-in helpers, which every snippet can call without importing them.
+const CALLOUTS: &str = "#import \"/kastalia.typ\": callout, note, info, tip, success, warning, danger, example, question\n";
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -563,7 +566,8 @@ fn compile(fonts: &Fonts, project: Option<&Project>, body: &str) -> Compilation<
     } else {
         ""
     };
-    let text = format!("{imports}{sources}{body}");
+    // Callouts Read the Same in a Line of Text as in a Block of Their Own; the Libraries Can Redefine Them.
+    let text = format!("{CALLOUTS}{imports}{sources}{body}");
     let source = if project.is_some() {
         let path = VirtualPath::new("/.kastalia-main.typ").expect("fixed virtual path");
         Source::new(RootedPath::new(VirtualRoot::Project, path).intern(), text)
@@ -817,6 +821,15 @@ mod tests {
         assert_eq!(snippet.rgba.len(), (snippet.pixel_width * snippet.pixel_height * 4) as usize);
         assert!(snippet.rgba.chunks(4).any(|pixel| pixel[0] > 200 && pixel[1] < 120 && pixel[3] == 255), "the red box is drawn");
         assert!(typeset(&request("$#calc.pow(2, 8)$")).is_ok());
+    }
+
+    #[::core::prelude::v1::test]
+    fn callouts_typeset_without_an_import() {
+        for source in ["#warning[Mind the gap]", "#tip(title: \"Shortcut\")[Press *Tab*]", "#callout(\"example\")[x]"] {
+            assert!(typeset(&request(source)).is_ok(), "{source}");
+        }
+        // A Snippet's Own Definition Still Wins.
+        assert!(typeset(&request("#let note(body) = strong(body)\n#note[x]")).is_ok());
     }
 
     #[::core::prelude::v1::test]

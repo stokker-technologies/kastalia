@@ -31,7 +31,7 @@ use crate::app::Outliner;
 use crate::components::{h_stack, label, v_stack};
 use crate::theme::{MONO, ui};
 use kastalia_domain::NodeId;
-use kastalia_domain::markup::{LAYOUT_TRACKS, LayoutKind, fence};
+use kastalia_domain::markup::{self, CalloutKind, LAYOUT_TRACKS, LayoutKind, fence};
 use kastalia_domain::task::Status;
 use kastalia_domain::template::Template;
 use kastalia_runtime::journal;
@@ -91,8 +91,10 @@ pub enum Group {
     Tasks,
     Insert,
     Layout,
+    Callouts,
     Format,
     Templates,
+    Snippets,
     Plugins,
 }
 
@@ -149,6 +151,15 @@ pub enum Action {
 
     /// Runs the enabled plugin command whose slash name is the command's id.
     Plugin,
+
+    /// Makes the block a callout panel of this kind around its text, or turns a callout into one.
+    Callout(CalloutKind),
+
+    /// Inserts the snippet at this index of the Typst folders' snippets.
+    Snippet(usize),
+
+    /// Opens the graph's snippets file in the Typst editor, writing a starter one first.
+    EditSnippets,
 }
 
 /* === Traits === */
@@ -163,7 +174,9 @@ impl Group {
             Self::Insert => "Insert",
             Self::Format => "Format",
             Self::Layout => "Layout",
+            Self::Callouts => "Callouts",
             Self::Templates => "Templates",
+            Self::Snippets => "Snippets",
             Self::Plugins => "Plugins",
         }
     }
@@ -210,6 +223,28 @@ impl Commands {
             });
         }
         commands
+    }
+
+    /// These commands with one Snippets command per snippet of the Typst folders, found by its first
+    /// prefix and its name, and Edit Snippets showing why a snippets file did not read, if one did not.
+    pub fn with_snippets(mut self, snippets: &kastalia_typst::Snippets) -> Self {
+        for (index, snippet) in snippets.list.iter().enumerate() {
+            let hint = snippet.description.clone().unwrap_or_else(|| snippet.body.lines().next().unwrap_or_default().to_owned());
+            self.add(Command {
+                id: snippet.prefixes[0].to_lowercase().into(),
+                name: snippet.name.clone().into(),
+                group: Group::Snippets,
+                aliases: &["snippet"],
+                hint: hint.into(),
+                action: Action::Snippet(index),
+            });
+        }
+        if let Some(problem) = snippets.problems.first()
+            && let Some(edit) = self.commands.iter_mut().find(|command| command.action == Action::EditSnippets)
+        {
+            edit.hint = problem.clone().into();
+        }
+        self
     }
 
     /// These commands with the enabled plugins' slash commands after them. A built-in or template
@@ -323,6 +358,14 @@ impl Default for Commands {
                     wrap("{{embed [[", "]]}}"),
                 ),
                 command("tag", "Tag", Group::Insert, &["hashtag"], "#", wrap("#", "")),
+                command(
+                    "symbol",
+                    "Symbol",
+                    Group::Insert,
+                    &["sym", "emoji", "glyph", "character", "unicode", "arrow", "greek", "special"],
+                    "#sym. … ",
+                    wrap("#sym.", ""),
+                ),
                 command("today", "Today", Group::Insert, &["date", "now", "journal"], "[[Today]]", Action::Journal(0)),
                 command("tomorrow", "Tomorrow", Group::Insert, &["date"], "[[Tomorrow]]", Action::Journal(1)),
                 command("yesterday", "Yesterday", Group::Insert, &["date"], "[[Yesterday]]", Action::Journal(-1)),
@@ -369,6 +412,70 @@ impl Default for Commands {
                     &["layout", "table", "cells", "tiles", "cards"],
                     "#grid(columns: n) · /grid 4",
                     Action::Layout { kind: LayoutKind::Grid, tracks: 3 },
+                ),
+                command(
+                    "note",
+                    "Note",
+                    Group::Callouts,
+                    &["callout", "panel", "aside", "remark"],
+                    "#note[ … ]",
+                    Action::Callout(CalloutKind::Note),
+                ),
+                command(
+                    "info",
+                    "Info",
+                    Group::Callouts,
+                    &["callout", "panel", "information", "about"],
+                    "#info[ … ]",
+                    Action::Callout(CalloutKind::Info),
+                ),
+                command(
+                    "tip",
+                    "Tip",
+                    Group::Callouts,
+                    &["callout", "panel", "hint", "idea", "trick"],
+                    "#tip[ … ]",
+                    Action::Callout(CalloutKind::Tip),
+                ),
+                command(
+                    "success",
+                    "Success",
+                    Group::Callouts,
+                    &["callout", "panel", "check", "ok", "passed"],
+                    "#success[ … ]",
+                    Action::Callout(CalloutKind::Success),
+                ),
+                command(
+                    "warning",
+                    "Warning",
+                    Group::Callouts,
+                    &["callout", "panel", "caution", "attention", "alert"],
+                    "#warning[ … ]",
+                    Action::Callout(CalloutKind::Warning),
+                ),
+                command(
+                    "danger",
+                    "Danger",
+                    Group::Callouts,
+                    &["callout", "panel", "error", "failure", "important", "critical"],
+                    "#danger[ … ]",
+                    Action::Callout(CalloutKind::Danger),
+                ),
+                command(
+                    "example",
+                    "Example",
+                    Group::Callouts,
+                    &["callout", "panel", "sample", "demo"],
+                    "#example[ … ]",
+                    Action::Callout(CalloutKind::Example),
+                ),
+                command(
+                    "question",
+                    "Question",
+                    Group::Callouts,
+                    &["callout", "panel", "faq", "help", "ask"],
+                    "#question[ … ]",
+                    Action::Callout(CalloutKind::Question),
                 ),
                 command("strong", "Strong", Group::Format, &["bold"], "* … *", wrap("*", "*")),
                 command("emphasis", "Emphasis", Group::Format, &["italic"], "_ … _", wrap("_", "_")),
@@ -422,6 +529,14 @@ impl Default for Commands {
                     "Name This Block",
                     Action::MakeTemplate,
                 ),
+                command(
+                    "edit-snippets",
+                    "Edit Snippets",
+                    Group::Snippets,
+                    &["snippet", "snippets", "vscode", "zed"],
+                    "typst/snippets.json",
+                    Action::EditSnippets,
+                ),
             ],
         }
     }
@@ -435,7 +550,8 @@ impl Outliner {
         // The Graph's Templates Are Read Once as the Palette Opens, Not on Every Keystroke.
         if typing && self.slash.is_none() {
             let templates = self.workspace.read(|graph| graph.templates());
-            self.slash_commands = self.commands.with_templates(&templates).with_plugins(&self.plugins.commands);
+            self.slash_commands =
+                self.commands.with_templates(&templates).with_snippets(self.typst.project.snippets()).with_plugins(&self.plugins.commands);
         }
         self.slash = match found {
             Some((start, _)) if self.slash_dismissed == Some(start) => None,
@@ -510,6 +626,9 @@ impl Outliner {
             | Action::MakeTemplate
             | Action::Template(_)
             | Action::Plugin
+            | Action::Callout(_)
+            | Action::Snippet(_)
+            | Action::EditSnippets
             | Action::Prefix(_)
             | Action::Layout { .. } => (String::new(), 0),
             Action::Drawing => {
@@ -563,6 +682,18 @@ impl Outliner {
             let text = self.editor.read(cx).value().trim().to_owned();
             self.make_layout(block, &call, cells, text, window, cx);
         }
+        if let Action::Callout(kind) = command.action {
+            self.make_callout(kind, slash.start, window, cx);
+        }
+        if let Action::Snippet(index) = command.action
+            && let Some(snippet) = self.typst.project.snippets().list.get(index).cloned()
+        {
+            self.insert_snippet(&snippet, slash.start, window, cx);
+        }
+        if command.action == Action::EditSnippets {
+            self.commit_text(window, cx);
+            self.open_snippets(cx);
+        }
         if let Action::Template(template) = command.action
             && let Some(block) = self.editing
         {
@@ -592,6 +723,31 @@ impl Outliner {
         }
         cx.notify();
         true
+    }
+
+    /// Makes the edited text a callout of `kind` around what it holds, with the caret where the slash
+    /// was; a callout already turns into the kind, keeping its title and body.
+    fn make_callout(&mut self, kind: CalloutKind, caret: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.editor.read(cx).value().to_string();
+        let (text, caret) = callout_text(&value, kind, caret);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(0..value.len(), cx);
+            editor.replace(text, window, cx);
+            editor.set_selected_range(caret..caret, cx);
+        });
+        self.editor_changed(cx);
+    }
+
+    /// Writes `snippet` where the slash was, its placeholders filled in, and selects its first stop.
+    fn insert_snippet(&mut self, snippet: &kastalia_typst::Snippet, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let expanded = kastalia_typst::expand(&snippet.body, &snippet_variable);
+        let selection = at + expanded.selection.start..at + expanded.selection.end;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(at..at, cx);
+            editor.replace(expanded.text, window, cx);
+            editor.set_selected_range(selection, cx);
+        });
+        self.editor_changed(cx);
     }
 
     /// The open palette, placed under the edited block.
@@ -679,6 +835,42 @@ pub fn detect(text: &str, cursor: usize) -> Option<(usize, String)> {
     let (name, number) = query.split_once(' ').unwrap_or((query, ""));
     let plain = !name.contains(char::is_whitespace) && number.chars().all(|digit| digit.is_ascii_digit());
     (opens && query.chars().count() <= QUERY_LIMIT && plain).then(|| (start, query.to_owned()))
+}
+
+/// `value` made a callout of `kind`, and where the caret that was at `caret` goes: a callout
+/// already changes kind in place, keeping its title and body, and other text becomes its body.
+pub fn callout_text(value: &str, kind: CalloutKind, caret: usize) -> (String, usize) {
+    let function = kind.function();
+    if let Some(callout) = markup::callout(value) {
+        let start = value.len() - value.trim_start().len();
+        let old = callout.kind.function();
+        let text = format!("{}#{function}{}", &value[..start], &value[start + 1 + old.len()..]);
+        let shifted = if caret > start { (caret + function.len()).saturating_sub(old.len()) } else { caret };
+        return (text, shifted.min(text.len()));
+    }
+    let opening = format!("#{function}[");
+    (format!("{opening}{value}]"), opening.len() + caret.min(value.len()))
+}
+
+/// What a snippet's date and time variables hold now.
+fn snippet_variable(name: &str) -> Option<String> {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let pad = |number: u8| format!("{number:02}");
+    Some(match name {
+        "CURRENT_YEAR" => now.year().to_string(),
+        "CURRENT_YEAR_SHORT" => format!("{:02}", now.year().rem_euclid(100)),
+        "CURRENT_MONTH" => pad(u8::from(now.month())),
+        "CURRENT_MONTH_NAME" => now.month().to_string(),
+        "CURRENT_MONTH_NAME_SHORT" => now.month().to_string().chars().take(3).collect(),
+        "CURRENT_DATE" => pad(now.day()),
+        "CURRENT_DAY_NAME" => now.weekday().to_string(),
+        "CURRENT_DAY_NAME_SHORT" => now.weekday().to_string().chars().take(3).collect(),
+        "CURRENT_HOUR" => pad(now.hour()),
+        "CURRENT_MINUTE" => pad(now.minute()),
+        "CURRENT_SECOND" => pad(now.second()),
+        "CURRENT_SECONDS_UNIX" => now.unix_timestamp().to_string(),
+        _ => return None,
+    })
 }
 
 /// A filter's name and the number typed after it: `None` without a space, `Some(None)` while only
@@ -786,6 +978,31 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn callouts_wrap_the_text_or_change_their_kind() {
+        assert_eq!(names("warn")[0], "Warning");
+        assert_eq!(names("error")[0], "Danger");
+        assert_eq!(names("callout").len(), 8);
+        assert_eq!(callout_text("", CalloutKind::Note, 0), ("#note[]".to_owned(), 6));
+        assert_eq!(callout_text("Mind the gap", CalloutKind::Warning, 5), ("#warning[Mind the gap]".to_owned(), 14));
+        let (text, caret) = callout_text("#note(title: \"T\")[Body]", CalloutKind::Danger, 20);
+        assert_eq!(text, "#danger(title: \"T\")[Body]");
+        assert_eq!(caret, 22);
+    }
+
+    #[::core::prelude::v1::test]
+    fn snippets_join_the_palette_by_prefix_and_name() {
+        let file = br#"{"Definition": {"prefix": ["def", "define"], "body": "*$1*: $0"}, "Sign": {"prefix": "sig", "body": "Kind regards", "description": "Closing"}}"#;
+        let snippets = kastalia_typst::Snippets::read(None, Some(file));
+        let commands = Commands::default().with_snippets(&snippets);
+        assert_eq!(commands.matching("def")[0].action, Action::Snippet(0));
+        assert_eq!(commands.matching("sig")[0].hint.as_ref(), "Closing");
+        assert_eq!(commands.matching("definition")[0].name.as_ref(), "Definition");
+        let broken = kastalia_typst::Snippets::read(None, Some(b"{"));
+        let commands = Commands::default().with_snippets(&broken);
+        assert!(commands.matching("edit-snippets")[0].hint.starts_with("Cannot read"));
+    }
+
+    #[::core::prelude::v1::test]
     fn added_commands_join_the_end_of_their_group() {
         let mut commands = Commands::default();
         commands.add(Command {
@@ -818,7 +1035,7 @@ mod tests {
         let listed: Vec<_> = commands.matching("template").into_iter().map(|command| command.id.to_string()).collect();
         assert_eq!(listed, ["template-daily-review", "template-1-1-meeting", "make-template"]);
         let all: Vec<_> = commands.matching("").into_iter().map(|command| command.name.to_string()).collect();
-        assert_eq!(all[all.len() - 3..], ["Make Template", "Daily Review", "1:1 Meeting"]);
+        assert_eq!(all[all.len() - 4..], ["Make Template", "Daily Review", "1:1 Meeting", "Edit Snippets"]);
         assert_eq!(commands.matching("meet")[0].action, Action::Template(NodeId(2)));
         assert_eq!(commands.matching("daily")[0].hint.as_ref(), "Page Template");
     }

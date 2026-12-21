@@ -80,6 +80,17 @@ base = "dark"   # "light" or "dark": the theme pack's light or dark theme
 # property = "#ddd9c8"     # properties and labels
 # punctuation = "#9e9b8f"  # operators, brackets and delimiters
 # tag = "#dc7770"          # markup tags and attributes
+
+[callouts]
+# The panels /note, /warning and the other callouts draw: the rule, title and a tint of the background.
+# note = "#9aa5b1"
+# info = "#86a9d6"
+# tip = "#7cc0ae"
+# success = "#9dbf95"
+# warning = "#d9a95b"
+# danger = "#dc7770"
+# example = "#b89bcb"
+# question = "#c8a86a"
 "##;
 
 /* === Macros === */
@@ -109,6 +120,22 @@ pub struct Palette {
     pub tag: Hsla,
     /// Code colours, for syntax highlighting.
     pub syntax: Syntax,
+
+    /// The colours of callout panels, one per kind.
+    pub callouts: Callouts,
+}
+
+/// The colour of each kind of callout panel: its rule and title, and a tint of it behind the body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Callouts {
+    pub note: Hsla,
+    pub info: Hsla,
+    pub tip: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub danger: Hsla,
+    pub example: Hsla,
+    pub question: Hsla,
 }
 
 /// The colours code is highlighted in. Each names a group of tree-sitter captures; captures it does
@@ -146,6 +173,21 @@ struct File {
 
     #[serde(default)]
     syntax: SyntaxOverrides,
+
+    #[serde(default)]
+    callouts: CalloutOverrides,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CalloutOverrides {
+    note: Option<String>,
+    info: Option<String>,
+    tip: Option<String>,
+    success: Option<String>,
+    warning: Option<String>,
+    danger: Option<String>,
+    example: Option<String>,
+    question: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -202,6 +244,23 @@ enum Base {
 
 /* === Implementations === */
 
+impl Callouts {
+    /// The colour of `kind`'s panel.
+    pub fn of(&self, kind: kastalia_domain::markup::CalloutKind) -> Hsla {
+        use kastalia_domain::markup::CalloutKind;
+        match kind {
+            CalloutKind::Note => self.note,
+            CalloutKind::Info => self.info,
+            CalloutKind::Tip => self.tip,
+            CalloutKind::Success => self.success,
+            CalloutKind::Warning => self.warning,
+            CalloutKind::Danger => self.danger,
+            CalloutKind::Example => self.example,
+            CalloutKind::Question => self.question,
+        }
+    }
+}
+
 impl Global for Zoom {}
 impl Global for ContentWidth {}
 
@@ -242,6 +301,16 @@ impl Palette {
                 punctuation: hex(0x161616).blend(hex(0xEFECDF).opacity(0.38)),
                 tag: hex(0xA6463F),
             },
+            callouts: Callouts {
+                note: hex(0x5F6B7A),
+                info: hex(0x2F5A96),
+                tip: hex(0x2E7D6B),
+                success: hex(0x3C6E40),
+                warning: hex(0xA8741A),
+                danger: hex(0xA6463F),
+                example: hex(0x6B4F8A),
+                question: hex(0x8C6F3F),
+            },
         }
     }
 
@@ -274,10 +343,20 @@ impl Palette {
                 punctuation: hex(0xDDD9C8).blend(hex(0x111111).opacity(0.4)),
                 tag: hex(0xDC7770),
             },
+            callouts: Callouts {
+                note: hex(0x9AA5B1),
+                info: hex(0x86A9D6),
+                tip: hex(0x7CC0AE),
+                success: hex(0x9DBF95),
+                warning: hex(0xD9A95B),
+                danger: hex(0xDC7770),
+                example: hex(0xB89BCB),
+                question: hex(0xC8A86A),
+            },
         }
     }
 
-    fn apply(mut self, overrides: &Overrides, syntax: &SyntaxOverrides) -> Result<Self, String> {
+    fn apply(mut self, overrides: &Overrides, syntax: &SyntaxOverrides, callouts: &CalloutOverrides) -> Result<Self, String> {
         let fields: [(&Option<String>, &mut Hsla); 14] = [
             (&overrides.ground, &mut self.ground),
             (&overrides.sidebar, &mut self.sidebar),
@@ -305,7 +384,17 @@ impl Palette {
             (&syntax.punctuation, &mut self.syntax.punctuation),
             (&syntax.tag, &mut self.syntax.tag),
         ];
-        for (text, slot) in fields.into_iter().chain(code) {
+        let panels: [(&Option<String>, &mut Hsla); 8] = [
+            (&callouts.note, &mut self.callouts.note),
+            (&callouts.info, &mut self.callouts.info),
+            (&callouts.tip, &mut self.callouts.tip),
+            (&callouts.success, &mut self.callouts.success),
+            (&callouts.warning, &mut self.callouts.warning),
+            (&callouts.danger, &mut self.callouts.danger),
+            (&callouts.example, &mut self.callouts.example),
+            (&callouts.question, &mut self.callouts.question),
+        ];
+        for (text, slot) in fields.into_iter().chain(code).chain(panels) {
             if let Some(text) = text {
                 *slot = parse_color(text).ok_or_else(|| format!("bad color {text:?}"))?;
             }
@@ -472,7 +561,7 @@ pub fn parse(text: &str, extension: &str, light: Palette, dark: Palette) -> Resu
     };
     Ok(Named {
         name: file.name,
-        palette: base.apply(&file.colors, &file.syntax)?,
+        palette: base.apply(&file.colors, &file.syntax, &file.callouts)?,
     })
 }
 
