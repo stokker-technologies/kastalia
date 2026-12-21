@@ -102,6 +102,15 @@ can precede its create, including a detach before the first put. Keep it indexed
 then reconsider all affected writes once the identity is known. Validate types against the
 canonical birth. Never discard a write because the current projection lacks a live row.
 
+[Plugin preferences](plugins.md#graph-settings) use one `value` register per
+package, schema and field on the graph's hidden project page. Two offline
+first writes derive the same page id. The canonical birth and independent
+member winners converge even if a value arrives first. Reset competes like any
+removal. Schema 7 peers without plugins can store and relay the ordinary page
+and text operations. No sync negotiation or migration is required. Only the
+receiving installation's manifest interprets the values. Credentials and
+authority remain local.
+
 ### Deletes and Visibility
 
 Keep the full outline, including hidden edges, for move validation. Hide a block if it or any

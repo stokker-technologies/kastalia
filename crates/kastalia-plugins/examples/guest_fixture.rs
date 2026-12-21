@@ -21,17 +21,27 @@ pub fn harmos_register() -> Registration {
         "1.0.0",
         |ctx| {
             ctx.register(Dependency::<ShowMessageRequest>::new())?;
-            ctx.register(Dependency::<GetSettingsRequest>::new())
+            ctx.register(Dependency::<GetSettingsRequest>::new())?;
+            ctx.register(harmos::SettingsDeclarations {
+                values: vec![harmos::SettingDeclaration {
+                    name: "deck".into(),
+                    title: "Deck".into(),
+                    default: Some(harmos::SettingValue {
+                        value: Some(harmos::setting_value::Value::Text("Default".into())),
+                    }),
+                    ..Default::default()
+                }],
+            })
         },
         async |ctx, request| {
-            if request.command == "settings" {
-                ctx.call(GetSettingsRequest {}).await?;
-            }
-            ctx.call(ShowMessageRequest {
-                severity: Severity::Info as i32,
-                text: request.block.unwrap_or_default(),
-            })
-            .await?;
+            let text = if request.command == "settings" {
+                let settings = ctx.call(GetSettingsRequest {}).await?;
+                let field = &settings.values[0];
+                format!("{}:{}:{:?}", settings.schema, field.id, field.value)
+            } else {
+                request.block.unwrap_or_default()
+            };
+            ctx.call(ShowMessageRequest { severity: Severity::Info as i32, text }).await?;
             // Signal that the command has reached the guest before consuming fuel.
             if request.command == "spin" {
                 loop {

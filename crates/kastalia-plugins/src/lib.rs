@@ -23,6 +23,8 @@ mod package;
 pub mod runtime;
 #[cfg(all(test, feature = "runtime"))]
 mod runtime_tests;
+#[cfg(feature = "runtime")]
+pub mod settings;
 
 /* === Re-Exports === */
 
@@ -236,6 +238,17 @@ pub enum Value {
 
 /* === Implementations === */
 
+impl Setting {
+    /// Reserve two bytes for the scalar tag on the graph wire.
+    fn accepts(&self, value: &Value) -> bool {
+        match (&self.kind, value) {
+            (Kind::Text, Value::Text(text)) => text.len() <= 4094 && !text.contains(['\0', '\r']),
+            (Kind::Flag, Value::Flag(_)) | (Kind::Integer, Value::Integer(_)) => true,
+            _ => false,
+        }
+    }
+}
+
 impl Manifest {
     /// Parse one package. The installer must also check installed identities and component metadata.
     pub fn parse(source: &str) -> Result<Self, Error> {
@@ -348,19 +361,16 @@ impl Contributions {
             }
         }
         if let Some(settings) = &self.settings {
-            if settings.schema == 0 || settings.fields.is_empty() {
-                return Err(Error::Invalid("expected a positive settings schema and fields"));
+            if settings.schema == 0 || !(1..=32).contains(&settings.fields.len()) {
+                return Err(Error::Invalid("expected a positive settings schema and 1 to 32 fields"));
             }
             let mut fields = HashSet::new();
             for field in &settings.fields {
-                if !identifier(&field.id) || !label(&field.title) || !fields.insert(&field.id) {
+                if field.id.len() > 128 || !identifier(&field.id) || !label(&field.title) || !fields.insert(&field.id) {
                     return Err(Error::Invalid("invalid or duplicate setting"));
                 }
-                if !matches!(
-                    (&field.kind, &field.default),
-                    (Kind::Text, Value::Text(_)) | (Kind::Flag, Value::Flag(_)) | (Kind::Integer, Value::Integer(_))
-                ) {
-                    return Err(Error::Invalid("setting default has the wrong type"));
+                if !field.accepts(&field.default) {
+                    return Err(Error::Invalid("invalid setting default"));
                 }
             }
         }

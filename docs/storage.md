@@ -139,6 +139,13 @@ Each member merges independently and uses the same removal tombstone as any
 other property. Full backups and sync include these rows. Ordinary queries and
 exports omit them. See [plugin properties](plugins.md#properties-and-history).
 
+Graph plugin preferences use the [hidden project page](#typst-projects) as
+their stable owner. The key is `plugin` and the member is
+`settings/<package-id>/<schema>/<field-id>`. The text starts with `t:` for
+literal text, `b:` for `true` or `false`, or `i:` for a signed decimal integer.
+Reset writes a property tombstone. The shared page can exist without files.
+Reading defaults creates no rows. Credentials never enter this format.
+
 **`value` is authoritative.** `type` and `value_text` are projections that the app writes in the
 same row, for SQL queries such as `WHERE key = 'status' AND value_text = 'done'`. A reader that
 meets a `PropertyValue` variant it doesn't know should fall back to `value_text`.

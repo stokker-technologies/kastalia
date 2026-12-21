@@ -48,6 +48,7 @@ pub struct Plugin {
 
 pub(crate) struct Registry {
     root: PathBuf,
+    scope: String,
     pub plugins: BTreeMap<String, Plugin>,
     _lock: File,
 }
@@ -125,7 +126,8 @@ impl Registry {
             return Err(Error::Invalid("missing graph registration or graph id"));
         }
         let identity = serde_json::to_vec(&(registration, graph))?;
-        let root = std::path::absolute(data)?.join("plugins").join(harmos_runtime::bundle::digest(&identity));
+        let scope = harmos_runtime::bundle::digest(&identity);
+        let root = std::path::absolute(data)?.join("plugins").join(&scope);
         fs::create_dir_all(&root)?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(root.join("lock"))?;
         lock.try_lock().map_err(|_| Error::Denied("plugin manager already open"))?;
@@ -140,7 +142,14 @@ impl Registry {
                 release.validate(id, &plugin.current.manifest.guest)?;
             }
         }
-        Ok(Self { root, plugins, _lock: lock })
+        Ok(Self { root, scope, plugins, _lock: lock })
+    }
+
+    // An uninstall/reinstall gets a new device key even if credential cleanup failed.
+    pub fn secret_key(&self, id: &str) -> Result<String> {
+        let plugin = self.get(id)?;
+        let identity = serde_json::to_vec(&(&self.scope, id, &plugin.device_key))?;
+        Ok(format!("plugin/{}", harmos_runtime::bundle::digest(&identity)))
     }
 
     pub fn packages(&self) -> PathBuf {

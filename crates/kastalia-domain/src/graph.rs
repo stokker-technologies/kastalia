@@ -140,6 +140,21 @@ pub enum PropertyKind {
 
 /* === Implementations === */
 
+impl crate::CreateNode {
+    /// Shared hidden page for project files and graph preferences.
+    pub fn project(graph: NodeId) -> Self {
+        Self {
+            id: NodeId::project(graph),
+            kind: Kind::Page,
+            parent: None,
+            order: String::new(),
+            title: NodeId::project_title(graph),
+            content: String::new(),
+            journal: None,
+        }
+    }
+}
+
 impl NodeId {
     /// The stable owner of the graph's Typst project files.
     pub fn project(graph: Self) -> Self {

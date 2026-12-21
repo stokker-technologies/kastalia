@@ -44,6 +44,15 @@ Only the host supplies the package and device. The engine checks the package
 against the graph principal. The workspace validates all members and the
 expected revision before committing one batch under `plugin:<package-id>`.
 
+Graph preferences reuse the hidden project page and reserved property members.
+The domain constructs keys and the workspace commits the person's choices as
+`local`. The first edit may also create the page. Only the value participates
+in compensation, so undo preserves files and other preferences. A read-only
+handle to Harmos managed state gives the host a consistent set of declared
+values without borrowing the workspace across an await. The plugin crate
+validates those values and projects them into each guest's own Harmos manager.
+Credentials use the registry keychain and stay outside the graph.
+
 ## Audio
 
 The default `media` feature gives each outliner window a `MediaPlayer` entity. The file

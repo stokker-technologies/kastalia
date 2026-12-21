@@ -96,6 +96,7 @@ struct Compensation {
 }
 
 struct Step {
+    policy: HistoryPolicy,
     principal: String,
     revision: u64,
     change: Compensation,
@@ -124,6 +125,27 @@ pub struct QueryScope {
     pub block: Option<NodeId>,
     /// The most rows to return when the query sets no lower limit.
     pub rows: usize,
+}
+
+/// Read-only access to the live settings registers without borrowing the workspace across an await.
+pub struct PluginSettings {
+    graph: NodeId,
+    state: harmos_runtime::state::ManagedState<crate::application::Kastalia>,
+}
+
+impl PluginSettings {
+    pub fn graph_id(&self) -> NodeId {
+        self.graph
+    }
+
+    pub async fn values(&self, keys: &[plugin::SettingKey]) -> Result<Vec<Result<Option<String>, kastalia_domain::Error>>> {
+        let snapshot = self
+            .state
+            .read(|graph| keys.iter().map(|key| key.read(graph, self.graph).map(|value| value.map(str::to_owned))).collect())
+            .await
+            .map_err(Error::history)?;
+        Ok(snapshot.value)
+    }
 }
 
 pub struct Workspace {
@@ -158,6 +180,7 @@ pub struct Workspace {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HistoryPolicy {
     Record,
+    Setting,
     Skip,
 }
 
@@ -353,9 +376,23 @@ impl Workspace {
         Ok(self.revision)
     }
 
+    pub fn plugin_settings(&self) -> PluginSettings {
+        PluginSettings {
+            graph: self.store.graph_id(),
+            state: self.runtime.state.state(),
+        }
+    }
+
+    /// Only the desktop settings editor writes preferences. The guest has read access only.
+    pub fn set_plugin_setting(&mut self, key: &plugin::SettingKey, value: Option<String>) -> Result<()> {
+        self.save_pending()?;
+        let patch = self.read(|graph| key.patch(graph, self.store.graph_id(), value))?;
+        self.commit(LOCAL, "set_plugin_setting", &patch.ops, HistoryPolicy::Setting)
+    }
+
     fn commit(&mut self, principal: &str, name: &str, ops: &[Op], policy: HistoryPolicy) -> Result<()> {
         let inverse = self.local(principal, Cause::Edit, name, ops, &BTreeMap::new(), policy)?;
-        if policy == HistoryPolicy::Record {
+        if policy != HistoryPolicy::Skip {
             let history = self.history.stacks_mut(principal);
             let mut dropped = Vec::new();
             history.redo.retain(|step| {
@@ -366,6 +403,7 @@ impl Workspace {
                 false
             });
             history.undo.push_back(Step {
+                policy,
                 principal: principal.into(),
                 revision: self.revision,
                 change: inverse,
@@ -408,8 +446,13 @@ impl Workspace {
         &mut self, principal: &str, cause: Cause, edit: &str, ops: &[Op], restore: &BTreeMap<Field, Version>, policy: HistoryPolicy,
     ) -> Result<Compensation> {
         let mut inverse = Compensation::default();
-        if policy == HistoryPolicy::Record {
+        if policy != HistoryPolicy::Skip {
             inverse.ops = self.read(|graph| invert(ops, graph));
+            // The carrier may already hold another device's files by undo time.
+            // Its birth belongs to the batch, but only the value belongs to personal history.
+            if policy == HistoryPolicy::Setting {
+                inverse.ops.retain(|op| matches!(op, Op::Value(_)));
+            }
             for op in ops {
                 let field = Field::target(op);
                 if let Some(owner) = self.owner(&field) {
@@ -438,7 +481,7 @@ impl Workspace {
         self.publish(batch, edit)?;
         for (field, version) in versions {
             self.restored.remove(&field);
-            if policy == HistoryPolicy::Skip {
+            if policy == HistoryPolicy::Skip || (policy == HistoryPolicy::Setting && !matches!(field, Field::Value(..))) {
                 continue;
             }
             let target = restore.get(&field).copied().unwrap_or(version);
@@ -481,6 +524,7 @@ impl Workspace {
         let history = self.history.stacks(principal);
         let from = if undo { &history.undo } else { &history.redo };
         let Some(index) = from.iter().rposition(|s| s.principal == principal) else { return Ok(false) };
+        let policy = from[index].policy;
         let mut change = from[index].change.clone();
         for (field, owner) in &change.guards {
             if self.owner(field) != Some(*owner) {
@@ -488,17 +532,18 @@ impl Workspace {
             }
         }
         change.ops.retain(|op| !self.conflicts.contains(&Field::target(op)));
-        self.read(|graph| graph.check_user_ops(&change.ops))?;
-        let next = if change.ops.is_empty() {
-            None
-        } else {
-            Some(self.local(principal, cause, "", &change.ops, &change.previous, HistoryPolicy::Record)?)
-        };
+        // Only inverses of the dedicated host path may touch the reserved preference register.
+        if policy != HistoryPolicy::Setting {
+            self.read(|graph| graph.check_user_ops(&change.ops))?;
+        }
+        let next =
+            if change.ops.is_empty() { None } else { Some(self.local(principal, cause, "", &change.ops, &change.previous, policy)?) };
         let history = self.history.stacks_mut(principal);
         let (from, to) = if undo { (&mut history.undo, &mut history.redo) } else { (&mut history.redo, &mut history.undo) };
         let removed = from.remove(index).unwrap();
         if let Some(change) = next {
             to.push_back(Step {
+                policy,
                 principal: removed.principal,
                 revision: self.revision,
                 change,
