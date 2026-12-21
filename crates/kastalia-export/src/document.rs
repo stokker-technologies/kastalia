@@ -343,7 +343,7 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
 /// A page's properties as a Typst array of (name, value) string pairs, checkboxes as Yes or No.
 fn properties(node: &kastalia_domain::Node) -> String {
     let mut out = String::from("(");
-    for (name, property) in node.properties.iter().filter(|(name, _)| !HIDDEN.contains(&name.as_str())) {
+    for (name, property) in node.visible_properties().filter(|(name, _)| !HIDDEN.contains(&name.as_str())) {
         let value = match property.kind {
             PropertyKind::Checkbox if property.value == "true" => "Yes",
             PropertyKind::Checkbox => "No",

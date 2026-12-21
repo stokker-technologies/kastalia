@@ -3,7 +3,8 @@
 **Status: in progress.** PR 1 supplies the [protocol](../proto/kastalia/plugin/v1/plugin.proto),
 the `kastalia-plugins` manifest parser, and the [Rust guest SDK](../sdk/plugin-rust)
 with an AnkiConnect probe. PR 2 adds a headless development host behind
-`kastalia-plugins/runtime`. The GUI does not yet load plugins. Only `ShowMessage`
+`kastalia-plugins/runtime`. PR 3 adds the engine API for [own properties](#properties-and-history)
+and separates personal and external history. The GUI does not yet load plugins. Only `ShowMessage`
 is served today. Other admitted calls return “not available yet”. The graph,
 HTTP, settings sync, UI and distribution sections describe planned behavior.
 
@@ -235,23 +236,44 @@ Uninstall also removes local manager state, approvals, cached code and secrets.
 
 ## Properties and history
 
-Reserve one member per block, package, device and card. The host constructs
-`plugin/<package-id>.<device-key>.<card-key>`. Split the member from the right
-at the last two dots. Device keys are 32 lowercase hex digits from 16 random bytes
-assigned locally per plugin and graph, stable across activations and independent
-of hardware ids. Card keys match `[A-Za-z0-9_-]{1,128}`. A plugin can inspect its
-entries from other devices. The host accepts writes only for the local key.
-Store bounded canonical text, for example a note id and sent hash together.
-An absent value requests a tombstone. An empty string is a value.
+The engine implements `Graph::get_own_properties` and
+`Graph::set_own_properties` with the v1 messages. The host supplies the activated
+package id and its local device key separately from the request. Both methods
+require a graph bound to `plugin:<package-id>`. The guest bridge will call them
+after checking the activation and permissions.
 
-Every mutation goes through a workspace `Edit` and the existing merge and storage
-path. Reject reserved writes through generic setters, creation, imports or paste.
-Hide these values from ordinary views, queries, suggestions, snapshots and document
-exports. Strip them on duplication and template expansion. Preserve them on moves,
-in full backups and in sync. Treat synced metadata as untrusted.
+Each block can hold one text value per package, device and card. The domain
+builds `plugin/<package-id>.<device-key>.<card-key>` and splits the last two
+components from the right so dotted package ids match exactly. Package ids use
+the manifest's dotted kebab-case grammar. Device keys are 32 lowercase hex
+digits from 16 random bytes assigned locally per plugin and graph, independent
+of hardware ids. Card keys match `[A-Za-z0-9_-]{1,128}`. A read includes the
+local key, workspace revision and all valid entries for that package across
+devices. Reads visit each requested block once, in first-requested order.
+The host rejects the entire read if the estimated response exceeds 1 MiB,
+including space for block ids and protobuf framing. A write requires the
+local device key on each change.
 
-Keep bookkeeping out of in-memory undo while retaining attribution and review.
-Protect a 1,024-step personal history and separately bound external history.
+Each value holds up to 4,096 UTF-8 bytes, with LF line endings and no NUL or CR.
+Anki can keep a note id and the hash of the fields last sent together in one
+value. An empty string is a value. An absent value removes the member with a
+tombstone. A nonempty write batch must name distinct members on live blocks.
+The workspace rejects stale revisions and validates the entire batch before
+committing its `SetValue` operations in one edit.
+
+The base key `plugin` and all its members are reserved. Generic setters, outline
+creation, imports and paste reject writes to them. Ordinary views, queries,
+suggestions, SDK and MCP snapshots, Markdown and document exports omit them.
+Duplication and template expansion strip them. Moves, full backups and sync
+preserve them. Another graph writer can fabricate metadata, so readers ignore
+malformed entries and plugins must treat even well-formed values as untrusted.
+
+Bookkeeping writes retain attribution in the durable change log and leave undo
+and redo intact. The person has a protected 1,024 steps across undo and redo.
+All other principals share another 1,024 steps for their ordinary edits.
+
+### Planned review
+
 For durable review, group accepted originals by actor and device batch. Reconstruct
 predecessors in merge order, including removals and structural moves. Preview
 compensations for one batch or the actor's consecutive winning writes since a

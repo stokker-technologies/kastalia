@@ -34,6 +34,12 @@ use crate::graph::{FileId, NodeId};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("plugin properties are reserved for the owning package")]
+    ReservedProperty,
+
+    #[error("invalid plugin property: {0}")]
+    PluginProperty(&'static str),
+
     #[error("the Typst project is managed by file reconciliation")]
     Project,
 

@@ -56,7 +56,7 @@ prost = { workspace = true }
 # Networking
 
 # Storage
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["functions"] }
 
 # UI
 

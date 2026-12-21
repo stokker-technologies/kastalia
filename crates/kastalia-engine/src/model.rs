@@ -400,7 +400,7 @@ impl NodeKind {
 /* === Private Functions === */
 
 pub(crate) fn properties(node: &Node) -> Properties {
-    node.properties.iter().map(|(key, property)| (key.clone(), Value::from_property(property))).collect()
+    node.visible_properties().map(|(key, property)| (key.clone(), Value::from_property(property))).collect()
 }
 
 pub(crate) fn files(node: &Node) -> Vec<File> {

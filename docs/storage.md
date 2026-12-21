@@ -133,6 +133,12 @@ The primary key is `(node, key, member)`. A removed property or member keeps its
 multi-valued property has one row per member, so two devices that each add a different member both
 keep theirs. The app's domain model names a member as `key/member`.
 
+Plugin bookkeeping uses the existing text rows with key `plugin` and member
+`<package-id>.<device-key>.<card-key>`. The last two components contain no dots.
+Each member merges independently and uses the same removal tombstone as any
+other property. Full backups and sync include these rows. Ordinary queries and
+exports omit them. See [plugin properties](plugins.md#properties-and-history).
+
 **`value` is authoritative.** `type` and `value_text` are projections that the app writes in the
 same row, for SQL queries such as `WHERE key = 'status' AND value_text = 'done'`. A reader that
 meets a `PropertyValue` variant it doesn't know should fall back to `value_text`.
@@ -558,8 +564,9 @@ its progress for the same server account. A different account starts with an emp
   and `deleted_with` records the root, so an `undelete` brings back exactly what one delete took.
 - **Undo.** Workspace compensations check ownership of each field before issuing fresh
   operations through Harmos. Undo and redo stay personal to each principal for the open session.
-  The workspace keeps up to 1,024 steps across both stacks and all principals, evicting
-  the oldest step first. This limit leaves the durable operation log intact.
+  The workspace reserves 1,024 steps across both stacks for the person. Other principals
+  share a second 1,024 steps. Each pool evicts its oldest step first. Plugin bookkeeping
+  only enters the durable operation log and takes no space in either pool.
 - **Multi-valued properties.** Tags use one member row per tag with a null value for removal.
 - **Journal IDs.** Only journal pages created from version 3 on derive their ID. Existing journal
   pages keep their UUIDv7 rather than being re-keyed, since every reference, property and log entry

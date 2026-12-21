@@ -187,6 +187,87 @@ fn compare(workspace: &Workspace, seed: u64) {
 }
 
 #[test]
+fn reserved_key_whitespace() {
+    use kastalia_domain::Op;
+    use kastalia_storage::{decode_op, store::encode_op};
+
+    let mut host = Workspace::open_in_memory().unwrap();
+    let page = host.page("Cards").unwrap();
+    let block = host.read(|graph| graph.nodes[&page].children[0]);
+    for key in ["tab", "nbsp", "plugins"] {
+        host.apply(SetProperty {
+            node: block,
+            key: key.into(),
+            value: Some(Property {
+                kind: PropertyKind::Text,
+                value: "text".into(),
+            }),
+        })
+        .unwrap();
+    }
+    // Simulate a legacy peer whose writes predate the reserved namespace.
+    let mut changes = originals(&host);
+    for change in &mut changes {
+        if let Some(Op::Value(mut set)) = decode_op(&change.op) {
+            set.key = match set.key.as_str() {
+                "tab" => "plugin\t/member".into(),
+                "nbsp" => "\u{a0}PLUGIN\u{a0}/member".into(),
+                _ => continue,
+            };
+            change.op = encode_op(&Op::Value(set));
+        }
+    }
+    let mut peer = Workspace::open_in_memory().unwrap();
+    peer.apply_remote(None, &changes).unwrap();
+    peer.read(|graph| {
+        let node = &graph.nodes[&block];
+        assert_eq!(node.properties.len(), 3);
+        assert_eq!(node.visible_properties().count(), 1);
+    });
+    assert_eq!(peer.property_keys().unwrap(), ["plugins"]);
+}
+
+#[test]
+fn plugin_members_sync() {
+    use kastalia_domain::plugin::{Entry, Scope};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cards.db");
+    let mut host = Workspace::open(&path).unwrap();
+    let page = host.page("Cards").unwrap();
+    let block = host.read(|graph| graph.nodes[&page].children[0]);
+    host.start_hosting().unwrap();
+    let mut peer = join(&host);
+    let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let local = Scope::new("org.example.anki", a).unwrap();
+    let remote = Scope::new("org.example.anki", b).unwrap();
+    let card = |device: &str, value: &str| Entry {
+        block,
+        device: device.into(),
+        card: "front".into(),
+        value: Some(value.into()),
+    };
+    let first = card(a, "10:sent");
+    let second = card(b, "20:sent");
+    host.set_own_properties(local, std::slice::from_ref(&first), host.revision()).unwrap();
+    peer.set_own_properties(remote, std::slice::from_ref(&second), peer.revision()).unwrap();
+    push(&mut peer, &mut host);
+    pull(&mut peer, &host);
+    assert_eq!(shape(&peer), shape(&host));
+    assert_eq!(peer.read(|g| remote.read(g, &[block])).unwrap(), [first.clone(), second.clone()]);
+    host.close().unwrap();
+    let mut host = Workspace::open(&path).unwrap();
+    assert_eq!(host.read(|g| local.read(g, &[block])).unwrap(), [first.clone(), second.clone()]);
+    assert!(
+        host.read(kastalia_domain::snapshot).iter().any(|op| matches!(op, kastalia_domain::Op::Value(v) if v.key.starts_with("plugin/")))
+    );
+    host.set_own_properties(local, &[Entry { value: None, ..first }], host.revision()).unwrap();
+    pull(&mut peer, &host);
+    assert_eq!(peer.read(|g| remote.read(g, &[block])).unwrap(), [second]);
+    assert_eq!(shape(&peer), shape(&host));
+}
+
+#[test]
 fn independent_migrations_of_the_same_legacy_redo_converge() {
     let dir = tempfile::tempdir().unwrap();
     let publisher = dir.path().join("publisher.db");

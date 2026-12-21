@@ -31,6 +31,19 @@ fn write(root: &Path, path: &str, bytes: &[u8]) {
 /* === Tests === */
 
 #[test]
+fn refuses_plugin_properties() {
+    for text in ["plugin:: bad\n- text", "- parent\n  - nested\n    plugin/org.example:: bad"] {
+        let source = tempfile::tempdir().unwrap();
+        write(source.path(), "pages/Cards.md", text.as_bytes());
+        let mut workspace = Workspace::open_in_memory().unwrap();
+        let report = import_markdown(&mut workspace, source.path()).unwrap();
+        assert_eq!(report.skipped.values().sum::<usize>(), 1);
+        assert_eq!(report.created, 0);
+        assert!(workspace.read(|graph| graph.find_page("Cards").is_none()));
+    }
+}
+
+#[test]
 fn imports_a_markdown_folder_with_its_files_once() {
     let source = tempfile::tempdir().unwrap();
     write(source.path(), "pages/Rust.md", b"- Ownership ![diagram](../assets/own.png)\n  - borrowing\n- DONE read the book\n");

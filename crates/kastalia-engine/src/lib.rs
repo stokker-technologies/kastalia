@@ -32,3 +32,4 @@ pub use error::{Error, Result};
 pub use graph::{DEFAULT_PRINCIPAL, Graph, OpenOptions, Outline};
 pub use host::{Access, Host, Job, Jobs, Outcome};
 pub use kastalia_protocol::Endpoint;
+pub use kastalia_protocol::plugin::v1 as plugin;

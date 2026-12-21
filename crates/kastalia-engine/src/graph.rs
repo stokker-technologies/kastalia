@@ -9,8 +9,8 @@
 
 // Access to one graph, the engine's single implementation of every read and edit the graph service
 // offers. A writable graph is a runtime `Workspace`, owned or borrowed from the app, and every change
-// is an `Edit` committed through it on behalf of the current principal, so it enters that
-// principal's undo history and the change log. A read-only graph reads SQLite through WAL beside a
+// is an `Edit` committed through it on behalf of the current principal, so it enters the
+// change log. Plugin bookkeeping skips undo history. A read-only graph reads SQLite through WAL beside a
 // writer, and catches up on `refresh`.
 
 /* === Modules === */
@@ -30,13 +30,14 @@ use crate::model::{
     self, Backlinks, BlockInfo, Cause, Change, Date, File, FileId, Hit, NodeId, NodeKind, OpKind, Page, PageInfo, Position, Status, Tag,
     Value, View,
 };
+use crate::plugin as pb;
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::{
     DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
     SetCollapsed, SetProperty,
 };
-use kastalia_domain::{metadata, namespace, task};
+use kastalia_domain::{metadata, namespace, plugin, task};
 use kastalia_runtime::{QueryResults, QueryScope, Workspace, files_folder, journal};
 use kastalia_storage::{ChangeRecord, Store};
 
@@ -631,6 +632,60 @@ impl<'w> Graph<'w> {
         self.commit(SetCollapsed { block, collapsed })
     }
 
+    /// The host binds the graph principal, package and local device to the authenticated activation.
+    /// Guest messages supply only blocks and members.
+    pub fn get_own_properties(
+        &self, package: &str, device: &str, request: &pb::GetOwnPropertiesRequest,
+    ) -> Result<pb::GetOwnPropertiesResponse> {
+        let scope = self.plugin_scope(package, device)?;
+        let workspace = self.workspace().ok_or(Error::ReadOnly)?;
+        let blocks = request.blocks.iter().map(|id| crate::convert::id(id)).collect::<Result<Vec<_>>>()?;
+        let entries = workspace
+            .read(|graph| scope.read(graph, &blocks))?
+            .into_iter()
+            .map(|entry| pb::Property {
+                block: entry.block.to_string(),
+                device_key: entry.device,
+                card_key: entry.card,
+                value: entry.value,
+            })
+            .collect();
+        Ok(pb::GetOwnPropertiesResponse {
+            device_key: device.into(),
+            entries,
+            revision: workspace.revision(),
+        })
+    }
+
+    /// Commit the whole request under the calling plugin's identity at the captured revision.
+    pub fn set_own_properties(
+        &mut self, package: &str, device: &str, request: pb::SetOwnPropertiesRequest,
+    ) -> Result<pb::SetOwnPropertiesResponse> {
+        let scope = self.plugin_scope(package, device)?;
+        let changes = request
+            .changes
+            .into_iter()
+            .map(|entry| {
+                Ok(plugin::Entry {
+                    block: crate::convert::id(&entry.block)?,
+                    device: entry.device_key,
+                    card: entry.card_key,
+                    value: entry.value,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let revision = self.workspace_mut()?.set_own_properties(scope, &changes, request.expected_revision)?;
+        Ok(pb::SetOwnPropertiesResponse { revision })
+    }
+
+    fn plugin_scope<'a>(&self, package: &'a str, device: &'a str) -> Result<plugin::Scope<'a>> {
+        let scope = plugin::Scope::new(package, device)?;
+        if self.principal != scope.principal() {
+            return Err(Error::Denied("plugin package does not match the caller".into()));
+        }
+        Ok(scope)
+    }
+
     /// Sets a typed property on a page or block.
     pub fn set_property(&mut self, node: NodeId, key: &str, value: impl Into<Value>) -> Result<()> {
         let key = property_key(key)?;
@@ -904,6 +959,9 @@ fn flatten(parent: NodeId, blocks: &[Outline], after: Option<String>, out: &mut 
 
 fn property_key(key: &str) -> Result<String> {
     let key = key.trim();
+    if plugin::reserved(key) {
+        return Err(Error::Invalid("plugin properties are reserved".into()));
+    }
     match key.is_empty() {
         true => Err(Error::Invalid("a property needs a key".into())),
         false => Ok(key.to_owned()),

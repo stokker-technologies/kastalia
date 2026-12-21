@@ -22,6 +22,111 @@ use kastalia_runtime::Workspace;
 /* === Tests === */
 
 #[test]
+fn own_property_access() {
+    use kastalia_domain::{Condition, Query};
+    use kastalia_engine::plugin::{GetOwnPropertiesRequest, Property, SetOwnPropertiesRequest};
+    let mut graph = Graph::in_memory().unwrap();
+    let page = graph.create_page("Notes", &[Outline::new("front"), Outline::new("back")]).unwrap();
+    let blocks = graph.children(page).unwrap();
+    let block = blocks[0].id;
+    let package = "org.example.anki";
+    let device = "0123456789abcdef0123456789abcdef";
+    let read = GetOwnPropertiesRequest { blocks: vec![block.to_string()] };
+    assert!(graph.get_own_properties(package, device, &read).is_err());
+    graph.set_principal("plugin:org.example.anki");
+    let initial = graph.get_own_properties(package, device, &read).unwrap();
+    assert!(initial.entries.is_empty());
+    assert_eq!(initial.device_key, device);
+    let note = Property {
+        block: block.to_string(),
+        device_key: device.into(),
+        card_key: "front".into(),
+        value: Some("10:hash".into()),
+    };
+    let back = Property {
+        card_key: "back".into(),
+        value: Some(String::new()),
+        ..note.clone()
+    };
+    let write = SetOwnPropertiesRequest {
+        changes: vec![back.clone(), note.clone()],
+        expected_revision: initial.revision,
+    };
+    assert!(graph.set_own_properties("org.example", device, write.clone()).is_err());
+    for invalid in [
+        back.clone(),
+        Property {
+            device_key: "a".repeat(32),
+            ..note.clone()
+        },
+        Property { block: page.to_string(), ..note.clone() },
+    ] {
+        let mut bad = write.clone();
+        bad.changes[1] = invalid;
+        assert!(graph.set_own_properties(package, device, bad).is_err());
+        assert_eq!(graph.get_own_properties(package, device, &read).unwrap(), initial);
+    }
+    let revision = graph.set_own_properties(package, device, write.clone()).unwrap().revision;
+    assert_eq!(revision, initial.revision + 1);
+    assert!(graph.set_own_properties(package, device, write).is_err());
+    let log = graph.changes_since(0).unwrap();
+    let last = log.last().unwrap();
+    assert_eq!(last.actor, "plugin:org.example.anki");
+    assert_eq!(last.batch, log[log.len() - 2].batch);
+    assert!(!graph.undo().unwrap());
+    let key = format!("plugin/{package}.{device}.front");
+    for name in ["plugin", "Plugin/invalid", &key] {
+        assert!(graph.set_property(block, name, "spoof").is_err());
+        assert!(graph.remove_property(block, name).is_err());
+        let outline = Outline::new("parent").child(Outline::new("child").property(name, "fake"));
+        assert!(graph.create_page("Bad/Copy", std::slice::from_ref(&outline)).is_err());
+        assert!(graph.append_outline(page, &[outline]).is_err());
+        assert!(
+            graph
+                .query_blocks(&Query {
+                    attributes: vec![Condition { key: name.into(), value: None }],
+                    ..Query::default()
+                })
+                .is_empty()
+        );
+    }
+    assert!(graph.block(block).unwrap().properties.is_empty());
+    assert!(graph.block(block).unwrap().metadata.attributes.is_empty());
+    assert!(graph.tree(page).unwrap().blocks[0].properties.is_empty());
+    assert!(graph.workspace_mut().unwrap().property_keys().unwrap().is_empty());
+    assert!(graph.run_query("list where plugin", None, 10).unwrap().rows.is_empty());
+    let table = graph.run_query("table plugin from blocks sort plugin", None, 10).unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert!(table.rows.iter().all(|row| row.values[0].is_none()));
+    graph.move_block(block, blocks[1].id, Position::First).unwrap();
+    assert_eq!(graph.get_own_properties(package, device, &read).unwrap().entries, [back, note]);
+    graph.set_principal("plugin:org.example");
+    assert!(graph.get_own_properties("org.example", device, &read).unwrap().entries.is_empty());
+}
+
+#[test]
+fn reserved_paste_refused() {
+    use kastalia_domain::{Op, Patch, SetValue, outline};
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    let page = workspace.page("Notes").unwrap();
+    let block = workspace.read(|g| g.nodes[&page].children[0]);
+    for text in ["- first\n  plugin:: bad", "- root\n  - child\n    plugin/org.name:: bad"] {
+        let blocks = outline::parse(text);
+        let pasted = workspace.read(|g| outline::paste(g, block, "", "", &blocks, kastalia_domain::NodeId::generate)).unwrap();
+        assert!(workspace.apply(pasted).is_err());
+    }
+    let forged = Patch {
+        ops: vec![Op::Value(SetValue {
+            node: block,
+            key: "plugin/org.name".into(),
+            value: None,
+        })],
+    };
+    assert!(workspace.apply_as("plugin:org.name", forged).is_err());
+    assert!(workspace.read(|g| g.nodes[&block].content.is_empty()));
+}
+
+#[test]
 fn one_writer_at_a_time() {
     let folder = tempfile::tempdir().unwrap();
     let writer = Graph::create(folder.path()).unwrap();

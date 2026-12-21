@@ -16,7 +16,7 @@
 //
 // - `query_nodes (id, kind, page, page_title, title, journal_day, created_at, updated_at)`: every live
 //   page and block. A page is its own `page`; a block's `title` is its text.
-// - `query_properties (node, key, member, type, value)`: every live property value as text, one row
+// - `query_properties (node, key, member, type, value)`: every visible property value as text, one row
 //   per member of a multi-valued property.
 // - `query_tags (node, tag)`: a node's normalized tags, from its `#tags` and its `tags` property.
 // - `query_links (node, target)`: the normalized titles a block links with `[[…]]`.
@@ -37,6 +37,7 @@
 use std::fmt::Write as _;
 
 // Third Party Imports
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, params_from_iter};
 
@@ -63,7 +64,7 @@ const VIEWS: &str = r"
         LEFT JOIN pages pp ON pp.id = coalesce(b.page, p.id)
         WHERE n.deleted_at IS NULL;
     CREATE TEMP VIEW IF NOT EXISTS query_properties (node, key, member, type, value) AS
-        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL;
+        SELECT node, key, member, type, value_text FROM properties WHERE value IS NOT NULL AND kastalia_property_visible(key);
     CREATE TEMP VIEW IF NOT EXISTS query_tags (node, tag) AS
         SELECT source, target_name FROM refs WHERE kind = 'tag'
         UNION ALL
@@ -213,8 +214,8 @@ impl Store {
     pub fn property_keys(&self) -> Result<Vec<String>> {
         self.ensure_query_views()?;
         let mut statement = self.connection.prepare(
-            "SELECT DISTINCT key FROM properties JOIN query_nodes ON id=node
-             WHERE page IS NOT ?1 AND value IS NOT NULL AND key NOT IN ('tags', 'tag', 'description') ORDER BY key",
+            "SELECT DISTINCT key FROM query_properties JOIN query_nodes ON id=node
+             WHERE page IS NOT ?1 AND key NOT IN ('tags', 'tag', 'description') ORDER BY key",
         )?;
         let keys = statement
             .query_map([NodeId::project(self.graph_id()).to_string()], |row| row.get(0))?
@@ -234,6 +235,10 @@ impl Store {
             // the Disk, and Sorts Stay in Memory.
             self.connection.pragma_update(None, "cache_size", -65_536)?;
             self.connection.pragma_update(None, "temp_store", "MEMORY")?;
+            let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
+            self.connection.create_scalar_function("kastalia_property_visible", 1, flags, |ctx| {
+                Ok(ctx.get_raw(0).as_str().is_ok_and(|key| !kastalia_domain::plugin::reserved(key)))
+            })?;
             self.connection.execute_batch(VIEWS)?;
         }
         Ok(())

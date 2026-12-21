@@ -267,8 +267,7 @@ impl Graph {
     fn meets(&self, node: &Node, condition: &Condition) -> bool {
         let key = condition.key.trim();
         let mut values = node
-            .properties
-            .iter()
+            .visible_properties()
             .filter(|(name, _)| name.as_str() == key || name.strip_prefix(key).is_some_and(|rest| rest.starts_with('/')))
             .map(|(_, property)| property)
             .peekable();
@@ -340,9 +339,13 @@ pub fn property_tags(node: &Node) -> impl Iterator<Item = (&str, &Property)> {
     node.properties.iter().filter_map(|(key, property)| Some((key.strip_prefix(TAGS)?.strip_prefix('/')?, property)))
 }
 
-/// Whether `key` is a property metadata lifts into its own field: the description or a tag.
+/// Whether metadata omits a property from ordinary attributes.
 pub fn is_reserved(key: &str) -> bool {
-    key == DESCRIPTION || key == crate::tag::TAG || key == TAGS || key.strip_prefix(TAGS).is_some_and(|rest| rest.starts_with('/'))
+    crate::plugin::reserved(key)
+        || key == DESCRIPTION
+        || key == crate::tag::TAG
+        || key == TAGS
+        || key.strip_prefix(TAGS).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The edit that sets `node`'s description, or removes it when `description` is empty.
@@ -414,6 +417,9 @@ fn label(graph: &Graph, id: NodeId, node: &Node) -> String {
 
 /// The first value of `key` on `node`, or of its first member for a multi-valued key.
 fn attribute<'a>(node: &'a Node, key: &str) -> Option<&'a Property> {
+    if crate::plugin::reserved(key) {
+        return None;
+    }
     node.properties.get(key).or_else(|| {
         node.properties
             .range(format!("{key}/")..)
