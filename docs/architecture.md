@@ -13,6 +13,7 @@ Kastalia is twenty-four crates with dependencies pointing down the list, plus th
 | `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
 | `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
+| `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
 | `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
@@ -537,6 +538,7 @@ unchanged.
 | `slash` | The slash-command palette: `/` opens a filtered list of commands under the edited block; `Commands::add` extends it for later contributions such as plugins, and `Commands::with_templates` adds the graph's templates as the palette opens |
 | `templates` | The Make Template dialog, the template badge on template blocks, and inserting a template at the edited block |
 | `text` | Rendering markup to styled runs, or words, formula and snippet images, and mapping clicks back to source offsets |
+| `spelling` | Spell checking in the block editor: loading dictionaries off the UI thread, the right-click guesses, Add to Dictionary, Fix All Spelling in Block, Correct While Typing and Settings > Spelling |
 | `snippet` | Asking `kastalia-math`'s sandboxed worker for Typst snippet images off the UI thread and keeping them at the window's scale |
 | `format` | Formatting while editing: the shortcuts and the toolbar over a selection, block markup from slash commands, and Markdown habits converted as typed |
 | `export` | The Export PDF dialog (pages, format), drawing diagrams for print and writing the PDF or PDF/A |

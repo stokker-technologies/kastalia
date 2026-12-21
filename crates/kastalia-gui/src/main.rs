@@ -92,6 +92,7 @@ mod sidebar;
 mod slash;
 mod snippet;
 mod sources;
+mod spelling;
 mod sync_status;
 mod syntax;
 mod system;

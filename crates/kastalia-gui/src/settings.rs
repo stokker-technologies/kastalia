@@ -129,6 +129,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Editor::is_default")]
     pub editor: Editor,
 
+    /// Spell checking: whether it is on, its languages and whether it corrects while typing.
+    #[serde(skip_serializing_if = "Spelling::is_default")]
+    pub spelling: Spelling,
+
     /// Text to Speech: the speaking rate and the voice last chosen for each language.
     #[serde(skip_serializing_if = "Speech::is_default")]
     pub speech: Speech,
@@ -136,6 +140,21 @@ pub struct Settings {
     /// The languages Translate last used in each graph, by graph name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub translate: BTreeMap<String, LanguagePair>,
+}
+
+/// The `[spelling]` table.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct Spelling {
+    /// Whether misspelled words are underlined while a block is edited.
+    pub enabled: bool,
+
+    /// The languages words are checked in, all at once, by dictionary code such as `de-CH`.
+    pub languages: Vec<String>,
+
+    /// Whether a misspelled word is replaced by its best guess as soon as it is finished, when that
+    /// guess is one letter away.
+    pub autocorrect: bool,
 }
 
 /// The `[speech]` table.
@@ -329,6 +348,22 @@ impl Default for Editor {
             vim: false,
             reminded: BTreeMap::new(),
         }
+    }
+}
+
+impl Default for Spelling {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            languages: vec![kastalia_spell::BUNDLED.to_owned()],
+            autocorrect: false,
+        }
+    }
+}
+
+impl Spelling {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
