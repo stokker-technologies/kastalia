@@ -287,13 +287,13 @@ fn placeholder(after: &str) -> Option<(usize, Piece<'_>)> {
 /// Where the `}` closing a placeholder whose text starts at `inner` is, past nested ones and escapes.
 fn closing(inner: &str) -> Option<usize> {
     let mut depth = 0usize;
-    let mut chars = inner.char_indices();
+    let mut chars = inner.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
             '\\' => {
                 chars.next();
             }
-            '{' if inner[..at].ends_with('$') => depth += 1,
+            '$' if chars.next_if(|&(_, next)| next == '{').is_some() => depth += 1,
             '}' if depth == 0 => return Some(at),
             '}' => depth -= 1,
             _ => {}
@@ -427,6 +427,9 @@ mod tests {
         let nested = expand("${1:outer ${2:inner}}", &none);
         assert_eq!(nested.text, "outer inner");
         assert_eq!(nested.selection, 0..11);
+        let escaped = expand(r"${1:\${literal\} ${2:inner}}!", &none);
+        assert_eq!(escaped.text, "${literal} inner!");
+        assert_eq!(&escaped.text[escaped.selection], "${literal} inner");
     }
 
     #[test]

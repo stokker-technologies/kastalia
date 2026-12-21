@@ -198,7 +198,10 @@ Define your own kinds as top-level functions in `anki.typ`. The graph's file rep
 the entire personal file for this graph. Each function gives a slash command with the
 same name. Start a helper's name with `_` to keep it out of the menu. A `//` comment
 directly above a function supplies the menu title. Without one, `ru-noun` appears as
-**Ru Noun**. A syntax error hides the file's commands until you fix it.
+**Ru Noun**. If titles repeat, the menu adds the function name to each one.
+Closure bindings such as `#let word = x => x` also create commands. Kastalia skips
+functions with destructured parameters and shows the problem line under **Set Up Anki Cards**.
+A syntax error hides the file's commands until you fix it.
 
 Blocks and PDFs load the personal library first and the graph library second.
 An unused `anki.typ` cannot override library names or break rendering. With an

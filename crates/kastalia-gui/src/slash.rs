@@ -108,7 +108,7 @@ pub enum FileKind {
 }
 
 /// What a command does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Writes `before` and `after` with the caret between them.
     Wrap { before: &'static str, after: &'static str },
@@ -156,14 +156,14 @@ pub enum Action {
     /// Makes the block a callout panel of this kind around its text, or turns a callout into one.
     Callout(CalloutKind),
 
-    /// Inserts the snippet at this index of the Typst folders' snippets.
-    Snippet(usize),
+    /// Inserts the snippet shown when the palette opened.
+    Snippet(kastalia_typst::Snippet),
 
     /// Opens the graph's snippets file in the Typst editor, writing a starter one first.
     EditSnippets,
 
-    /// Inserts a call to the Anki note kind at this index of the Typst folders' `anki.typ`.
-    Card(usize),
+    /// Inserts the Anki note kind shown when the palette opened.
+    Card(kastalia_typst::Snippet),
 
     /// Writes a starter `anki.typ` and imports it in `lib.typ`, so cards show in blocks.
     SetUpCards,
@@ -239,7 +239,7 @@ impl Commands {
     /// These commands with one Snippets command per snippet of the Typst folders, found by its first
     /// prefix and its name, and Edit Snippets showing why a snippets file did not read, if one did not.
     pub fn with_snippets(mut self, snippets: &kastalia_typst::Snippets) -> Self {
-        for (index, snippet) in snippets.list.iter().enumerate() {
+        for snippet in &snippets.list {
             let hint = snippet.description.clone().unwrap_or_else(|| snippet.body.lines().next().unwrap_or_default().to_owned());
             self.add(Command {
                 id: snippet.prefixes[0].to_lowercase().into(),
@@ -247,7 +247,7 @@ impl Commands {
                 group: Group::Snippets,
                 aliases: &["snippet"],
                 hint: hint.into(),
-                action: Action::Snippet(index),
+                action: Action::Snippet(snippet.clone()),
             });
         }
         if let Some(problem) = snippets.problems.first()
@@ -261,14 +261,14 @@ impl Commands {
     /// These commands with one Anki Cards command per note kind of `anki.typ`, found by its
     /// function name, and Set Up Anki Cards showing why `anki.typ` did not read, if it did not.
     pub fn with_cards(mut self, cards: &kastalia_typst::Snippets) -> Self {
-        for (index, card) in cards.list.iter().enumerate() {
+        for card in &cards.list {
             self.add(Command {
                 id: card.prefixes[0].to_lowercase().into(),
                 name: card.name.clone().into(),
                 group: Group::Cards,
                 aliases: &["anki", "card", "flashcard"],
                 hint: card.description.clone().unwrap_or_default().into(),
-                action: Action::Card(index),
+                action: Action::Card(card.clone()),
             });
         }
         if let Some(problem) = cards.problems.first()
@@ -740,19 +740,12 @@ impl Outliner {
         if let Action::Callout(kind) = command.action {
             self.make_callout(kind, slash.start, window, cx);
         }
-        if let Action::Snippet(index) = command.action
-            && let Some(snippet) = self.typst.project.snippets().list.get(index).cloned()
-        {
-            self.insert_snippet(&snippet, slash.start, window, cx);
+        if let Action::Snippet(snippet) | Action::Card(snippet) = &command.action {
+            self.insert_snippet(snippet, slash.start, window, cx);
         }
         if command.action == Action::EditSnippets {
             self.commit_text(window, cx);
             self.open_snippets(cx);
-        }
-        if let Action::Card(index) = command.action
-            && let Some(card) = self.typst.project.cards().list.get(index).cloned()
-        {
-            self.insert_snippet(&card, slash.start, window, cx);
         }
         if command.action == Action::FillAudio {
             self.fill_missing_audio(window, cx);
@@ -1075,7 +1068,7 @@ mod tests {
             problems: Vec::new(),
         };
         let commands = Commands::default().with_cards(&cards);
-        assert_eq!(commands.matching("ru-noun")[0].action, Action::Card(0));
+        assert_eq!(commands.matching("ru-noun")[0].action, Action::Card(cards.list[0].clone()));
         let broken = kastalia_typst::Snippets {
             list: Vec::new(),
             problems: vec!["anki.typ: line 2: expected expression".into()],
@@ -1091,7 +1084,7 @@ mod tests {
         let file = br#"{"Definition": {"prefix": ["def", "define"], "body": "*$1*: $0"}, "Sign": {"prefix": "sig", "body": "Kind regards", "description": "Closing"}}"#;
         let snippets = kastalia_typst::Snippets::read(None, Some(file));
         let commands = Commands::default().with_snippets(&snippets);
-        assert_eq!(commands.matching("def")[0].action, Action::Snippet(0));
+        assert_eq!(commands.matching("def")[0].action, Action::Snippet(snippets.list[0].clone()));
         assert_eq!(commands.matching("sig")[0].hint.as_ref(), "Closing");
         assert_eq!(commands.matching("definition")[0].name.as_ref(), "Definition");
         let broken = kastalia_typst::Snippets::read(None, Some(b"{"));
