@@ -49,6 +49,7 @@ kastalia-transport = { path = "crates/kastalia-transport" }
 kastalia-typst = { path = "crates/kastalia-typst" }
 kastalia-update = { path = "crates/kastalia-update" }
 kastalia-update-helper = { path = "crates/kastalia-update-helper" }
+kastalia-voice = { path = "crates/kastalia-voice" }
 kastalia = { path = "sdk/rust" }
 
 # Git

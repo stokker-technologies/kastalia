@@ -8,6 +8,21 @@ Before validation, cache lookup or submission, the caches and Google providers n
 text to Unicode NFC, trim it and replace each run of whitespace with one space. This
 includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
 
+## In the App
+
+Add a Google Cloud API key under **Settings > Speech and Translation** (the key stays in the
+system keychain) and enable the Cloud Text-to-Speech API and the Cloud Translation API in its
+project. The same page sets the speaking rate for new clips.
+
+- `/text-to-speech` (also **Graph > Text to Speech…**) speaks the selection, or the block's text
+  when nothing is selected. Pick the language and voice; both are remembered, one voice per
+  language. **Add Audio** adds the clip as an audio file block under the block. A clip with the
+  same text, language, voice and rate that is already in the graph, or in this device's cache, is
+  reused instead of being made again.
+- `/translate` (also **Graph > Translate…**) translates as you type. **From** can detect the
+  language, the arrow swaps the languages, and the pair is remembered for each graph on this
+  device. **Insert** writes the translation at the caret, or in place of the selection.
+
 ## Providers
 
 `Synthesizer` lists voices and reads a `Speech` into an `Audio` file. `GoogleSpeech`
