@@ -31,6 +31,7 @@ use std::time::Duration;
 use kastalia_runtime::workspace::PluginSettings;
 use kastalia_storage::Log;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 // Local Imports
 use crate::graph::Graph;
@@ -72,6 +73,7 @@ pub struct Jobs {
 /// A counter bumped after every change to the graph, and the follower that watches the database.
 struct Signal {
     changes: watch::Sender<u64>,
+    cancelled: CancellationToken,
 
     /// The follower thread, woken when someone subscribes so it starts checking at once, and
     /// joined when the signal goes, so the graph's files are closed once its last host is.
@@ -126,6 +128,7 @@ impl Host {
         let (sender, receiver) = mpsc::channel(QUEUE);
         let signal = Arc::new(Signal {
             changes: watch::channel(0).0,
+            cancelled: CancellationToken::new(),
             follower: OnceLock::new(),
         });
         (Host { jobs: sender, signal }, Jobs { jobs: receiver })
@@ -158,13 +161,20 @@ impl Host {
         self.enqueue(principal, JobOrigin::External, access, call).await
     }
 
-    /// Closing the graph's job receiver also cancels commands doing non-graph work.
+    /// Retire the workspace synchronously, even if its owner task still holds the receiver.
+    pub fn cancel(&self) {
+        self.signal.cancelled.cancel();
+    }
+
     pub async fn closed(&self) {
-        self.jobs.closed().await;
+        tokio::select! {
+            _ = self.signal.cancelled.cancelled() => {},
+            _ = self.jobs.closed() => {},
+        }
     }
 
     pub fn is_closed(&self) -> bool {
-        self.jobs.is_closed()
+        self.signal.cancelled.is_cancelled() || self.jobs.is_closed()
     }
 
     pub async fn run_plugin<R, F>(&self, origin: PluginOrigin, access: Access, call: F) -> Option<Outcome<R>>
@@ -202,8 +212,14 @@ impl Host {
                 true
             }),
         };
-        self.jobs.send(job).await.ok()?;
-        answer.await.ok()
+        tokio::select! {
+            biased;
+            _ = self.signal.cancelled.cancelled() => None,
+            result = async {
+                self.jobs.send(job).await.ok()?;
+                answer.await.ok()
+            } => result,
+        }
     }
 
     /// Whether the queue to the owner is full, so a new call would wait for room.
@@ -277,6 +293,9 @@ impl Job {
 
     /// Runs the call on `graph` and answers the caller.
     pub fn run(self, graph: &mut Graph<'_>) {
+        if self.signal.cancelled.is_cancelled() {
+            return self.decline();
+        }
         if let JobOrigin::Plugin(origin) = &self.origin
             && (!graph.workspace_mut().is_ok_and(|workspace| origin.session.belongs_to(workspace))
                 || !(origin.authorized)(origin.generation))

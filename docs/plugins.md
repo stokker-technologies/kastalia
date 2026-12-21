@@ -271,11 +271,14 @@ Use `Manager::invoke(package, InvokeCommandRequest { ... }).await` with the
 command id, surface, current block, selected blocks, page and revision. The
 manager returns `InvokeCommandResponse` or a typed error. Await from a task
 without borrowing the workspace. One command holds the package slot through
-settlement. Dropping the future, closing the queue or revoking the activation
-cancels pending work. A request already processed by a remote service cannot
+settings projection, any receipt-log rollover and retry, and settlement.
+Dropping the future, closing the queue or revoking the activation cancels pending
+work. A blocking read or evaluation already in progress keeps the host busy
+until the worker exits. A request already processed by a remote service cannot
 be recalled.
 
 The GUI creates a queue for every workspace, even with `KASTALIA_NO_SERVICE`.
+It cancels that queue synchronously before replacing the workspace.
 Only the listener and agent attachment are optional. Each command first
 captures preferences on that queue. Its subsequent calls use the approved
 manifest and the package mapped to the authenticated Harmos guest and
@@ -290,9 +293,10 @@ service messages and implementations. General graph access does not include
 raw log, path, file or private property operations.
 
 `Manager::open_with_evaluator` accepts a host implementation of `AnkiEvaluator`.
-It receives immutable block snapshots off the GUI thread. Responses preserve
-input order, individual errors, the evaluator’s fingerprint and the revision
-of the snapshot. Use that revision for a guarded bookkeeping edit.
+It receives immutable block snapshots off the GUI thread. An evaluator can
+call `EvaluationContext::check` between stages and use `deadline` to bound waits.
+Responses preserve input order, individual errors, the evaluator’s fingerprint and
+the revision of the snapshot. Use that revision for a guarded bookkeeping edit.
 
 Each notice carries a graph id, package and activation generation. After
 `is_current`, key badge updates by graph, package and block. Apply the
@@ -337,7 +341,9 @@ preserve them. Another graph writer can fabricate metadata, so readers ignore
 malformed entries and plugins must treat even well-formed values as untrusted.
 
 Bookkeeping writes retain attribution in the durable change log and leave undo
-and redo intact. The person has a protected 1,024 steps across undo and redo.
+and redo intact. They do not create presence, flashes or Agent Edits entries.
+Plugin content edits appear in Agent Edits with Undo Last available while the
+plugin has an undo step. The person has a protected 1,024 steps across undo and redo.
 All other principals share another 1,024 steps for their ordinary edits.
 
 ### Planned review

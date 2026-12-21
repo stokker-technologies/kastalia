@@ -230,10 +230,12 @@ impl Outliner {
                 .pt_1()
                 .child(agent_badge(&identity))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(identity.name.clone()))
-                .child(Button::new(("agent-undo", index)).label("Undo Last").xsmall().ghost().on_click(cx.listener({
-                    let principal = principal.clone();
-                    move |this, _, _, cx| this.undo_agent(&principal, cx)
-                })))
+                .when(identity.can_undo(&self.workspace), |row| {
+                    row.child(Button::new(("agent-undo", index)).label("Undo Last").xsmall().ghost().on_click(cx.listener({
+                        let principal = principal.clone();
+                        move |this, _, _, cx| this.undo_agent(&principal, cx)
+                    })))
+                })
                 .when(allowed, |row| {
                     row.child(Button::new(("agent-revoke", index)).label("Stop Allowing").xsmall().ghost().on_click(cx.listener({
                         let principal = principal.clone();

@@ -124,6 +124,9 @@ impl Host {
     pub fn invoke(
         &self, request: &v1::InvokeCommandRequest, cancel: CancellationToken, deadline: tokio::time::Instant,
     ) -> Result<tokio::task::JoinHandle<Result<v1::InvokeCommandResponse>>> {
+        if cancel.is_cancelled() || !self.active.live() {
+            return Err(Error::Cancelled);
+        }
         let permit = self.slot.clone().try_acquire_owned().map_err(|_| Error::Busy)?;
         let surface = match request.surface() {
             v1::Surface::Slash => crate::Surface::Slash,
@@ -148,11 +151,13 @@ impl Host {
         let entries = self.entries.clone();
         let encoded = request.encode_to_vec();
         Ok(tokio::spawn(async move {
-            let _permit = permit;
+            // Keep this host drainable independently of the manager's package permit.
+            let permit = Arc::new(permit);
             let mut command = operations::Invocation {
                 active: active.clone(),
                 cancel: cancel.clone(),
                 deadline,
+                permit: Arc::downgrade(&permit),
                 settings: Default::default(),
             };
             let interrupted = async {
@@ -168,7 +173,7 @@ impl Host {
             command.settings = tokio::select! {
                 biased;
                 reason = &mut interrupted => return Err(reason),
-                projected = command.project(&entries) => projected?,
+                projected = command.project(&entries) => Arc::new(projected?),
             };
             let _callbacks = cancel.clone().drop_guard();
             let mut context = CallContext::default();

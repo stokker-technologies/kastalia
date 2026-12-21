@@ -73,6 +73,13 @@ pub(crate) struct Embedded {
 
 /* === Implementations === */
 
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        // GPUI may destroy the jobs future after the next workspace has opened.
+        self.host.cancel();
+    }
+}
+
 impl Outliner {
     /// Replace the queue on every graph switch, including in-memory and offline workspaces.
     pub(crate) fn serve(&mut self, window: &mut Window, cx: &mut Context<Self>) {

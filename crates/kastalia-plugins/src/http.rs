@@ -72,7 +72,9 @@ impl<'de> Visitor<'de> for Fields<'_> {
 
 /* === Public Functions === */
 
-pub(crate) async fn post(grants: &[Network], request: HttpPostJsonRequest) -> Result<HttpPostJsonResponse> {
+pub(crate) async fn post(
+    grants: &[Network], request: HttpPostJsonRequest, check: impl FnOnce() -> Result<()>,
+) -> Result<HttpPostJsonResponse> {
     let grant = grants
         .iter()
         .find(|g| g.host == request.host && u32::from(g.port) == request.port && g.methods == [Method::Post] && scheme(g) == request.scheme)
@@ -81,7 +83,7 @@ pub(crate) async fn post(grants: &[Network], request: HttpPostJsonRequest) -> Re
         return Err(Error::Denied("HTTP request exceeds 12 MiB"));
     }
     validate(&request.json, grant)?;
-    tokio::time::timeout(TIMEOUT, send(grant, request.json)).await.map_err(|_| Error::Timeout)?
+    tokio::time::timeout(TIMEOUT, send(grant, request.json, check)).await.map_err(|_| Error::Timeout)?
 }
 
 /* === Private Functions === */
@@ -111,7 +113,7 @@ fn failure(error: reqwest::Error) -> Error {
     if error.is_timeout() { Error::Timeout } else { Error::Unavailable("HTTP endpoint".into()) }
 }
 
-async fn send(grant: &Network, json: Vec<u8>) -> Result<HttpPostJsonResponse> {
+async fn send(grant: &Network, json: Vec<u8>, check: impl FnOnce() -> Result<()>) -> Result<HttpPostJsonResponse> {
     let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -136,8 +138,10 @@ async fn send(grant: &Network, json: Vec<u8>) -> Result<HttpPostJsonResponse> {
             .ok_or(Error::Denied("no non-loopback address"))?;
         client = client.resolve(&grant.host, address);
     }
-    let mut response =
-        client.build().map_err(failure)?.post(url).header("content-type", "application/json").body(json).send().await.map_err(failure)?;
+    let request = client.build().map_err(failure)?.post(url).header("content-type", "application/json").body(json);
+    // Validation and DNS may have outlived the workspace that granted the request.
+    check()?;
+    let mut response = request.send().await.map_err(failure)?;
     if response.status().is_redirection() || response.headers().contains_key("content-encoding") {
         return Err(Error::Denied("HTTP redirect or encoded body"));
     }
@@ -188,6 +192,8 @@ mod tests {
             port: port.into(),
             json: br#"{"action":"version"}"#.to_vec(),
         };
+        assert!(matches!(post(&grants, valid.clone(), || Err(Error::Cancelled)).await, Err(Error::Cancelled)));
+        let post = |request| post(&grants, request, || Ok(()));
         for json in [
             r#"{"action":"multi"}"#,
             r#"{"action":"sync"}"#,
@@ -202,7 +208,7 @@ mod tests {
                 json: json.as_bytes().to_vec(),
                 ..valid.clone()
             };
-            assert!(matches!(post(&grants, request).await, Err(Error::Denied(_))), "{json}");
+            assert!(matches!(post(request).await, Err(Error::Denied(_))), "{json}");
         }
         for request in [
             HttpPostJsonRequest { port: valid.port + 1, ..valid.clone() },
@@ -216,7 +222,7 @@ mod tests {
                 ..valid.clone()
             },
         ] {
-            assert!(matches!(post(&grants, request).await, Err(Error::Denied(_))));
+            assert!(matches!(post(request).await, Err(Error::Denied(_))));
         }
         let server = std::thread::spawn(move || {
             for reply in [
@@ -248,13 +254,13 @@ mod tests {
                 write!(socket, "HTTP/1.1 {reply}").unwrap();
             }
         });
-        let response = post(&grants, valid.clone()).await.unwrap();
+        let response = post(valid.clone()).await.unwrap();
         assert_eq!(response.status, 200);
         assert_eq!(response.json, b"{}");
         for _ in 0..3 {
-            assert!(matches!(post(&grants, valid.clone()).await, Err(Error::Denied(_))));
+            assert!(matches!(post(valid.clone()).await, Err(Error::Denied(_))));
         }
-        assert!(matches!(post(&grants, valid).await, Err(Error::Denied("HTTP response exceeds 4 MiB"))));
+        assert!(matches!(post(valid).await, Err(Error::Denied("HTTP response exceeds 4 MiB"))));
         server.join().unwrap();
     }
 }

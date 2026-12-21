@@ -11,7 +11,7 @@
 
 /* === Imports === */
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use harmos_protocol::model;
 use harmos_runtime::guest::PluginScope;
@@ -20,7 +20,7 @@ use kastalia_engine::{Access, Graph, Outcome, host::PluginOrigin, service};
 use kastalia_protocol::graph::v1 as graph;
 use kastalia_protocol::plugin::{DESCRIPTORS, v1};
 use prost::Message;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::Manifest;
@@ -50,6 +50,7 @@ macro_rules! operations {
                         let command = authorize(&context, Self::ID)?;
                         let result = tokio::select! {
                             biased;
+                            _ = tokio::time::sleep_until(command.deadline) => Err(Error::Timeout),
                             _ = command.cancel.cancelled() => Err(Error::Cancelled),
                             _ = command.active.cancelled.cancelled() => Err(Error::Cancelled),
                             _ = command.active.services.queue.closed() => Err(Error::Cancelled),
@@ -99,12 +100,17 @@ graph_call!(set_content, Write, SetContentRequest, SetContentResponse);
 
 /* === Structs === */
 
+#[derive(Clone)]
 pub(crate) struct Invocation {
     pub active: Arc<Activation>,
     pub cancel: CancellationToken,
     pub deadline: tokio::time::Instant,
-    pub settings: v1::GetSettingsResponse,
+    pub settings: Arc<v1::GetSettingsResponse>,
+    pub permit: Weak<OwnedSemaphorePermit>,
 }
+
+/// Long evaluations should check for interruption between stages and bound I/O by the deadline.
+pub struct EvaluationContext<'a>(&'a Invocation);
 
 pub(crate) struct Activation {
     pub manifest: Manifest,
@@ -147,6 +153,16 @@ impl Activation {
     }
 }
 
+impl EvaluationContext<'_> {
+    pub fn deadline(&self) -> tokio::time::Instant {
+        self.0.deadline
+    }
+
+    pub fn check(&self) -> Result<()> {
+        self.0.check(EvaluateAnkiNotes::ID)
+    }
+}
+
 impl Invocation {
     fn check(&self, id: &str) -> Result<()> {
         if !allowed(&self.active.manifest, id) {
@@ -159,6 +175,22 @@ impl Invocation {
             return Err(Error::Cancelled);
         }
         Ok(())
+    }
+
+    async fn blocking<R: Send + 'static>(
+        &self, id: &'static str, work: impl FnOnce(&Invocation) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let permit = self.permit.upgrade().ok_or(Error::Cancelled)?;
+        let command = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // Dropping the join handle cannot interrupt a synchronous read or evaluator.
+            let _permit = permit;
+            command.check(id)?;
+            let result = work(&command);
+            command.check(id)?;
+            result
+        })
+        .await?
     }
 
     async fn job<R: Send + 'static>(
@@ -274,12 +306,12 @@ async fn list_children(command: &Invocation, id: &'static str, request: graph::L
         .await
 }
 
-async fn post(command: &Invocation, _: &str, request: v1::HttpPostJsonRequest) -> Result<v1::HttpPostJsonResponse> {
-    crate::http::post(&command.active.manifest.permissions.network, request).await
+async fn post(command: &Invocation, id: &str, request: v1::HttpPostJsonRequest) -> Result<v1::HttpPostJsonResponse> {
+    crate::http::post(&command.active.manifest.permissions.network, request, || command.check(id)).await
 }
 
 async fn get_settings(command: &Invocation, _: &str, _: v1::GetSettingsRequest) -> Result<v1::GetSettingsResponse> {
-    Ok(command.settings.clone())
+    Ok((*command.settings).clone())
 }
 
 async fn get_own(command: &Invocation, id: &'static str, request: v1::GetOwnPropertiesRequest) -> Result<v1::GetOwnPropertiesResponse> {
@@ -311,7 +343,7 @@ async fn attachment(command: &Invocation, id: &'static str, request: v1::ReadAtt
             Ok((file, read, request))
         })
         .await?;
-    let data = tokio::task::spawn_blocking(read).await??;
+    let data = command.blocking(id, move |_| Ok(read()?)).await?;
     let file = command
         .job(id, Access::Read, move |graph, _| {
             if graph.attachment(&request).as_ref().ok() != Some(&file) {
@@ -345,26 +377,25 @@ async fn evaluate(command: &Invocation, id: &'static str, request: v1::EvaluateA
             Ok((graph.workspace_mut()?.revision(), inputs))
         })
         .await?;
-    let evaluator = command.active.services.evaluator.clone();
-    let cancel = command.cancel.clone();
-    let notes = tokio::task::spawn_blocking(move || {
-        inputs
-            .into_iter()
-            .map(|(block, input)| {
-                if cancel.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                let result = input.ok_or_else(|| "block not found".to_string()).and_then(|input| evaluator.evaluate(&input));
-                let mut note = result.unwrap_or_else(|error| v1::AnkiNote {
-                    typst_error: Some(error),
-                    ..Default::default()
-                });
-                note.block = block;
-                Ok(note)
-            })
-            .collect::<Result<Vec<_>>>()
-    })
-    .await??;
+    let notes = command
+        .blocking(id, move |worker| {
+            let context = EvaluationContext(worker);
+            let evaluator = &worker.active.services.evaluator;
+            inputs
+                .into_iter()
+                .map(|(block, input)| {
+                    context.check()?;
+                    let result = input.ok_or_else(|| "block not found".to_string()).and_then(|input| evaluator.evaluate(&input, &context));
+                    let mut note = result.unwrap_or_else(|error| v1::AnkiNote {
+                        typst_error: Some(error),
+                        ..Default::default()
+                    });
+                    note.block = block;
+                    Ok(note)
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .await?;
     Ok(v1::EvaluateAnkiNotesResponse { revision, notes })
 }
 
@@ -527,6 +558,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     struct Owner {
+        permit: Arc<OwnedSemaphorePermit>,
         graph: Graph<'static>,
         jobs: Jobs,
         generation: Arc<AtomicU64>,
@@ -564,10 +596,19 @@ mod tests {
             cancelled: Default::default(),
         });
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let permit = Arc::new(Arc::new(tokio::sync::Semaphore::new(1)).try_acquire_owned().unwrap());
         (
-            Owner { graph, jobs, generation, rt, notices },
+            Owner {
+                graph,
+                jobs,
+                generation,
+                rt,
+                notices,
+                permit: permit.clone(),
+            },
             Invocation {
                 active,
+                permit: Arc::downgrade(&permit),
                 settings: Default::default(),
                 cancel: Default::default(),
                 deadline: tokio::time::Instant::now() + crate::host::DEADLINE,
@@ -693,6 +734,71 @@ mod tests {
     }
 
     #[test]
+    fn workspace_cancellation() {
+        let (mut owner, mut invocation, _) = fixture(UnavailableEvaluator);
+        let manifest = Manifest::parse(include_str!("../../../sdk/plugin-rust/examples/plugin.toml")).unwrap();
+        Arc::get_mut(&mut invocation.active).unwrap().manifest.permissions.network = manifest.permissions.network;
+        invocation.check(HttpPostJson::ID).unwrap();
+        let queue = invocation.active.services.queue.clone();
+        let mut pending = Box::pin(
+            invocation.job(SetOwnProperties::ID, Access::Write, |_, _| -> Result<()> { panic!("retired queue executed a write") }),
+        );
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        let mut closed = Box::pin(queue.closed());
+        assert!(closed.as_mut().poll(&mut cx).is_pending());
+        queue.cancel();
+        // The GPUI task still owns its receiver, and even the workspace is unchanged.
+        assert!(closed.as_mut().poll(&mut cx).is_ready());
+        assert!(matches!(invocation.check(HttpPostJson::ID), Err(Error::Cancelled)));
+        owner.jobs.try_next().unwrap().run(&mut owner.graph);
+        assert!(matches!(owner.rt.block_on(pending), Err(Error::Cancelled)));
+        assert!(owner.rt.block_on(queue.run("agent:test".into(), Access::Read, |_| ())).is_none());
+        assert!(owner.jobs.try_next().is_none());
+    }
+
+    #[test]
+    fn worker_admission() {
+        let (owner, mut invocation, _) = fixture(UnavailableEvaluator);
+        let read = |_: &Invocation| -> Result<()> { panic!("unauthorized attachment read") };
+        invocation.deadline = tokio::time::Instant::now();
+        assert!(matches!(owner.rt.block_on(invocation.blocking(ReadAttachment::ID, read)), Err(Error::Timeout)));
+        invocation.deadline += crate::host::DEADLINE;
+        invocation.active.revoke();
+        assert!(matches!(owner.rt.block_on(invocation.blocking(ReadAttachment::ID, read)), Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn cancelled_worker_drains() {
+        let (owner, invocation, _) = fixture(UnavailableEvaluator);
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let mut work = Box::pin(invocation.blocking(EvaluateAnkiNotes::ID, move |worker| {
+            let context = EvaluationContext(worker);
+            context.check()?;
+            started.send(()).unwrap();
+            blocked.recv().unwrap();
+            finished.send(context.check()).unwrap();
+            Ok(())
+        }));
+        owner.rt.block_on(async {
+            tokio::select! {
+                ready = waiting => ready.unwrap(),
+                result = &mut work => panic!("worker ended early: {result:?}"),
+            }
+        });
+        invocation.cancel.cancel();
+        drop(work);
+        let slot = owner.permit.semaphore().clone();
+        drop(owner.permit);
+        assert!(slot.try_acquire().is_err());
+        release.send(()).unwrap();
+        assert!(matches!(owner.rt.block_on(done).unwrap(), Err(Error::Cancelled)));
+        let _idle = owner.rt.block_on(slot.acquire()).unwrap();
+    }
+
+    #[test]
     fn stale_attachment() {
         let (mut owner, invocation, block) = fixture(UnavailableEvaluator);
         let file = owner.graph.attach(block, "note.txt", b"abc").unwrap();
@@ -718,7 +824,9 @@ mod tests {
     struct Fake;
 
     impl AnkiEvaluator for Fake {
-        fn evaluate(&self, block: &kastalia_engine::model::BlockInfo) -> std::result::Result<v1::AnkiNote, String> {
+        fn evaluate(
+            &self, block: &kastalia_engine::model::BlockInfo, _: &EvaluationContext<'_>,
+        ) -> std::result::Result<v1::AnkiNote, String> {
             Ok(v1::AnkiNote {
                 model: block.content.clone(),
                 fingerprint: vec![42; 32],
