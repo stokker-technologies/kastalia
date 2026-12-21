@@ -7,8 +7,30 @@ with an AnkiConnect probe. PR 2 adds a headless development host behind
 and separates personal and external history. PR 4 adds synced graph preferences,
 device-local credentials and the `GetSettings` handler. PR 5 connects host
 operations to the open workspace and the network. PR 6 and PR 7 add the
-desktop UI described in [Desktop](#desktop). The default Anki evaluator returns
-an error for each block until the Typst worker is available.
+desktop UI described in [Desktop](#desktop). The desktop host evaluates
+[Anki notes](typst.md#anki-notes) in the sandboxed Typst worker.
+
+## Anki Bridge
+
+Build the [Anki Bridge](../plugins/anki/README.md) with `mise run plugin:anki`.
+Install `plugins/anki-bridge.kastalia-plugin` from Cargo's target directory
+(default `target/`) in Developer Mode. Open Anki with AnkiConnect and use
+**Send to Anki** on a block, selection or page.
+The guest uses the host's evaluated Typst notes and keeps per-device links
+in its own properties. Both local and synced IDs require a matching model
+and a match on the saved fields or first field. Multi-card positions also
+require the source first field to match. Searches exclude subdecks and each
+Anki note can be claimed only once per send. Media uploads preserve existing
+files. AnkiConnect responses can be up to 4 MiB.
+
+The bridge bases receipt writes on the evaluation revision. On a stale
+write it re-evaluates the block and checks the fingerprints and local link
+before retrying the write. An edited block gets a **Changed** badge. A
+block without notes loses its sync badge. A stale badge update for a
+deleted block does not interrupt the rest of the command.
+
+Run `cargo nextest run -p kastalia-plugin-anki` for native tests without
+Anki or a Wasm target.
 
 ## Try the Rust guest
 
@@ -123,7 +145,6 @@ reflected messages under `plugin-host` and typed Harmos operations under `plugin
 The generator writes the host descriptor set to `v1.bin` and the types reachable
 from each guest message to `sdk.bin`. This keeps guest registration within the
 packaging fuel budget as the catalog grows. Regenerate both files together.
-The Anki evaluator will settle the detailed field and speech semantics.
 
 ## Grants
 
@@ -322,11 +343,31 @@ Harmos requires the `host.v1` executor segment. Register dependencies such as
 service messages and implementations. General graph access does not include
 raw log, path, file or private property operations.
 
-`Manager::open_with_evaluator` accepts a host implementation of `AnkiEvaluator`.
-It receives immutable block snapshots off the GUI thread. An evaluator can
-call `EvaluationContext::check` between stages and use `deadline` to bound waits.
-Responses preserve input order, individual errors, the evaluator’s fingerprint and
-the revision of the snapshot. Use that revision for a guarded bookkeeping edit.
+The desktop uses `Manager::open_with_evaluator` to pass an `AnkiEvaluator`.
+It receives a batch of immutable block snapshots off the GUI thread, calls
+`EvaluationContext::check` between stages and bounds worker waits by `deadline`.
+Each batch uses one snapshot of the open graph's Typst project. The worker
+evaluates the same snippets the outline draws and imports the effective
+`/anki.typ` after the libraries. Whole-block layouts, embeds and
+fences bypass inline evaluation. While a reload is pending, incomplete or
+failed, every block reports a sync error until a complete project is ready.
+The worker and host each budget 4 MiB for note data, including field names,
+values, tags, speech and estimated container overhead. Cached results count
+on every use. An overflow produces a block error before protobuf expansion.
+
+`EvaluateAnkiNotes` returns notes in request order and, within each block,
+in document order. A block without notes contributes nothing. A missing
+block or a Typst error contributes one entry with the requested block id
+and `typst_error`, replacing any notes from that block. The response includes
+the graph snapshot's revision for a guarded bookkeeping edit.
+
+Each note's `card_key` is its zero-based position in the block as decimal
+text (`"0"`, `"1"`, …). Reordering notes changes which note occupies each key.
+The SHA-256 fingerprint covers the built-in Typst helpers, the project
+fingerprint, the original block source and the card position. Fields contain
+Anki HTML limited to text,
+`<b>`, `<i>`, `<br>` and escaped entities. The `speak` list contains one
+plain-text utterance when supplied and is empty otherwise.
 
 Each notice carries a graph id, package and activation generation. After
 `is_current`, key badge updates by graph, package and block. Apply the

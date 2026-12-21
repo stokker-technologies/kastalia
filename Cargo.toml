@@ -10,7 +10,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "sdk/rust", "sdk/plugin-rust"]
+members = ["crates/*", "plugins/anki", "sdk/rust", "sdk/plugin-rust"]
 default-members = ["crates/kastalia-gui"]
 
 # === Workspace Package === #
@@ -59,6 +59,7 @@ kastalia = { path = "sdk/rust" }
 # The Guest SDK Shares the Managed State and Storage Pin.
 harmos = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-operations = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
+harmos-packaging = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-protocol = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-storage = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }

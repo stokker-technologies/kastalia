@@ -308,13 +308,14 @@ impl Outliner {
         let registration = std::fs::canonicalize(&path).unwrap_or(path).display().to_string();
         let (data, settings, host) = (self.data_dir.clone(), self.workspace.plugin_settings(), host.clone());
         let developer = self.settings.plugin_developer_mode;
+        let evaluator = self.snippets.evaluator();
         self.plugins.state = State::Starting;
         let task = cx.spawn_in(window, async move |this, cx| {
             if let Some(opening) = opening {
                 opening.await;
             }
             close(previous, cx).await;
-            let opened = Manager::open(data, registration, settings, host, developer).await;
+            let opened = Manager::open_with_evaluator(data, registration, settings, host, developer, evaluator).await;
             let stale = this.update_in(cx, |this, window, cx| this.plugins_opened(generation, opened, window, cx));
             if let Ok(Some(stale)) = stale {
                 close(Some(Rc::new(stale)), cx).await;

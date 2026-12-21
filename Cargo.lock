@@ -5064,6 +5064,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "harmos-packaging"
+version = "0.1.35"
+source = "git+https://github.com/stokker-technologies/harmos?rev=a47d4a11c5dc2a81698a49860ee65af0b55b1f44#a47d4a11c5dc2a81698a49860ee65af0b55b1f44"
+dependencies = [
+ "harmos-domain",
+ "harmos-operations",
+ "harmos-protocol",
+ "harmos-runtime",
+ "notify 8.2.2",
+ "process-wrap",
+ "prost",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wasm-encoder",
+ "wasmparser 0.258.3",
+ "wit-component",
+]
+
+[[package]]
 name = "harmos-protocol"
 version = "0.1.35"
 source = "git+https://github.com/stokker-technologies/harmos?rev=a47d4a11c5dc2a81698a49860ee65af0b55b1f44#a47d4a11c5dc2a81698a49860ee65af0b55b1f44"
@@ -6634,6 +6660,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -6743,6 +6770,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kastalia-plugin-anki"
+version = "0.1.9"
+dependencies = [
+ "base64 0.22.1",
+ "harmos",
+ "kastalia-plugin",
+ "kastalia-plugins",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "kastalia-plugins"
 version = "0.1.9"
 dependencies = [
@@ -6750,6 +6790,7 @@ dependencies = [
  "getrandom 0.4.4",
  "harmos",
  "harmos-operations",
+ "harmos-packaging",
  "harmos-protocol",
  "harmos-runtime",
  "harmos-storage",
@@ -7849,6 +7890,18 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
 
 [[package]]
 name = "nix"
@@ -9521,6 +9574,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "10.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89291549ac1d51b93677833a3de18d4ad0bc97b25cbea8a7b3dc5377c3990dab"
+dependencies = [
+ "indexmap",
+ "nix 0.31.4",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -15867,7 +15931,7 @@ dependencies = [
  "indexmap",
  "libc",
  "memchr",
- "nix",
+ "nix 0.32.0",
  "typed-path",
  "windows-sys 0.101.0",
  "zeroize",

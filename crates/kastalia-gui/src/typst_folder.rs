@@ -102,8 +102,11 @@ impl Outliner {
     /// Starts following the open graph's folder and the person's, replacing the previous graph's.
     pub(crate) fn follow_typst_folders(&mut self, cx: &mut Context<Self>) {
         self.typst = TypstFolder::default();
-        self.snippets.set_project(Arc::default());
-        let (Some(graph), Some(user)) = (self.graph_typst_folder(), self.user_typst_folder()) else { return };
+        self.snippets.reset_project();
+        let (Some(graph), Some(user)) = (self.graph_typst_folder(), self.user_typst_folder()) else {
+            self.snippets.set_project(self.typst.project.clone(), true);
+            return;
+        };
         // Watching Wakes the App From Another Thread, Which GPUI's Test Scheduler Refuses.
         if !cfg!(test) {
             self.watch_typst_folders(&graph, &user, cx);
@@ -137,6 +140,7 @@ impl Outliner {
         if self.graph_typst_folder().is_none() || self.config_dir.is_none() {
             return;
         }
+        self.snippets.project_pending();
         self.typst.scheduled = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |this, cx| this.refresh_typst(cx)).ok();
@@ -153,6 +157,8 @@ impl Outliner {
     /// A change that arrives during a pass starts another once it ends.
     fn refresh_typst(&mut self, cx: &mut Context<Self>) {
         let Some(user) = self.user_typst_folder().filter(|_| self.graph_typst_folder().is_some()) else { return };
+        self.snippets.project_pending();
+        self.typst.scheduled = None;
         if self.typst.pass.is_some() {
             self.typst.again = true;
             return;
@@ -197,8 +203,8 @@ impl Outliner {
                 self.typst.loaded = report.pending.is_empty();
                 if project.fingerprint() != self.typst.project.fingerprint() {
                     self.typst.project = Arc::new(project);
-                    self.snippets.set_project(self.typst.project.clone());
                 }
+                self.snippets.set_project(self.typst.project.clone(), self.typst.loaded && !again && self.typst.scheduled.is_none());
                 self.typst.waits = if report.pending.is_empty() { 0 } else { self.typst.waits + 1 };
                 if self.typst.waits > 0 {
                     let wait = RETRY * 2u32.pow((self.typst.waits - 1).min(4));

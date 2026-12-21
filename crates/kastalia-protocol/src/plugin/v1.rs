@@ -95,13 +95,13 @@ pub struct AnkiNote {
     /// Target deck.
     #[prost(string, tag = "3")]
     pub deck: ::prost::alloc::string::String,
-    /// Evaluated field values by model field name.
+    /// Anki HTML by field name, limited to text, bold, italic, line breaks and entities.
     #[prost(map = "string, string", tag = "4")]
     pub fields: ::std::collections::HashMap<
         ::prost::alloc::string::String,
         ::prost::alloc::string::String,
     >,
-    /// Fields to speak, in order.
+    /// One plain-text utterance when supplied, otherwise empty.
     #[prost(string, repeated, tag = "5")]
     pub speak: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// Anki tags.
@@ -110,17 +110,17 @@ pub struct AnkiNote {
     /// Evaluation failure for this block only.
     #[prost(string, optional, tag = "7")]
     pub typst_error: ::core::option::Option<::prost::alloc::string::String>,
-    /// Opaque digest covering evaluated inputs.
+    /// SHA-256 covering the project fingerprint, block source and card position.
     #[prost(bytes = "vec", tag = "8")]
     pub fingerprint: ::prost::alloc::vec::Vec<u8>,
-    /// Stable card key within the block.
+    /// Zero-based decimal position within the block.
     #[prost(string, tag = "9")]
     pub card_key: ::prost::alloc::string::String,
 }
 /// Results in request order.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct EvaluateAnkiNotesResponse {
-    /// Evaluations including individual failures.
+    /// Zero or more notes per block in document order, or one entry with typst_error.
     #[prost(message, repeated, tag = "1")]
     pub notes: ::prost::alloc::vec::Vec<AnkiNote>,
     /// Revision of the captured inputs.

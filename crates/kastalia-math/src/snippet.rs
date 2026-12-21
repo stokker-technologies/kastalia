@@ -343,8 +343,9 @@ impl Snippets {
     fn run(&self, input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
         let output = run_worker(&self.worker, input, timeout)?;
         // The test harness prints its own banner before the child writes a zero byte.
-        #[cfg(test)]
-        let output = output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default().to_vec();
+        if self.worker.get(1).is_some_and(|arg| arg.as_os_str() == "--exact") {
+            return Ok(output.splitn(2, |byte| *byte == 0).nth(1).unwrap_or_default().to_vec());
+        }
         Ok(output)
     }
 
@@ -459,6 +460,10 @@ impl World for Sheet<'_> {
 
 /// Runs a Typst worker with bounded wall time. PDF export shares this pipe and termination path.
 pub fn run_worker(worker: &[PathBuf], input: Vec<u8>, timeout: Duration) -> Result<Vec<u8>> {
+    if timeout.is_zero() {
+        return Err(Error::Timeout);
+    }
+    let deadline = Instant::now() + timeout;
     let failed = |error: std::io::Error| Error::Worker(error.to_string());
     let (program, args) = worker.split_first().ok_or_else(|| Error::Worker("no worker program".into()))?;
     let mut command = Command::new(program);
@@ -475,7 +480,6 @@ pub fn run_worker(worker: &[PathBuf], input: Vec<u8>, timeout: Duration) -> Resu
         let mut output = Vec::new();
         stdout.read_to_end(&mut output).map(|_| output)
     });
-    let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(failed)? {
             break status;

@@ -459,12 +459,7 @@ pub fn segments(source: &str, palette: &Palette, math: &Math, snippets: &Snippet
     let mut typeset = false;
     for inline in inlines {
         // A Snippet Runs Typst Code, So Only the Sandboxed Worker Typesets It.
-        let snippet = match (inline.kind == InlineKind::Typst, inline.style.math) {
-            (true, _) => Some(inline.text.clone()),
-            (false, true) if kastalia_math::has_code(&inline.text) => Some(format!("${}$", inline.text)),
-            _ => None,
-        };
-        if let Some(snippet) = snippet {
+        if let Some(snippet) = snippet::source(&inline) {
             typeset = true;
             match snippets.state(&snippet, palette.ink, scale) {
                 snippet::State::Ready(mut shown) => {
