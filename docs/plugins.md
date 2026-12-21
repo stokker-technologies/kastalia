@@ -6,9 +6,9 @@ with an AnkiConnect probe. PR 2 adds a headless development host behind
 `kastalia-plugins/runtime`. PR 3 adds the engine API for [own properties](#properties-and-history)
 and separates personal and external history. PR 4 adds synced graph preferences,
 device-local credentials and the `GetSettings` handler. PR 5 connects host
-operations to the open workspace and the network. The GUI owns the queue
-but does not yet load plugins. The default Anki evaluator returns an error
-for each block until the Typst worker is available.
+operations to the open workspace and the network. PR 6 and PR 7 add the
+desktop UI described in [Desktop](#desktop). The default Anki evaluator returns
+an error for each block until the Typst worker is available.
 
 ## Try the Rust guest
 
@@ -182,6 +182,36 @@ package id. The registry keychain holds one credential per local registration,
 graph and plugin installation. Check the returned `Saved` to warn when only
 session storage is available. Uninstall attempts deletion and reports cleanup
 failures. A fresh install gets a new key. No guest operation exposes the secret.
+
+## Desktop
+
+The app opens one `Manager` for each graph saved on this device, keyed by the
+graph database's canonical path, and closes it before the next graph's opens.
+In-memory graphs and tests open none.
+
+**Settings › Plugins** holds a per-device Developer Mode switch, off by default.
+Unsigned plugins install and run only while it is on. Install accepts a plugin
+folder or a `.kastalia-plugin` file. Each plugin row has an on/off switch and a
+menu with Review Permissions, Reload, Revoke Permissions and Uninstall.
+
+Turning on a plugin whose release this device has not approved opens
+**Allow “Name”?**. It lists every permission, the exact network destination and
+the allowed action values, then approves exactly the release digest shown.
+Uninstall removes the plugin, its grant and its credential from this device.
+Data the plugin stored in the graph stays. A reinstall gets a new device key.
+
+Commands of running plugins appear in the slash menu (`Plugins` group), the
+command palette (`Plugins › Name`) and the page menu, each only on its declared
+surfaces. Built-in slash names and aliases win collisions. A command receives
+the focused block, the selection, the page and the revision read before focus
+moves. It does not run if the edited text could not be saved.
+
+Each plugin's settings follow its installed list in Settings. Flags use a
+switch, text and integers use a field that saves on Enter or blur, and a reset
+restores the manifest default. A copy that cannot edit the project shows them
+read-only. Badges show as labelled pills at the end of a block's first line.
+Their hover text names the plugin. A new activation replaces them. Messages
+appear as notifications and are not shown while the app is locked.
 
 ## Runtime and lifecycle
 
