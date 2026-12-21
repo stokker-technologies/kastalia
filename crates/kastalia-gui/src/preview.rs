@@ -9,7 +9,8 @@
 
 // Hover previews: resting the pointer on a page link or tag for a moment shows a card beside it
 // with the page's title and its first blocks, so a reference can be read without leaving the page.
-// The card follows the link it was opened from and closes as soon as the pointer leaves it.
+// The card follows the link it was opened from and closes as soon as the pointer leaves the link's
+// text run, wherever it goes next: another run, the gaps between blocks, the card or the sidebar.
 
 /* === Modules === */
 
@@ -51,6 +52,8 @@ const WIDTH: f32 = 380.;
 pub struct Preview {
     /// The text run the link is in, by block and run, so leaving that run closes the preview.
     pub run: (NodeId, u64),
+    /// Where that run is drawn in the window; the pointer moving outside it closes the preview.
+    pub bounds: Bounds<Pixels>,
     pub title: String,
     pub position: Point<Pixels>,
     pub shown: bool,
@@ -66,7 +69,8 @@ pub struct Preview {
 impl Outliner {
     /// Follows the pointer over a run: a link starts its preview's wait; anything else closes it.
     pub(crate) fn hover_link(
-        &mut self, run: (NodeId, u64), title: Option<String>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, run: (NodeId, u64), bounds: Bounds<Pixels>, title: Option<String>, position: Point<Pixels>, window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         match title {
             Some(title) => {
@@ -86,6 +90,7 @@ impl Outliner {
                 let was_shown = self.link_preview.as_ref().is_some_and(|preview| preview.shown);
                 self.link_preview = Some(Preview {
                     run,
+                    bounds,
                     title,
                     position,
                     shown: false,
@@ -113,8 +118,43 @@ impl Outliner {
         }
     }
 
+    /// Closes the preview once the pointer is outside the run its link is in. A run only hears the
+    /// pointer while it is over it, so leaving it is caught here, for every move in the window.
+    pub(crate) fn pointer_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.link_preview.as_ref().is_some_and(|preview| !preview.bounds.contains(&position)) {
+            self.close_preview(cx);
+        }
+    }
+
+    /// While a link is hovered, a watcher that closes its preview when the pointer leaves the link's
+    /// run or the page scrolls, and once the pointer has rested, the card itself.
+    pub(crate) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.link_preview.as_ref()?;
+        let watcher = cx.entity().downgrade();
+        let watch = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = watcher.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved.update(cx, |this, cx| this.pointer_moved(event.position, cx)).ok();
+                    }
+                });
+                let scrolled = watcher.clone();
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        scrolled.update(cx, |this, cx| this.close_preview(cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+        Some(div().absolute().size_0().child(watch).children(self.render_link_card(cx)).into_any_element())
+    }
+
     /// The card of the link under the pointer, once it has rested there.
-    pub(crate) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(crate) fn render_link_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let preview = self.link_preview.as_ref().filter(|preview| preview.shown)?;
         let palette = self.palette;
         let index = self.workspace.index();

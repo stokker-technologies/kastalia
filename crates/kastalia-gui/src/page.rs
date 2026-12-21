@@ -881,7 +881,7 @@ impl Outliner {
                     _ => None,
                 };
                 if !preview {
-                    this.hover_link(run, title, event.position, window, cx);
+                    this.hover_link(run, hover_layout.bounds(), title, event.position, window, cx);
                 }
                 let wanted = if over { Some(run) } else { this.link_hover.filter(|current| *current != run) };
                 if wanted != this.link_hover {

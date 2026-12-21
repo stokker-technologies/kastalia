@@ -3194,18 +3194,37 @@ pub(crate) mod tests {
             first
         });
         let run = (block, 7);
-        act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.hover_link(run, Some("odyssey".into()), gpui_kit::point(px(40.), px(40.)), window, cx))
-        });
+        let bounds = gpui_kit::Bounds::new(gpui_kit::point(px(20.), px(30.)), gpui_kit::size(px(300.), px(20.)));
+        let hover = |cx: &mut TestAppContext, title: Option<&str>, x: f32, y: f32| {
+            let title = title.map(str::to_owned);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| this.hover_link(run, bounds, title, gpui_kit::point(px(x), px(y)), window, cx))
+            });
+        };
+        hover(cx, Some("odyssey"), 40., 40.);
         outliner.read_with(cx, |this, _| assert!(!this.link_preview.as_ref().unwrap().shown, "the card waits for the pointer to rest"));
         cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
         outliner.read_with(cx, |this, _| assert!(this.link_preview.as_ref().unwrap().shown));
-        outliner.update(cx, |this, cx| assert!(this.render_link_preview(cx).is_some(), "the card is drawn"));
-        act(window, cx, |window, cx| {
-            outliner.update(cx, |this, cx| this.hover_link(run, None, gpui_kit::point(px(400.), px(400.)), window, cx))
-        });
-        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "leaving the link closes it"));
+        outliner.update(cx, |this, cx| assert!(this.render_link_card(cx).is_some(), "the card is drawn"));
+        hover(cx, None, 60., 40.);
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "moving off the link within its run closes it"));
+
+        // Leaving the run for anywhere else, where no run hears the pointer, closes it too.
+        hover(cx, Some("odyssey"), 40., 40.);
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        outliner.update(cx, |this, cx| this.pointer_moved(gpui_kit::point(px(45.), px(42.)), cx));
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.as_ref().unwrap().shown, "moving within the run keeps it"));
+        outliner.update(cx, |this, cx| this.pointer_moved(gpui_kit::point(px(40.), px(400.)), cx));
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "leaving the run closes it"));
+
+        // Leaving before the wait ends means it never shows.
+        hover(cx, Some("odyssey"), 40., 40.);
+        outliner.update(cx, |this, cx| this.pointer_moved(gpui_kit::point(px(400.), px(40.)), cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        outliner.read_with(cx, |this, _| assert!(this.link_preview.is_none(), "a link left early never previews"));
     }
 
     #[gpui_kit::test]
