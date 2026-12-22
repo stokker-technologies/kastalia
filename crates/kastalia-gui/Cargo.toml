@@ -27,7 +27,7 @@ path = "src/main.rs"
 # === Features === #
 
 [features]
-default = ["media"]
+default = ["media", "whisper"]
 media = ["dep:kastalia-media", "dep:tempfile"]
 whisper = ["kastalia-voice/whisper"]
 # Lets an agent or a person drive the running debug app for screenshots: `GPUI_KIT_DRIVER=stdin`.

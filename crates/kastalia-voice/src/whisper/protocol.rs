@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn consecutive_requests() {
         let header = Header {
-            path: "café/model.bin".into(),
+            path: "café/model".into(),
             language: Some("it".into()),
         };
         let mut bytes = Vec::new();

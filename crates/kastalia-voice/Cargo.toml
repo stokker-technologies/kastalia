@@ -23,7 +23,7 @@ publish.workspace = true
 # === Features === #
 
 [features]
-whisper = ["dep:whisper-rs"]
+whisper = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:rustfft", "dep:tokenizers"]
 
 # === Dependencies === #
 
@@ -56,7 +56,11 @@ tempfile = { workspace = true, default-features = true }
 # Parsing
 
 # Audio
-whisper-rs = { workspace = true, optional = true }
+candle-core = { workspace = true, optional = true }
+candle-nn = { workspace = true, optional = true }
+candle-transformers = { workspace = true, optional = true }
+rustfft = { workspace = true, optional = true }
+tokenizers = { workspace = true, optional = true }
 
 # Concurrency
 
@@ -76,6 +80,10 @@ reqwest = { workspace = true, features = ["json"] }
 # === Dev Dependencies === #
 
 # === Target Dependencies === #
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Audio
+candle-transformers = { workspace = true, optional = true, features = ["accelerate"] }
 
 # === Test Targets === #
 
