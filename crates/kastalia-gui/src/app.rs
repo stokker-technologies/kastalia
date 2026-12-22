@@ -4098,11 +4098,15 @@ pub(crate) mod tests {
         };
         let fitted = view(&outliner, cx);
         assert!(fitted.fitted, "the first paint fits the diagram to the board");
-        assert!(fitted.zoom <= 1., "a fit never magnifies");
+        assert!(fitted.zoom <= 1., "a board opens no larger than its content");
         outliner.update(cx, |this, cx| this.zoom_diagram(Some(2.), cx));
         assert!((view(&outliner, cx).zoom - fitted.zoom * 2.).abs() < 1e-3);
         outliner.update(cx, |this, cx| this.zoom_diagram(None, cx));
-        assert_eq!(view(&outliner, cx).zoom, fitted.zoom, "Fit shows all of it again");
+        let filled = view(&outliner, cx);
+        let (width, height) = (400. * filled.zoom, 200. * filled.zoom);
+        assert!(width <= filled.size.0 && height <= filled.size.1, "Fit shows all of it again");
+        assert!(width > filled.size.0 * 0.9 || height > filled.size.1 * 0.9, "and fills the board with it: {filled:?}");
+        outliner.update(cx, |this, cx| this.zoom_diagram(Some(1. / filled.zoom), cx));
 
         // Zoomed In, It Is Drawn Again Sharper; Escape Closes the Board and Leaves the Block As It Was
         outliner.update(cx, |this, cx| this.zoom_diagram(Some(4.), cx));
@@ -5046,5 +5050,38 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
         assert_eq!(drawn(cx).unwrap().items.len(), 1);
         outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
+
+        // The Pointer Draws Beside the Image Too, and Fit Fills the Board With Both.
+        let view = |cx: &mut TestAppContext| outliner.read_with(cx, |this, _| this.sketch.as_ref().unwrap().board.as_ref().unwrap().get());
+        outliner.update(cx, |this, cx| this.zoom_board(None, cx));
+        cx.run_until_parked();
+        let filled = view(cx);
+        assert!(filled.zoom > 1., "a small image fills the board: {filled:?}");
+        act(window, cx, |window, cx| {
+            let surface = window.find("whiteboard-surface").bounds();
+            let on = |x: f32, y: f32| {
+                gpui_kit::point(
+                    surface.origin.x + px(filled.offset.0 + x * filled.zoom),
+                    surface.origin.y + px(filled.offset.1 + y * filled.zoom),
+                )
+            };
+            window.drag(on(50., 20.), on(50., 100.), cx);
+        });
+        let drawing = drawn(cx).unwrap();
+        assert_eq!((drawing.width, drawing.height), (400., 40.), "the image keeps its size");
+        let lowest = drawing.strokes().last().unwrap().points.iter().map(|point| point.y).fold(0., f32::max);
+        assert!((lowest - 100.).abs() < 1., "{lowest}");
+        outliner.update(cx, |this, cx| this.zoom_board(None, cx));
+        assert!(view(cx).zoom <= filled.zoom);
+
+        // The Page Shows the Notes in a Box Around the Picture, Which Keeps Its Shape.
+        act(window, cx, |window, cx| window.press("escape", cx));
+        act(window, cx, |window, _| {
+            let picture = window.find(gpui_kit::SharedString::from(format!("picture-{}", file.id))).bounds();
+            let annotations = window.find(gpui_kit::SharedString::from(format!("annotations-{}", file.id))).bounds();
+            assert_eq!(annotations.origin, picture.origin);
+            assert!(annotations.size.height > picture.size.height * 2.);
+            assert!((picture.size.width.as_f32() / picture.size.height.as_f32() - 10.).abs() < 0.3, "{picture:?}");
+        });
     }
 }

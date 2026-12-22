@@ -861,6 +861,18 @@ mod tests {
         assert_eq!(marked[3], plain[0]);
         assert_eq!(marked[4], plain[1]);
 
+        // Notes Beside the Image Make Room Around It, and the Image Still Has Its Place and Shape.
+        let noted = format!("{body}\npen red 12 -936,100 100,100");
+        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, &noted).unwrap();
+        let noted = compile(document::write(&graph, page).unwrap());
+        assert_eq!(noted.len(), 5);
+        let (photo_at, photo_size) = noted[0];
+        let (ink_at, ink_size) = noted[1];
+        assert!((photo_size.x / photo_size.y - plain[0].1.x / plain[0].1.y).abs() < 1e-3);
+        assert!((ink_size.x / photo_size.x - 5000. / 4000.).abs() < 0.01, "{ink_size:?} around {photo_size:?}");
+        assert!(ink_size.y.approx_eq(photo_size.y) && ink_at.y.approx_eq(photo_at.y));
+        assert!((photo_at.x + photo_size.x).approx_eq(ink_at.x + ink_size.x), "the room is on the left");
+
         // An Image Taller Than the Page Is Shown Whole, and Its Annotations Still Cover It Exactly.
         let tall = SVG_TALL.as_bytes();
         let hash = blobs.put(tall).unwrap();

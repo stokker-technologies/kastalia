@@ -8,12 +8,11 @@
  */
 
 // Boards: a block shown over the whole window in full screen, on a dot grid that pans and zooms.
-// A drawing's whiteboard (see `drawing`) and a diagram's full-screen view (see `fenced`) share the
-// view, the grid, the pointer's pan and zoom, the toolbar's view tools and the window's full screen,
+// A drawing's whiteboard (see `drawing`), a diagram's full-screen view (see `fenced`)
 // and an image's full-screen view (see `image_board`) share the view, the grid, the pointer's pan
 // and zoom, the toolbar's view tools and the window's full screen, so all feel the same: the wheel
 // zooms around the pointer, a drag with the middle button pans (Shift or the secondary key with the
-// wheel pans too), Fit shows all of it, and Escape or the shrink button closes the board.
+// wheel pans too), Fit fills the board with all of it, and Escape or the shrink button closes the board.
 
 /* === Modules === */
 
@@ -36,7 +35,7 @@ use crate::theme::{Palette, ui};
 /* === Constants === */
 
 /// The space around a board's content when it is fitted to the window, in logical pixels.
-const BOARD_PADDING: f32 = 60.;
+const BOARD_PADDING: f32 = 24.;
 
 /// The spacing of the dot grid in canvas pixels, and the closest the dots may be on screen before
 /// every other one is left out, in logical pixels.
@@ -98,13 +97,13 @@ impl View {
         }
     }
 
-    /// Shows the canvas rectangle `extent` (left, top, right, bottom) in the middle of the board, no
-    /// larger than its own size.
-    pub fn fit(&mut self, extent: (f32, f32, f32, f32)) {
+    /// Fills the board with the canvas rectangle `extent` (left, top, right, bottom), in the middle and
+    /// at a zoom of `most` at most.
+    pub fn fit(&mut self, extent: (f32, f32, f32, f32), most: f32) {
         let (w, h) = self.size;
         let (width, height) = ((extent.2 - extent.0).max(1.), (extent.3 - extent.1).max(1.));
         let zoom = ((w - 2. * BOARD_PADDING) / width).min((h - 2. * BOARD_PADDING) / height);
-        self.zoom = zoom.clamp(BOARD_ZOOM.0, 1.);
+        self.zoom = zoom.clamp(BOARD_ZOOM.0, most);
         self.offset = ((w - width * self.zoom) / 2. - extent.0 * self.zoom, (h - height * self.zoom) / 2. - extent.1 * self.zoom);
         self.fitted = true;
     }
@@ -118,22 +117,24 @@ impl View {
     }
 
     /// Follows the board's painted `size`, fitting `extent` on the first paint and, until the
-    /// pointer touches the board, whenever its size changes; true when it fitted.
+    /// pointer touches the board, whenever its size changes, no larger than its own size; true when it
+    /// fitted.
     pub fn follow(&mut self, size: (f32, f32), extent: (f32, f32, f32, f32)) -> bool {
         let resized = self.size != size;
         self.size = size;
         let fit = !self.fitted || (resized && !self.touched);
         if fit {
-            self.fit(extent);
+            self.fit(extent, 1.);
         }
         fit
     }
 
-    /// Zooms by the toolbar's `factor` around the middle, or fits `extent` with `None`.
+    /// Zooms by the toolbar's `factor` around the middle, or fills the board with `extent` with
+    /// `None`.
     pub fn step(&mut self, factor: Option<f32>, extent: (f32, f32, f32, f32)) {
         match factor {
             Some(factor) => self.zoom_at(factor, (self.size.0 / 2., self.size.1 / 2.)),
-            None => self.fit(extent),
+            None => self.fit(extent, BOARD_ZOOM.1),
         }
         self.touched = true;
     }
@@ -345,12 +346,12 @@ mod tests {
     fn boards_fit_and_zoom_around_the_pointer() {
         let mut view = View::new();
         view.size = (1000., 600.);
-        view.fit((100., 50., 500., 250.));
+        view.fit((100., 50., 500., 250.), 1.);
         assert!(view.fitted);
-        assert_eq!(view.zoom, 1., "a fit never magnifies");
+        assert_eq!(view.zoom, 1., "no larger than its own size");
         assert_eq!(view.offset, (500. - 200. - 100., 300. - 100. - 50.), "the content sits in the middle");
-        view.fit((0., 0., 2000., 400.));
-        assert!((view.zoom - 880. / 2000.).abs() < 1e-3, "{}", view.zoom);
+        view.fit((0., 0., 2000., 400.), 1.);
+        assert!((view.zoom - (1000. - 2. * BOARD_PADDING) / 2000.).abs() < 1e-3, "{}", view.zoom);
         // The Canvas Point Under the Pointer Stays Under It.
         let at = (300., 200.);
         let before = ((at.0 - view.offset.0) / view.zoom, (at.1 - view.offset.1) / view.zoom);
@@ -372,7 +373,9 @@ mod tests {
         assert!((view.zoom - ZOOM_STEP).abs() < 1e-3);
         assert!(!view.follow((800., 600.), extent), "a touched board keeps its view");
         view.step(None, extent);
-        assert_eq!(view.zoom, 1.);
+        assert_eq!(view.zoom, (800. - 2. * BOARD_PADDING) / 400., "Fit fills the board, larger than its own size too");
+        view.step(None, (0., 0., 10., 10.));
+        assert_eq!(view.zoom, BOARD_ZOOM.1);
     }
 
     #[::core::prelude::v1::test]

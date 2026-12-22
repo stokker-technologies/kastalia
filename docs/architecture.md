@@ -311,11 +311,12 @@ canvas; ending it stores one edit.
 
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are
-fitted to the board, never magnified, and fitted again when the board changes size until the pointer
+fitted to the board, no larger than their own size, and fitted again when the board changes size until the pointer
 first pans, zooms or draws. Strokes may go anywhere; on release the stored canvas grows to hold
 them (`Drawing::grow_to_fit`, shifting strokes right or down when they pass the left or top edge)
 while the view shifts with them, so nothing moves on screen and the block shows the whole drawing.
-The board adds the hand tool and zoom out, zoom in, Fit and Exit. The middle button, or the left one
+The board adds the hand tool and zoom out, zoom in, Fit, which fills the board with the content at any
+size, and Exit. The middle button, or the left one
 with the hand, pans; the wheel zooms around the pointer and pans with Shift or Ctrl (Cmd on macOS),
 the same on a diagram's and an image's full-screen board (`board`, `image_board`). The view
 lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
@@ -326,9 +327,11 @@ and full-screen board, opens it on the board with the pen, highlighter, eraser a
 image's bytes are never changed. What is drawn is written into the file block's text after its
 `source` and `caption` lines (`file_block::annotations`), as a `size` line with the image's size in
 pixels and the same item lines a drawing has, so a stroke is one `EditBlock` and sits in the same
-place at every size the image is shown. The canvas is the image: it does not grow, and points stay
-inside it. Colours are the fixed light ones in every theme, since the image does not follow the
-theme. The annotations are painted over the image in galleries, on its board and in PDF export; Copy
+place at every size the image is shown. The `size` stays the image's; notes may lie beside
+it, at places outside that size, and `Drawing::frame` is what then shows: the image and the space
+around it that holds them. Colours are the fixed light ones in every theme, since the image does not
+follow the theme, except that black ink beside the image takes the theme's ink; exports put white
+paper there. The annotations are painted over the image in galleries, on its board and in PDF export; Copy
 Image and Export give the annotated image (`Drawing::over`), Open, Download and the Markdown export
 the original file.
 
