@@ -451,7 +451,9 @@ impl Outliner {
         subscriptions.extend(voice_subscriptions);
         let status = workspace.today().err().map(|error| SharedString::from(error.to_string()));
         let is_reader = reader.is_some();
-        let settings = reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load(&dir.join("settings.toml")))).unwrap_or_default();
+        let mut settings =
+            reader.or_else(|| config_dir.as_ref().map(|dir| Settings::load_personal(&dir.join("settings.toml")))).unwrap_or_default();
+        crate::policy::get().apply(&mut settings);
         let pack = crate::pack::Pack::get(cx);
         let (themes, mut problems) =
             config_dir.as_ref().map_or_else(|| (pack.themes().to_vec(), Vec::new()), |dir| theme::discover(&dir.join("themes"), &pack));
@@ -939,6 +941,7 @@ impl Outliner {
     }
 
     pub(crate) fn save_settings(&mut self) {
+        crate::policy::get().apply(&mut self.settings);
         let (Some(dir), Some(writer)) = (&self.config_dir, &self.settings_writer) else { return };
         if writer.send(Some((dir.clone(), self.settings.clone()))).is_err() {
             self.settings_failed("The settings writer stopped.");

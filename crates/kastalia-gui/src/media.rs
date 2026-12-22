@@ -268,6 +268,9 @@ impl MediaPlayer {
     }
 
     fn set_volume(&mut self, value: f32, cx: &mut Context<Self>) {
+        if crate::policy::get().locked("playback.volume").is_some() {
+            return;
+        }
         self.volume = value;
         if value > 0. {
             self.audible = value;
@@ -410,6 +413,9 @@ impl MediaPlayer {
 
 impl Outliner {
     pub(crate) fn playback_speed(&mut self, rate: f32, cx: &mut Context<Self>) {
+        if crate::policy::get().locked("playback.speed").is_some() {
+            return;
+        }
         self.media.update(cx, |player, cx| player.set_speed(rate, cx));
         self.settings.playback.speed = rate;
         self.save_settings();
@@ -422,6 +428,9 @@ impl Outliner {
     }
 
     pub(crate) fn remember_positions(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if crate::policy::get().locked("playback.remember_positions").is_some() {
+            return;
+        }
         self.settings.playback.remember_positions = enabled;
         self.media.read(cx).positions.enable(enabled, cx);
         self.save_settings();

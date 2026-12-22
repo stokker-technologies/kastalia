@@ -446,6 +446,9 @@ impl Outliner {
         if url.is_empty() || code.is_empty() {
             return self.server_fail("Enter the server's address and a code.".into(), cx);
         }
+        if let Err(error) = crate::policy::get().server(&url) {
+            return self.server_fail(error, cx);
+        }
         let shared_link = parse_share_link(&typed_url).is_some() || parse_share_link(&typed_code).is_some();
         let known = self.registry.servers.iter().find(|server| server.url == url).cloned();
         let token = known.as_ref().and_then(|server| self.secrets.get(&server.secret_key())).unwrap_or_default();
@@ -518,6 +521,9 @@ impl Outliner {
         let url = normalize_url(&self.server.url.read(cx).value());
         if url.is_empty() {
             return self.server_fail("Enter the server's address.".into(), cx);
+        }
+        if let Err(error) = crate::policy::get().server(&url) {
+            return self.server_fail(error, cx);
         }
         self.server.waiting += 1;
         let waiting = self.server.waiting;
@@ -658,6 +664,9 @@ impl Outliner {
     pub(crate) fn sync_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let servers = self.registry.servers.clone();
         for server in servers {
+            if crate::policy::get().server(&server.url).is_err() {
+                continue;
+            }
             let Some(token) = self.secrets.get(&server.secret_key()) else { continue };
             let session = ServerSession {
                 url: server.url.clone(),
@@ -749,6 +758,9 @@ impl Outliner {
     /// Copies a server graph into a new folder in the library and registers it, opening it when
     /// `open` holds.
     fn server_join(&mut self, session: ServerSession, id: String, name: String, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = crate::policy::get().server(&session.url) {
+            return self.server_fail(error, cx);
+        }
         let Some(graph) = kastalia_domain::NodeId::parse(&id) else {
             return self.server_fail("The server sent a bad graph id.".into(), cx);
         };
@@ -1025,6 +1037,7 @@ pub(crate) fn has_server_remote(this: &Outliner) -> bool {
 
 /// The device token for the open graph's server, from the keychain.
 pub(crate) fn server_token(this: &Outliner, remote: &Remote) -> Option<(String, String)> {
+    crate::policy::get().server(&remote.url).ok()?;
     let graph = this.registry.get(&this.graph_name)?;
     if !remote.is_server() {
         return None;
@@ -1106,6 +1119,7 @@ fn address_hint(typed: &str) -> String {
 }
 
 pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
+    crate::policy::get().server(url)?;
     let (transport, origin) = server_transport(&ServerAddress {
         url: url.to_owned(),
         token: token.to_owned(),
@@ -1161,6 +1175,7 @@ pub(crate) async fn graphs_with(client: &mut AccountServiceClient<Transport>, ac
 /// Moves each of `graphs` to a new key after someone left them, so what is written next stays
 /// closed to them. Graphs this device holds no key for are skipped: it never shared them.
 pub(crate) async fn rotate_keys(url: &str, token: &str, identity: &Identity, graphs: &[String]) -> Result<(), String> {
+    crate::policy::get().server(url)?;
     let server = ServerAddress {
         url: url.to_owned(),
         token: token.to_owned(),

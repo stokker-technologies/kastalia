@@ -124,6 +124,7 @@ impl Outliner {
     fn share_target(&self) -> Result<Option<Target>, String> {
         let remote = self.share_remote();
         if let Some(remote) = remote.filter(|remote| remote.auth == Auth::Token) {
+            crate::policy::get().server(&remote.url)?;
             let (url, token) = crate::connect::server_token(self, &remote).ok_or("Sign in to this graph's server again first.")?;
             return Ok(Some(Target::Remote {
                 url,
@@ -202,6 +203,10 @@ impl Outliner {
                     self.share.error = Some("Still getting online. Try again in a moment.".into());
                     return cx.notify();
                 };
+                if let Err(error) = crate::policy::get().server(&url) {
+                    self.share.error = Some(error);
+                    return cx.notify();
+                }
                 let minted = embedded(&self.data_dir, &self.library()).and_then(|embedded| {
                     embedded.server.share_code(&owner, &graph, role, uses, Some(days), None).map_err(|error| error.to_string())
                 });

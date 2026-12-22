@@ -1,8 +1,8 @@
 # Organization Policy
 
 An organization that deploys Kastalia needs some rules enforced: which plugins may run, which
-servers graphs may sync with, and which settings people may not change. This page designs that
-policy. It is not built yet.
+servers graphs may sync with, and which settings people may not change. Kastalia reads the machine
+policy once at launch. Restart the app after changing it.
 
 ## Who Decides What
 
@@ -86,8 +86,14 @@ Plugins are matched by who signed them and what they are, never by name, which a
 - `digest:sha256:<hex>` matches one exact package. It is the only way to name an unsigned plugin,
   so an organization can allow an internal build without allowing every unsigned plugin.
 
-Signed distribution is not built yet, so until it is, only `digest:` entries can match. Bundled
-plugins from the organization pack are matched the same way; the pack does not exempt them.
+Current packages are unsigned, so only `digest:` entries match them. Use the 64 hexadecimal digits
+of the installed release digest, which covers the manifest and component, not the ZIP container.
+Publisher rules use the key pinned to a release by approval. The manifest cannot supply that key.
+
+Place bundled `.kastalia-plugin` files or plugin folders under `organization/plugins/`. When
+Developer Mode is on, the app installs missing packages from there for the open graph. They
+still require approval and must pass the same package and policy checks. A bundle never replaces
+an installed version. Uninstalling one leaves the pack intact, so it can be offered again on restart.
 
 A plugin that is installed and then blocked, by a new policy or an updated one, stops: its host
 does not start, its commands, badges and settings leave the menus, and its row in Settings >
@@ -100,14 +106,27 @@ Uninstall stays available. Installing a blocked plugin is refused before anythin
 `servers.allow` limits where this device signs in and syncs. Add Server refuses other addresses,
 a share link to another server is refused, and a graph already synced with a server that is no
 longer allowed stops syncing and says why; its local copy stays. The pack's server presets that
-the policy does not allow are hidden.
+the policy does not allow are hidden. Host comparisons ignore case and port. A leading `*.`
+matches one or more subdomain labels, excluding the bare domain. With an allow list, tunnel
+links have no matching web host. Setting `share_from_this_pc = false` also prevents resuming
+sharing at launch, without changing the graph.
 
 ### Settings
 
 `[updates]`, `[agents]` and `[settings]` lock rows in the Settings dialog. A locked row shows the
 policy's value, its control is disabled and its description ends with "Managed by your
 organization", like the server settings that environment variables lock. The Settings dialog shows
-that a policy applies and where it is.
+that a policy applies and where it is. The app keeps personal preferences on disk so removing
+a lock restores the previous choice.
+
+Use quoted dotted keys for nested personal preferences. Bookkeeping such as recent graphs,
+update timestamps and saved agent approvals cannot be locked. Developer Mode can only be forced
+off. If app lock requires a PIN, set one on the device before enforcing the lock.
+
+The dedicated update keys take precedence over personal settings and the pack. A managed feed
+also takes precedence over `KASTALIA_UPDATE_FEED`. Both `mode = "off"` and `KASTALIA_UPDATES=off`
+disable manual and automatic checks and installation of pending updates. Disabling agent pairing
+keeps the graph out of the desktop MCP endpoint and prevents new approvals.
 
 ## Server-Delivered Policy Later
 
@@ -123,12 +142,9 @@ The policy constrains the app, not the computer. Anyone who can replace the exec
 their own build can ignore it; an organization that must stop that controls the install with the
 operating system. It is also not telemetry: the app reports nothing about the policy anywhere.
 
-## Building It
+## Outside This Version
 
-1. `kastalia-gui` reads the file at launch into one `Policy` global, failing closed.
-2. Plugins: the manager takes the policy's matcher; install and start check it, and Settings >
-   Plugins shows blocked rows.
-3. Servers: Add Server, share links, Publish to Server and the sync client check `servers.allow`;
-   presets are filtered.
-4. Settings: locked rows, and `updates`, `agents` and `KASTALIA_UPDATES` folded into the policy
-   (the variable keeps working as a machine switch).
+The machine file is the only policy source. Native registry, MDM and configuration profile
+readers, signed server-delivered policy and signed plugin distribution are future work.
+Administrators manage file ownership and permissions with the operating system. Kastalia does
+not provision app PINs or watch the policy file for changes.

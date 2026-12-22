@@ -74,6 +74,7 @@ mod panels;
 mod pdf_view;
 mod peers;
 mod plugins;
+mod policy;
 mod preview;
 mod problem;
 mod publish;
@@ -257,6 +258,7 @@ fn main() -> ExitCode {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         theme::load_fonts(cx);
+        policy::install(cx);
         pack::install(cx);
         keymap::bind(Some(&settings::config_dir().join("keybindings")), cx);
         let options = window_options(size(px(1320.), px(860.)), pack::Pack::get(cx).title(), cx);

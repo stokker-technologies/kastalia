@@ -185,3 +185,19 @@ fn rejects_ambiguous_contributions_and_invalid_defaults() {
         ("[[contributes.commands]]", "[[contributes.commands]]\nid='probe'\ntitle='Another'\nsurfaces=['page']\n[[contributes.commands]]"),
     ]);
 }
+
+#[test]
+fn policy_matches_the_pinned_key_and_exact_package() {
+    let rule = |s: &str| crate::PackageRule::try_from(s.to_owned()).unwrap();
+    let digest = "ab".repeat(32);
+    let publisher = rule("publisher:ed25519:key");
+    assert!(publisher.matches("org.app", Some("ed25519:key"), &digest));
+    assert!(!publisher.matches("org.app", None, &digest));
+    let package = rule("publisher:ed25519:key/org.app");
+    assert!(package.matches("org.app", Some("ed25519:key"), &digest));
+    assert!(!package.matches("org.other", Some("ed25519:key"), &digest));
+    assert!(!package.matches("org.app", Some("other"), &digest));
+    let exact = rule(&format!("digest:sha256:{digest}"));
+    assert!(exact.matches("org.app", None, &digest));
+    assert!(!exact.matches("org.app", None, &"00".repeat(32)));
+}

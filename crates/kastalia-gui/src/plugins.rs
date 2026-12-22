@@ -307,7 +307,8 @@ impl Outliner {
         // The Database Path Names This Device's Registration of the Graph.
         let registration = std::fs::canonicalize(&path).unwrap_or(path).display().to_string();
         let (data, settings, host) = (self.data_dir.clone(), self.workspace.plugin_settings(), host.clone());
-        let developer = self.settings.plugin_developer_mode;
+        let policy = crate::policy::get().plugins(self.settings.plugin_developer_mode);
+        let bundled = crate::pack::Pack::get(cx).bundled().to_vec();
         let evaluator = self.snippets.evaluator();
         self.plugins.state = State::Starting;
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -315,7 +316,15 @@ impl Outliner {
                 opening.await;
             }
             close(previous, cx).await;
-            let opened = Manager::open_with_evaluator(data, registration, settings, host, developer, evaluator).await;
+            let developer = policy.developer_mode;
+            let opened = Manager::open_with_evaluator(data, registration, settings, host, policy, evaluator).await;
+            if developer && let Ok((manager, _)) = &opened {
+                for path in bundled {
+                    if let Err(error) = manager.install_bundled(path.clone()).await {
+                        tracing::warn!(%error, path = %path.display(), "cannot install bundled plugin");
+                    }
+                }
+            }
             let stale = this.update_in(cx, |this, window, cx| this.plugins_opened(generation, opened, window, cx));
             if let Ok(Some(stale)) = stale {
                 close(Some(Rc::new(stale)), cx).await;
@@ -571,6 +580,9 @@ impl Outliner {
 
     /// Turns developer mode on or off for this device and restarts the graph's plugins under it.
     pub(crate) fn set_plugin_developer_mode(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::policy::get().locked("plugin_developer_mode").is_some() {
+            return;
+        }
         self.settings.plugin_developer_mode = on;
         self.save_settings();
         if let Some(host) = self.service.as_ref().map(|service| service.host.clone()) {
@@ -687,7 +699,7 @@ impl Outliner {
     /// field writes nothing. A field saves on Enter and when it loses focus.
     pub(crate) fn plugin_setting_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut shown = BTreeMap::new();
-        for plugin in &self.plugins.installed {
+        for plugin in self.plugins.installed.iter().filter(|plugin| !plugin.blocked) {
             let manifest = &plugin.current.manifest;
             let Ok(preferences) = manifest.list_settings(&self.workspace) else { continue };
             for preference in preferences {
@@ -800,7 +812,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: 
         .description("Install and run plugins no source has signed. Use only plugins you trust.")
         .keywords(["plugins", "unsigned", "developer"])
     };
-    let page = page("Plugins").group(SettingGroup::new().item(developer.item()));
+    let page = page("Plugins").group(SettingGroup::new().item(developer.managed("plugin_developer_mode").item()));
     let installed = SettingGroup::new().title("Installed").description(format!("Plugins for {} on this device.", this.graph_name));
     let installed = match &this.plugins.state {
         State::Off => installed.item(Row::text("Plugins Are Off").description("This copy of the app runs no plugins.").item()),
@@ -943,7 +955,7 @@ fn install_row(entity: &Entity<Outliner>, this: &Outliner) -> SettingItem {
     let busy = this.plugins.pending > 0;
     let installing = this.plugins.installing;
     let outliner = entity.downgrade();
-    Row::new("Install Plugin", move |_, _| {
+    let row = Row::new("Install Plugin", move |_, _| {
         let outliner = outliner.clone();
         Button::new("plugin-install")
             .label(if installing { "Installing…" } else { "Install…" })
@@ -962,13 +974,16 @@ fn install_row(entity: &Entity<Outliner>, this: &Outliner) -> SettingItem {
             })
     })
     .description(if developer { "A plugin folder, or a .kastalia-plugin file." } else { "Turn on Developer Mode to install plugins." })
-    .keywords(["plugins", "install", "add plugin"])
-    .item()
+    .keywords(["plugins", "install", "add plugin"]);
+    if crate::policy::get().install() { row.item() } else { row.locked("plugins.install", &false.into()).item() }
 }
 
 /// A plugin's settings, which sync with the graph, one row per field in the plugin's order.
 fn settings_group(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Option<SettingGroup> {
     let manifest = &plugin.current.manifest;
+    if plugin.blocked {
+        return None;
+    }
     let preferences = manifest.list_settings(&this.workspace).ok().filter(|preferences| !preferences.is_empty())?;
     // A Copy That May Not Edit the Graph's Settings Shows Them Without Controls That Would Fail.
     let read_only = !this.workspace.store().can_edit_project().unwrap_or(false);
@@ -1073,11 +1088,13 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
             (plugin.enabled && !this.plugins.running.contains(&id))
                 .then(|| if developer { "Not running" } else { "Paused until Developer Mode is on" }.to_owned())
         });
+    let state = if plugin.blocked { Some("Blocked by your organization".into()) } else { state };
     let description = match state {
         Some(state) => format!("{} · {state}", manifest.version),
         None => format!("{} · Not signed", manifest.version),
     };
-    let enabled = plugin.enabled;
+    let blocked = plugin.blocked;
+    let enabled = plugin.enabled && !blocked;
     let can_enable = enabled || (developer && plugin.current.incompatible.is_none());
     let outliner = entity.downgrade();
     let switch_id = SharedString::from(format!("plugin-enabled-{id}"));
@@ -1086,7 +1103,7 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
         let (toggle, menu_outliner, id) = (outliner.clone(), outliner.clone(), id.clone());
         let switch = {
             let id = id.clone();
-            Switch::new(switch_id.clone()).checked(enabled).disabled(busy || !can_enable).on_click(move |checked, window, cx| {
+            Switch::new(switch_id.clone()).checked(enabled).disabled(blocked || busy || !can_enable).on_click(move |checked, window, cx| {
                 let id = id.clone();
                 toggle.update(cx, |this, cx| this.set_plugin_enabled(id, *checked, window, cx)).ok();
             })
@@ -1104,16 +1121,16 @@ fn plugin_row(entity: &Entity<Outliner>, this: &Outliner, plugin: &Plugin) -> Se
                 let (reload_id, revoke_id, remove_id) = (id.clone(), id.clone(), id.clone());
                 let (pending, granted) = (pending.clone(), granted.clone());
                 let label = if pending.is_some() { "Review Permissions…" } else { "View Permissions…" };
-                menu.item(PopupMenuItem::new(label).disabled(pending.is_some() && !developer).on_click(move |_, window, cx| {
-                    match pending.clone() {
+                menu.item(PopupMenuItem::new(label).disabled(pending.is_some() && (!developer || blocked)).on_click(
+                    move |_, window, cx| match pending.clone() {
                         Some(release) => {
                             review.update(cx, |this, cx| this.review_plugin(release, false, window, cx)).ok();
                         }
                         None => {
                             review.update(cx, |this, cx| this.view_plugin_permissions(granted.clone(), window, cx)).ok();
                         }
-                    }
-                }))
+                    },
+                ))
                 .item(PopupMenuItem::new("Reload").disabled(!enabled || !developer).on_click(move |_, window, cx| {
                     let id = reload_id.clone();
                     reload

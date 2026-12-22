@@ -122,6 +122,56 @@ impl Row {
         self
     }
 
+    /// The hidden list controls each navigation switch in reverse.
+    fn when_hidden(self, key: &str) -> Self {
+        match crate::policy::get().locked("hidden") {
+            Some(value) => self.locked(&format!("hidden.{key}"), value),
+            None => self,
+        }
+    }
+
+    pub(crate) fn managed(self, key: &str) -> Self {
+        match crate::policy::get().locked(key) {
+            Some(value) => self.locked(key, value),
+            None => self,
+        }
+    }
+
+    /// Replace the editor and its reset action together. No active menu or keyboard handler remains.
+    pub(crate) fn locked(mut self, key: &str, value: &toml::Value) -> Self {
+        let id = SharedString::from(format!("managed-{}", self.title));
+        let mut description = self.description.take().map_or_else(String::new, |text| format!("{text} "));
+        let checked = value.as_bool().or_else(|| {
+            let entry = key.strip_prefix("hidden.")?;
+            Some(!value.as_array()?.iter().any(|v| v.as_str() == Some(entry)))
+        });
+        self.control = if let Some(checked) = checked {
+            Rc::new(move |_, _| Switch::new(id.clone()).checked(checked).disabled(true).into_any_element())
+        } else {
+            let label = match (key, value) {
+                ("zoom", _) => format!("{value}%"),
+                ("content_width", _) => format!("{value} px"),
+                ("lock.after", toml::Value::Integer(0)) => "When Focus Is Lost".into(),
+                ("lock.after", toml::Value::Integer(n)) if *n == i64::from(crate::settings::AppLock::NEVER) => "Only at Start".into(),
+                ("lock.after", _) => format!("{value} min"),
+                ("theme", toml::Value::Table(table)) => table.get("named").and_then(toml::Value::as_str).unwrap_or("System").to_owned(),
+                (_, toml::Value::String(text)) => text.clone(),
+                _ => value.to_string(),
+            };
+            let label = if label.chars().count() > 25 || key == "updates.feed" {
+                if description.trim() != label {
+                    description.push_str(&format!("{label} "));
+                }
+                "Locked".to_owned()
+            } else {
+                label
+            };
+            Rc::new(move |_, _| Button::new(id.clone()).label(label.clone()).small().outline().disabled(true).into_any_element())
+        };
+        self.reset = None;
+        self.description(format!("{description}Managed by your organization"))
+    }
+
     /// The row as an item of a settings group.
     pub(crate) fn item(self) -> SettingItem {
         let keywords: Vec<SharedString> =
@@ -207,13 +257,13 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
             }
             None => div().into_any_element(),
         };
-        dialog
-            .title(div().font_family(crate::theme::serif_family()).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
-            .w(width)
-            .overlay(true)
-            .overlay_closable(true)
-            .keyboard(true)
-            .child(div().h(height).w_full().child(body))
+        let notice = cx.try_global::<crate::policy::Policy>().and_then(|policy| policy.notice());
+        let title = v_stack()
+            .child(div().font_family(crate::theme::serif_family()).text_size(ui(20.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .when_some(notice, |title, text| {
+                title.child(div().text_size(ui(12.)).text_color(Palette::get(cx).muted).child(text.to_owned()))
+            });
+        dialog.title(title).w(width).overlay(true).overlay_closable(true).keyboard(true).child(div().h(height).w_full().child(body))
     });
 }
 
@@ -388,8 +438,13 @@ fn appearance(entity: &Entity<Outliner>) -> SettingPage {
     )
     .description("Fill the window width.")
     .resets(reader(entity, false, |this, _| this.settings.wide_mode), writer(entity, |this, _, cx| this.set_wide_mode(false, cx)));
-    let page = page("Appearance")
-        .group(SettingGroup::new().item(theme.item()).item(text_size.item()).item(content_width.item()).item(wide_mode.item()));
+    let page = page("Appearance").group(
+        SettingGroup::new()
+            .item(theme.managed("theme").item())
+            .item(text_size.managed("zoom").item())
+            .item(content_width.managed("content_width").item())
+            .item(wide_mode.managed("wide_mode").item()),
+    );
     #[cfg(feature = "media")]
     let page = page.group(playback(entity));
     page
@@ -430,7 +485,10 @@ fn playback(entity: &Entity<Outliner>) -> SettingGroup {
         reader(entity, false, |this, _| !this.settings.playback.remember_positions),
         writer(entity, |this, _, cx| this.remember_positions(true, cx)),
     );
-    SettingGroup::new().title("Playback").item(speed.item()).item(remember.item())
+    SettingGroup::new()
+        .title("Playback")
+        .item(speed.managed("playback.speed").item())
+        .item(remember.managed("playback.remember_positions").item())
 }
 
 /// Editor: how tasks remind and how the outline behaves.
@@ -502,9 +560,19 @@ fn editor(entity: &Entity<Outliner>) -> SettingPage {
     .keywords(["vim", "keyboard", "modal", "normal", "insert"])
     .resets(reader(entity, false, |this, _| this.settings.editor.vim), writer(entity, |this, _, cx| this.set_vim(false, cx)));
     page("Editor")
-        .group(SettingGroup::new().title("Keyboard").item(vim.item()))
-        .group(SettingGroup::new().title("Outline").item(collapsed.item()).item(prune.item()))
-        .group(SettingGroup::new().title("Tasks").item(reminders.item()).item(remind_at.item()))
+        .group(SettingGroup::new().title("Keyboard").item(vim.managed("editor.vim").item()))
+        .group(
+            SettingGroup::new()
+                .title("Outline")
+                .item(collapsed.managed("editor.collapsed").item())
+                .item(prune.managed("editor.prune_journals").item()),
+        )
+        .group(
+            SettingGroup::new()
+                .title("Tasks")
+                .item(reminders.managed("editor.reminders").item())
+                .item(remind_at.managed("editor.remind_at").item()),
+        )
 }
 
 /// Sidebar: which entries the left sidebar lists, and whether the right sidebar is open.
@@ -524,6 +592,7 @@ fn sidebar(entity: &Entity<Outliner>) -> SettingPage {
             reader(entity, false, move |this, _| this.settings.hidden.contains(key)),
             writer(entity, move |this, _, cx| this.toggle_hidden(key, cx)),
         )
+        .when_hidden(key)
         .item()
     });
     let right = Row::new(
@@ -533,7 +602,7 @@ fn sidebar(entity: &Entity<Outliner>) -> SettingPage {
     .description("Panels such as Pages and Agent Edits, beside the page.");
     page("Sidebar")
         .group(SettingGroup::new().title("Navigation").description("Entries listed in the left sidebar.").items(navigation))
-        .group(SettingGroup::new().title("Right Sidebar").item(right.item()))
+        .group(SettingGroup::new().title("Right Sidebar").item(right.managed("right_sidebar").item()))
 }
 
 /// Typst: the editor Typst folders open in, and the folders themselves.
@@ -584,7 +653,7 @@ fn typst(entity: &Entity<Outliner>) -> SettingPage {
         "The same files for all your graphs on this device. A graph's own files win.",
         Outliner::open_user_typst_folder,
     );
-    page("Typst").group(SettingGroup::new().item(editor.item()).item(graph.item()).item(user.item()))
+    page("Typst").group(SettingGroup::new().item(editor.managed("typst_editor").item()).item(graph.item()).item(user.item()))
 }
 
 /// Graphs: a way to Manage Graphs, where each graph's settings live.

@@ -171,7 +171,9 @@ impl Outliner {
                 replica: None,
                 status: Status::SignIn,
             };
-            if !remote.graph.is_empty() && remote.graph != id.to_string() {
+            if let Err(reason) = crate::policy::get().server(&remote.url) {
+                following.status = Status::Refused { reason };
+            } else if !remote.graph.is_empty() && remote.graph != id.to_string() {
                 following.status = Status::Refused {
                     reason: "The graph ID does not match.".into(),
                 };
@@ -194,6 +196,10 @@ impl Outliner {
 
     /// Shares the open graph from this PC's server.
     pub(crate) fn share_from_this_pc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = crate::policy::get().share() {
+            self.share.error = Some(error);
+            return cx.notify();
+        }
         if let Err(error) = self.workspace.start_hosting() {
             self.share.error = Some(format!("Cannot share this graph: {error}"));
             return cx.notify();
@@ -222,6 +228,7 @@ impl Outliner {
     }
 
     fn try_host_open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        crate::policy::get().share()?;
         let Some(database) = self.workspace.path().map(Path::to_path_buf) else { return Ok(()) };
         let embedded = embedded(&self.data_dir, &self.library())?;
         let owner = embedded.server.local_owner(&self.display_name()).map_err(|error| error.to_string())?;

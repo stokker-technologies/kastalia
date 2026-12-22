@@ -231,6 +231,7 @@ impl Outliner {
     }
 
     fn security_server(&self, url: &str, account: &str) -> Option<ServerAddress> {
+        crate::policy::get().server(url).ok()?;
         self.account_session(url, account).map(|session| ServerAddress { url: session.url, token: session.token })
     }
 
@@ -410,9 +411,9 @@ fn app_lock_group(entity: &Entity<Outliner>, this: &Outliner) -> SettingGroup {
     SettingGroup::new()
         .title("App Lock")
         .description(description)
-        .item(enabled.item())
-        .item(with.item())
-        .item(after.item())
+        .item(enabled.managed("lock.enabled").item())
+        .item(with.managed("lock.with").item())
+        .item(after.managed("lock.after").item())
         .item(pin.item())
         .item(now.item())
 }
@@ -427,7 +428,11 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, window: &mut Window, cx: 
         });
     }
     let this = entity.read(cx);
-    let page = page("Security").group(app_lock_group(entity, this));
+    let mut page = page("Security").group(app_lock_group(entity, this));
+    if !crate::policy::get().pairing() {
+        let pairing = Row::text("Agent Pairing").locked("agents.pairing", &false.into());
+        page = page.group(SettingGroup::new().item(pairing.item()));
+    }
     if this.registry.servers.is_empty() {
         let none = Row::text("No Server Account")
             .description(format!(

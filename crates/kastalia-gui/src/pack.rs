@@ -97,6 +97,7 @@ struct Inner {
     #[cfg_attr(not(test), allow(dead_code))]
     updates: UpdatePolicy,
     servers: Vec<ServerPreset>,
+    bundled: Vec<PathBuf>,
     problems: Vec<String>,
 }
 
@@ -372,7 +373,7 @@ impl Pack {
                 if !named {
                     problems.push(format!("{}: a server preset needs a name and a url", source.show(MANIFEST)));
                 }
-                named
+                named && crate::policy::get().server(&crate::connect::normalize_url(&server.url)).is_ok()
             })
             .collect();
         Self(Arc::new(Inner {
@@ -391,6 +392,7 @@ impl Pack {
             radii,
             updates: manifest.updates.unwrap_or_default(),
             servers,
+            bundled: root.map(bundled).unwrap_or_default(),
             problems,
         }))
     }
@@ -429,6 +431,11 @@ impl Pack {
     /// Corner radii of controls.
     pub fn radii(&self) -> Radii {
         self.0.radii
+    }
+
+    /// Candidate bundles for the plugin manager to inspect, in file name order.
+    pub fn bundled(&self) -> &[PathBuf] {
+        &self.0.bundled
     }
 
     /// The servers Add Server suggests, in the pack's order.
@@ -672,6 +679,19 @@ fn inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(joined)
 }
 
+/// Only direct children of the pack's plugins folder. The manager checks the package itself.
+fn bundled(root: &Path) -> Vec<PathBuf> {
+    let Ok(folder) = inside(root, "plugins") else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| inside(&folder, entry.file_name().to_str()?).ok())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "kastalia-plugin") || path.join("plugin.toml").is_file())
+        .collect();
+    paths.sort();
+    paths
+}
+
 /// A string that is not blank.
 fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
@@ -793,6 +813,17 @@ mod tests {
         assert_eq!(pack.default_server().map(|server| server.url.as_str()), Some("sync.example.com"));
         // ... and the nameless server preset.
         assert_eq!(pack.problems().len(), 6, "{:?}", pack.problems());
+    }
+
+    #[::core::prelude::v1::test]
+    fn bundled_plugins_are_discovered_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("plugins");
+        std::fs::create_dir_all(folder.join("dev")).unwrap();
+        std::fs::write(folder.join("dev/plugin.toml"), "").unwrap();
+        std::fs::write(folder.join("a.kastalia-plugin"), "").unwrap();
+        std::fs::write(folder.join("readme.txt"), "").unwrap();
+        assert_eq!(Pack::load(Some(root.path())).bundled(), [folder.join("a.kastalia-plugin"), folder.join("dev")]);
     }
 
     #[::core::prelude::v1::test]

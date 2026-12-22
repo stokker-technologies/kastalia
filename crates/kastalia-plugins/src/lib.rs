@@ -164,6 +164,14 @@ pub struct Setting {
 
 /* === Enums === */
 
+/// A package identity in an organization's allow or block list.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "String")]
+pub enum PackageRule {
+    Publisher { key: String, id: Option<String> },
+    Digest(String),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid plugin.toml: {0}")]
@@ -247,6 +255,39 @@ impl Setting {
             (Kind::Text, Value::Text(text)) => text.len() <= 4094 && !text.contains(['\0', '\r']),
             (Kind::Flag, Value::Flag(_)) | (Kind::Integer, Value::Integer(_)) => true,
             _ => false,
+        }
+    }
+}
+
+impl TryFrom<String> for PackageRule {
+    type Error = &'static str;
+
+    fn try_from(entry: String) -> Result<Self, Self::Error> {
+        if let Some(digest) = entry.strip_prefix("digest:sha256:")
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Ok(Self::Digest(digest.to_ascii_lowercase()));
+        }
+        if let Some(publisher) = entry.strip_prefix("publisher:") {
+            let (key, id) = publisher.split_once('/').map_or((publisher, None), |(key, id)| (key, Some(id)));
+            if !key.is_empty() && !key.contains(char::is_whitespace) && id.is_none_or(|id| id.contains('.') && id.split('.').all(kebab)) {
+                return Ok(Self::Publisher {
+                    key: key.into(),
+                    id: id.map(str::to_owned),
+                });
+            }
+        }
+        Err("expected publisher:<key>[/<id>] or digest:sha256:<64 hex digits>")
+    }
+}
+
+impl PackageRule {
+    /// Only a pinned publisher can satisfy a publisher rule. Local packages have none.
+    pub fn matches(&self, id: &str, publisher: Option<&str>, digest: &str) -> bool {
+        match self {
+            Self::Publisher { key, id: package } => publisher == Some(key.as_str()) && package.as_deref().is_none_or(|name| name == id),
+            Self::Digest(hash) => hash.eq_ignore_ascii_case(digest),
         }
     }
 }
