@@ -35,14 +35,20 @@ const COLOR: &str = "color";
 
 /* === Structs === */
 
-/// Location and surrounding text of a PDF passage.
+/// Location and surrounding text of a PDF or EPUB passage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
+    /// Interpretation of the location fields.
+    pub format: Format,
     /// SHA-256 of the highlighted file.
     pub hash: String,
-    /// Zero-based page number.
+    /// Zero-based PDF page or EPUB spine index.
     pub page: usize,
-    /// Displayed points from the top left, in pairs ordered TL, TR, BR, BL as read.
+    /// Inclusive Unicode scalar offset in canonical chapter text, zero for PDF.
+    pub start: usize,
+    /// Exclusive Unicode scalar offset in canonical chapter text, zero for PDF.
+    pub end: usize,
+    /// PDF points from the top left, in pairs ordered TL, TR, BR, BL as read. Empty for EPUB.
     pub quads: Vec<[f32; 8]>,
     /// The unescaped passage.
     pub exact: String,
@@ -52,14 +58,17 @@ pub struct Anchor {
     pub suffix: String,
 }
 
-// The format discriminates location schemes. Reserve "epub" for spine href and offsets.
 #[derive(Serialize, Deserialize)]
 struct Record {
     v: u32,
-    format: String,
+    format: Format,
     hash: String,
     page: usize,
     quads: Vec<[f32; 8]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<usize>,
     quote: Quote,
 }
 
@@ -71,6 +80,16 @@ struct Quote {
 }
 
 /* === Enums === */
+
+/// Location scheme stored in a highlight property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// Positioned page text.
+    Pdf,
+    /// Reflowable chapter text.
+    Epub,
+}
 
 /// The highlight palette stored in the colour property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -90,11 +109,13 @@ pub enum Color {
 /* === Implementations === */
 
 impl Anchor {
-    /// Encodes this anchor as a version-one PDF property value.
+    /// Encodes a version-one property, preserving the original PDF wire format.
     pub fn to_json(&self) -> String {
         let record = Record {
             v: 1,
-            format: "pdf".into(),
+            format: self.format,
+            start: (self.format == Format::Epub).then_some(self.start),
+            end: (self.format == Format::Epub).then_some(self.end),
             hash: self.hash.clone(),
             page: self.page,
             quads: self.quads.clone(),
@@ -104,16 +125,29 @@ impl Anchor {
                 suffix: self.suffix.clone(),
             },
         };
-        serde_json::to_string(&record).expect("a PDF anchor contains only JSON values")
+        serde_json::to_string(&record).expect("an anchor contains only JSON values")
     }
 
-    /// Reads known PDF anchors, leaving other formats and versions alone.
+    /// Reads known anchors, leaving other formats and versions alone.
     pub fn parse(json: &str) -> Option<Anchor> {
         let record: Record = serde_json::from_str(json).ok()?;
-        if record.v != 1 || record.format != "pdf" || !record.quads.iter().flatten().all(|v| v.is_finite()) {
+        if record.v != 1 || !record.quads.iter().flatten().all(|v| v.is_finite()) {
             return None;
         }
+        let (start, end) = match record.format {
+            Format::Pdf => (0, 0),
+            Format::Epub => {
+                let range = (record.start.unwrap_or_default(), record.end.unwrap_or_default());
+                if !record.quads.is_empty() || range.0 > range.1 {
+                    return None;
+                }
+                range
+            }
+        };
         Some(Self {
+            format: record.format,
+            start,
+            end,
             hash: record.hash,
             page: record.page,
             quads: record.quads,
@@ -152,7 +186,7 @@ pub fn book_page(graph: &Graph, file_block: NodeId) -> Option<NodeId> {
     graph.visible_nodes().find_map(|(&id, node)| (node.kind == Kind::Page && link(node, BOOK) == Some(file_block)).then_some(id))
 }
 
-/// All live highlights of this file block, wherever moved, in page and vertical order.
+/// All live highlights of this file block in page or spine order, then by position.
 pub fn highlights(graph: &Graph, file_block: NodeId) -> Vec<(NodeId, Anchor, Color)> {
     let mut found: Vec<_> = graph
         .visible_nodes()
@@ -165,7 +199,7 @@ pub fn highlights(graph: &Graph, file_block: NodeId) -> Vec<(NodeId, Anchor, Col
         })
         .collect();
     let top = |a: &Anchor| a.quads.iter().flat_map(|q| [q[1], q[3], q[5], q[7]]).fold(f32::INFINITY, f32::min);
-    found.sort_by(|(_, a, _), (_, b, _)| a.page.cmp(&b.page).then_with(|| top(a).total_cmp(&top(b))));
+    found.sort_by(|(_, a, _), (_, b, _)| a.page.cmp(&b.page).then_with(|| a.start.cmp(&b.start)).then_with(|| top(a).total_cmp(&top(b))));
     found
 }
 
@@ -291,6 +325,9 @@ mod tests {
 
     fn anchor(page: usize, y: f32) -> Anchor {
         Anchor {
+            format: Format::Pdf,
+            start: 0,
+            end: 0,
             hash: "ab".repeat(32),
             page,
             quads: vec![[0., y, 20., y, 20., y + 10., 0., y + 10.]],
@@ -307,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn only_known_pdf_anchors_round_trip() {
+    fn pdf_round_trip() {
         let a = anchor(12, 22.5);
         let json = a.to_json();
         let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -318,6 +355,80 @@ mod tests {
         assert_eq!(Anchor::parse(&value.to_string()), None);
         assert_eq!(Anchor::parse(&json.replace("pdf", "epub")), None);
         assert_eq!(Anchor::parse("bad"), None);
+    }
+
+    #[test]
+    fn legacy_pdf() {
+        let json = r#"{"v":1,"format":"pdf","hash":"abc","page":3,"quads":[],"quote":{"exact":"text","prefix":"","suffix":""}}"#;
+        let parsed = Anchor::parse(json).unwrap();
+        assert_eq!((parsed.format, parsed.start, parsed.end), (Format::Pdf, 0, 0));
+        assert_eq!(parsed.to_json(), json);
+    }
+
+    #[test]
+    fn epub_round_trip() {
+        let anchor = Anchor {
+            format: Format::Epub,
+            page: 4,
+            start: 17,
+            end: 21,
+            exact: "Café".into(),
+            quads: Vec::new(),
+            ..anchor(4, 0.)
+        };
+        let json = anchor.to_json();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["format"], "epub");
+        assert_eq!(value["start"], 17);
+        assert_eq!(value["end"], 21);
+        assert_eq!(Anchor::parse(&json), Some(anchor));
+    }
+
+    #[test]
+    fn undo_epub_highlight() {
+        use std::io::{Cursor, Write};
+
+        use harmos_runtime::state::Invertible;
+        use kastalia_epub::Book;
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (name, contents) in [
+            ("META-INF/container.xml", r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#),
+            ("book.opf", r#"<package><manifest><item id="a" href="a.xhtml"/></manifest><spine><itemref idref="a"/></spine></package>"#),
+            ("a.xhtml", "<html><body><p>📚 A Cafe&#x301;.</p></body></html>"),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(contents.as_bytes()).unwrap();
+        }
+        let book = Book::open(zip.finish().unwrap().into_inner()).unwrap();
+        let hit = book.search("CAFÉ", 1).pop().unwrap();
+        let chapter = book.chapter(hit.chapter).unwrap();
+        assert_eq!(chapter.text, "📚 A Café.");
+        assert_eq!(chapter.blocks[0].range, 0..9);
+        assert_eq!(chapter.blocks[0].runs[0].range, 0..9);
+        let anchor = Anchor {
+            format: Format::Epub,
+            hash: "ab".repeat(32),
+            page: hit.chapter,
+            start: hit.range.start,
+            end: hit.range.end,
+            quads: Vec::new(),
+            exact: chapter.text.chars().skip(hit.range.start).take(hit.range.len()).collect(),
+            prefix: "📚 A ".into(),
+            suffix: ".".into(),
+        };
+        assert_eq!(anchor.exact, "Café");
+        let mut graph = graph();
+        let (edit, block) = add(&graph, SOURCE_ID, "Book.epub", anchor.clone(), Color::Blue).unwrap();
+        let undo = edit.inverse(&graph);
+        edit.commit_to(&mut graph).unwrap();
+        let page = book_page(&graph, SOURCE_ID).unwrap();
+        assert_eq!(highlights(&graph, SOURCE_ID), [(block, anchor, Color::Blue)]);
+        undo.commit_to(&mut graph).unwrap();
+        assert!(graph.node(page).is_none() && graph.node(block).is_none());
+        assert!(graph.node(SOURCE_ID).is_some());
     }
 
     #[test]

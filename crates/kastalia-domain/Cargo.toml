@@ -71,6 +71,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 # Local
 kastalia-domain = { path = ".", features = ["fixtures"] }
+kastalia-epub = { workspace = true }
 
 # Git
 
@@ -85,6 +86,7 @@ kastalia-domain = { path = ".", features = ["fixtures"] }
 # Configuration
 
 # Filesystem
+zip = { workspace = true }
 
 # Parsing
 
