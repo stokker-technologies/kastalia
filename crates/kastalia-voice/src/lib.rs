@@ -16,12 +16,18 @@ mod audio;
 mod cache;
 mod error;
 mod google;
+mod models;
+#[cfg(feature = "whisper")]
+pub mod whisper;
 
 /* === Re-Exports === */
 
 pub use cache::{Clip, ClipKey, Speaker, Translations, clip_key};
 pub use error::{Error, Result};
 pub use google::{GoogleRecognize, GoogleSpeech, GoogleTranslate};
+pub use models::{LOCAL_MODELS, LocalModel, Models};
+#[cfg(feature = "whisper")]
+pub use whisper::WhisperRecognizer;
 
 /* === Imports === */
 
@@ -169,6 +175,29 @@ pub struct Transcript {
     pub language: Option<String>,
 }
 
+/// A transcript with optional timing information.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailedTranscript {
+    /// The same result as [`Recognizer::recognize`].
+    pub transcript: Transcript,
+
+    /// Timed speech in recording order when supported by the provider.
+    pub segments: Option<Vec<Segment>>,
+}
+
+/// One recognized span of speech, relative to the start of the recording.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Segment {
+    /// Start in milliseconds.
+    pub start_ms: u64,
+
+    /// End in milliseconds.
+    pub end_ms: u64,
+
+    /// Recognized speech for this span.
+    pub text: String,
+}
+
 /// An encoded audio file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Audio {
@@ -282,6 +311,14 @@ pub trait Recognizer: Send + Sync {
 
     /// Transcribe a complete recording.
     fn recognize(&self, recording: &Recording) -> Result<Transcript>;
+
+    /// Include segment timing when available without changing plain transcript literals.
+    fn recognize_with_segments(&self, recording: &Recording) -> Result<DetailedTranscript> {
+        Ok(DetailedTranscript {
+            transcript: self.recognize(recording)?,
+            segments: None,
+        })
+    }
 }
 
 /// A blocking translation provider.

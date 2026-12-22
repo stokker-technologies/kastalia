@@ -12,7 +12,7 @@ includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
 ## In the App
 
 Add a Google Cloud API key under **Settings > Speech and Translation** (the key stays in the
-system keychain). Enable the APIs you use in the key's project. Transcribing or dictating
+system keychain). Enable the APIs you use in the key's project. Google recognition
 sends audio to Google and requires the Cloud Speech-to-Text API. Text synthesis uses the
 Cloud Text-to-Speech API and translation uses the Cloud Translation API. The same page
 sets the speaking rate for new clips.
@@ -61,7 +61,7 @@ explanation with the API key redacted. Transport failures are reported separatel
 
 ## Speech to Text
 
-Enable the Cloud Speech-to-Text API in the Google Cloud project that owns the API key.
+For Google recognition, enable the Cloud Speech-to-Text API in the project that owns the API key.
 Audio goes to Google only when you run `/speech-to-text` on an attachment or use `/dictate`
 to transcribe microphone input. Playback and local capture send nothing. Dictation records
 first and then transcribes because [streaming recognition requires gRPC](https://docs.cloud.google.com/speech-to-text/docs/v1/transcribe-streaming-audio).
@@ -87,6 +87,41 @@ Kastalia uses `latest_short` below 15 seconds and `latest_long` from 15 seconds 
 The transcript joins the first alternative from each segment. No recognized speech gives
 empty text. Language and confidence come from the first nonempty segment when available.
 Google warns that [these models' confidence values are unreliable](https://docs.cloud.google.com/speech-to-text/docs/v1/latest-models).
+
+## Local Models
+
+Local recognition runs Whisper on this device. Audio and transcripts stay on the device.
+Only an explicit model download contacts [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/tree/main).
+Kastalia checks the byte count and SHA-256 before installing the file in `<cache>/models`.
+Cancelling or failing a download leaves any previous copy in place.
+
+| Multilingual model | Download size | File |
+| --- | ---: | --- |
+| Whisper Base (`base`) | 147,951,465 bytes (141 MiB) | `ggml-base.bin` |
+| Whisper Small (`small`) | 487,601,967 bytes (465 MiB) | `ggml-small.bin` |
+
+`LOCAL_MODELS` lists both models. Pass `cache.join("models")` to `Models::new`.
+Use `installed` to check presence and size, `download` to install with progress and
+cancellation, and `remove` to reclaim the space. Recognition never downloads weights.
+
+`WhisperRecognizer::new(&models, "base")` accepts up to ten minutes of mono 16 kHz
+signed 16-bit PCM per request. Existing attachment and dictation limits still apply
+to their respective inputs. Use a primary BCP-47 tag or `auto` for language detection.
+Whisper ignores alternative hints. `Recognizer::recognize_with_segments` returns
+the transcript and optional segments with start and end times in milliseconds.
+Google returns no timings.
+
+One child process per model keeps the weights in memory for three minutes after use.
+Each recording starts with fresh decoder state. Kastalia stops a request after two
+minutes and starts a new worker on the next request.
+
+The GUI enables the `whisper` feature by default. To omit the native Whisper build,
+use `--no-default-features` and add `--features media` to retain playback and capture.
+The model catalog and downloader remain available in either build. The CPU build of
+[`whisper-rs`](https://docs.rs/crate/whisper-rs/0.16.0/source/BUILDING.md) needs CMake,
+a C/C++ toolchain and libclang for bindgen. Use MSVC with the Windows SDK on Windows,
+Xcode Command Line Tools with Accelerate on macOS, or GCC/Clang and development headers
+on Linux. Set `LIBCLANG_PATH` to the directory containing the shared library if needed.
 
 ## Reusing Audio
 
@@ -136,7 +171,7 @@ call starts fresh.
 
 All Google providers use the user's API key in the `X-Goog-Api-Key` header over HTTPS.
 Synthesis and translation send only the text acted on and the requested language and voice settings.
-Transcribing or dictating sends the selected audio to Google for recognition. Closing the
+Google recognition sends the selected audio to Google. Closing the
 dialog cannot retract audio already submitted. Listing voices or languages sends no document text.
 Cache hits make no provider request.
 The device cache holds playable audio under hashed names. Translations stay in memory.
