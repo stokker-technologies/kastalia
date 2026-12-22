@@ -18,7 +18,7 @@
 /* === Imports === */
 
 // Standard Library Imports
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,6 +28,7 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use image::Frame as Still;
 
 // Local Imports
 use crate::app::Outliner;
@@ -55,6 +56,15 @@ const MATCHES: usize = 500;
 
 const CONTENTS_WIDTH: f32 = 240.;
 
+/// The most distinct pictures a chapter shows, and the most pixels they hold together.
+const PICTURES: (usize, u64) = (64, 32_000_000);
+
+/// The widest a picture is kept, in pixels; wider ones are scaled down when decoded.
+const PICTURE_WIDTH: u32 = 1600;
+
+/// How far the pointer moves, in logical pixels, before a press becomes a drag.
+const DRAG: f32 = 3.;
+
 /* === Macros === */
 
 /* === Type Aliases === */
@@ -72,7 +82,7 @@ struct Shown {
 /// A decoded picture of the open chapter, with its size in pixels.
 #[derive(Clone)]
 struct Picture {
-    image: Arc<Image>,
+    image: Arc<RenderImage>,
     width: f32,
     height: f32,
 }
@@ -105,6 +115,14 @@ struct Frame {
     next: Option<String>,
 }
 
+/// A press on the open chapter's text: the character under it, where it was and the chapter it
+/// was in.
+struct Pressed {
+    hit: Option<usize>,
+    position: Point<Pixels>,
+    chapter: usize,
+}
+
 /// The EPUB reader: one EPUB file block's book, the chapter in view and its selection.
 pub struct EpubView {
     outliner: WeakEntity<Outliner>,
@@ -115,8 +133,14 @@ pub struct EpubView {
     problem: Option<String>,
     open: Option<Open>,
     loading: Option<usize>,
+    /// The chapter that failed to open, when the body shows its problem instead of text.
+    failed: Option<usize>,
+    /// Counts navigations, so a chapter that finishes loading after a newer one is asked for is dropped.
+    nav: u64,
     list: ListState,
     pictures: HashMap<String, Picture>,
+    /// Pictures of a closed chapter, to free on the next frame.
+    retired: Vec<Arc<RenderImage>>,
     size: f32,
     contents: bool,
     find: Find,
@@ -124,16 +148,29 @@ pub struct EpubView {
     highlights_stale: bool,
     /// The selection's anchor and focus, as offsets into the chapter's text.
     selection: Option<(usize, usize)>,
-    pressed: Option<usize>,
+    /// What a drag extends by, and the range the press chose: a point, a word or a block.
+    unit: Unit,
+    origin: Range<usize>,
+    pressed: Option<Pressed>,
     dragged: bool,
     menu: Option<Menu>,
-    flash: Option<Range<usize>>,
+    /// A revealed highlight: its chapter and range.
+    flash: Option<(usize, Range<usize>)>,
     /// The offset to bring into view once its chapter is open.
     pending: Option<usize>,
+    /// The block and offset to scroll to within the block, once the block has been measured.
+    fine: Option<(usize, usize, u8)>,
     _subscriptions: Vec<Subscription>,
 }
 
 /* === Enums === */
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Character,
+    Word,
+    Block,
+}
 
 #[derive(Clone, Copy)]
 enum Menu {
@@ -151,10 +188,10 @@ impl EpubView {
         outliner: WeakEntity<Outliner>, block: NodeId, file: File, bytes: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in book"));
-        let mut subscriptions = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { secondary, .. } = event {
-                this.find_next(!secondary, window, cx);
-            }
+        let mut subscriptions = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { shift, .. } => this.find_next(!shift, window, cx),
+            InputEvent::Change => this.query_changed(cx),
+            _ => {}
         })];
         if let Some(outliner) = outliner.upgrade() {
             subscriptions.push(cx.observe(&outliner, |this, _, cx| {
@@ -171,8 +208,11 @@ impl EpubView {
             problem: None,
             open: None,
             loading: Some(0),
+            failed: None,
+            nav: 0,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             pictures: HashMap::new(),
+            retired: Vec::new(),
             size: TEXT.1,
             contents: false,
             find: Find {
@@ -186,11 +226,14 @@ impl EpubView {
             highlights: Vec::new(),
             highlights_stale: true,
             selection: None,
+            unit: Unit::Character,
+            origin: 0..0,
             pressed: None,
             dragged: false,
             menu: None,
             flash: None,
             pending: None,
+            fine: None,
             _subscriptions: subscriptions,
         };
         match bytes {
@@ -217,9 +260,14 @@ impl EpubView {
 
     /// Opens chapter `chapter` with `offset` of its text in view.
     pub fn go_to(&mut self, chapter: usize, offset: usize, cx: &mut Context<Self>) {
+        self.nav += 1;
         self.pending = Some(offset);
-        match self.open.as_ref().is_some_and(|open| open.index == chapter) {
-            true => self.place_pending(cx),
+        match self.open.as_ref().is_some_and(|open| open.index == chapter) && self.failed.is_none() {
+            true => {
+                // A Chapter Still Loading Is No Longer Wanted.
+                self.loading = None;
+                self.place_pending(cx);
+            }
             false => self.open_chapter(chapter, cx),
         }
     }
@@ -227,7 +275,12 @@ impl EpubView {
     /// Shows the highlight `anchor` and flashes it until the next click.
     pub fn reveal(&mut self, anchor: &Anchor, cx: &mut Context<Self>) {
         self.go_to(anchor.page, anchor.start, cx);
-        self.flash = Some(anchor.start..anchor.end);
+        self.flash = Some((anchor.page, anchor.start..anchor.end));
+    }
+
+    /// The chapter shown or being shown: the open one, or the one that failed to open.
+    fn here(&self) -> Option<usize> {
+        self.failed.or(self.open.as_ref().map(|open| open.index))
     }
 
     fn info(&self) -> Option<&Info> {
@@ -241,9 +294,16 @@ impl EpubView {
             this.update(cx, |this, cx| {
                 match opened {
                     Ok(book) => {
+                        let count = book.info().chapters.len();
                         this.book = Some(book);
-                        // A Place Asked For While the Book Opened Is Kept.
-                        let first = this.loading.take().unwrap_or(0);
+                        // A Place Asked For While the Book Opened Is Kept, When the Book Has It.
+                        let first = match this.loading.take().unwrap_or(0) {
+                            first if first < count => first,
+                            _ => {
+                                this.pending = None;
+                                0
+                            }
+                        };
                         this.open_chapter(first, cx);
                     }
                     Err(error) => this.problem = Some(problem(&error)),
@@ -265,6 +325,7 @@ impl EpubView {
             return;
         }
         self.loading = Some(index);
+        let nav = self.nav;
         let reading = cx.background_spawn(async move {
             let chapter = book.chapter(index)?;
             let bytes: Vec<usize> = chapter.text.char_indices().map(|(at, _)| at).chain([chapter.text.len()]).collect();
@@ -273,13 +334,20 @@ impl EpubView {
         cx.spawn(async move |this, cx| {
             let read = reading.await;
             this.update(cx, |this, cx| {
-                if this.loading != Some(index) {
+                if this.loading != Some(index) || this.nav != nav {
                     return;
                 }
                 this.loading = None;
                 match read {
                     Ok((chapter, bytes)) => this.show_chapter(index, chapter, bytes, cx),
-                    Err(error) => this.problem = Some(problem(&error)),
+                    Err(error) => {
+                        // The Reader Stays Open, so the Other Chapters Can Still Be Read.
+                        this.failed = Some(index);
+                        this.problem = Some(problem(&error));
+                        this.selection = None;
+                        this.menu = None;
+                        this.pressed = None;
+                    }
                 }
                 cx.notify();
             })
@@ -290,19 +358,27 @@ impl EpubView {
     }
 
     fn show_chapter(&mut self, index: usize, chapter: Arc<Chapter>, bytes: Vec<usize>, cx: &mut Context<Self>) {
+        // Each Picture Is Read Once, However Often the Chapter Shows It.
+        let mut seen = HashSet::new();
         let pictures: Vec<String> = chapter
             .blocks
             .iter()
             .filter_map(|block| match &block.kind {
-                BlockKind::Image { href, .. } => Some(href.clone()),
+                BlockKind::Image { href, .. } if seen.insert(href.clone()) => Some(href.clone()),
                 _ => None,
             })
+            .take(PICTURES.0)
             .collect();
         let count = chapter.blocks.len() + 1;
         self.open = Some(Open { index, chapter, bytes: Arc::new(bytes) });
-        self.pictures.clear();
+        self.failed = None;
+        self.problem = None;
+        self.retired.extend(self.pictures.drain().map(|(_, picture)| picture.image));
         self.selection = None;
         self.menu = None;
+        self.pressed = None;
+        self.dragged = false;
+        self.fine = None;
         self.list.reset(count);
         self.refresh_highlights(cx);
         self.place_pending(cx);
@@ -310,16 +386,26 @@ impl EpubView {
             && !pictures.is_empty()
         {
             let decoding = cx.background_spawn(async move {
-                pictures.into_iter().filter_map(|href| Some((href.clone(), picture(book.resource(index, &href)?)?))).collect::<Vec<_>>()
+                let mut budget = PICTURES.1;
+                let mut decoded = Vec::new();
+                for href in pictures {
+                    let Some(picture) = book.resource(index, &href).and_then(|resource| picture(resource, budget)) else { continue };
+                    budget = budget.saturating_sub(picture.width as u64 * picture.height as u64);
+                    decoded.push((href, picture));
+                }
+                decoded
             });
             cx.spawn(async move |this, cx| {
                 let decoded = decoding.await;
                 this.update(cx, |this, cx| {
-                    if this.open.as_ref().is_some_and(|open| open.index == index) {
-                        this.pictures.extend(decoded);
-                        this.list.remeasure();
-                        cx.notify();
+                    match this.open.as_ref().is_some_and(|open| open.index == index) && this.failed.is_none() {
+                        true => {
+                            this.pictures.extend(decoded);
+                            this.list.remeasure();
+                        }
+                        false => this.retired.extend(decoded.into_iter().map(|(_, picture)| picture.image)),
                     }
+                    cx.notify();
                 })
                 .ok();
             })
@@ -327,20 +413,44 @@ impl EpubView {
         }
     }
 
-    /// Scrolls the block holding the pending offset to the top.
+    /// Scrolls the block holding the pending offset to the top, then, once that block has been
+    /// measured, down to the offset within it.
     fn place_pending(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_ref() else { return };
         let Some(offset) = self.pending.take() else { return };
         let blocks = &open.chapter.blocks;
         let item = blocks.partition_point(|block| block.range.end < offset).min(blocks.len().saturating_sub(1));
         self.list.scroll_to(ListOffset { item_ix: item, offset_in_item: px(0.) });
+        self.fine = blocks.get(item).filter(|block| offset > block.range.start).map(|_| (item, offset, 0));
         cx.notify();
     }
 
+    /// Scrolls within a long block to the offset `place_pending` asked for, by the share of the
+    /// block's characters before it.
+    fn place_fine(&mut self, cx: &mut Context<Self>) {
+        let Some((item, offset, tries)) = self.fine.take() else { return };
+        let Some(block) = self.open.as_ref().and_then(|open| open.chapter.blocks.get(item)) else { return };
+        let line = px(self.size * 1.6);
+        match self.list.bounds_for_item(item).filter(|bounds| bounds.size.height > px(0.)) {
+            Some(bounds) => {
+                let share = (offset - block.range.start) as f32 / block.range.len().max(1) as f32;
+                let down = bounds.size.height * share - line * 2.;
+                if down > line {
+                    self.list.scroll_to(ListOffset { item_ix: item, offset_in_item: down });
+                }
+            }
+            None if tries < 8 => {
+                self.fine = Some((item, offset, tries + 1));
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
     fn step_chapter(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_ref() else { return };
+        let Some(here) = self.here() else { return };
         let count = self.info().map_or(0, |info| info.chapters.len());
-        let next = open.index as isize + by;
+        let next = here as isize + by;
         if next >= 0 && (next as usize) < count {
             self.flash = None;
             self.go_to(next as usize, 0, cx);
@@ -387,44 +497,71 @@ impl EpubView {
         Some((range.clone(), slice(&open.chapter.text, &open.bytes, range)))
     }
 
-    fn press(&mut self, at: usize, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// A press at caret `at` over character `hit`: a single click starts a selection, a double click
+    /// selects a word and a triple click a block, which a drag then extends by the same unit.
+    fn press(
+        &mut self, at: usize, hit: Option<usize>, clicks: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(chapter) = self.open.as_ref().map(|open| open.index) else { return };
         window.focus(&self.focus, cx);
         self.menu = None;
         self.flash = None;
-        self.pressed = Some(at);
+        self.pressed = Some(Pressed { hit, position, chapter });
         self.dragged = false;
-        self.selection = match clicks {
-            2 => self.word_at(at).map(|word| (word.start, word.end)),
-            3.. => self.block_at(at).map(|block| (block.range.start, block.range.end)),
-            _ => Some((at, at)),
+        let target = hit.unwrap_or(at);
+        let (unit, origin) = match clicks {
+            2 => (Unit::Word, self.word_at(target)),
+            3.. => (Unit::Block, self.block_at(target).map(|block| block.range.clone())),
+            _ => (Unit::Character, None),
         };
+        self.unit = if origin.is_some() { unit } else { Unit::Character };
+        self.origin = origin.unwrap_or(at..at);
+        self.selection = Some((self.origin.start, self.origin.end));
         cx.notify();
     }
 
-    fn drag(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.pressed.is_none() {
+    fn drag(&mut self, at: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pressed) = self.pressed.as_ref() else { return };
+        if self.open.as_ref().is_none_or(|open| open.index != pressed.chapter) {
             return;
         }
-        if let Some((_, focus)) = self.selection.as_mut()
-            && *focus != at
-        {
-            *focus = at;
-            self.dragged = true;
+        let moved = (position.x - pressed.position.x).abs() + (position.y - pressed.position.y).abs();
+        if !self.dragged && moved < px(DRAG) {
+            return;
+        }
+        self.dragged = true;
+        let reach = match self.unit {
+            Unit::Character => at..at,
+            Unit::Word => self.word_at(at).unwrap_or(at..at),
+            Unit::Block => self.block_at(at).map_or(at..at, |block| block.range.clone()),
+        };
+        let selection = match at < self.origin.start {
+            true => (self.origin.end, reach.start),
+            false => (self.origin.start, reach.end.max(self.origin.end)),
+        };
+        if self.selection != Some(selection) {
+            self.selection = Some(selection);
             cx.notify();
         }
     }
 
     fn release(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(at) = self.pressed.take() else { return };
+        let Some(pressed) = self.pressed.take() else { return };
+        // A Press From a Chapter That Has Since Closed Means Nothing Here.
+        if self.open.as_ref().is_none_or(|open| open.index != pressed.chapter) {
+            return;
+        }
         if self.selected().is_some() {
             self.menu = Some(Menu::Selection(position));
         } else if !self.dragged {
             self.selection = None;
-            // A Link Inside a Highlight Is Still Followed; the Rest of the Highlight Opens Its Menu.
-            if let Some(link) = self.link_at(at) {
-                self.follow(&link, cx);
-            } else if let Some(shown) = self.highlights.iter().find(|shown| shown.range.contains(&at)) {
-                self.menu = Some(Menu::Highlight(shown.block, position));
+            // Only a Click on a Character Acts; a Link Inside a Highlight Is Still Followed.
+            if let Some(hit) = pressed.hit {
+                if let Some(link) = self.link_at(hit) {
+                    self.follow(&link, cx);
+                } else if let Some(shown) = self.highlights.iter().find(|shown| shown.range.contains(&hit)) {
+                    self.menu = Some(Menu::Highlight(shown.block, position));
+                }
             }
         }
         cx.notify();
@@ -519,6 +656,20 @@ impl EpubView {
 
     /* --- Find --- */
 
+    /// An edited query drops the search in flight and the matches of the old one.
+    fn query_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.find.input.read(cx).value().trim().to_owned();
+        if query == self.find.query {
+            return;
+        }
+        self.find.generation += 1;
+        self.find.searching = false;
+        self.find.matches.clear();
+        self.find.current = None;
+        self.find.query.clear();
+        cx.notify();
+    }
+
     /// Runs the find bar's query, or steps to the next (or previous) match when it has not changed.
     fn find_next(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
         let query = self.find.input.read(cx).value().trim().to_owned();
@@ -527,6 +678,7 @@ impl EpubView {
             self.find.matches.clear();
             self.find.current = None;
             self.find.searching = false;
+            self.find.query.clear();
             return cx.notify();
         }
         if query == self.find.query && !self.find.matches.is_empty() {
@@ -542,7 +694,7 @@ impl EpubView {
         self.find.generation += 1;
         self.find.matches.clear();
         self.find.current = None;
-        let generation = self.find.generation;
+        let (generation, nav) = (self.find.generation, self.nav);
         let searching = cx.background_spawn(async move { book.search(&query, MATCHES) });
         cx.spawn(async move |this, cx| {
             let found = searching.await;
@@ -552,12 +704,14 @@ impl EpubView {
                 }
                 this.find.searching = false;
                 this.find.matches = found;
-                // The First Match in or After the Chapter in View.
-                let here = this.open.as_ref().map_or(0, |open| open.index);
+                // The First Match in or After the Chapter in View, Unless the Reader Has Moved Since.
+                let here = this.here().unwrap_or(0);
                 let first = this.find.matches.iter().position(|each| each.chapter >= here).or((!this.find.matches.is_empty()).then_some(0));
-                this.find.current = first;
-                match first {
-                    Some(first) => this.show_match(first, cx),
+                match first.filter(|_| this.nav == nav) {
+                    Some(first) => {
+                        this.find.current = Some(first);
+                        this.show_match(first, cx);
+                    }
                     None => cx.notify(),
                 }
             })
@@ -606,15 +760,19 @@ impl EpubView {
             "left" if !secondary => self.step_chapter(-1, cx),
             "c" if secondary => self.copy(cx),
             "f" if secondary => window.focus(&self.find.input.focus_handle(cx), cx),
-            "escape" => {
-                self.selection = None;
-                self.menu = None;
-                self.flash = None;
-            }
+            "escape" => self.dismiss(),
             _ => return,
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Clears the selection, its menu and a revealed highlight.
+    fn dismiss(&mut self) {
+        self.selection = None;
+        self.menu = None;
+        self.flash = None;
+        self.pressed = None;
     }
 
     /* --- Rendering --- */
@@ -630,7 +788,9 @@ impl EpubView {
                 marks.push((found.range.clone(), palette.accent.opacity(if current { 0.45 } else { 0.2 })));
             }
         }
-        if let Some(flash) = self.flash.clone() {
+        if let (Some((chapter, flash)), Some(open)) = (self.flash.clone(), self.open.as_ref())
+            && chapter == open.index
+        {
             marks.push((flash, palette.bronze.opacity(0.45)));
         }
         if let Some(selected) = self.selected() {
@@ -642,7 +802,7 @@ impl EpubView {
     fn render_toolbar(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let info = self.info();
         let count = info.map_or(0, |info| info.chapters.len());
-        let at = self.open.as_ref().map(|open| open.index);
+        let at = self.here();
         let place = match (at, info) {
             (Some(at), Some(info)) => match info.chapters.get(at).and_then(|chapter| chapter.title.clone()) {
                 Some(title) => format!("{title} ({} of {count})", at + 1),
@@ -878,11 +1038,15 @@ impl EpubView {
 }
 
 impl Render for EpubView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         if std::mem::take(&mut self.highlights_stale) {
             self.refresh_highlights(cx);
         }
+        for image in self.retired.drain(..) {
+            window.drop_image(image).ok();
+        }
+        self.place_fine(cx);
         let body = match (&self.problem, &self.open) {
             (Some(problem), _) => div()
                 .flex_1()
@@ -923,6 +1087,16 @@ impl Render for EpubView {
             .on_action(cx.listener(|this, _: &DecreaseTextSize, _, cx| this.set_size(this.size - 1., cx)))
             .on_action(cx.listener(|this, _: &ResetTextSize, _, cx| this.set_size(TEXT.1, cx)))
             .on_action(cx.listener(|this, _: &crate::find::Find, window, cx| window.focus(&this.find.input.focus_handle(cx), cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindNext, window, cx| this.find_next(true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::find::FindPrevious, window, cx| this.find_next(false, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::StopEditing, window, cx| {
+                // Escape Leaves the Find Field for the Text, Then Clears the Selection.
+                match this.focus.is_focused(window) {
+                    true => this.dismiss(),
+                    false => window.focus(&this.focus, cx),
+                }
+                cx.notify();
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.release(event.position, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.release(event.position, cx)))
             .child(self.render_toolbar(palette, cx))
@@ -1067,12 +1241,25 @@ fn text_block(frame: &Rc<Frame>, chapter: &Chapter, bytes: &[usize], block: &Blo
     let styled = StyledText::new(text.clone()).with_runs(runs(block, bytes, &frame.marks, family, weight, color, palette));
     let layout = styled.layout().clone();
     let start = block.range.start;
-    let offset_at = move |position: Point<Pixels>| {
-        let byte = match layout.index_for_position(position) {
-            Ok(byte) | Err(byte) => byte.min(text.len()),
+    // The Caret Nearest the Pointer, and the Character Under It When the Pointer Is on One.
+    let offset_at = move |position: Point<Pixels>| -> (usize, Option<usize>) {
+        let to_char = |byte: usize| {
+            let byte = (0..=byte.min(text.len())).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+            (byte, start + text[..byte].chars().count())
         };
-        let byte = (0..=byte).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
-        start + text[..byte].chars().count()
+        match layout.index_for_position(position) {
+            Ok(byte) => {
+                let (byte, hit) = to_char(byte);
+                let next = text[byte..].chars().next().map_or(byte, |ch| byte + ch.len_utf8());
+                // Past the Middle of a Glyph, the Caret Falls After It.
+                let after = match (layout.position_for_index(byte), layout.position_for_index(next)) {
+                    (Some(left), Some(right)) if right.y == left.y => position.x > (left.x + right.x) / 2.,
+                    _ => false,
+                };
+                (if after { to_char(next).1 } else { hit }, Some(hit))
+            }
+            Err(byte) => (to_char(byte).1, None),
+        }
     };
     let (down_view, move_view, down_at) = (frame.view.clone(), frame.view.clone(), offset_at.clone());
     let body = div()
@@ -1082,13 +1269,13 @@ fn text_block(frame: &Rc<Frame>, chapter: &Chapter, bytes: &[usize], block: &Blo
         .text_size(px(size * scale))
         .line_height(relative(if matches!(kind, BlockKind::Heading(_)) { 1.3 } else { 1.6 }))
         .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-            let at = down_at(event.position);
-            down_view.update(cx, |this, cx| this.press(at, event.click_count, window, cx)).ok();
+            let (at, hit) = down_at(event.position);
+            down_view.update(cx, |this, cx| this.press(at, hit, event.click_count, event.position, window, cx)).ok();
         })
         .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
             if event.pressed_button == Some(MouseButton::Left) {
-                let at = offset_at(event.position);
-                move_view.update(cx, |this, cx| this.drag(at, cx)).ok();
+                let (at, _) = offset_at(event.position);
+                move_view.update(cx, |this, cx| this.drag(at, event.position, cx)).ok();
             }
         })
         .child(styled);
@@ -1134,19 +1321,27 @@ fn runs(
     block: &Block, bytes: &[usize], marks: &[(Range<usize>, Hsla)], family: &'static str, weight: FontWeight, color: Hsla, palette: Palette,
 ) -> Vec<TextRun> {
     let range = block.range.clone();
+    // Only the Marks Over This Block Count; a Chapter Has at Most a Few Hundred.
+    let marks: Vec<&(Range<usize>, Hsla)> =
+        marks.iter().filter(|(marked, _)| marked.start < range.end && range.start < marked.end).collect();
     let mut cuts: Vec<usize> = vec![range.start, range.end];
     cuts.extend(block.runs.iter().flat_map(|run| [run.range.start, run.range.end]));
-    for (marked, _) in marks {
-        cuts.extend([marked.start, marked.end].into_iter().filter(|at| range.contains(at)));
+    for (marked, _) in &marks {
+        cuts.extend([marked.start, marked.end]);
     }
     cuts.retain(|at| range.start <= *at && *at <= range.end);
     cuts.sort_unstable();
     cuts.dedup();
     let plain = Style::default();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(cuts.len());
+    // The Runs Are Sorted and Do Not Overlap, so One Cursor Walks Them Beside the Cuts.
+    let mut run = 0;
     for piece in cuts.windows(2) {
         let (from, to) = (piece[0], piece[1]);
-        let style = block.runs.iter().find(|run| run.range.start <= from && from < run.range.end).map_or(&plain, |run| &run.style);
+        while block.runs.get(run).is_some_and(|each| each.range.end <= from) {
+            run += 1;
+        }
+        let style = block.runs.get(run).filter(|each| each.range.start <= from).map_or(&plain, |each| &each.style);
         let background = marks.iter().rev().find(|(marked, _)| marked.start <= from && from < marked.end).map(|(_, color)| *color);
         let mut font = font(if style.code { mono_family() } else { family });
         font.weight = if style.strong { FontWeight::BOLD } else { weight };
@@ -1179,24 +1374,36 @@ fn slice(text: &str, bytes: &[usize], range: Range<usize>) -> String {
     text[bytes[from]..bytes[to.max(from)]].to_owned()
 }
 
-/// A picture to paint from a resource of the book, or None when it is not one GPUI draws.
-fn picture(resource: kastalia_epub::Resource) -> Option<Picture> {
-    let format = match resource.media_type.as_str() {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
-        "image/bmp" => ImageFormat::Bmp,
-        _ => return None,
-    };
-    let (width, height) =
-        image::ImageReader::new(std::io::Cursor::new(&resource.bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
-    // Pictures Far Larger Than the Column Are Not Worth Their Memory.
-    if u64::from(width) * u64::from(height) > 40_000_000 {
+/// A picture to paint from a resource of the book, decoded here to one still frame no wider than
+/// `PICTURE_WIDTH`, or None when it is not a picture, cannot be decoded or would hold more than
+/// `budget` pixels.
+fn picture(resource: kastalia_epub::Resource, budget: u64) -> Option<Picture> {
+    if !matches!(resource.media_type.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/bmp") {
         return None;
     }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&resource.bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12_000);
+    limits.max_image_height = Some(12_000);
+    limits.max_alloc = Some(256 << 20);
+    reader.limits(limits);
+    // An Animated Picture Decodes to Its First Frame Alone.
+    let mut decoded = reader.decode().ok()?;
+    if decoded.width() > PICTURE_WIDTH {
+        let height = (u64::from(decoded.height()) * u64::from(PICTURE_WIDTH) / u64::from(decoded.width())).max(1) as u32;
+        decoded = decoded.resize_exact(PICTURE_WIDTH, height, image::imageops::FilterType::Triangle);
+    }
+    let (width, height) = (decoded.width(), decoded.height());
+    if u64::from(width) * u64::from(height) > budget {
+        return None;
+    }
+    // GPUI Paints BGRA.
+    let mut pixels = decoded.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
     Some(Picture {
-        image: Arc::new(Image::from_bytes(format, resource.bytes)),
+        image: Arc::new(RenderImage::new([Still::new(pixels)])),
         width: width as f32,
         height: height as f32,
     })

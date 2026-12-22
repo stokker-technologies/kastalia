@@ -15,13 +15,14 @@
 
 /* === Imports === */
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use roxmltree::Node;
 
-use crate::archive::{Archive, ENTRIES, XML_LIMIT, epub_type, parse, target};
+use crate::archive::{Archive, Budget, ENTRIES, XML_LIMIT, epub_type, parse, target};
 use crate::error::invalid;
-use crate::{ChapterInfo, Error, Info, NavItem};
+use crate::{Chapter, ChapterInfo, Error, Info, NavItem};
 
 /* === Constants === */
 
@@ -31,7 +32,15 @@ const ENCRYPTION: &str = "META-INF/encryption.xml";
 
 /* === Type Aliases === */
 
+type Fragments = BTreeMap<usize, HashMap<String, Option<usize>>>;
+
 /* === Structs === */
+
+struct Link<'a, 'input> {
+    name: Option<Node<'a, 'input>>,
+    href: Option<&'a str>,
+    nested: Option<Node<'a, 'input>>,
+}
 
 pub(crate) struct Package {
     pub info: Info,
@@ -48,9 +57,9 @@ pub(crate) struct Package {
 /* === Implementations === */
 
 impl Package {
-    pub fn read(archive: &Archive) -> Result<Self, Error> {
-        check_encryption(archive)?;
-        let container = archive.xml("META-INF/container.xml")?;
+    pub fn read(archive: &Archive, budget: &mut Budget) -> Result<Self, Error> {
+        check_encryption(archive, budget)?;
+        let container = archive.xml("META-INF/container.xml", budget)?;
         let container = parse(&container)?;
         let path = container
             .descendants()
@@ -59,7 +68,7 @@ impl Package {
             .and_then(|s| target("", s))
             .ok_or_else(|| invalid("missing package path"))?
             .0;
-        let xml = archive.xml(&path)?;
+        let xml = archive.xml(&path, budget)?;
         let doc = parse(&xml)?;
         let root = doc.root_element();
         let metadata = child(root, "metadata");
@@ -120,10 +129,10 @@ impl Package {
     }
 
     pub fn navigation(
-        &self, archive: &Archive, resolve: impl Fn(&str, &str) -> Result<Option<(usize, usize)>, Error>,
+        &self, archive: &Archive, budget: &mut Budget, load: impl Fn(usize) -> Result<Arc<Chapter>, Error>,
     ) -> Result<Vec<NavItem>, Error> {
         for path in self.nav.iter().chain(&self.ncx) {
-            let xml = match archive.xml(path) {
+            let xml = match archive.xml(path, budget) {
                 Ok(xml) => xml,
                 Err(Error::Invalid(_)) => continue,
                 Err(e) => return Err(e),
@@ -139,7 +148,26 @@ impl Package {
                 .and_then(|nav| child(nav, "ol"))
                 .or_else(|| doc.descendants().find(|n| n.has_tag_name("navMap")));
             if let Some(root) = root {
-                let items = entries(root, &|href| resolve(path, href))?;
+                // Group by the first spine occurrence of each resolved path, even for interleaved links.
+                // Retain only requested offsets, not whole chapters or their full anchor maps.
+                let destination = |href: &str| {
+                    let (path, fragment) = target(path, href)?;
+                    Some((*self.spine.get(&path)?, fragment))
+                };
+                let mut fragments = Fragments::new();
+                collect_fragments(root, &destination, &mut fragments);
+                for (&index, offsets) in &mut fragments {
+                    budget.charge(archive, &self.info.chapters[index].href)?;
+                    let chapter = load(index)?;
+                    for (fragment, offset) in offsets {
+                        *offset = chapter.anchors.get(fragment).copied();
+                    }
+                }
+                let items = entries(root, &|href| {
+                    let (index, fragment) = destination(href)?;
+                    let offset = if fragment.is_empty() { 0 } else { fragments[&index][&fragment]? };
+                    Some((index, offset))
+                });
                 if !items.is_empty() {
                     return Ok(items);
                 }
@@ -153,11 +181,11 @@ impl Package {
 
 /* === Private Functions === */
 
-fn check_encryption(archive: &Archive) -> Result<(), Error> {
+fn check_encryption(archive: &Archive, budget: &mut Budget) -> Result<(), Error> {
     if archive.size(ENCRYPTION).is_none() {
         return Ok(());
     }
-    let xml = archive.xml(ENCRYPTION)?;
+    let xml = archive.xml(ENCRYPTION, budget)?;
     let doc = parse(&xml)?;
     for node in doc.descendants() {
         if node.has_tag_name("EncryptedData") && child(node, "EncryptionMethod").is_none() {
@@ -184,21 +212,40 @@ fn label(node: Node<'_, '_>) -> String {
     node.descendants().filter(Node::is_text).filter_map(|n| n.text()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn entries(parent: Node<'_, '_>, resolve: &impl Fn(&str) -> Result<Option<(usize, usize)>, Error>) -> Result<Vec<NavItem>, Error> {
-    let mut items = Vec::new();
-    for node in parent.children() {
+fn links<'a, 'input>(parent: Node<'a, 'input>) -> impl Iterator<Item = Link<'a, 'input>> {
+    parent.children().filter_map(|node| {
         let (name, href, nested) = match node.tag_name().name() {
             "li" => {
                 let link = child(node, "a");
                 (link.or_else(|| child(node, "span")), link.and_then(|a| a.attribute("href")), child(node, "ol"))
             }
             "navPoint" => (child(node, "navLabel"), child(node, "content").and_then(|c| c.attribute("src")), Some(node)),
-            _ => continue,
+            _ => return None,
         };
-        let children = nested.map(|n| entries(n, resolve)).transpose()?.unwrap_or_default();
+        Some(Link { name, href, nested })
+    })
+}
+
+fn collect_fragments(parent: Node<'_, '_>, destination: &impl Fn(&str) -> Option<(usize, String)>, fragments: &mut Fragments) {
+    for link in links(parent) {
+        if let Some((index, fragment)) = link.href.and_then(destination)
+            && !fragment.is_empty()
+        {
+            fragments.entry(index).or_default().insert(fragment, None);
+        }
+        if let Some(nested) = link.nested {
+            collect_fragments(nested, destination, fragments);
+        }
+    }
+}
+
+fn entries(parent: Node<'_, '_>, resolve: &impl Fn(&str) -> Option<(usize, usize)>) -> Vec<NavItem> {
+    let mut items = Vec::new();
+    for Link { name, href, nested } in links(parent) {
+        let children = nested.map(|n| entries(n, resolve)).unwrap_or_default();
         // A grouping label without a link opens its first child.
         let destination = match href {
-            Some(href) => resolve(href)?,
+            Some(href) => resolve(href),
             None => children.first().map(|item| (item.chapter, item.offset)),
         };
         if let (Some(name), Some((chapter, offset))) = (name, destination) {
@@ -212,7 +259,7 @@ fn entries(parent: Node<'_, '_>, resolve: &impl Fn(&str) -> Result<Option<(usize
             items.extend(children);
         }
     }
-    Ok(items)
+    items
 }
 
 pub(crate) fn titles(items: &[NavItem], chapters: &mut [ChapterInfo]) {

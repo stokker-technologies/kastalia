@@ -137,11 +137,11 @@ impl Anchor {
         let (start, end) = match record.format {
             Format::Pdf => (0, 0),
             Format::Epub => {
-                let range = (record.start.unwrap_or_default(), record.end.unwrap_or_default());
-                if !record.quads.is_empty() || range.0 > range.1 {
+                let (start, end) = (record.start?, record.end?);
+                if !record.quads.is_empty() || start >= end {
                     return None;
                 }
-                range
+                (start, end)
             }
         };
         Some(Self {
@@ -382,6 +382,23 @@ mod tests {
         assert_eq!(value["start"], 17);
         assert_eq!(value["end"], 21);
         assert_eq!(Anchor::parse(&json), Some(anchor));
+    }
+
+    #[test]
+    fn epub_ranges() {
+        let json = r#"{"v":1,"format":"epub","hash":"abc","page":3,"quads":[],"quote":{"exact":"a","prefix":"","suffix":""}}"#;
+        let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(Anchor::parse(json), None);
+        value["end"] = 1.into();
+        assert_eq!(Anchor::parse(&value.to_string()), None);
+        value["start"] = 0.into();
+        assert!(Anchor::parse(&value.to_string()).is_some());
+        for start in [1, 2] {
+            value["start"] = start.into();
+            assert_eq!(Anchor::parse(&value.to_string()), None);
+        }
+        value.as_object_mut().unwrap().remove("end");
+        assert_eq!(Anchor::parse(&value.to_string()), None);
     }
 
     #[test]

@@ -283,6 +283,37 @@ fn local_resources() {
 }
 
 #[test]
+fn directory_limits() {
+    let mut bytes = archive(ONE, &[]);
+    let mut footer = bytes.split_off(bytes.len() - 22);
+    let start = u32::from_le_bytes(footer[16..20].try_into().unwrap()) as usize;
+    let directory = &bytes[start..];
+    let mut oversized = footer.clone();
+    oversized[12..16].copy_from_slice(&(17_u32 * 1024 * 1024).to_le_bytes());
+    assert!(matches!(Book::open([bytes.as_slice(), &oversized].concat()), Err(Error::TooLarge)));
+
+    // Each copy adds three raw entries but no new names to the ZIP index.
+    let repeated = directory.repeat(5500);
+    footer[8..10].copy_from_slice(&16_500_u16.to_le_bytes());
+    footer[10..12].copy_from_slice(&16_500_u16.to_le_bytes());
+    footer[12..16].copy_from_slice(&(repeated.len() as u32).to_le_bytes());
+    assert!(matches!(Book::open([&bytes[..start], &repeated, &footer].concat()), Err(Error::TooLarge)));
+}
+
+#[test]
+fn zip64_directory() {
+    let mut zip = ZipWriter::new_append(Cursor::new(archive(ONE, &[]))).unwrap();
+    zip.set_raw_zip64_extensible_data_sector(Box::new([0; 8]));
+    let mut bytes = zip.finish().unwrap().into_inner();
+    assert!(Book::open(bytes.clone()).is_ok());
+    let record = bytes.windows(4).rposition(|w| w == b"PK\x06\x06").unwrap();
+    for at in [record + 24, record + 32] {
+        bytes[at..at + 8].copy_from_slice(&20_000_u64.to_le_bytes());
+    }
+    assert!(matches!(Book::open(bytes), Err(Error::TooLarge)));
+}
+
+#[test]
 fn unsupported_books() {
     let encrypted = r#"<encryption><EncryptedData><EncryptionMethod Algorithm="urn:encrypted"/></EncryptedData></encryption>"#;
     assert!(matches!(Book::open(archive(ONE, &[("META-INF/encryption.xml", encrypted)])), Err(Error::Protected)));
@@ -307,20 +338,26 @@ fn chapter_limits() {
     let allowed = format!("{}text{}", "<div>".repeat(256), "</div>".repeat(256));
     assert_eq!(single(&allowed).text, "text");
     let deep = format!("{}text{}", "<div>".repeat(257), "</div>".repeat(257));
-    let book = Book::open(archive(ONE, &[("OPS/text/one.xhtml", &deep)])).unwrap();
-    assert!(matches!(book.chapter(0), Err(Error::TooLarge)));
+    assert!(single(&deep).text.contains("could not be read"));
     let large = "x".repeat(16 * 1024 * 1024 + 1);
     assert!(matches!(Book::open(archive(ONE, &[("OPS/text/one.xhtml", &large)])), Err(Error::TooLarge)));
 }
+
 #[test]
 fn expanded_search() {
     let book = open(ONE, &[("OPS/text/one.xhtml", "<p>👓 Straße, STRAẞE</p>")]);
     assert_eq!(book.search("STRASSE", 5), [Match { chapter: 0, range: 2..8 }, Match { chapter: 0, range: 10..16 }]);
     assert_eq!(book.search("s", 5), [Match { chapter: 0, range: 2..3 }, Match { chapter: 0, range: 10..11 }]);
+    let book = open(ONE, &[("OPS/text/one.xhtml", "<p>sß ssß</p>")]);
+    assert_eq!(
+        book.search("ss", 5),
+        [Match { chapter: 0, range: 1..2 }, Match { chapter: 0, range: 3..5 }, Match { chapter: 0, range: 5..6 }]
+    );
+    assert_eq!(book.search("sss", 5), [Match { chapter: 0, range: 0..2 }, Match { chapter: 0, range: 4..6 }]);
 }
 
 #[test]
-fn cache_eviction() {
+fn repeated_spine() {
     let item = r#"<itemref idref="a"/>"#;
     let opf = ONE.replace(item, &item.repeat(10));
     let book = Book::open(archive(&opf, &[("OPS/text/one.xhtml", r#"<p id="start">Text</p>"#)])).unwrap();
@@ -328,11 +365,52 @@ fn cache_eviction() {
     check(&first);
     for i in 1..10 {
         let chapter = book.chapter(i).unwrap();
-        check(&chapter);
+        assert!(Arc::ptr_eq(&first, &chapter));
         assert_eq!(book.resolve(i, "#start"), Some((i, 0)));
     }
-    assert!(!Arc::ptr_eq(&first, &book.chapter(0).unwrap()));
+    assert_eq!(book.search("Text", 10)[9], Match { chapter: 9, range: 0..4 });
     assert!(matches!(book.chapter(10), Err(Error::Invalid(_))));
+}
+
+#[test]
+fn cache_eviction() {
+    let mut manifest = String::new();
+    let mut spine = String::new();
+    let paths: Vec<_> = (0..9).map(|i| format!("OPS/books/{i}.xhtml")).collect();
+    for i in 0..paths.len() {
+        manifest.push_str(&format!(r#"<item id="p{i}" href="{i}.xhtml"/>"#));
+        spine.push_str(&format!(r#"<itemref idref="p{i}"/>"#));
+    }
+    let opf = format!("<package><manifest>{manifest}</manifest><spine>{spine}</spine></package>");
+    let files: Vec<_> = paths.iter().map(|path| (path.as_str(), "<p>Text</p>")).collect();
+    let book = open(&opf, &files);
+    let first = book.chapter(0).unwrap();
+    for i in 1..paths.len() {
+        book.chapter(i).unwrap();
+    }
+    assert!(!Arc::ptr_eq(&first, &book.chapter(0).unwrap()));
+}
+
+#[test]
+fn repeated_fragments() {
+    let links = r#"<li><a href="text/one.xhtml#start">Start</a></li><li><a href="text/./one.xhtml#end">End</a></li>"#.repeat(300);
+    let nav = format!(r#"<nav type="toc"><ol>{links}</ol></nav>"#);
+    let chapter = format!(r#"<div><!--{}--><p id="start">A</p><p id="end">B</p></div>"#, "x".repeat(1024 * 1024));
+    let book = Book::open(archive(PACKAGE, &[("OPS/nav.xhtml", &nav), ("OPS/text/one.xhtml", &chapter)])).unwrap();
+    let items = &book.info().contents;
+    assert_eq!(items.len(), 600);
+    assert_eq!((items[598].offset, items[599].offset), (0, 2));
+}
+
+#[test]
+fn search_budget() {
+    let item = r#"<itemref idref="a"/>"#;
+    let opf = ONE.replace(item, &item.repeat(513));
+    let text = format!("<p>hit<!--{}--></p>", "x".repeat(1024 * 1024));
+    let book = open(&opf, &[("OPS/text/one.xhtml", &text)]);
+    let hits = book.search("hit", 513);
+    assert_eq!(hits.len(), 512 * 1024 * 1024 / text.len());
+    assert_eq!(book.search("hit", 1), [Match { chapter: 0, range: 0..3 }]);
 }
 
 #[test]

@@ -219,8 +219,8 @@ impl PdfView {
         let page_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page"));
         let mut subscriptions = vec![
             cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary, .. } = event {
-                    this.find_next(!secondary, window, cx);
+                if let InputEvent::PressEnter { shift, .. } = event {
+                    this.find_next(!shift, window, cx);
                 }
             }),
             cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, _, cx| {
