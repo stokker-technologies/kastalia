@@ -90,7 +90,8 @@ Google warns that [these models' confidence values are unreliable](https://docs.
 
 ## Local Models
 
-Local recognition runs Whisper on this device. Audio and transcripts stay on the device.
+Local recognition requires a build with the `whisper` feature. Whisper runs on this
+device and keeps audio and transcripts local.
 Only an explicit model download contacts [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/tree/main).
 Kastalia checks the byte count and SHA-256 before installing the file in `<cache>/models`.
 Cancelling or failing a download leaves any previous copy in place.
@@ -115,13 +116,23 @@ One child process per model keeps the weights in memory for three minutes after 
 Each recording starts with fresh decoder state. Kastalia stops a request after two
 minutes and starts a new worker on the next request.
 
-The GUI enables the `whisper` feature by default. To omit the native Whisper build,
-use `--no-default-features` and add `--features media` to retain playback and capture.
-The model catalog and downloader remain available in either build. The CPU build of
-[`whisper-rs`](https://docs.rs/crate/whisper-rs/0.16.0/source/BUILDING.md) needs CMake,
-a C/C++ toolchain and libclang for bindgen. Use MSVC with the Windows SDK on Windows,
-Xcode Command Line Tools with Accelerate on macOS, or GCC/Clang and development headers
-on Linux. Set `LIBCLANG_PATH` to the directory containing the shared library if needed.
+### Building with Whisper
+
+The default GUI build includes playback, microphone capture, the model catalog and
+the downloader. It skips Whisper and requires no libclang. To enable local recognition,
+run the following from the repository root.
+
+```sh
+mise exec -- cargo build --locked -p kastalia-gui --features whisper
+```
+
+The CPU build of [`whisper-rs`](https://docs.rs/crate/whisper-rs/0.16.0/source/BUILDING.md)
+requires CMake, a C/C++ toolchain and libclang for bindgen. Use MSVC with the Windows
+SDK on Windows, Xcode Command Line Tools with Accelerate on macOS, or GCC or Clang
+with development headers on Linux. If bindgen cannot find libclang, set `LIBCLANG_PATH`
+to the directory containing the shared library. Leave `WHISPER_DONT_GENERATE_BINDINGS`
+unset because the bindings bundled with `whisper-rs-sys` 0.15.0 fail C type layout
+checks on Windows with MSVC.
 
 ## Reusing Audio
 
