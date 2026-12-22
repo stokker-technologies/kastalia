@@ -276,9 +276,12 @@ fn main() -> ExitCode {
 }
 
 /// A maximized window titled `title`, with the app's id and icon; un-maximizing restores it to
-/// `size`, centred.
+/// `size`, centred in the primary display's work area and shrunk to fit it.
 pub(crate) fn window_options(size: Size<Pixels>, title: impl Into<SharedString>, cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size, cx);
+    let bounds = match cx.primary_display() {
+        Some(display) => restore_bounds(size, display.visible_bounds()),
+        None => Bounds::centered(None, size, cx),
+    };
     WindowOptions {
         window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -289,6 +292,19 @@ pub(crate) fn window_options(size: Size<Pixels>, title: impl Into<SharedString>,
         icon: window_icon(cx),
         ..Default::default()
     }
+}
+
+/// Room left around the content for the title bar and borders the platform adds outside the
+/// bounds a window is given, so the restored frame stays inside the work area.
+const FRAME_ALLOWANCE: Size<Pixels> = Size { width: px(32.), height: px(64.) };
+
+/// Content bounds of `size`, shrunk so the window and its frame fit `work_area`, and centred in it.
+fn restore_bounds(size: Size<Pixels>, work_area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let room = Size {
+        width: (work_area.size.width - FRAME_ALLOWANCE.width).max(px(320.)),
+        height: (work_area.size.height - FRAME_ALLOWANCE.height).max(px(240.)),
+    };
+    Bounds::centered_at(work_area.center(), size.min(&room))
 }
 
 /// The desktop entry's name on Linux, so Wayland compositors and X11 docks match the window to
@@ -374,3 +390,25 @@ fn database() -> (PathBuf, String, Option<Vec<kastalia_registry::Remote>>) {
 }
 
 /* === Tests === */
+
+#[cfg(test)]
+mod window_tests {
+    use super::restore_bounds;
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn restored_window_and_frame_fit_a_short_work_area() {
+        let work_area = Bounds::new(point(px(0.), px(0.)), size(px(1536.), px(816.)));
+        let bounds = restore_bounds(size(px(1320.), px(860.)), work_area);
+        assert_eq!(bounds.size, size(px(1320.), px(752.)));
+        assert_eq!(bounds.origin, point(px(108.), px(32.)));
+    }
+
+    #[test]
+    fn restored_window_keeps_its_size_on_a_large_work_area() {
+        let work_area = Bounds::new(point(px(1920.), px(0.)), size(px(2560.), px(1400.)));
+        let bounds = restore_bounds(size(px(1320.), px(860.)), work_area);
+        assert_eq!(bounds.size, size(px(1320.), px(860.)));
+        assert_eq!(bounds.center(), work_area.center());
+    }
+}
