@@ -706,15 +706,15 @@ impl Outliner {
             None => text,
             Some(badges) => h_stack().items_start().w_full().child(div().flex_1().min_w_0().child(text)).child(badges).into_any_element(),
         };
-        // A PDF Highlight Shows Its Colour Beside the Quote and Its Page at the End; the Page Opens the
-        // PDF at the Highlight.
+        // A Highlight Shows Its Colour Beside the Quote and Its Page or Chapter at the End, Which Opens
+        // the PDF or the Book at the Highlight.
         let marked = self
             .workspace
             .read(|graph| graph.node(id).and_then(kastalia_domain::highlight::of))
-            .map(|(anchor, color, _)| (anchor.page, color));
+            .map(|(anchor, color, _)| (anchor.page, anchor.format == kastalia_domain::highlight::Format::Epub, color));
         let text = match marked {
             None => text,
-            Some((page, color)) => h_stack()
+            Some((page, book, color)) => h_stack()
                 .items_start()
                 .w_full()
                 .child(div().flex_none().w(px(3.)).h(line_height).mr_2().rounded_sm().bg(crate::pdf_view::swatch(color)))
@@ -736,9 +736,11 @@ impl Outliner {
                                 .bg(self.palette.plate)
                                 .cursor_pointer()
                                 .hover(|chip| chip.text_color(self.palette.link))
-                                .child(format!("p. {}", page + 1)),
+                                .child(if book { format!("ch. {}", page + 1) } else { format!("p. {}", page + 1) }),
                         )
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Show in PDF").build(window, cx))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(if book { "Show in Book" } else { "Show in PDF" }).build(window, cx)
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_highlight(id, window, cx);

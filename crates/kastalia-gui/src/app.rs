@@ -2094,8 +2094,9 @@ impl Render for Outliner {
         if self.reader {
             return self.render_reader(cx);
         }
-        // While the PDF Viewer Has Focus, Block Selection and Vim Keys Stay With the Outline.
-        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx));
+        // While the Reader Has Focus, Block Selection and Vim Keys Stay With the Outline.
+        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx))
+            || self.reading_epub(window, cx);
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);

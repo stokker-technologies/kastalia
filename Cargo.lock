@@ -6837,6 +6837,7 @@ dependencies = [
  "kastalia-diagram",
  "kastalia-domain",
  "kastalia-engine",
+ "kastalia-epub",
  "kastalia-export",
  "kastalia-import",
  "kastalia-ink",

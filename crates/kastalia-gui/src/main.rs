@@ -46,6 +46,7 @@ mod dialog;
 mod document;
 mod dragdrop;
 mod drawing;
+mod epub_view;
 mod error;
 mod export;
 mod fenced;
