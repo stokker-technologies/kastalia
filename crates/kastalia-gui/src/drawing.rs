@@ -1189,12 +1189,13 @@ impl Outliner {
         // The Tools Are Made Before the View Tools, Which Borrow the Context Mutably.
         let (brushes, colours): (Vec<_>, Vec<_>) = (brushes.collect(), colours.into_iter().collect());
         let separator = || board::separator(palette);
-        // The Text Size Menu Shows While It Has Text to Act On.
+        // The Text Size Menu Sizes the Selected Text Box and What Is Typed Next.
         let selected_text = sketch.selected.and_then(|index| match sketch.inked.drawing.items.get(index) {
             Some(Item::Text(text)) => Some(text.size / sketch.unit()),
             _ => None,
         });
-        let text_size = selected_text.or((sketch.brush == Brush::Text).then_some(sketch.text_size)).map(|current| {
+        let current = selected_text.unwrap_or(sketch.text_size);
+        let text_size = {
             let outliner = cx.entity().downgrade();
             crate::components::menu_tool(
                 "text-size",
@@ -1210,7 +1211,7 @@ impl Outliner {
                 },
                 cx,
             )
-        });
+        };
         let view = match on_board {
             None => h_stack().child(
                 ToolButton::new("expand", "maximize-2").tooltip("Expand").on_click(cx.listener(|this, _, _, cx| this.expand_sketch(cx))),
@@ -1226,7 +1227,7 @@ impl Outliner {
             .children(brushes)
             .child(separator())
             .children(colours)
-            .when_some(text_size, |toolbar, size| toolbar.child(size))
+            .child(text_size)
             .child(separator())
             .when(!annotates, |toolbar| {
                 toolbar.child(
@@ -1235,18 +1236,18 @@ impl Outliner {
                         .on_click(cx.listener(|this, _, window, cx| this.insert_pictures(window, cx))),
                 )
             })
-            .when(sketch.selected.is_some(), |toolbar| {
-                toolbar.child(ToolButton::new("delete-selected", "trash").tooltip("Delete Selection").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.delete_selected(cx);
-                    },
-                )))
-            })
+            // Tools With Nothing to Act On Are Dimmed, Not Left Out, So the Others Stay Under the Pointer.
+            .child(ToolButton::new("delete-selected", "trash").tooltip("Delete Selection").enabled(sketch.selected.is_some()).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.delete_selected(cx);
+                }),
+            ))
             // An Image With Nothing Drawn on It Has Nothing of Its Own to Export.
-            .when_some(
-                (!annotates || !sketch.inked.drawing.items.is_empty()).then(|| self.figure_export_button(sketch.block, cx)),
-                |toolbar, export| toolbar.child(export),
-            )
+            .child(if annotates && sketch.inked.drawing.items.is_empty() {
+                ToolButton::new("export-figure", "download").tooltip("Export").enabled(false).into_any_element()
+            } else {
+                self.figure_export_button(sketch.block, cx).into_any_element()
+            })
             // On the Whiteboard the Board Has No Column to Sit In.
             .when_some(on_board.is_none().then(|| self.figure_align_button(sketch.block, cx)), |toolbar, align| toolbar.child(align))
             .child(
