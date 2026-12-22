@@ -76,6 +76,16 @@ impl TextBlock {
 /// Reads `text` as an outline. Text with bullets is read by its indentation; text without any is
 /// read as paragraphs, one block per run of lines between blank lines.
 pub fn parse(text: &str) -> Vec<TextBlock> {
+    read(text, false)
+}
+
+/// Reads `text` as [`parse`] does, for text in Kastalia's own markup, where a line that opens with
+/// `+ ` is an item of a numbered list and keeps its mark.
+pub fn parse_markup(text: &str) -> Vec<TextBlock> {
+    read(text, true)
+}
+
+fn read(text: &str, numbered: bool) -> Vec<TextBlock> {
     let text = text.replace("\r\n", "\n");
     let has_bullets = text.lines().any(|line| bullet(line).is_some());
     if !has_bullets {
@@ -92,10 +102,11 @@ pub fn parse(text: &str) -> Vec<TextBlock> {
                 close(&mut stack, &mut roots);
             }
             let column = indent + marker;
+            let is_item = numbered && line.trim_start().starts_with("+ ");
             stack.push(Open {
                 indent,
                 column,
-                block: TextBlock::new(rest),
+                block: TextBlock::new(if is_item { format!("+ {rest}") } else { rest.to_owned() }),
                 texted: false,
             });
             fenced = toggles_fence(rest, false);

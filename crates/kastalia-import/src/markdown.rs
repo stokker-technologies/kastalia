@@ -198,7 +198,11 @@ fn page(relative: &str, path: &Path, text: &str, files: &Files, dialect: Dialect
             _ => properties.extend(entries(&key, &value)),
         }
     }
-    let texts = if is_outline(split.body) { outline::parse(split.body) } else { document(split.body) };
+    let read = match dialect {
+        Dialect::Markdown => outline::parse,
+        Dialect::Kastalia => outline::parse_markup,
+    };
+    let texts = if is_outline(split.body) { read(split.body) } else { document(split.body, read) };
     let blocks = texts
         .iter()
         .enumerate()
@@ -341,8 +345,8 @@ fn is_outline(body: &str) -> bool {
 }
 
 /// A Markdown document as blocks: headings hold what follows them, paragraphs, quotes and tables are
-/// blocks, lists are outlines and fenced code is one block.
-fn document(body: &str) -> Vec<TextBlock> {
+/// blocks, lists are outlines that `read` reads and fenced code is one block.
+fn document(body: &str, read: fn(&str) -> Vec<TextBlock>) -> Vec<TextBlock> {
     // The Open Headings, Outermost First, by Level.
     let mut open: Vec<(usize, TextBlock)> = Vec::new();
     let mut roots: Vec<TextBlock> = Vec::new();
@@ -408,7 +412,7 @@ fn document(body: &str) -> Vec<TextBlock> {
                 index += 1;
             }
             let text: Vec<String> = lines[start..index].iter().map(|line| checkbox(line)).collect();
-            for block in outline::parse(&text.join("\n")) {
+            for block in read(&text.join("\n")) {
                 place(block, &mut open, &mut roots);
             }
             continue;
@@ -469,7 +473,12 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, dialect:
     let source =
         block.properties.iter().find(|(key, _)| key == "id").map_or_else(|| source.to_owned(), |(_, id)| format!("id/{}", id.trim()));
     let (text, embedded) = embeds(&block.content, path, files, skipped);
-    let parsed = task::from_markdown(&text, &source);
+    // A Numbered Item's Task Marker Follows Its `+`, Which Kastalia's Own Markup Keeps in the Text.
+    let (item, text) = match text.strip_prefix("+ ") {
+        Some(rest) if dialect == Dialect::Kastalia => ("+ ", rest),
+        _ => ("", text.as_str()),
+    };
+    let parsed = task::from_markdown(text, &source);
     let mut properties = parsed.properties;
     for (key, value) in &block.properties {
         if !BOOKKEEPING.contains(&key.as_str()) {
@@ -477,7 +486,7 @@ fn convert(block: &TextBlock, source: &str, path: &Path, files: &Files, dialect:
         }
     }
     let mut content = if dialect == Dialect::Kastalia || markup_fenced(&parsed.text) {
-        parsed.text.clone()
+        format!("{item}{}", parsed.text)
     } else {
         markup::from_markdown(&obsidian_links(&parsed.text))
     };
