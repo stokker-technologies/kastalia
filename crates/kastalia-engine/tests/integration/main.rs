@@ -292,6 +292,21 @@ fn a_written_task_marker_becomes_a_status() {
 }
 
 #[test]
+fn a_graphs_own_statuses_go_by_name() {
+    use kastalia_domain::task::{Workflow, set_workflow};
+    let mut workspace = Workspace::open_in_memory().unwrap();
+    let edit = workspace.read(|graph| set_workflow(graph, &Workflow::parse("To-Do, Waiting, Done")));
+    workspace.apply(edit).unwrap();
+    let mut graph = Graph::borrowed(&mut workspace, "agent:test");
+    let page = graph.create_page("Work", &[Outline::new("WAITING for Anna"), Outline::new("TODO call Ben")]).unwrap();
+    let waiting = graph.tasks_in(&[], &["Waiting".into()]);
+    assert_eq!(waiting.iter().map(|block| block.content.as_str()).collect::<Vec<_>>(), ["for Anna"]);
+    let ben = graph.children(page).unwrap()[1].id;
+    graph.set_task_state(ben, "waiting").unwrap();
+    assert_eq!(graph.tasks_in(&[], &["waiting".into()]).len(), 2);
+}
+
+#[test]
 fn an_outline_goes_anywhere_in_order() {
     let mut graph = Graph::in_memory().unwrap();
     let page = graph.create_page("Order", &[Outline::new("a"), Outline::new("d")]).unwrap();

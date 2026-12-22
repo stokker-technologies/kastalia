@@ -1,11 +1,7 @@
-# Kastalia Python SDK
+# Kastalia for Python
 
-`kastalia` reads and edits Kastalia graphs from Python 3.11 or later, through the graph service
-that the desktop app runs for the graph it has open, or that `kastalia-serve` runs without the app.
-
-## Install
-
-The SDK is not on PyPI yet; install it from this repository:
+Read and edit your Kastalia graph from Python 3.11 or later. Edits show in the open app at once, and
+a script can only undo its own.
 
 ```sh
 uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia@dev#subdirectory=sdk/python"
@@ -13,42 +9,85 @@ uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia@dev#subd
 
 ## Quick Start
 
-A client talks to the server of one graph: the app serves the graph it has open, and
-`kastalia-serve <graph folder> --create` serves one without the app. Pass the graph's folder; the
-app shows it in View > Panels > Agent Edits under Pair an Agent.
+Open your graph in the app, then run:
 
 ```python
-import datetime
 import kastalia
 from kastalia import Outline
 
-with kastalia.connect("path/to/graph", principal="agent:notes") as graph:
-    page = graph.create_page("Reading List", [Outline("Books", ["The Odyssey", "The Iliad"])])
-    graph.insert_block(page, "Articles #todo")
-    graph.set_property(page, "due", datetime.date(2026, 12, 24))
+with kastalia.connect() as graph:
+    graph.journal().append("TODO Return [[The Odyssey]] to the library")
 
-    for hit in graph.search("odyssey"):
-        print(hit.kind, hit.text)
+    page = graph.create_page("Reading List", Outline("Books #reading", "DONE The Iliad", "TODO The Odyssey"))
+    page.properties["rating"] = 5
+
+    for task in graph.tasks("todo"):
+        print(task.text, "on", task.page.title)
 ```
 
-`connect` finds the server from the endpoint file (`graph.db.endpoint`) beside the graph. Pass
-`url=` and `token=` instead to reach a server elsewhere. [examples/tour.py](examples/tour.py)
-builds and reads back a small page, and [examples/watch.py](examples/watch.py) prints changes by
-anyone as they happen with `graph.watch()`.
+## Connect
 
-## Principals and Undo
+| | |
+| --- | --- |
+| `kastalia.connect()` | The graph open in the app |
+| `kastalia.connect("Research")` | A graph by its name in the app |
+| `kastalia.connect("path/to/graph")` | A graph by its folder, open in the app or served by `kastalia serve` |
+| `kastalia.connect(url=..., token=...)` | A server directly |
 
-Every edit is made for the client's principal, `agent:sdk` unless `connect` names another. Edits
-show in the app at once, enter the change log under that name, and `graph.undo()` takes back only
-that principal's edits, never the person's. The person's own principal, `local`, is refused.
+`principal="agent:notes"` names your script in the graph's history. Each principal has its own undo:
+`graph.undo()` never takes back what you or another script did.
 
-## Results and Errors
+## Find
 
-Calls return the service's protobuf messages (`kastalia.proto`), typed by the bundled stubs.
-`kastalia.properties(page.properties)` turns a properties map into Python values: `str`, `float`,
-`bool`, `datetime.date` and `kastalia.Ref`. Errors are `kastalia.Error` subclasses:
-`NotServedError`, `NotFoundError`, `RefusedError`, `DeniedError`, `InvalidArgumentError`,
-`AuthenticationError` and `UnavailableError`.
+| | |
+| --- | --- |
+| `graph.page("Reading List")` | A page by title, or `None`; `create=True` makes it when missing |
+| `graph.journal(date)` | A day's journal page, today's without a date |
+| `graph.pages(tags="book", properties={"rating": 5}, sort="title")` | Pages that meet every condition |
+| `graph.blocks(tags=["lab", "urgent"])` | Blocks, selected the same way |
+| `graph.tasks("todo", "doing")` | Tasks by status |
+| `graph.search("odyssey")` | Pages and blocks by text |
+| `graph.query("table title, rating from #book sort rating desc")` | Rows from the app's [query language](https://github.com/stokker-technologies/kastalia/blob/dev/docs/queries.md), read as `row["title"]` |
+| `graph.get(hit)` | The page or block that an id, search hit, query row or change is about |
 
-See [docs/sdk.md](https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md) for the
-design and the full list of calls.
+## Read and Edit
+
+Pages and blocks are objects. Assigning an attribute edits the graph, and each edit is one undo step.
+
+```py
+page.title = "Books"  # renames it and every reference to it
+page.properties["due"] = date(2026, 12, 24)  # str, number, bool, date, page or block
+page.tags = ["reading", "2026"]
+
+block = page.append("TODO Buy *The Aeneid*")  # TODO, DOING, DONE… make a task
+block.status = "doing"  # starts its clock
+block.text = "Buy *The Aeneid*, used"
+block.append(Outline("Shops", "Orell Füssli", "ZVAB"))
+block.attach("cover.jpg")
+block.move(other_page)
+block.delete()
+
+for block in page.walk():  # every block, at every depth
+    print(block.text)
+page.backlinks()  # the blocks that link here
+```
+
+A page or block keeps what it last read and reads again after your own edits to it. Call `refresh()`
+to see what someone else has changed since.
+
+## Follow Changes
+
+```py
+for change in graph.watch():
+    print(change.actor, change.action, graph.get(change))
+```
+
+## Errors
+
+Every error is a `kastalia.Error`: `NotServedError` when no server has the graph, `NotFoundError`,
+`RefusedError` when the graph cannot take an edit (such as a title in use), `InvalidArgumentError`,
+`DeniedError`, `AuthenticationError` and `UnavailableError`.
+
+[tour.py](examples/tour.py) and [watch.py](examples/watch.py) are complete scripts;
+[docs/sdk.md](https://github.com/stokker-technologies/kastalia/blob/dev/docs/sdk.md) describes the
+service underneath.

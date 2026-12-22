@@ -24,4 +24,4 @@ README = Path(__file__).resolve().parents[1] / "README.md"
 
 def test_quick_start_runs(served: Path) -> None:
     (code,) = re.findall(r"```python\n(.*?)```", README.read_text(encoding="utf-8"), re.DOTALL)
-    exec(code.replace('"path/to/graph"', repr(str(served))), {})
+    exec(code.replace("connect()", f"connect({str(served)!r})"), {})

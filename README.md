@@ -301,14 +301,13 @@ The app serves the graph it has open to scripts and agents over gRPC, and `kasta
 does the same without the app (`--create` makes a new graph). Clients for [Rust](sdk/rust) and
 [Python](sdk/python), installed from this repository as their READMEs show, read pages, search,
 follow backlinks, watch changes and make edits that show in the app at once and undo separately
-from yours. They take the graph's folder, which View > Panels > Agent Edits shows under Pair an
-Agent:
+from yours. Python connects to the graph open in the app:
 
 ```python
 import kastalia
 
-with kastalia.connect("path/to/graph", principal="agent:notes") as graph:
-    page = graph.create_page("Reading List", [kastalia.Outline("Books", ["The Odyssey"])])
+with kastalia.connect() as graph:
+    graph.create_page("Reading List", kastalia.Outline("Books", "TODO The Odyssey"))
 ```
 
 See [docs/sdk.md](docs/sdk.md).
