@@ -9,22 +9,46 @@ Before validation, cache lookup or submission, the caches and Google providers n
 text to Unicode NFC, trim it and replace each run of whitespace with one space. This
 includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
 
-## In the App
+## Settings
 
-Add a Google Cloud API key under **Settings > Speech and Translation** (the key stays in the
+In **Settings > Speech and Translation**, choose **Translation** independently of
+**Speech to Text**. **Google** sends the text to Google. **On This Device** keeps the
+text on this device and needs no API key.
+
+Under **Translation Models**, choose **Download** beside German, Russian, Chinese,
+Italian, French or Spanish. Kastalia downloads the two directions between English and
+that language one at a time. **Cancel** stops the sequence. A completed direction
+remains usable, and **Download** resumes with the missing direction. **Remove** deletes
+the installed directions, even if only one finished. Speech and translation share one download at a time.
+
+In `settings.toml`, `[speech]` stores `translator = "local"` or `translator = "google"`.
+An omitted setting defaults to Google. If Kastalia cannot read the file, it asks you
+to choose each provider again. A saved key alone cannot re-enable Google after recovery.
+An unavailable local model never switches translation to Google.
+
+Settings writes run in order in the background. A failed save displays a warning
+and can leave the previous provider on disk. Before sending text to Google, Translate
+asks you to confirm **Use Google** after a failed save or a provider change. Closing Translate cancels pending submissions from that dialog.
+
+For Google services, add a Google Cloud API key on the same page (the key stays in the
 system keychain). Enable the APIs you use in the key's project. Google recognition
 sends audio to Google and requires the Cloud Speech-to-Text API. Text synthesis uses the
-Cloud Text-to-Speech API and translation uses the Cloud Translation API. The same page
+Cloud Text-to-Speech API and Google translation uses the Cloud Translation API. The same page
 sets the speaking rate for new clips.
+
+## In the App
 
 - `/text-to-speech` (also **Graph > Text to Speech…**) speaks the selection, or the block's text
   when nothing is selected. **Add Audio** adds the clip as an audio file block under the block.
   Kastalia then remembers the language and its voice, including an automatically selected voice.
   Cancelling leaves the saved choices alone. Kastalia reuses a clip from the graph or this
   device's cache when its text, language, voice and rate match.
-- `/translate` (also **Graph > Translate…**) translates as you type. **From** can detect the
-  language, the arrow swaps the languages, and the pair is remembered for each graph on this
-  device. **Insert** writes the translation at the caret, or in place of the selection.
+- `/translate` (also **Graph > Translate…**) translates as you type. Google offers **Detect Language**.
+  On this device, choose **From** and **To** from the installed directions. Translation between
+  two other languages goes through English. The arrow swaps languages when the reverse direction
+  is available. Kastalia remembers the pair for each graph on this device. If that pair is
+  unavailable locally, the dialog shows the first available pair and keeps your preference
+  until you choose a language. **Insert** writes the translation at the caret or replaces the selection.
 - `/speech-to-text` transcribes an audio attachment on the current block or a child. Choose
   the language spoken and click **Transcribe**.
 - `/dictate` records from the microphone. **Stop** or the one-minute limit starts transcription.
@@ -136,7 +160,7 @@ Run `mise run build` as usual. The GUI's default `whisper` feature enables
 [Candle](https://docs.rs/crate/candle-transformers/0.11.1/features) uses CPU operations
 and Apple's Accelerate framework on macOS. Tokenization uses the Rust regex backend.
 No LLVM, libclang or GPU SDK is needed for Whisper. A GUI build with
-`--no-default-features` omits both Whisper and media support.
+`--no-default-features` omits Whisper, local translation and media support.
 
 To exercise the ignored transcription test, set `KASTALIA_WHISPER_MODEL` to an
 existing model directory containing the three files above, then run
@@ -146,6 +170,75 @@ mise exec -- cargo test --release -p kastalia-voice --features whisper transcrib
 ```
 
 The test sends a synthetic English WAV through the worker. Tests never download a model.
+
+## Local translation
+
+The default desktop build enables `translate-local` and dispatches the Marian child process.
+Local translation runs entirely on the CPU. Only an explicit model download contacts Hugging
+Face. Source text, intermediate English and results stay on the device. An unavailable route
+returns an error without contacting a cloud service.
+
+Each model covers **one direction**. The table gives the combined size of `config.json`,
+`vocab.json`, `source.spm`, `target.spm` and `model.safetensors`.
+
+| Direction | Bytes | Model card license | Pinned Hugging Face API tree |
+| --- | ---: | --- | --- |
+| English → German | 300,743,569 | [CC BY 4.0](https://huggingface.co/Helsinki-NLP/opus-mt-en-de/blob/0012d6d6ff4b4dd06bee042d3294295f0e587abd/README.md) | [opus-mt-en-de](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-en-de/tree/0012d6d6ff4b4dd06bee042d3294295f0e587abd) |
+| German → English | 300,743,615 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-de-en/blob/6f6b23ef5ef8a586414ad9d2b7dda64ca5352935/README.md) | [opus-mt-de-en](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-de-en/tree/6f6b23ef5ef8a586414ad9d2b7dda64ca5352935) |
+| English → Russian | 311,453,553 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-en-ru/blob/3ff4dbd98515ba253f08f183e0de0b7ccf189ee3/README.md) | [opus-mt-en-ru](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-en-ru/tree/3ff4dbd98515ba253f08f183e0de0b7ccf189ee3) |
+| Russian → English | 311,453,441 | [CC BY 4.0](https://huggingface.co/Helsinki-NLP/opus-mt-ru-en/blob/7c84e70e05294db4fead6135d04585020413f78b/README.md) | [opus-mt-ru-en](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-ru-en/tree/7c84e70e05294db4fead6135d04585020413f78b) |
+| English → Chinese | 315,292,697 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh/blob/8d2be98afc1636a4304936a2c5a013d10e02720e/README.md) | [opus-mt-en-zh](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-en-zh/tree/8d2be98afc1636a4304936a2c5a013d10e02720e) |
+| Chinese → English | 315,292,971 | [CC BY 4.0](https://huggingface.co/Helsinki-NLP/opus-mt-zh-en/blob/badebd2bdd4cdfde141a969df82a0f2c4e3b1dfe/README.md) | [opus-mt-zh-en](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-zh-en/tree/badebd2bdd4cdfde141a969df82a0f2c4e3b1dfe) |
+| English → French | 303,724,630 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-en-fr/blob/c96fcd7f38a4c0d1ac9b61e255b47f3f7ff55e5e/README.md) | [opus-mt-en-fr](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-en-fr/tree/c96fcd7f38a4c0d1ac9b61e255b47f3f7ff55e5e) |
+| French → English | 303,724,518 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-fr-en/blob/d1e0695bb7088571b5fdc25e950f415ad45c8ff1/README.md) | [opus-mt-fr-en](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-fr-en/tree/d1e0695bb7088571b5fdc25e950f415ad45c8ff1) |
+| English → Spanish | 315,281,541 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-en-es/blob/fdaddf76f50fcc1583ba42f95965862a7ab30f97/README.md) | [opus-mt-en-es](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-en-es/tree/fdaddf76f50fcc1583ba42f95965862a7ab30f97) |
+| Spanish → English | 315,281,618 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-es-en/blob/725b7965a8cac11ebe80ea671e72e0b7e8b28a9f/README.md) | [opus-mt-es-en](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-es-en/tree/725b7965a8cac11ebe80ea671e72e0b7e8b28a9f) |
+| English → Italian | 346,868,385 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-en-it/blob/5483bd70fe6e934c56875647d5dbad58f09bbd16/README.md) | [opus-mt-en-it](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-en-it/tree/5483bd70fe6e934c56875647d5dbad58f09bbd16) |
+| Italian → English | 347,592,596 | [Apache 2.0](https://huggingface.co/Helsinki-NLP/opus-mt-it-en/blob/d43c8316fd1645309b94b88ec52b13e505cc91d9/README.md) | [opus-mt-it-en](https://huggingface.co/api/models/Helsinki-NLP/opus-mt-it-en/tree/d43c8316fd1645309b94b88ec52b13e505cc91d9) |
+
+**Attribution.** The [Helsinki-NLP research group](https://huggingface.co/Helsinki-NLP)
+at the University of Helsinki created the OPUS-MT models. The
+[OPUS-MT project](https://github.com/Helsinki-NLP/OPUS-MT-train) identifies its pretrained
+models as [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Some Hugging Face
+model cards specify [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) instead,
+as recorded above. The weights are safetensors conversions by Hugging Face's SFconvertbot
+in the Helsinki-NLP repositories. Kastalia downloads the pinned files unchanged and
+ships no model weights.
+
+As in [Candle’s Marian example](https://github.com/huggingface/candle/tree/main/candle-examples/examples/marian-mt),
+the catalog uses conversion commits with a shared embedding named `model.shared.weight`.
+The API trees supply file lengths and the weights’ LFS SHA-256. For the four Git blobs
+per model, the catalog uses SHA-256 calculated from the pinned bytes after verifying each
+Git blob ID. Installation uses the same verification, cancellation and atomic replacement
+as Whisper.
+
+Use `kastalia_voice::TRANSLATION_PAIRS` to find a `TranslationPair` by `from` and `to`.
+Pass `pair.model.id` to `Models::download`, `installed`, `path` or `remove`.
+`LocalTranslator::new(&models)` implements `Translator`. Its `languages()` lists both
+endpoints of installed directions with English display names. Use `can_translate(from, to)`
+to check a direction. Set `Passage::from` explicitly. Local detection is unavailable.
+A direct model takes priority. German to Russian, for example, needs both `opus-mt-de-en`
+and `opus-mt-en-ru`. Pivoting takes two inference steps and can introduce additional
+errors. The translation cache key includes the provider’s pinned model revisions.
+
+Each step accepts up to 5,000 Unicode characters after normalization. The worker splits
+sentences into windows of at most half the model context to allow for expansion.
+Greedy decoding excludes padding and language selectors and looks up output pieces
+in the shared `vocab.json`. If the decoder repeats a phrase in a loop or runs out of
+space, the worker bisects that window and retries up to three levels deep.
+Chinese output uses the [Simplified Mandarin target token](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh).
+Each direction uses a separate worker with a two-minute deadline per step and a three-minute
+idle lifetime. A timeout discards the worker. Long texts can exceed the deadline on slower CPUs.
+
+Enable `kastalia-voice/translate-local` independently of Whisper. Candle, Rust tokenizers
+and the Rust protobuf reader require no additional C or C++ toolchain. Executables must
+dispatch `kastalia_voice::marian::WORKER_FLAG` to `kastalia_voice::marian::serve()` before
+logging or UI startup. To run the ignored live test, set `KASTALIA_MARIAN_MODEL` to an
+existing English-to-German directory containing the five files above and run
+
+```sh
+mise exec -- cargo test -p kastalia-voice --features translate-local --lib translates_german -- --ignored
+```
 
 ## Reusing Audio
 
@@ -194,7 +287,7 @@ call starts fresh.
 ## Privacy
 
 All Google providers use the user's API key in the `X-Goog-Api-Key` header over HTTPS.
-Synthesis and translation send only the text acted on and the requested language and voice settings.
+Google synthesis and translation send only the text acted on and the requested language and voice settings.
 Google recognition sends the selected audio to Google. Closing the
 dialog cannot retract audio already submitted. Listing voices or languages sends no document text.
 Cache hits make no provider request.

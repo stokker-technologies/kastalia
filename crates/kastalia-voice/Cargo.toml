@@ -23,6 +23,7 @@ publish.workspace = true
 # === Features === #
 
 [features]
+translate-local = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:prost", "dep:tokenizers"]
 whisper = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:rustfft", "dep:tokenizers"]
 
 # === Dependencies === #
@@ -45,6 +46,7 @@ sha2 = { workspace = true }
 unicode-normalization = { workspace = true }
 
 # Serialization
+prost = { workspace = true, optional = true }
 serde = { workspace = true }
 
 # Configuration

@@ -7,7 +7,7 @@
  * ***
  */
 
-//! Explicit installation of catalogued Whisper weights.
+//! Explicit installation of catalogued local models.
 
 /* === Modules === */
 
@@ -96,7 +96,7 @@ pub const LOCAL_MODELS: &[LocalModel] = &[
 
 /* === Structs === */
 
-/// Published metadata for one local recognition model.
+/// Published metadata for one local model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalModel {
     /// Stable identifier for settings and lookup.
@@ -182,7 +182,7 @@ impl Models {
     }
 
     /// Pin the current generation across validation, child startup and inference.
-    #[cfg(any(feature = "whisper", test))]
+    #[cfg(any(feature = "whisper", feature = "translate-local", test))]
     pub(crate) fn acquire(&self, model: &LocalModel) -> Result<(fs::File, PathBuf)> {
         let file = lock_file(&self.directory.join(model.id))?;
         file.lock_shared().map_err(file_error)?;
@@ -203,9 +203,9 @@ impl Models {
         self.install(
             model,
             |file| {
-                let response = client.get(file.url).send().map_err(|_| Error::Network("could not download Whisper model"))?;
+                let response = client.get(file.url).send().map_err(|_| Error::Network("could not download local model"))?;
                 if !response.status().is_success() {
-                    return Err(Error::Http(response.status().as_u16(), "could not download Whisper model".into()));
+                    return Err(Error::Http(response.status().as_u16(), "could not download local model".into()));
                 }
                 if response.content_length().is_some_and(|len| len != file.bytes) {
                     return Err(Error::Model("unexpected download size".into()));
@@ -228,6 +228,8 @@ impl Models {
         fs::remove_file(root.join("current")).map_err(file_error)?;
         #[cfg(feature = "whisper")]
         crate::whisper::release(id, &path);
+        #[cfg(feature = "translate-local")]
+        crate::marian::release(id, &path);
         match fs::remove_dir_all(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result.map_err(file_error),
@@ -303,8 +305,10 @@ impl Models {
         if let Some(previous) = previous {
             #[cfg(feature = "whisper")]
             crate::whisper::release(model.id, &previous);
+            #[cfg(feature = "translate-local")]
+            crate::marian::release(model.id, &previous);
             if let Err(error) = fs::remove_dir_all(&previous) {
-                tracing::warn!(%error, "could not remove previous Whisper model");
+                tracing::warn!(%error, "could not remove previous local model");
             }
         }
         Ok(path)
@@ -336,7 +340,11 @@ fn lock(root: &Path) -> Result<fs::File> {
 }
 
 fn model(id: &str) -> Result<&'static LocalModel> {
-    LOCAL_MODELS.iter().find(|model| model.id == id).ok_or(Error::Invalid("unknown Whisper model"))
+    #[cfg(feature = "translate-local")]
+    if let Some(pair) = crate::TRANSLATION_PAIRS.iter().find(|pair| pair.model.id == id) {
+        return Ok(&pair.model);
+    }
+    LOCAL_MODELS.iter().find(|model| model.id == id).ok_or(Error::Invalid("unknown local model"))
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -377,6 +385,24 @@ mod tests {
             "fixture:weights" => Ok(b"abc"),
             _ => panic!("unexpected fetch"),
         }
+    }
+
+    #[cfg(feature = "translate-local")]
+    #[test]
+    fn translation_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::new(dir.path());
+        let catalog = model("opus-mt-en-de").unwrap();
+        let sample = LocalModel { files: SAMPLE.files, ..*catalog };
+        let cancel = AtomicBool::new(false);
+        let path = models.install(&sample, fixture, |_, _| {}, &cancel).unwrap();
+        let corrupt = |file: &ModelFile| if file.name == "config.json" { Ok(&b"[]"[..]) } else { fixture(file) };
+        assert!(matches!(models.install(&sample, corrupt, |_, _| {}, &cancel), Err(Error::Model(_))));
+        assert_eq!(models.path(sample.id).unwrap(), path);
+        assert_eq!(fs::read(path.join("config.json")).unwrap(), b"{}");
+        assert!(!models.installed(sample.id));
+        models.remove(sample.id).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

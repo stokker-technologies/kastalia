@@ -224,6 +224,10 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_math::snippet::WORKER_FLAG) {
         return kastalia_math::snippet::serve();
     }
+    #[cfg(feature = "translate-local")]
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::marian::WORKER_FLAG) {
+        return kastalia_voice::marian::serve();
+    }
     #[cfg(feature = "whisper")]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == kastalia_voice::whisper::WORKER_FLAG) {
         return kastalia_voice::whisper::serve();

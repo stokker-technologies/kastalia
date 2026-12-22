@@ -176,6 +176,10 @@ pub struct Speech {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recognizer: Option<String>,
 
+    /// `google` (the legacy default), `local`, or `unselected` after recovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translator: Option<String>,
+
     /// The voice chosen for each language, by its provider's name for it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub voices: BTreeMap<String, String>,
@@ -401,19 +405,19 @@ impl Settings {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.to_string()),
         };
+        let failed = parsed.is_err();
         let mut settings = parsed.unwrap_or_else(|error| {
             tracing::warn!(%error, path = %path.display(), "cannot read settings; using defaults");
             if let Err(error) = std::fs::copy(path, &aside) {
                 tracing::warn!(%error, "cannot keep a copy of the unreadable settings");
             }
-            let mut settings = Self::default();
-            settings.speech.recognizer = Some("unselected".into());
-            settings
+            Self::default()
         });
         // The device-local backup also covers defaults saved by an older build
         // after a parse failure. Only an explicit choice may re-enable Google.
-        if settings.speech.recognizer.is_none() && aside.exists() {
-            settings.speech.recognizer = Some("unselected".into());
+        if failed || aside.exists() {
+            settings.speech.recognizer.get_or_insert_with(|| "unselected".into());
+            settings.speech.translator.get_or_insert_with(|| "unselected".into());
         }
         if let Some(width) = settings.content_width {
             settings.set_content_width(width);
@@ -432,13 +436,9 @@ impl Settings {
 
     /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
     /// disk mid-write leaves the previous settings whole.
-    pub fn save(&self, path: &Path) {
-        let result = toml::to_string_pretty(self)
-            .map_err(|error| error.to_string())
-            .and_then(|text| write_atomic(path, &text).map_err(|error| error.to_string()));
-        if let Err(error) = result {
-            tracing::warn!(%error, path = %path.display(), "cannot save settings");
-        }
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        write_atomic(path, &text)
     }
 
     /// Records a visit to `title` in `graph`'s recent pages.
@@ -457,6 +457,7 @@ impl Default for Speech {
             language: None,
             listen_language: None,
             recognizer: None,
+            translator: None,
             voices: BTreeMap::new(),
         }
     }
@@ -621,7 +622,7 @@ mod tests {
                 remember_positions: false
             }
         );
-        settings.save(&path);
+        settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         std::fs::write(&path, "[playback]\nvolume = nan\nspeed = -1").unwrap();
         assert_eq!(Settings::load(&path).playback, Playback { speed: 0.5, ..Playback::default() });
@@ -667,21 +668,28 @@ mod tests {
             theme: Choice::Named("Dark".into()),
             ..Settings::default()
         };
-        settings.save(&path);
+        settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         assert!(!path.with_extension(format!("{}.tmp", std::process::id())).exists());
 
         std::fs::write(&path, "theme = [unclosed").unwrap();
         let mut recovered = Settings::load(&path);
         assert_eq!(recovered.speech.recognizer.as_deref(), Some("unselected"));
+        assert_eq!(recovered.speech.translator.as_deref(), Some("unselected"));
         recovered.visit("graph", "page");
-        recovered.save(&path);
+        recovered.save(&path).unwrap();
         assert_eq!(Settings::load(&path), recovered);
-        Settings::default().save(&path);
+        Settings::default().save(&path).unwrap();
         assert_eq!(Settings::load(&path).speech.recognizer.as_deref(), Some("unselected"));
+        assert_eq!(Settings::load(&path).speech.translator.as_deref(), Some("unselected"));
         recovered.speech.recognizer = Some("google".into());
-        recovered.save(&path);
+        recovered.save(&path).unwrap();
         assert_eq!(Settings::load(&path), recovered);
+        for provider in ["local", "google"] {
+            recovered.speech.translator = Some(provider.into());
+            recovered.save(&path).unwrap();
+            assert_eq!(Settings::load(&path), recovered);
+        }
         assert_eq!(std::fs::read_to_string(root.path().join("settings.toml.broken")).unwrap(), "theme = [unclosed");
     }
 }

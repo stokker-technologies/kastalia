@@ -168,7 +168,7 @@ impl Row {
 
 /// Opens the Settings dialog on the page it was last left on.
 pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     {
         let owner = outliner.clone();
         cx.defer(move |cx| {

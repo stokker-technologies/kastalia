@@ -10,8 +10,8 @@
 // Text to Speech and Translate: their dialogs and their settings page. A spoken clip is added as an
 // audio file block under the block being edited, named after its clip key, so the same words in the
 // same voice are found again instead of being synthesized twice. A translation is inserted at the
-// caret, or in place of the selection. Both use Google Cloud with the person's own API key, kept in
-// the system keychain.
+// caret, or in place of the selection. Google Cloud uses the person's key from the system keychain.
+// On-device translation and transcription need only the downloaded models.
 
 /* === Modules === */
 
@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 #[cfg(feature = "media")]
 use std::sync::{
@@ -54,6 +54,10 @@ use crate::snippet::BlockSpeech;
 use crate::theme::ui;
 use kastalia_domain::{Graph, NodeId};
 use kastalia_runtime::workspace::{FileBatch, WorkspaceSession};
+#[cfg(any(feature = "whisper", feature = "translate-local"))]
+use kastalia_voice::LocalModel;
+#[cfg(feature = "translate-local")]
+use kastalia_voice::TRANSLATION_PAIRS;
 use kastalia_voice::{
     Clip, Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Speaker, Speech, Synthesizer, Translations,
     Translator, Voice, clip_key,
@@ -64,8 +68,15 @@ use kastalia_voice::{
 /// Where the Google Cloud API key is kept in the keychain.
 const KEY: &str = "google-cloud-api-key";
 
-/// The recognizer setting for Google.
+/// The default provider for recognition and translation.
 const GOOGLE: &str = "google";
+
+#[cfg(feature = "translate-local")]
+const LOCAL: &str = "local";
+
+#[cfg(feature = "translate-local")]
+const TRANSLATION_LANGUAGES: [(&str, &str); 6] =
+    [("de", "German"), ("ru", "Russian"), ("zh", "Chinese"), ("it", "Italian"), ("fr", "French"), ("es", "Spanish")];
 
 /// The most cards Fill Missing Audio speaks in one go.
 const FILL_LIMIT: usize = 200;
@@ -137,6 +148,11 @@ struct Services {
     recognizer: Arc<dyn Recognizer>,
 }
 
+/// Only the Translate dialog body holds a strong reference.
+struct TranslationSession {
+    google: bool,
+}
+
 struct VoiceTarget {
     workspace: WorkspaceSession,
     block: NodeId,
@@ -146,9 +162,9 @@ struct VoiceTarget {
 }
 
 /// A model download in progress.
-#[cfg(feature = "whisper")]
+#[cfg(any(feature = "whisper", feature = "translate-local"))]
 struct Download {
-    model: &'static kastalia_voice::LocalModel,
+    model: &'static LocalModel,
     blocked: Option<&'static str>,
     done: Arc<std::sync::atomic::AtomicU64>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -235,6 +251,8 @@ pub struct VoiceForm {
     language: Entity<Choices>,
     voice: Entity<Choices>,
     services: Option<Services>,
+    #[cfg(feature = "translate-local")]
+    local_translator: Option<Arc<Translations>>,
 
     /// The provider's voices and languages, loaded once per key.
     voices: Vec<Voice>,
@@ -249,8 +267,11 @@ pub struct VoiceForm {
     /// The graph and editor can change independently while the dialog is open.
     target: Option<VoiceTarget>,
 
-    /// The text the shown translation is of.
-    translated: String,
+    translation: Weak<TranslationSession>,
+    translated: Option<Passage>,
+    /// Whether Google may receive text without asking first: false after a failed settings save,
+    /// which may have lost a switch away from Google.
+    google_confirmed: bool,
 
     /// The saved API key, read from the keychain once: `None` until then.
     key: Option<Option<String>>,
@@ -258,17 +279,17 @@ pub struct VoiceForm {
     /// Counts requests, so only the answer to the latest one is shown.
     generation: u64,
 
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     models: kastalia_voice::Models,
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     installed: HashMap<&'static str, bool>,
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     scan: u64,
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     removing: Option<&'static str>,
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     download: Option<Download>,
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     model_errors: HashMap<&'static str, String>,
 
     #[cfg(feature = "media")]
@@ -422,6 +443,21 @@ impl SearchableListItem for Choice {
 }
 
 impl VoiceForm {
+    pub(crate) fn settings_save_failed(&mut self) {
+        self.google_confirmed = false;
+        if self.translation.upgrade().is_some_and(|session| session.google) {
+            self.generation += 1;
+            self.busy = false;
+            self.clear_translation();
+        }
+    }
+
+    fn clear_translation(&mut self) {
+        self.result = None;
+        self.detected = None;
+        self.translated = None;
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Outliner>) -> (Self, Vec<Subscription>) {
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("A word or a sentence"));
         let api_key = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Google Cloud API key"));
@@ -462,6 +498,8 @@ impl VoiceForm {
             language,
             voice,
             services: None,
+            #[cfg(feature = "translate-local")]
+            local_translator: None,
             voices: Vec::new(),
             languages: Vec::new(),
             result: None,
@@ -469,20 +507,22 @@ impl VoiceForm {
             error: None,
             busy: false,
             target: None,
-            translated: String::new(),
+            translation: Weak::new(),
+            translated: None,
+            google_confirmed: true,
             key: None,
             generation: 0,
-            #[cfg(feature = "whisper")]
+            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             models: kastalia_voice::Models::new(crate::settings::cache_dir().join("models")),
-            #[cfg(feature = "whisper")]
+            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             installed: HashMap::new(),
-            #[cfg(feature = "whisper")]
+            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             scan: 0,
-            #[cfg(feature = "whisper")]
+            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             removing: None,
-            #[cfg(feature = "whisper")]
+            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             download: None,
-            #[cfg(feature = "whisper")]
+            #[cfg(any(feature = "whisper", feature = "translate-local"))]
             model_errors: HashMap::new(),
             #[cfg(feature = "media")]
             listening: Listening::default(),
@@ -490,13 +530,43 @@ impl VoiceForm {
         (form, subscriptions)
     }
 
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
+    fn missing_models(&self, group: &[&'static LocalModel]) -> Option<Vec<&'static LocalModel>> {
+        let mut missing = Vec::new();
+        for &model in group {
+            if !*self.installed.get(model.id)? {
+                missing.push(model);
+            }
+        }
+        Some(missing)
+    }
+
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     fn model_message(&self, id: &str) -> Option<String> {
         if self.download.as_ref().is_some_and(|active| active.blocked == Some(id)) {
             Some("Wait for the download to finish or cancel it first.".to_owned())
         } else {
             self.model_errors.get(id).cloned()
         }
+    }
+
+    #[cfg(feature = "translate-local")]
+    fn can_translate(&self, from: &str, to: &str) -> bool {
+        let direct =
+            |a, b| TRANSLATION_PAIRS.iter().any(|pair| pair.from == a && pair.to == b && self.installed.get(pair.model.id) == Some(&true));
+        from != to && (direct(from, to) || (direct(from, "en") && direct("en", to)))
+    }
+
+    #[cfg(feature = "translate-local")]
+    fn local_choices(&self, from: Option<&str>) -> Vec<Choice> {
+        std::iter::once(("en", "English"))
+            .chain(TRANSLATION_LANGUAGES)
+            .filter(|&(code, _)| match from {
+                Some(from) => self.can_translate(from, code),
+                None => TRANSLATION_PAIRS.iter().any(|pair| pair.from == code && self.installed.get(pair.model.id) == Some(&true)),
+            })
+            .map(|(code, name)| Choice { code: code.into(), name: name.into() })
+            .collect()
     }
 
     /// The code chosen in a menu.
@@ -538,36 +608,99 @@ impl Outliner {
 
     /// Opens Translate for the selection, or empty, to insert at the caret.
     pub(crate) fn open_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Recheck on demand even if Settings was never opened.
+        #[cfg(feature = "translate-local")]
+        if self.settings.speech.translator.as_deref() == Some(LOCAL) {
+            let check = self.scan_models(cx);
+            let workspace = self.workspace.session();
+            let editing = self.editing;
+            self.voice.generation += 1;
+            let generation = self.voice.generation;
+            cx.spawn_in(window, async move |this, cx| {
+                if !check.await {
+                    return;
+                }
+                this.update_in(cx, |this, window, cx| {
+                    if generation == this.voice.generation
+                        && this.settings.speech.translator.as_deref() == Some(LOCAL)
+                        && workspace.belongs_to(&this.workspace)
+                        && editing == this.editing
+                        && !window.has_active_dialog(cx)
+                    {
+                        this.begin_translate(window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.begin_translate(window, cx);
+    }
+
+    fn begin_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.refuse_voice(Mode::Translate, window, cx) {
             return;
         }
         let (text, target) = self.voice_target(false, cx);
-        let start = !text.trim().is_empty();
+        let session = Rc::new(TranslationSession { google: self.google_translation() });
+        self.voice.translation = Rc::downgrade(&session);
         self.prepare_voice(Mode::Translate, text, target, window, cx);
         let (body, confirm, run) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
+        let action = self.voice.translation.clone();
         Form::new("Translate", move |window, cx| {
-            run.update(cx, |this, cx| this.insert_translation(window, cx)).ok();
+            run.update(cx, |this, cx| {
+                if !this.current_translation(&action) {
+                    return;
+                }
+                if this.needs_google_confirmation() {
+                    this.voice.google_confirmed = true;
+                    this.prepare_google_menus(window, cx);
+                    this.translate_now(cx);
+                    cx.notify();
+                } else if this.can_insert_translation(cx) {
+                    window.close_dialog(cx);
+                    this.insert_translation(window, cx);
+                }
+            })
+            .ok();
         })
-        .body(move |_, cx| body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_voice(this.downgrade(), cx)))
+        .body(move |_, cx| {
+            let _guard = &session;
+            body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_voice(this.downgrade(), cx))
+        })
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
-            let form = &this.read(cx).voice;
-            let current = form.text.read(cx).value().trim().to_owned();
-            let ready = !form.busy
-                && form.target.is_some()
-                && form.translated == current
-                && form.result.as_ref().is_some_and(|text| !text.is_empty());
-            Some(Confirm::primary("Insert").enabled(ready))
+            let this = this.read(cx);
+            if this.needs_google_confirmation() {
+                return Some(Confirm::primary("Use Google"));
+            }
+            Some(Confirm::primary("Insert").enabled(this.can_insert_translation(cx)))
         })
-        .open(window, cx);
+        .keep_open()
+        .open_scoped(window, cx);
         self.voice.text.update(cx, |input, cx| input.focus(window, cx));
-        if start {
-            self.translate_now(window, cx);
-        }
+        self.translate_now(cx);
     }
 
-    /// Refuses, saying why, when the graph is read-only or no key is saved; without a key it opens
-    /// the dialog that asks for one.
+    fn current_translation(&self, session: &Weak<TranslationSession>) -> bool {
+        self.voice.mode == Mode::Translate
+            && self.voice.translation.ptr_eq(session)
+            && session.upgrade().is_some_and(|s| s.google == self.google_translation())
+    }
+
+    fn needs_google_confirmation(&self) -> bool {
+        self.google_translation() && !self.voice.google_confirmed
+    }
+
+    fn can_insert_translation(&self, cx: &App) -> bool {
+        !self.voice.busy
+            && self.voice.target.is_some()
+            && self.voice.translated.as_ref() == Some(&self.passage(cx))
+            && self.voice.result.as_ref().is_some_and(|text| !text.is_empty())
+    }
+
+    /// Only an explicitly supported Google selection can ask for a key.
     fn refuse_voice(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.read_only() {
             self.inform(match mode {
@@ -592,11 +725,46 @@ impl Outliner {
             cx.notify();
             return true;
         }
+        if mode == Mode::Translate && !self.google_translation() {
+            #[cfg(feature = "translate-local")]
+            if self.settings.speech.translator.as_deref() == Some(LOCAL) {
+                if !self.voice.local_choices(None).is_empty() {
+                    return false;
+                }
+                self.inform("Download a translation model in Settings > Speech and Translation first");
+                cx.notify();
+                return true;
+            }
+            self.inform("Choose a translation provider in Settings > Speech and Translation first.");
+            cx.notify();
+            return true;
+        }
         if self.voice_services().is_none() {
             self.open_api_key(window, cx);
             return true;
         }
         false
+    }
+
+    fn google_translation(&self) -> bool {
+        self.settings.speech.translator.as_deref().unwrap_or(GOOGLE) == GOOGLE
+    }
+
+    fn translator(&mut self) -> Option<Arc<Translations>> {
+        if self.google_translation() {
+            return self.voice_services().map(|services| services.translator);
+        }
+        #[cfg(feature = "translate-local")]
+        if self.settings.speech.translator.as_deref() == Some(LOCAL) {
+            let models = &self.voice.models;
+            return Some(
+                self.voice
+                    .local_translator
+                    .get_or_insert_with(|| cached_translator(Arc::new(kastalia_voice::LocalTranslator::new(models))))
+                    .clone(),
+            );
+        }
+        None
     }
 
     #[cfg(feature = "whisper")]
@@ -646,7 +814,10 @@ impl Outliner {
         form.mode = mode;
         form.target = target;
         (form.result, form.detected, form.error, form.busy) = (None, None, None, false);
-        form.translated.clear();
+        form.translated = None;
+        if mode != Mode::Translate {
+            form.translation = Weak::new();
+        }
         form.generation += 1;
         form.text.update(cx, |input, cx| input.set_value(text, window, cx));
         if mode == Mode::Listen {
@@ -662,6 +833,17 @@ impl Outliner {
             fill(&form.language, choices, Some(language.to_owned()), window, cx);
             return;
         }
+        if mode == Mode::Translate && !self.google_translation() {
+            #[cfg(feature = "translate-local")]
+            self.fill_local_menus(self.settings.translate.get(&self.graph_name), window, cx);
+            return;
+        }
+        if mode != Mode::Translate || !self.needs_google_confirmation() {
+            self.prepare_google_menus(window, cx);
+        }
+    }
+
+    fn prepare_google_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fill_voice_menus(window, cx);
         if self.voice.voices.is_empty() || self.voice.languages.is_empty() {
             self.load_voice_lists(window, cx);
@@ -674,6 +856,7 @@ impl Outliner {
     fn load_voice_lists(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(services) = self.voice_services() else { return };
         let mode = self.voice.mode;
+        let session = self.voice.translation.clone();
         self.voice.busy = true;
         let key = services.key.clone();
         let lists = cx.background_spawn(async move {
@@ -687,7 +870,10 @@ impl Outliner {
             let (voices, languages) = lists.await;
             this.update_in(cx, |this, window, cx| {
                 // A List for an Older Key Is Dropped; the Dialog Asks Again.
-                if this.voice.mode != mode || this.voice.services.as_ref().is_none_or(|services| services.key != key) {
+                if this.voice.mode != mode
+                    || (mode == Mode::Translate && (!this.current_translation(&session) || this.needs_google_confirmation()))
+                    || this.voice.services.as_ref().is_none_or(|services| services.key != key)
+                {
                     return;
                 }
                 this.voice.busy = false;
@@ -702,12 +888,32 @@ impl Outliner {
                     _ => {}
                 }
                 this.fill_voice_menus(window, cx);
-                this.translate_now(window, cx);
+                this.translate_now(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Keep the graph preference untouched until a language is explicitly picked.
+    #[cfg(feature = "translate-local")]
+    fn fill_local_menus(&self, preferred: Option<&LanguagePair>, window: &mut Window, cx: &mut App) {
+        let sources = self.voice.local_choices(None);
+        let preferred = preferred.filter(|pair| pair.from.as_deref().is_some_and(|from| self.voice.can_translate(from, &pair.to)));
+        let from = preferred.and_then(|pair| pair.from.clone()).or_else(|| sources.first().map(|choice| choice.code.clone()));
+        fill(&self.voice.from, sources, from.clone(), window, cx);
+        if let Some(from) = from {
+            self.fill_local_targets(&from, preferred.map(|pair| pair.to.as_str()), window, cx);
+        }
+    }
+
+    #[cfg(feature = "translate-local")]
+    fn fill_local_targets(&self, from: &str, preferred: Option<&str>, window: &mut Window, cx: &mut App) {
+        let targets = self.voice.local_choices(Some(from));
+        let to = targets.iter().find(|choice| Some(choice.code.as_str()) == preferred).or_else(|| targets.first());
+        let chosen = to.map(|choice| choice.code.clone());
+        fill(&self.voice.to, targets, chosen, window, cx);
     }
 
     /// Puts the lists into the menus and selects what was chosen last.
@@ -787,16 +993,21 @@ impl Outliner {
         }
     }
 
-    fn pick_from(&mut self, code: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_from(&mut self, code: Option<String>, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "translate-local")]
+        if !self.google_translation() {
+            let Some(from) = code.as_deref() else { return };
+            self.fill_local_targets(from, Some(&self.pair(cx).to), _window, cx);
+        }
         let to = self.pair(cx).to;
         self.remember_pair(LanguagePair { from: code, to });
-        self.translate_now(window, cx);
+        self.translate_now(cx);
     }
 
-    fn pick_to(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_to(&mut self, code: String, _window: &mut Window, cx: &mut Context<Self>) {
         let from = self.pair(cx).from;
         self.remember_pair(LanguagePair { from, to: code });
-        self.translate_now(window, cx);
+        self.translate_now(cx);
     }
 
     fn pick_language(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -815,44 +1026,57 @@ impl Outliner {
         self.save_settings();
     }
 
+    fn swapped_pair(&self, cx: &App) -> Option<LanguagePair> {
+        let from = VoiceForm::chosen(&self.voice.from, cx).filter(|code| !code.is_empty()).or_else(|| self.voice.detected.clone())?;
+        let to = self.pair(cx).to;
+        #[cfg(feature = "translate-local")]
+        if !self.google_translation() && !self.voice.can_translate(&to, &from) {
+            return None;
+        }
+        Some(LanguagePair { from: Some(to), to: from })
+    }
+
     /// Swaps the languages, and puts the translation in place of the text.
     fn swap_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pair = self.pair(cx);
-        let Some(from) = pair.from.or_else(|| self.voice.detected.clone()) else { return };
-        let to = pair.to;
-        let (from_select, to_select) = (self.voice.from.clone(), self.voice.to.clone());
-        from_select.update(cx, |select, cx| select.set_selected_value(&to, window, cx));
-        to_select.update(cx, |select, cx| select.set_selected_value(&from, window, cx));
-        self.remember_pair(LanguagePair { from: Some(to), to: from });
-        // The Translation Becomes the Text Only While It Is of the Text Shown.
-        let current = self.voice.text.read(cx).value().trim().to_owned();
-        if let Some(result) = self.voice.result.take().filter(|_| self.voice.translated == current) {
+        let Some(pair) = self.swapped_pair(cx) else { return };
+        let current = self.passage(cx);
+        if self.google_translation() {
+            self.voice.from.update(cx, |select, cx| select.set_selected_value(pair.from.as_ref().unwrap(), window, cx));
+            self.voice.to.update(cx, |select, cx| select.set_selected_value(&pair.to, window, cx));
+        } else {
+            #[cfg(feature = "translate-local")]
+            self.fill_local_menus(Some(&pair), window, cx);
+        }
+        self.remember_pair(pair);
+        if let Some(result) = self.voice.result.take().filter(|_| self.voice.translated.as_ref() == Some(&current)) {
             self.voice.text.update(cx, |input, cx| input.set_value(result, window, cx));
         }
         self.voice.detected = None;
-        self.translate_now(window, cx);
+        self.translate_now(cx);
     }
 
     /* --- Translating --- */
 
-    pub(crate) fn on_voice_text(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_voice_text(&mut self, _: &Entity<InputState>, event: &InputEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(event, InputEvent::Change) {
             return;
         }
         if self.voice.mode == Mode::Listen {
             return cx.notify();
         }
-        if self.voice.mode != Mode::Translate || !window.has_active_dialog(cx) {
+        let session = self.voice.translation.clone();
+        if !self.current_translation(&session) || self.needs_google_confirmation() {
             return;
         }
+        self.voice.clear_translation();
         self.voice.generation += 1;
         let generation = self.voice.generation;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
-            this.update_in(cx, |this, window, cx| {
-                if this.voice.generation == generation {
-                    this.translate_now(window, cx);
+            this.update(cx, |this, cx| {
+                if this.voice.generation == generation && this.current_translation(&session) {
+                    this.translate_now(cx);
                 }
             })
             .ok();
@@ -860,36 +1084,48 @@ impl Outliner {
         .detach();
     }
 
-    /// Translates the text now, showing only the answer to the latest request.
-    fn translate_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Nothing Is Sent Once the Dialog Is Closed.
-        if self.voice.mode != Mode::Translate || !window.has_active_dialog(cx) {
+    fn passage(&self, cx: &App) -> Passage {
+        let LanguagePair { from, to } = self.pair(cx);
+        Passage {
+            text: self.voice.text.read(cx).value().trim().to_owned(),
+            from,
+            to,
+        }
+    }
+
+    /// Only the live, confirmed dialog may submit its text.
+    fn translate_now(&mut self, cx: &mut Context<Self>) {
+        let session = self.voice.translation.clone();
+        if !self.current_translation(&session) || self.needs_google_confirmation() {
             return;
         }
-        let Some(services) = self.voice_services() else { return };
-        let text = self.voice.text.read(cx).value().trim().to_owned();
         self.voice.generation += 1;
         let generation = self.voice.generation;
-        if text.is_empty() {
-            (self.voice.result, self.voice.detected, self.voice.error, self.voice.busy) = (None, None, None, false);
+        self.voice.clear_translation();
+        let passage = self.passage(cx);
+        if passage.text.is_empty() {
+            self.voice.error = None;
+            self.voice.busy = false;
             return cx.notify();
         }
-        let LanguagePair { from, to } = self.pair(cx);
-        let passage = Passage { text: text.clone(), from, to };
+        let Some(translator) = self.translator() else { return };
         self.voice.busy = true;
         cx.notify();
-        let translating = cx.background_spawn(async move { services.translator.translate(&passage) });
+        let translating = cx.background_spawn(async move {
+            let result = translator.translate(&passage);
+            (passage, result)
+        });
         cx.spawn(async move |this, cx| {
-            let translated = translating.await;
+            let (passage, translated) = translating.await;
             this.update(cx, |this, cx| {
-                if this.voice.generation != generation {
+                if this.voice.generation != generation || !this.current_translation(&session) {
                     return;
                 }
                 this.voice.busy = false;
                 match translated {
                     Ok(translation) => {
                         (this.voice.result, this.voice.detected, this.voice.error) = (Some(translation.text), translation.detected, None);
-                        this.voice.translated = text;
+                        this.voice.translated = Some(passage);
                     }
                     Err(error) => (this.voice.result, this.voice.error) = (None, Some(explain(&error, Mode::Translate))),
                 }
@@ -1118,7 +1354,7 @@ impl Outliner {
         let cache = crate::settings::cache_dir().join("speech");
         let services = Services {
             speaker: Arc::new(Speaker::new(synthesizer.clone(), Some(cache))),
-            translator: Arc::new(Translations::new(translator, NonZeroUsize::new(REMEMBERED).expect("not zero"))),
+            translator: cached_translator(translator),
             synthesizer,
             recognizer,
             key,
@@ -1128,38 +1364,62 @@ impl Outliner {
         Some(services)
     }
 
-    #[cfg(feature = "whisper")]
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
     pub(crate) fn refresh_models(&mut self, cx: &mut Context<Self>) {
+        self.scan_models(cx).detach();
+    }
+
+    /// Returns whether this scan was still current when it finished.
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
+    fn scan_models(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         self.voice.scan += 1;
         let scan = self.voice.scan;
         let models = self.voice.models.clone();
         let status = cx.background_spawn(async move {
-            kastalia_voice::LOCAL_MODELS.iter().map(|model| (model.id, models.installed(model.id))).collect()
+            let catalog = kastalia_voice::LOCAL_MODELS.iter();
+            #[cfg(feature = "translate-local")]
+            let catalog = catalog.chain(TRANSLATION_PAIRS.iter().map(|pair| &pair.model));
+            catalog.map(|model| (model.id, models.installed(model.id))).collect::<HashMap<_, _>>()
         });
         cx.spawn(async move |this, cx| {
             let installed = status.await;
             this.update(cx, |this, cx| {
-                if this.voice.scan == scan {
-                    this.voice.installed = installed;
-                    cx.notify();
+                if this.voice.scan != scan {
+                    return false;
                 }
+                #[cfg(feature = "translate-local")]
+                if TRANSLATION_PAIRS.iter().any(|pair| installed.get(pair.model.id) != this.voice.installed.get(pair.model.id)) {
+                    this.voice.local_translator = None;
+                }
+                this.voice.installed = installed;
+                cx.notify();
+                true
             })
-            .ok();
+            .unwrap_or(false)
         })
-        .detach();
     }
 
-    /// Downloads a local speech model on a worker, showing its progress in Settings.
-    #[cfg(feature = "whisper")]
-    fn download_model(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
+    fn download_model(&mut self, pending: std::vec::IntoIter<&'static LocalModel>, cx: &mut Context<Self>) {
+        self.download_next(pending, Arc::default(), cx);
+    }
+
+    /// A click on Cancel applies to the whole sequence, even between directions.
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
+    fn download_next(
+        &mut self, mut pending: std::vec::IntoIter<&'static LocalModel>, cancel: Arc<std::sync::atomic::AtomicBool>, cx: &mut Context<Self>,
+    ) {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Some(model) = pending.next() else { return };
+        let id = model.id;
         if let Some(active) = &mut self.voice.download {
             active.blocked = Some(id);
             cx.notify();
             return;
         }
-        let Some(model) = kastalia_voice::LOCAL_MODELS.iter().find(|model| model.id == id) else { return };
         let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.voice.download = Some(Download {
             model,
             blocked: None,
@@ -1170,8 +1430,9 @@ impl Outliner {
         let models = self.voice.models.clone();
         cx.notify();
         let progress = done.clone();
+        let token = cancel.clone();
         let task = cx.background_spawn(async move {
-            models.download(id, |bytes, _| progress.store(bytes, std::sync::atomic::Ordering::Relaxed), &cancel)
+            models.download(id, |bytes, _| progress.store(bytes, std::sync::atomic::Ordering::Relaxed), &token)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1187,6 +1448,8 @@ impl Outliner {
                             other => format!("The model could not be downloaded: {other}"),
                         },
                     );
+                } else {
+                    this.download_next(pending, cancel, cx);
                 }
                 cx.notify();
             })
@@ -1211,17 +1474,20 @@ impl Outliner {
         .detach();
     }
 
-    /// Deletes a downloaded local speech model.
-    #[cfg(feature = "whisper")]
-    fn remove_model(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    /// Removes a Whisper model or both directions of a translation language.
+    #[cfg(any(feature = "whisper", feature = "translate-local"))]
+    fn remove_model(&mut self, group: Vec<&'static LocalModel>, cx: &mut Context<Self>) {
+        let id = group[0].id;
         if self.voice.removing.is_some() {
             return;
         }
         self.voice.removing = Some(id);
-        self.voice.model_errors.remove(id);
+        for model in &group {
+            self.voice.model_errors.remove(model.id);
+        }
         cx.notify();
         let models = self.voice.models.clone();
-        let task = cx.background_spawn(async move { models.remove(id) });
+        let task = cx.background_spawn(async move { group.iter().try_for_each(|model| models.remove(model.id)) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1302,6 +1568,13 @@ impl Outliner {
     fn render_voice(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
         let palette = self.palette;
         let form = &self.voice;
+        if form.mode == Mode::Translate && self.needs_google_confirmation() {
+            return v_stack().gap_3().text_size(ui(14.))
+                .child("Google will receive the selected text and anything you type in Translate. Allow this until you quit or change providers?")
+                .child(Input::new(&form.text).small())
+                .when_some(self.settings_error.clone(), |row, error| row.child(div().text_color(palette.danger).child(error)))
+                .into_any_element();
+        }
         let select = |state: &Entity<Choices>, placeholder: &'static str| {
             div().w(ui(SELECT_WIDTH)).child(Select::new(state).small().placeholder(placeholder).menu_max_h(ui(320.)))
         };
@@ -1312,7 +1585,7 @@ impl Outliner {
             #[cfg(not(feature = "media"))]
             Mode::Listen => h_stack(),
             Mode::Translate => {
-                let can_swap = VoiceForm::chosen(&form.from, cx).is_some_and(|code| !code.is_empty()) || form.detected.is_some();
+                let can_swap = self.swapped_pair(cx).is_some();
                 h_stack()
                     .gap_2()
                     .child(select(&form.from, "From"))
@@ -1362,6 +1635,9 @@ impl Outliner {
             .child(menus)
             .child(Input::new(&form.text).small())
             .children(translation)
+            .when_some(self.settings_error.clone(), |row, error| {
+                row.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
+            })
             .children(working)
             .when_some(form.error.clone(), |this, error| this.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
             .into_any_element()
@@ -1749,7 +2025,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
                 ))
                 .into_any_element()
         })
-        .description("Your key stays in the system keychain. Google receives text for speech synthesis and translation. Choosing Google for transcription sends audio to Google and requires the Cloud Speech-to-Text API.")
+        .description("Your key stays in the system keychain. Google receives text for speech synthesis. Choosing Google for transcription sends audio to Google and requires the Cloud Speech-to-Text API.")
         .keywords(["google", "api key", "text to speech", "tts", "translate", "voice", "speech to text", "dictate"])
     };
     let rate = {
@@ -1808,10 +2084,21 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
     } else {
         group
     };
+    let group = group.item(translator_row(entity).item());
+    #[cfg(feature = "translate-local")]
+    let group = if entity.read(cx).settings.speech.translator.as_deref() == Some(LOCAL) {
+        group.item(translation_models_row(entity).item())
+    } else {
+        group
+    };
     page("Speech and Translation").group(group)
 }
 
 /* === Private Functions === */
+
+fn cached_translator(translator: Arc<dyn Translator>) -> Arc<Translations> {
+    Arc::new(Translations::new(translator, NonZeroUsize::new(REMEMBERED).expect("not zero")))
+}
 
 fn recognition_choices(local: bool) -> Vec<Choice> {
     let mut choices = Vec::new();
@@ -1861,59 +2148,171 @@ fn recognizer_row(entity: &Entity<Outliner>) -> Row {
                 (name, chosen, pick)
             })
             .collect();
-        let palette = this.palette;
-        let active = this.voice.download.as_ref();
-        let transfer = active.map(|download| {
-            let done = download.done.load(std::sync::atomic::Ordering::Relaxed);
-            let percent = (done * 100).checked_div(download.model.bytes()).unwrap_or(0);
-            let cancel = download.cancel.clone();
-            h_stack()
-                .gap_2()
-                .items_center()
-                .child(
-                    div().text_size(ui(12.)).text_color(palette.muted).child(format!("Downloading {} · {percent}%", download.model.name)),
-                )
-                .child(Button::new("voice-model-cancel").label("Cancel").small().ghost().on_click(move |_, _, _| {
-                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                }))
-        });
-        let selected = this.selected_model().filter(|model| active.is_none_or(|download| download.model.id != model.id));
-        let action = selected.map(|model| {
-            let id = model.id;
-            let outliner = entity.downgrade();
-            let size = format!("{} MB", model.bytes().div_ceil(1_000_000));
-            let row = h_stack().gap_2().items_center();
-            if this.voice.removing == Some(id) {
-                return row.child("Removing…");
-            }
-            match this.voice.installed.get(id) {
-                None => row.child("Checking…"),
-                Some(true) => row.child(div().text_size(ui(12.)).text_color(palette.muted).child(format!("Downloaded, {size}"))).child(
-                    Button::new("voice-model-remove").label("Remove").small().ghost().disabled(this.voice.removing.is_some()).on_click(
-                        move |_, _, cx| {
-                            outliner.update(cx, |this, cx| this.remove_model(id, cx)).ok();
-                        },
-                    ),
-                ),
-                Some(false) => row.child(Button::new("voice-model-download").label(format!("Download {size}")).small().outline().on_click(
-                    move |_, _, cx| {
-                        outliner.update(cx, |this, cx| this.download_model(id, cx)).ok();
-                    },
-                )),
-            }
-        });
-        let message = selected.and_then(|model| this.voice.model_message(model.id));
         v_stack()
             .gap_1()
             .items_end()
             .child(dropdown("voice-recognizer", choices))
-            .children(action)
-            .when_some(message, |row, error| row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(palette.danger).child(error)))
-            .children(transfer)
+            .when_some(this.selected_model(), |row, model| row.child(model_row(&entity, None, vec![model], cx)))
+            .children(transfer(&entity, false, cx))
             .into_any_element()
     })
     .description("Google receives your audio and uses your API key. Whisper transcribes on this device after you download a model.")
     .keywords(["speech to text", "dictate", "transcribe", "whisper", "local", "offline", "model"])
+}
+
+fn translator_row(entity: &Entity<Outliner>) -> Row {
+    let outliner = entity.downgrade();
+    #[cfg(feature = "translate-local")]
+    let options = [(GOOGLE, "Google"), (LOCAL, "On This Device")];
+    #[cfg(not(feature = "translate-local"))]
+    let options = [(GOOGLE, "Google")];
+    Row::new("Translation", move |_, cx| {
+        let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let current = entity.read(cx).settings.speech.translator.as_deref().unwrap_or(GOOGLE);
+        let choices = options
+            .into_iter()
+            .map(|(id, name)| {
+                let outliner = entity.downgrade();
+                let pick: Pick = Rc::new(move |_, cx| {
+                    outliner
+                        .update(cx, |this, cx| {
+                            // Invalidate any delayed request from the previous provider.
+                            this.voice.generation += 1;
+                            this.voice.translation = Weak::new();
+                            this.voice.google_confirmed = false;
+                            this.voice.clear_translation();
+                            this.settings.speech.translator = Some(id.into());
+                            this.save_settings();
+                            cx.notify();
+                        })
+                        .ok();
+                });
+                (name.to_owned(), current == id, pick)
+            })
+            .collect();
+        let this = entity.read(cx);
+        let row = v_stack()
+            .gap_1()
+            .items_end()
+            .child(dropdown("voice-translator", choices))
+            .when_some(this.settings_error.clone(), |row, error| {
+                row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(this.palette.danger).child(error))
+            });
+        #[cfg(feature = "translate-local")]
+        let row = row.children(transfer(&entity, true, cx));
+        row.into_any_element()
+    })
+    .description(if cfg!(feature = "translate-local") {
+        "Google receives your text and uses your API key. On-device translation keeps your text here and needs no key."
+    } else {
+        "This build supports Google only. Google receives your text and uses your API key."
+    })
+    .keywords(["translate", "translation", "local", "offline", "model"])
+}
+
+#[cfg(feature = "translate-local")]
+fn translation_models(code: &str) -> Vec<&'static LocalModel> {
+    TRANSLATION_PAIRS.iter().filter(|pair| pair.from == code || pair.to == code).map(|pair| &pair.model).collect()
+}
+
+#[cfg(feature = "translate-local")]
+fn translation_models_row(entity: &Entity<Outliner>) -> Row {
+    let outliner = entity.downgrade();
+    Row::new("Translation Models", move |_, cx| {
+        let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        v_stack()
+            .gap_3()
+            .children(TRANSLATION_LANGUAGES.map(|(code, name)| model_row(&entity, Some(name), translation_models(code), cx)))
+            .into_any_element()
+    })
+    .description("Download both directions between English and each language. Translation between other languages goes through English.")
+    .keywords(["download", "offline", "local", "German", "Russian", "Chinese", "Italian", "French", "Spanish"])
+}
+
+/// Keep progress and cancellation visible even after the provider selection changes.
+#[cfg(any(feature = "whisper", feature = "translate-local"))]
+fn transfer(entity: &Entity<Outliner>, translation: bool, cx: &App) -> Option<Div> {
+    let this = entity.read(cx);
+    let download = this.voice.download.as_ref()?;
+    if kastalia_voice::LOCAL_MODELS.contains(download.model) == translation {
+        return None;
+    }
+    let done = download.done.load(std::sync::atomic::Ordering::Relaxed);
+    let percent = (done * 100).checked_div(download.model.bytes()).unwrap_or(0);
+    let cancel = download.cancel.clone();
+    Some(
+        h_stack()
+            .gap_2()
+            .child(
+                div().text_size(ui(12.)).text_color(this.palette.muted).child(format!("Downloading {} · {percent}%", download.model.name)),
+            )
+            .child(Button::new("voice-model-cancel").label("Cancel").small().ghost().on_click(move |_, _, _| {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            })),
+    )
+}
+
+/// Retry missing directions and allow removal of any installed directions.
+#[cfg(any(feature = "whisper", feature = "translate-local"))]
+fn model_row(entity: &Entity<Outliner>, name: Option<&'static str>, group: Vec<&'static LocalModel>, cx: &App) -> Div {
+    let this = entity.read(cx);
+    let form = &this.voice;
+    let id = group[0].id;
+    let active = form.download.as_ref().is_some_and(|download| group.contains(&download.model));
+    let message = group.iter().find_map(|model| form.model_message(model.id));
+    let outliner = entity.downgrade();
+    let missing = form.missing_models(&group);
+    let mut actions = Vec::new();
+    let status = if form.removing == Some(id) {
+        "Removing…".to_owned()
+    } else if let Some(missing) = missing {
+        let complete = missing.is_empty();
+        let models = if complete { &group } else { &missing };
+        let size = models.iter().map(|model| model.bytes()).sum::<u64>().div_ceil(1_000_000);
+        let status = match (name, missing.as_slice()) {
+            (None, []) => format!("Downloaded, {size} MB"),
+            (None, _) => String::new(),
+            (Some(_), []) => format!("Both directions downloaded, {size} MB"),
+            (Some(_), [one]) => format!("{} missing", one.languages),
+            (Some(_), _) => "Neither direction downloaded".to_owned(),
+        };
+        if !active {
+            if missing.len() < group.len() {
+                let remove = outliner.clone();
+                actions.push(
+                    Button::new(SharedString::from(format!("voice-model-remove-{id}")))
+                        .small()
+                        .label("Remove")
+                        .ghost()
+                        .disabled(form.removing.is_some())
+                        .on_click(move |_, _, cx| {
+                            remove.update(cx, |this, cx| this.remove_model(group.clone(), cx)).ok();
+                        }),
+                );
+            }
+            if !complete {
+                actions.push(
+                    Button::new(SharedString::from(format!("voice-model-{id}")))
+                        .small()
+                        .label(format!("Download {size} MB"))
+                        .outline()
+                        .on_click(move |_, _, cx| {
+                            outliner.update(cx, |this, cx| this.download_model(missing.clone().into_iter(), cx)).ok();
+                        }),
+                );
+            }
+        }
+        status
+    } else {
+        "Checking…".to_owned()
+    };
+    let details = v_stack()
+        .when_some(name, |row, name| row.child(name))
+        .when(!status.is_empty(), |row| row.child(div().text_size(ui(12.)).text_color(this.palette.muted).child(status)));
+    v_stack()
+        .gap_1()
+        .child(h_stack().gap_2().justify_between().child(details).child(v_stack().gap_1().items_end().children(actions)))
+        .when_some(message, |row, error| row.child(div().max_w(ui(240.)).text_size(ui(12.)).text_color(this.palette.danger).child(error)))
 }
 
 #[cfg(feature = "media")]
@@ -2019,6 +2418,337 @@ fn explain(error: &Error, mode: Mode) -> String {
 mod tests {
     use super::{Choice, Error, Language, Mode, Voice, explain, language_name, plain, voice_name};
     use gpui_kit::component::searchable_list::SearchableListItem as _;
+
+    #[gpui_kit::test]
+    fn translation_requires_reselection_after_recovery(cx: &mut gpui_kit::TestAppContext) {
+        use crate::app::{
+            Caret,
+            tests::{act, open},
+        };
+        use gpui_kit::component::WindowExt as _;
+        let (window, outliner) = open(cx);
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                let page = this.workspace.today().unwrap();
+                let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+                this.edit(block, Caret::End, window, cx);
+                this.voice.key = Some(Some("test".into()));
+                assert!(this.google_translation());
+                for id in ["unselected", "unknown"] {
+                    this.settings.speech.translator = Some(id.into());
+                    this.open_translate(window, cx);
+                    assert!(!window.has_active_dialog(cx));
+                    assert!(this.notice.as_ref().unwrap().contains("Choose a translation provider"));
+                    assert!(this.translator().is_none());
+                    assert!(this.voice.services.is_none());
+                }
+                this.settings.speech.translator = Some("google".into());
+                assert!(this.translator().is_some());
+            });
+        });
+    }
+
+    #[cfg(feature = "translate-local")]
+    mod translation {
+        use super::super::{LOCAL, LanguagePair, TRANSLATION_LANGUAGES, TRANSLATION_PAIRS, translation_models};
+        use crate::app::{
+            Caret,
+            tests::{act, open},
+        };
+        use gpui_kit::TestAppContext;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt;
+        use kastalia_voice::{Language, Passage, Provider, Translation, Translator};
+        use std::{
+            fs,
+            sync::{Arc, Mutex},
+        };
+
+        struct FakeGoogle {
+            provider: Provider,
+            sent: Mutex<Vec<Passage>>,
+        }
+
+        impl Translator for FakeGoogle {
+            fn provider(&self) -> &Provider {
+                &self.provider
+            }
+            fn languages(&self, _: &str) -> kastalia_voice::Result<Vec<Language>> {
+                Ok(["en", "de", "fr"].map(|code| Language { code: code.into(), name: code.into() }).into())
+            }
+            fn translate(&self, passage: &Passage) -> kastalia_voice::Result<Translation> {
+                self.sent.lock().unwrap().push(passage.clone());
+                Ok(Translation {
+                    text: format!("in {}", passage.to),
+                    detected: None,
+                })
+            }
+        }
+
+        impl kastalia_voice::Synthesizer for FakeGoogle {
+            fn provider(&self) -> &Provider {
+                &self.provider
+            }
+            fn voices(&self, _: Option<&str>) -> kastalia_voice::Result<Vec<kastalia_voice::Voice>> {
+                Ok(Vec::new())
+            }
+            fn synthesize(&self, _: &kastalia_voice::Speech) -> kastalia_voice::Result<kastalia_voice::Audio> {
+                unreachable!()
+            }
+        }
+
+        fn google(
+            this: &mut super::super::Outliner, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<super::super::Outliner>,
+        ) -> Arc<FakeGoogle> {
+            let page = this.workspace.today().unwrap();
+            let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+            this.edit(block, Caret::End, window, cx);
+            this.voice.key = Some(Some("test".into()));
+            let mut services = this.voice_services().unwrap();
+            let fake = Arc::new(FakeGoogle {
+                provider: services.translator.provider().clone(),
+                sent: Mutex::default(),
+            });
+            services.translator = super::super::cached_translator(fake.clone());
+            services.synthesizer = fake.clone();
+            this.voice.services = Some(services);
+            fake
+        }
+
+        #[gpui_kit::test]
+        fn dismissed_list_request_cannot_submit_local_text(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            let mut fake = None;
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    fake = Some(google(this, window, cx));
+                    this.voice.google_confirmed = true;
+                    this.open_translate(window, cx);
+                    let request = this.voice.translation.clone();
+                    assert!(this.current_translation(&request));
+                    window.close_dialog(cx);
+                    assert!(!this.current_translation(&request));
+
+                    this.settings.speech.translator = Some(LOCAL.into());
+                    this.voice.installed.insert("opus-mt-en-de", true);
+                    this.begin_translate(window, cx);
+                    this.voice.text.update(cx, |input, cx| input.set_value("private", window, cx));
+                    window.close_dialog(cx);
+                    this.settings.speech.translator = Some("google".into());
+                    let owner = cx.entity().downgrade();
+                    crate::settings_dialog::open(window, cx, owner);
+                });
+            });
+            act(window, cx, |window, cx| {
+                assert!(window.has_active_dialog(cx));
+                assert!(outliner.read(cx).voice.languages.is_empty());
+                assert!(fake.unwrap().sent.lock().unwrap().is_empty());
+            });
+        }
+
+        #[gpui_kit::test]
+        fn failed_save_warns_and_requires_confirmation_before_google(cx: &mut TestAppContext) {
+            let (_, outliner) = open(cx);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.toml");
+            let blocked = path.with_extension(format!("{}.tmp", std::process::id()));
+            outliner.update(cx, |this, _| {
+                this.config_dir = Some(dir.path().into());
+                this.settings.speech.translator = Some("google".into());
+                this.save_settings();
+            });
+            cx.run_until_parked();
+            fs::create_dir(&blocked).unwrap();
+            outliner.update(cx, |this, _| {
+                this.voice.google_confirmed = true;
+                this.settings.speech.translator = Some(LOCAL.into());
+                this.save_settings();
+            });
+            cx.run_until_parked();
+            outliner.read_with(cx, |this, _| {
+                assert!(this.settings_error.is_some());
+                assert!(this.notice.as_deref().unwrap().contains("could not be saved"));
+                assert!(!this.voice.google_confirmed);
+                assert!(!this.google_translation());
+            });
+            let saved = crate::settings::Settings::load(&path);
+            assert_eq!(saved.speech.translator.as_deref(), Some("google"));
+            fs::remove_dir(blocked).unwrap();
+            outliner.update(cx, |this, _| {
+                for id in ["google", LOCAL] {
+                    this.settings.speech.translator = Some(id.into());
+                    this.save_settings();
+                }
+            });
+            cx.run_until_parked();
+            assert_eq!(crate::settings::Settings::load(&path).speech.translator.as_deref(), Some(LOCAL));
+            outliner.read_with(cx, |this, _| {
+                assert!(this.settings_error.is_none());
+                assert!(this.notice.is_none());
+            });
+        }
+
+        #[gpui_kit::test]
+        fn changing_target_before_swap_keeps_source_text(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    google(this, window, cx);
+                    this.voice.google_confirmed = true;
+                    this.remember_pair(LanguagePair { from: Some("en".into()), to: "de".into() });
+                    this.open_translate(window, cx);
+                    this.voice.text.update(cx, |input, cx| input.set_value("hello", window, cx));
+                });
+            });
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    assert_eq!(this.voice.result.as_deref(), Some("in de"));
+                    this.voice.to.update(cx, |select, cx| select.set_selected_value(&"fr".to_owned(), window, cx));
+                    assert!(!this.can_insert_translation(cx));
+                    this.pick_to("fr".into(), window, cx);
+                    assert!(this.voice.result.is_none());
+                    this.swap_languages(window, cx);
+                    assert_eq!(this.passage(cx).text, "hello");
+                    assert_eq!(this.pair(cx).from.as_deref(), Some("fr"));
+                });
+            });
+        }
+
+        #[gpui_kit::test]
+        fn cancellation_between_directions_stops_the_sequence(cx: &mut TestAppContext) {
+            let (_, outliner) = open(cx);
+            outliner.update(cx, |this, cx| {
+                let mut pending = translation_models("de").into_iter();
+                pending.next().unwrap();
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                this.download_next(pending, cancel, cx);
+                assert!(this.voice.download.is_none());
+            });
+        }
+
+        #[gpui_kit::test]
+        fn missing_models_refuse_translation_without_a_key_dialog(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            let dir = tempfile::tempdir().unwrap();
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    let page = this.workspace.today().unwrap();
+                    let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+                    this.edit(block, Caret::End, window, cx);
+                    this.settings.speech.translator = Some(LOCAL.into());
+                    this.voice.models = kastalia_voice::Models::new(dir.path());
+                    this.voice.installed.insert("opus-mt-en-de", true);
+                    this.open_translate(window, cx);
+                });
+            });
+            act(window, cx, |window, cx| {
+                assert!(!window.has_active_dialog(cx));
+                let this = outliner.read(cx);
+                assert!(this.voice.key.is_none());
+                assert_eq!(this.notice.as_deref(), Some("Download a translation model in Settings > Speech and Translation first"));
+            });
+        }
+
+        #[gpui_kit::test]
+        fn menus_follow_installed_directions_and_keep_the_graph_preference(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            let dir = tempfile::tempdir().unwrap();
+            // Sparse placeholders exercise the background metadata scan. No inference runs.
+            for id in ["opus-mt-de-en", "opus-mt-en-ru", "opus-mt-en-de"] {
+                let root = dir.path().join(id);
+                let generation = "0123456789abcdef";
+                let path = root.join(generation);
+                fs::create_dir_all(&path).unwrap();
+                let pair = TRANSLATION_PAIRS.iter().find(|p| p.model.id == id).unwrap();
+                for file in pair.model.files {
+                    fs::File::create(path.join(file.name)).unwrap().set_len(file.bytes).unwrap();
+                }
+                fs::write(root.join("current"), generation).unwrap();
+            }
+            let pair = |from: &str, to: &str| LanguagePair { from: Some(from.into()), to: to.into() };
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    let page = this.workspace.today().unwrap();
+                    let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+                    this.edit(block, Caret::End, window, cx);
+                    this.settings.speech.translator = Some(LOCAL.into());
+                    this.voice.models = kastalia_voice::Models::new(dir.path());
+                    this.remember_pair(pair("fr", "es"));
+                    this.open_translate(window, cx);
+                });
+            });
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    assert!(window.has_active_dialog(cx));
+                    assert!(this.voice.key.is_none());
+                    assert!(this.voice.services.is_none());
+                    let codes = |from| this.voice.local_choices(from).into_iter().map(|choice| choice.code).collect::<Vec<_>>();
+                    assert_eq!(codes(None), ["en", "de"]);
+                    assert_eq!(codes(Some("en")), ["de", "ru"]);
+                    assert_eq!(codes(Some("de")), ["en", "ru"]);
+                    assert!(codes(Some("ru")).is_empty());
+                    assert_eq!(this.pair(cx), pair("en", "de"));
+                    assert_eq!(this.settings.translate[&this.graph_name], pair("fr", "es"));
+                    this.swap_languages(window, cx);
+                    assert_eq!(this.pair(cx), pair("de", "en"));
+                    assert_eq!(this.settings.translate[&this.graph_name], pair("de", "en"));
+                    this.fill_local_menus(Some(&pair("de", "ru")), window, cx);
+                    assert_eq!(this.pair(cx), pair("de", "ru"));
+                    assert!(this.swapped_pair(cx).is_none());
+                    let translator = this.translator().unwrap();
+                    assert!(Arc::ptr_eq(&translator, &this.translator().unwrap()));
+                    assert!(this.voice.key.is_none());
+                    window.close_dialog(cx);
+                    this.remove_model(translation_models("de"), cx);
+                });
+            });
+            outliner.read_with(cx, |this, _| {
+                assert!(this.voice.local_translator.is_none());
+                assert!(!this.voice.installed["opus-mt-de-en"]);
+                assert!(!this.voice.installed["opus-mt-en-de"]);
+                assert!(this.voice.installed["opus-mt-en-ru"]);
+            });
+            // The partially installed Russian pair offers both retry and removal.
+            act(window, cx, |window, cx| {
+                let owner = outliner.clone();
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    use gpui_kit::ParentElement as _;
+                    dialog.child(super::super::model_row(&owner, Some("Russian"), translation_models("ru"), cx))
+                });
+            });
+            act(window, cx, |window, cx| {
+                window.find("voice-model-opus-mt-en-ru");
+                window.click("voice-model-remove-opus-mt-en-ru", cx);
+            });
+            outliner.read_with(cx, |this, _| assert!(!this.voice.installed["opus-mt-en-ru"]));
+        }
+
+        #[gpui_kit::test]
+        fn model_rows_wait_for_the_scan_and_retry_only_missing_directions(cx: &mut TestAppContext) {
+            let (_, outliner) = open(cx);
+            outliner.update(cx, |this, _| {
+                let form = &mut this.voice;
+                for (code, _) in TRANSLATION_LANGUAGES {
+                    let group = translation_models(code);
+                    assert_eq!(group.len(), 2);
+                    assert_eq!(form.missing_models(&group), None);
+                    for model in &group {
+                        form.installed.insert(model.id, false);
+                    }
+                    assert_eq!(form.missing_models(&group).unwrap(), group);
+                    form.installed.insert(group[0].id, true);
+                    assert_eq!(form.missing_models(&group).unwrap(), [group[1]]);
+                    form.installed.insert(group[1].id, true);
+                    assert!(form.missing_models(&group).unwrap().is_empty());
+                }
+                let whisper = &kastalia_voice::LOCAL_MODELS[0];
+                form.installed.insert(whisper.id, false);
+                assert_eq!(form.missing_models(&[whisper]).unwrap(), [whisper]);
+                form.installed.insert(whisper.id, true);
+                assert!(form.missing_models(&[whisper]).unwrap().is_empty());
+            });
+        }
+    }
 
     #[cfg(feature = "media")]
     mod listening {
@@ -2126,7 +2856,7 @@ mod tests {
                 outliner.update(cx, |this, cx| {
                     this.voice.models = kastalia_voice::Models::new(dir.path());
                     this.voice.installed.insert("base", true);
-                    this.remove_model("base", cx);
+                    this.remove_model(vec![&kastalia_voice::LOCAL_MODELS[0]], cx);
                     assert_eq!(this.voice.removing, Some("base"));
                 });
             });
@@ -2150,7 +2880,7 @@ mod tests {
                     cancel: Arc::default(),
                 });
                 this.settings.speech.recognizer = Some("whisper-small".into());
-                this.download_model("small", cx);
+                this.download_model(vec![&kastalia_voice::LOCAL_MODELS[1]].into_iter(), cx);
                 assert_eq!(this.voice.download.as_ref().unwrap().model.id, "base");
                 assert!(this.voice.model_message("small").unwrap().contains("cancel"));
                 this.voice.download = None;

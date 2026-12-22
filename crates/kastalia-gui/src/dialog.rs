@@ -147,7 +147,6 @@ impl Form {
     }
 
     /// Release resources owned by the body on dismissal, without retaining them for an exit animation.
-    #[cfg(feature = "media")]
     pub fn open_scoped(self, window: &mut Window, cx: &mut App) -> DialogId {
         self.open_with_entrance(DialogEntrance::None, window, cx)
     }
