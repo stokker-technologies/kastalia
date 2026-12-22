@@ -697,7 +697,7 @@ impl Graph {
         let Some(node) = self.node(id) else { return };
         for &child in &node.children {
             // A Template's Subtree Holds No Real Tasks; Its Ancestors Were Already Checked on the Way Down.
-            if self.node(child).is_some_and(|node| node.properties.contains_key(crate::template::TEMPLATE)) {
+            if self.node(child).is_some_and(|node| crate::template::template_name(node).is_some()) {
                 continue;
             }
             if let Some(task) = self.node(child).and_then(|node| Task::of_in(node, workflow)) {

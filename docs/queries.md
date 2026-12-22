@@ -36,6 +36,10 @@ words, quoted text, numbers, `[[Page]]`, `#tag`, `this` (the page the block is o
 `last-year`, and ranges such as `deadline in this-week`. Words compare ignoring case. Keywords are
 not case sensitive. `board` and `calendar` are reserved for later views.
 
+Like the Tasks view, a query leaves out templates and the blocks inside them, so the
+tasks a template holds are not listed until it is inserted. A query that names the `template`
+property, such as `list where template`, does look inside. Template pages still count as pages.
+
 The parser recovers clause by clause, so a mistake underlines only its own words with a hint
 (`unknown property 'statsu', did you mean 'status'?`) while the rest still runs. Editing the block
 offers completions for clause words, fields, `#tags` and `[[pages]]`.
@@ -60,8 +64,8 @@ the same language people write. See [SDKs](sdk.md) and [MCP](mcp.md).
 ## Engine
 
 `kastalia_domain::query` parses, highlights and checks the text. `kastalia_storage::query` compiles
-a statement to one SQL statement over four temporary views (`query_nodes`, `query_properties`,
-`query_tags`, `query_links`), which keep the schema unchanged and give the compiler a stable
+a statement to one SQL statement over five temporary views (`query_nodes`, `query_properties`,
+`query_tags`, `query_templates`, `query_links`), which keep the schema unchanged and give the compiler a stable
 contract. The most selective condition drives the scan and the rest run as indexed `EXISTS`
 lookups. `kastalia_runtime::run_query` (behind `Workspace::run_query` and the engine's `Graph::run_query`) resolves page names and aliases and orders unsorted results in
 outline order. The app re-runs a query only while it is on screen and after a save that changed
