@@ -75,13 +75,29 @@ struct Input {
 impl Microphone {
     /// Start recording for up to `max`. Call on a worker thread as macOS may prompt for access.
     pub fn start(max: Duration) -> Result<Capture> {
+        Self::start_while(max, || true)?.ok_or(Error::InputDevice)
+    }
+
+    /// Like [`Self::start`], but skip opening the device if the caller cancels during a permission prompt.
+    pub fn start_while(max: Duration, active: impl Fn() -> bool) -> Result<Option<Capture>> {
         let limit = sample_limit(max)?;
+        if !active() {
+            return Ok(None);
+        }
         #[cfg(target_os = "macos")]
-        crate::native::authorize_microphone()?;
+        {
+            crate::native::authorize_microphone()?;
+            if !active() {
+                return Ok(None);
+            }
+        }
         let device = cpal::default_host().default_input_device().ok_or(Error::NoInputDevice)?;
         let config = device.default_input_config().map_err(input_error)?;
         let converter = Converter::new(config.channels() as usize, config.sample_rate(), limit)?;
-        Capture::begin(max, converter, |input| {
+        if !active() {
+            return Ok(None);
+        }
+        let capture = Capture::begin(max, converter, |input| {
             let stream = match config.sample_format() {
                 SampleFormat::F32 => input.stream::<f32>(device, config),
                 SampleFormat::F64 => input.stream::<f64>(device, config),
@@ -97,9 +113,12 @@ impl Microphone {
                 SampleFormat::U64 => input.stream::<u64>(device, config),
                 _ => Err(Error::UnsupportedInputConfig),
             }?;
-            stream.play().map_err(input_error)?;
+            if active() {
+                stream.play().map_err(input_error)?;
+            }
             Ok(stream)
-        })
+        })?;
+        Ok(active().then_some(capture))
     }
 }
 
@@ -185,7 +204,7 @@ impl Capture {
         self.input.ended.get().copied().unwrap_or_else(|| self.started.elapsed().min(self.max))
     }
 
-    /// Close the microphone and return mono, signed 16-bit audio at 16 kHz.
+    /// Close the microphone and return mono, signed 16-bit audio at 16 kHz. Joins the device worker.
     pub fn stop(mut self) -> Result<Pcm> {
         let _ = self.input.stop.try_send(Ok(()));
         self.worker.take().unwrap().join().map_err(|_| Error::InputDevice)?
@@ -194,9 +213,10 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
+        // Cancellation only signals the device worker. It owns and disposes of the stream
+        // and buffer, even if the caller disappears during a slow driver shutdown.
+        if self.worker.is_some() {
             let _ = self.input.stop.try_send(Ok(()));
-            let _ = worker.join();
         }
     }
 }
@@ -249,10 +269,21 @@ mod tests {
 
     #[test]
     fn cancel_capture() {
-        let (stream, closed) = mpsc::channel::<()>();
-        let capture = Capture::begin(Duration::from_secs(60), Converter::new(1, RATE, 100).unwrap(), |_| Ok(stream)).unwrap();
+        // The fake driver's destructor waits until the caller has returned from cancellation.
+        struct SlowStream(mpsc::Receiver<()>, mpsc::Sender<bool>);
+        impl Drop for SlowStream {
+            fn drop(&mut self) {
+                let released = self.0.recv_timeout(Duration::from_secs(2)).is_ok();
+                self.1.send(released).unwrap();
+            }
+        }
+        let (release, wait) = mpsc::channel();
+        let (done, closed) = mpsc::channel();
+        let capture =
+            Capture::begin(Duration::from_secs(60), Converter::new(1, RATE, 100).unwrap(), |_| Ok(SlowStream(wait, done))).unwrap();
         drop(capture);
-        assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        release.send(()).unwrap();
+        assert!(closed.recv_timeout(Duration::from_secs(2)).unwrap());
     }
 
     #[test]

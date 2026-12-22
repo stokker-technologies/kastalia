@@ -12,8 +12,10 @@ includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
 ## In the App
 
 Add a Google Cloud API key under **Settings > Speech and Translation** (the key stays in the
-system keychain) and enable the Cloud Text-to-Speech API and the Cloud Translation API in its
-project. The same page sets the speaking rate for new clips.
+system keychain). Enable the APIs you use in the key's project. Transcribing or dictating
+sends audio to Google and requires the Cloud Speech-to-Text API. Text synthesis uses the
+Cloud Text-to-Speech API and translation uses the Cloud Translation API. The same page
+sets the speaking rate for new clips.
 
 - `/text-to-speech` (also **Graph > Text to Speech…**) speaks the selection, or the block's text
   when nothing is selected. **Add Audio** adds the clip as an audio file block under the block.
@@ -23,6 +25,15 @@ project. The same page sets the speaking rate for new clips.
 - `/translate` (also **Graph > Translate…**) translates as you type. **From** can detect the
   language, the arrow swaps the languages, and the pair is remembered for each graph on this
   device. **Insert** writes the translation at the caret, or in place of the selection.
+- `/speech-to-text` transcribes an audio attachment on the current block or a child. Choose
+  the language spoken and click **Transcribe**.
+- `/dictate` records from the microphone. **Stop** or the one-minute limit starts transcription.
+  Closing the dialog while recording discards the audio. Review or correct the transcript
+  before choosing **Insert**. If the block or editor changed, Kastalia copies the text instead.
+
+Both recognition dialogs use a local list of [Speech-to-Text v1 languages](https://docs.cloud.google.com/speech-to-text/docs/v1/speech-to-text-supported-languages)
+supported by both recognition models. The last choice is saved as `listen_language` under
+`[speech]`, independently of the synthesis language and voice.
 
 ## Providers
 
@@ -61,7 +72,7 @@ as the player and stops decoding at 61 seconds so an overlong clip can be reject
 For dictation, call `Microphone::start(Duration::from_secs(60))` on a worker thread. On macOS
 this can wait for permission. Read `level()` and `elapsed()` for the meter and timer. The
 microphone closes at the deadline even if you call `stop()` later. When `is_finished()`
-returns true, call `stop()` to collect the recording or the device error. Both paths return a
+returns true, call `stop()` on a worker to collect the recording or the device error. Both paths return a
 `Pcm` with mono 16 kHz samples. Move its `pcm` and `sample_rate` into a `kastalia_voice::Recording`
 with a primary BCP-47 language tag and up to three alternative tags.
 
@@ -125,7 +136,9 @@ call starts fresh.
 
 All Google providers use the user's API key in the `X-Goog-Api-Key` header over HTTPS.
 Synthesis and translation send only the text acted on and the requested language and voice settings.
-Listing voices or languages sends no document text. Cache hits make no provider request.
+Transcribing or dictating sends the selected audio to Google for recognition. Closing the
+dialog cannot retract audio already submitted. Listing voices or languages sends no document text.
+Cache hits make no provider request.
 The device cache holds playable audio under hashed names. Translations stay in memory.
 Neither cache stores the API key.
 

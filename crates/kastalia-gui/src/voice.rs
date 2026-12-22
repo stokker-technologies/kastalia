@@ -25,10 +25,17 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(feature = "media")]
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+#[cfg(feature = "media")]
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -46,7 +53,7 @@ use crate::settings_dialog::{Pick, Row, dropdown, page};
 use crate::snippet::BlockSpeech;
 use crate::theme::ui;
 use kastalia_domain::{Graph, NodeId};
-use kastalia_runtime::workspace::FileBatch;
+use kastalia_runtime::workspace::{FileBatch, WorkspaceSession};
 use kastalia_voice::{
     Clip, Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Speaker, Speech, Synthesizer, Translations,
     Translator, Voice, clip_key,
@@ -127,6 +134,14 @@ struct Services {
     recognizer: Arc<dyn Recognizer>,
 }
 
+struct VoiceTarget {
+    workspace: WorkspaceSession,
+    block: NodeId,
+    content: String,
+    editor: String,
+    range: Range<usize>,
+}
+
 /// What Speech to Text and Dictate listen to.
 #[cfg(feature = "media")]
 #[derive(Default)]
@@ -134,8 +149,66 @@ struct Listening {
     /// The attached clip, by its name and blob hash; `None` to dictate.
     clip: Option<(String, String)>,
 
-    /// The microphone, while recording.
-    capture: Option<kastalia_media::Capture>,
+    dialog: Option<DialogId>,
+    session: Arc<ListenSession>,
+    phase: Phase,
+}
+
+#[cfg(feature = "media")]
+#[derive(Default)]
+struct ListenSession {
+    cancelled: AtomicBool,
+    // Only transfer the handle under this lock. Device startup and joins happen outside it.
+    capture: Mutex<Option<kastalia_media::Capture>>,
+}
+
+/// Owned only by the dialog builder, never by a rendered button or a background job.
+#[cfg(feature = "media")]
+struct Dismiss(Arc<ListenSession>);
+
+#[cfg(feature = "media")]
+impl Drop for Dismiss {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+#[cfg(feature = "media")]
+impl Listening {
+    fn current(&self, id: DialogId) -> bool {
+        self.dialog == Some(id) && self.session.active()
+    }
+}
+
+#[cfg(feature = "media")]
+impl ListenSession {
+    fn active(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.capture.lock().unwrap().take();
+    }
+
+    fn start(&self) -> Result<(), kastalia_media::Error> {
+        let capture = kastalia_media::Microphone::start_while(MAX_DICTATION, || self.active())?;
+        let mut slot = self.capture.lock().unwrap();
+        if self.active() {
+            *slot = capture;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "media")]
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Starting,
+    Recording,
+    Stopping,
 }
 
 /// What both dialogs hold while one is open.
@@ -159,9 +232,8 @@ pub struct VoiceForm {
     error: Option<String>,
     busy: bool,
 
-    /// The block the dialog was opened from, the range of its text the result replaces, and the
-    /// text that range held then.
-    target: Option<(NodeId, Range<usize>, String)>,
+    /// The graph and editor can change independently while the dialog is open.
+    target: Option<VoiceTarget>,
 
     /// The text the shown translation is of.
     translated: String,
@@ -330,6 +402,14 @@ impl VoiceForm {
         let to = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
         let language = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
         let voice = cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<Choice>::new()), None, window, cx).searchable(true));
+        #[cfg(feature = "media")]
+        cx.on_app_quit(|this, _| {
+            this.voice.listening.session.cancel();
+            async {}
+        })
+        .detach();
+        #[cfg(feature = "media")]
+        cx.on_release(|this, _| this.voice.listening.session.cancel()).detach();
         let subscriptions = vec![
             cx.subscribe_in(&text, window, Outliner::on_voice_text),
             cx.subscribe_in(&from, window, |this, _, event: &SelectEvent<SearchableVec<Choice>>, window, cx| {
@@ -464,23 +544,29 @@ impl Outliner {
 
     /// The text a dialog starts with, and where its result goes: the selection, or for speech the
     /// whole block when nothing is selected.
-    fn voice_target(&self, speak: bool, cx: &App) -> (String, Option<(NodeId, Range<usize>, String)>) {
+    fn voice_target(&self, speak: bool, cx: &App) -> (String, Option<VoiceTarget>) {
         let Some(block) = self.editing else { return (String::new(), None) };
         let editor = self.editor.read(cx);
         let value = editor.value().to_string();
         let range = editor.selected_range();
-        let selected = value.get(range.clone()).unwrap_or_default().to_owned();
-        if !range.is_empty() {
-            return (plain(&selected), Some((block, range, selected)));
-        }
-        let text = if speak { plain(&value) } else { String::new() };
-        (text, Some((block, range.end..range.end, String::new())))
+        let text = if speak && range.is_empty() { plain(&value) } else { plain(value.get(range.clone()).unwrap_or_default()) };
+        let target = self.workspace.read(|graph| {
+            let node = graph.node(block)?;
+            Some(VoiceTarget {
+                workspace: self.workspace.session(),
+                block,
+                content: node.content.clone(),
+                editor: value,
+                range,
+            })
+        });
+        (text, target)
     }
 
     /// Fills the dialog for `mode`, and loads the provider's languages and voices the first time.
-    fn prepare_voice(
-        &mut self, mode: Mode, text: String, target: Option<(NodeId, Range<usize>, String)>, window: &mut Window, cx: &mut Context<Self>,
-    ) {
+    fn prepare_voice(&mut self, mode: Mode, text: String, target: Option<VoiceTarget>, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "media")]
+        self.close_listen(window, cx);
         let form = &mut self.voice;
         form.mode = mode;
         form.target = target;
@@ -488,6 +574,21 @@ impl Outliner {
         form.translated.clear();
         form.generation += 1;
         form.text.update(cx, |input, cx| input.set_value(text, window, cx));
+        if mode == Mode::Listen {
+            let choices = kastalia_voice::RECOGNITION_LANGUAGES
+                .iter()
+                .map(|&(code, name)| Choice { code: code.into(), name: name.into() })
+                .collect::<Vec<_>>();
+            let language = self
+                .settings
+                .speech
+                .listen_language
+                .as_deref()
+                .filter(|&code| choices.iter().any(|row| row.code == code))
+                .unwrap_or("en-US");
+            fill(&form.language, choices, Some(language.to_owned()), window, cx);
+            return;
+        }
         self.fill_voice_menus(window, cx);
         if self.voice.voices.is_empty() || self.voice.languages.is_empty() {
             self.load_voice_lists(window, cx);
@@ -504,7 +605,8 @@ impl Outliner {
         let key = services.key.clone();
         let lists = cx.background_spawn(async move {
             match mode {
-                Mode::Speak | Mode::Listen => (Some(services.synthesizer.voices(None)), services.translator.languages("en").ok().map(Ok)),
+                Mode::Listen => unreachable!("recognition languages are local"),
+                Mode::Speak => (Some(services.synthesizer.voices(None)), services.translator.languages("en").ok().map(Ok)),
                 Mode::Translate => (services.synthesizer.voices(None).ok().map(Ok), Some(services.translator.languages("en"))),
             }
         });
@@ -512,7 +614,7 @@ impl Outliner {
             let (voices, languages) = lists.await;
             this.update_in(cx, |this, window, cx| {
                 // A List for an Older Key Is Dropped; the Dialog Asks Again.
-                if this.voice.services.as_ref().is_none_or(|services| services.key != key) {
+                if this.voice.mode != mode || this.voice.services.as_ref().is_none_or(|services| services.key != key) {
                     return;
                 }
                 this.voice.busy = false;
@@ -625,7 +727,12 @@ impl Outliner {
     }
 
     fn pick_language(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.fill_voices(Some(&code), window, cx);
+        if self.voice.mode == Mode::Listen {
+            self.settings.speech.listen_language = Some(code);
+            self.save_settings();
+        } else {
+            self.fill_voices(Some(&code), window, cx);
+        }
         cx.notify();
     }
 
@@ -656,7 +763,13 @@ impl Outliner {
     /* --- Translating --- */
 
     pub(crate) fn on_voice_text(&mut self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(event, InputEvent::Change) || self.voice.mode != Mode::Translate || !window.has_active_dialog(cx) {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        if self.voice.mode == Mode::Listen {
+            return cx.notify();
+        }
+        if self.voice.mode != Mode::Translate || !window.has_active_dialog(cx) {
             return;
         }
         self.voice.generation += 1;
@@ -723,13 +836,20 @@ impl Outliner {
 
     /// Puts `text` where the dialog was opened from, or on the clipboard when that text changed.
     fn insert_voice_text(&mut self, text: String, what: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((block, range, original)) = self.voice.target.clone() else { return };
-        let exists = self.workspace.read(|graph| graph.node(block).is_some());
-        if exists && self.editing != Some(block) {
-            self.edit(block, crate::app::Caret::At(range.start), window, cx);
-        }
-        // The Text Must Still Read as It Did, or the Range Would Land on Other Words.
-        let unchanged = self.editing == Some(block) && self.editor.read(cx).value().get(range.clone()) == Some(original.as_str());
+        let Some(target) = self.voice.target.as_ref() else { return };
+        let range = target.range.clone();
+        let editor = self.editor.read(cx);
+        let unchanged = !self.read_only()
+            && target.workspace.belongs_to(&self.workspace)
+            && self.editing == Some(target.block)
+            && editor.value().as_ref() == target.editor
+            && editor.selected_range() == range
+            && target.editor.get(range.clone()).is_some()
+            && self.workspace.read(|graph| {
+                graph
+                    .node(target.block)
+                    .is_some_and(|node| node.content == target.content && kastalia_domain::file_block::file_of(node).is_none())
+            });
         if !unchanged {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.inform(format!("The block changed, so the {what} was copied instead. Paste it where it belongs."));
@@ -749,7 +869,7 @@ impl Outliner {
     /// Adds the clip under the block: one already in the graph, one from this device's cache, or
     /// a new one from the provider.
     fn speak(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(services), Some((block, ..))) = (self.voice_services(), self.voice.target.clone()) else { return };
+        let (Some(services), Some(block)) = (self.voice_services(), self.voice.target.as_ref().map(|target| target.block)) else { return };
         let (Some(language), Some(voice)) = (VoiceForm::chosen(&self.voice.language, cx), VoiceForm::chosen(&self.voice.voice, cx)) else {
             return;
         };
@@ -945,6 +1065,8 @@ impl Outliner {
 
     /// Asks for the Google Cloud API key and keeps it in the keychain.
     pub(crate) fn open_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "media")]
+        self.close_listen(window, cx);
         self.voice.api_key.update(cx, |input, cx| input.set_value("", window, cx));
         let (body, save, confirm) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
         Form::new("Google Cloud API Key", move |_, cx| {
@@ -957,8 +1079,9 @@ impl Outliner {
                 .gap_2()
                 .text_size(ui(14.))
                 .child(div().text_color(this.palette.muted).child(
-                    "Text to Speech and Translate use Google Cloud with your own key. Enable the Cloud Text-to-Speech API and the \
-                     Cloud Translation API in its project. Only the text you speak or translate is sent to Google.",
+                    "Google receives text when you use Text to Speech or Translate, and audio when you transcribe or dictate. \
+                     Enable the Cloud Speech-to-Text API for recognition, the Cloud Text-to-Speech API for synthesis \
+                     and the Cloud Translation API for translation.",
                 ))
                 .child(Input::new(&this.voice.api_key).small())
                 .into_any_element()
@@ -1079,7 +1202,7 @@ impl Outliner {
                 .chain(node.children.iter().copied())
                 .filter_map(|id| graph.node(id))
                 .flat_map(|node| node.files.iter())
-                .find(|file| file.mime.starts_with("audio/"))
+                .find(|file| crate::media::audio(file))
                 .map(|file| (file.name.clone(), file.hash.clone()))
         });
         let Some(clip) = clip else {
@@ -1097,24 +1220,49 @@ impl Outliner {
         self.open_listen(None, window, cx);
     }
 
+    fn close_listen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listening = &mut self.voice.listening;
+        listening.session.cancel();
+        if let Some(id) = listening.dialog.take() {
+            window.close_dialog_by_id(id, cx);
+        }
+    }
+
     fn open_listen(&mut self, clip: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let (_, target) = self.voice_target(false, cx);
         let title = if clip.is_some() { "Speech to Text" } else { "Dictate" };
-        self.voice.listening = Listening { clip, capture: None };
         self.prepare_voice(Mode::Listen, String::new(), target, window, cx);
         let (body, confirm, run) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
-        Form::new(title, move |window, cx| {
-            run.update(cx, |this, cx| this.insert_transcript(window, cx)).ok();
+        let session = Arc::new(ListenSession::default());
+        let dismiss = Dismiss(session.clone());
+        let insert = session.clone();
+        let dialog = Form::new(title, move |window, cx| {
+            run.update(cx, |this, cx| {
+                // Form closes before invoking its action. Check identity even after dismissal.
+                if Arc::ptr_eq(&insert, &this.voice.listening.session) && !this.voice.busy && this.voice.listening.phase == Phase::Idle {
+                    this.insert_transcript(window, cx);
+                }
+            })
+            .ok();
         })
-        .body(move |_, cx| body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_voice(this.downgrade(), cx)))
+        .body(move |_, cx| {
+            let _guard = &dismiss;
+            body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_voice(this.downgrade(), cx))
+        })
         .confirm(move |cx| {
             let this = confirm.upgrade()?;
             let form = &this.read(cx).voice;
             let ready =
-                !form.busy && form.listening.capture.is_none() && form.target.is_some() && !form.text.read(cx).value().trim().is_empty();
+                !form.busy && form.listening.phase == Phase::Idle && form.target.is_some() && !form.text.read(cx).value().trim().is_empty();
             Some(Confirm::primary("Insert").enabled(ready))
         })
-        .open(window, cx);
+        .open_scoped(window, cx);
+        self.voice.listening = Listening {
+            clip,
+            dialog: Some(dialog),
+            session,
+            phase: Phase::Idle,
+        };
     }
 
     fn insert_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1124,67 +1272,96 @@ impl Outliner {
         }
     }
 
+    fn clear_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice.error = None;
+        self.voice.text.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     /// Transcribes the attached clip, decoded on a worker.
     fn transcribe_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((name, hash)) = self.voice.listening.clip.clone() else { return };
+        let Some((_, hash)) = self.voice.listening.clip.clone() else { return };
         let blobs = self.workspace.blob_store();
-        let extension = std::path::Path::new(&name).extension().and_then(|extension| extension.to_str()).unwrap_or("audio").to_owned();
+        self.clear_transcript(window, cx);
         self.listen_to(
             move || {
-                let bytes = blobs.get(&hash).map_err(|error| format!("The recording cannot be read: {error}"))?;
-                let path = std::env::temp_dir().join(format!("kastalia-listen-{}.{extension}", &hash[..hash.len().min(16)]));
-                std::fs::write(&path, &bytes).map_err(|error| format!("The recording cannot be prepared: {error}"))?;
-                let decoded = kastalia_media::decode_for_speech(&path);
-                std::fs::remove_file(&path).ok();
-                decoded.map_err(|error| format!("This recording cannot be read: {error}"))
+                let path = blobs.local_path(&hash).ok();
+                with_audio_path(
+                    path,
+                    || {
+                        // Bound the fallback for stores without a local cache.
+                        blobs.get_limited(&hash, 128 * 1024 * 1024).map_err(|error| format!("The recording cannot be read: {error}"))
+                    },
+                    |path| kastalia_media::decode_for_speech(path).map_err(|error| format!("This recording cannot be read: {error}")),
+                )
             },
             window,
             cx,
         );
     }
 
-    /// Starts recording, or stops and transcribes what was recorded.
-    fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(capture) = self.voice.listening.capture.take() {
-            let recorded = capture.stop().map_err(|error| format!("The recording failed: {error}"));
-            return self.listen_to(move || recorded, window, cx);
-        }
-        match kastalia_media::Microphone::start(MAX_DICTATION) {
-            Ok(capture) => self.voice.listening.capture = Some(capture),
-            Err(error) => {
-                self.voice.error = Some(format!("The microphone cannot be used: {error}"));
-                return cx.notify();
-            }
-        }
-        self.voice.error = None;
-        self.voice.generation += 1;
-        let generation = self.voice.generation;
+    fn start_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.voice.listening.dialog else { return };
+        let session = self.voice.listening.session.clone();
+        self.clear_transcript(window, cx);
+        self.voice.listening.phase = Phase::Starting;
         cx.notify();
-        // Redraws the Meter While Recording; a Closed Dialog Drops the Microphone.
+        let start = cx.background_spawn(async move { session.start() });
         cx.spawn_in(window, async move |this, cx| {
+            let result = start.await;
+            let started = this.update_in(cx, |this, _, cx| {
+                if !this.voice.listening.current(id) {
+                    return false;
+                }
+                cx.notify();
+                if let Err(error) = result {
+                    this.voice.listening.phase = Phase::Idle;
+                    this.voice.error = Some(format!("The microphone cannot be used: {error}"));
+                    return false;
+                }
+                this.voice.listening.phase = Phase::Recording;
+                true
+            });
+            if !matches!(started, Ok(true)) {
+                return;
+            }
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                let recording = this
-                    .update_in(cx, |this, window, cx| {
-                        if this.voice.generation != generation || this.voice.listening.capture.is_none() {
-                            return false;
-                        }
-                        if this.voice.mode != Mode::Listen || !window.has_active_dialog(cx) {
-                            this.voice.listening.capture = None;
-                            return false;
-                        }
-                        if this.voice.listening.capture.as_ref().is_some_and(|capture| capture.is_finished()) {
-                            this.toggle_recording(window, cx);
-                            return false;
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !recording {
+                let recording = this.update_in(cx, |this, window, cx| {
+                    let listening = &this.voice.listening;
+                    if !listening.current(id) || listening.phase != Phase::Recording {
+                        return false;
+                    }
+                    if listening.session.capture.lock().unwrap().as_ref().is_some_and(|capture| capture.is_finished()) {
+                        this.stop_recording(window, cx);
+                        return false;
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(recording, Ok(true)) {
                     break;
                 }
             }
+        })
+        .detach();
+    }
+
+    fn stop_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listening = &mut self.voice.listening;
+        let Some(id) = listening.dialog else { return };
+        let Some(capture) = listening.session.capture.lock().unwrap().take() else { return };
+        listening.phase = Phase::Stopping;
+        cx.notify();
+        let stop = cx.background_spawn(async move { capture.stop().map_err(|error| format!("The recording failed: {error}")) });
+        cx.spawn_in(window, async move |this, cx| {
+            let audio = stop.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.voice.listening.current(id) {
+                    this.voice.listening.phase = Phase::Idle;
+                    this.listen_to(move || audio, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -1198,12 +1375,18 @@ impl Outliner {
             self.voice.error = Some("Choose the language spoken first.".to_owned());
             return cx.notify();
         };
+        let Some(id) = self.voice.listening.dialog else { return };
+        let session = self.voice.listening.session.clone();
         (self.voice.busy, self.voice.error) = (true, None);
-        self.voice.generation += 1;
-        let generation = self.voice.generation;
         cx.notify();
         let heard = cx.background_spawn(async move {
+            if !session.active() {
+                return Err("Transcription cancelled.".to_owned());
+            }
             let audio = source()?;
+            if !session.active() {
+                return Err("Transcription cancelled.".to_owned());
+            }
             let recording = kastalia_voice::Recording {
                 pcm: audio.pcm,
                 sample_rate: audio.sample_rate,
@@ -1215,7 +1398,7 @@ impl Outliner {
         cx.spawn_in(window, async move |this, cx| {
             let heard = heard.await;
             this.update_in(cx, |this, window, cx| {
-                if this.voice.generation != generation || this.voice.mode != Mode::Listen || !window.has_active_dialog(cx) {
+                if !this.voice.listening.current(id) {
                     return;
                 }
                 this.voice.busy = false;
@@ -1223,6 +1406,8 @@ impl Outliner {
                     Ok(transcript) if transcript.text.trim().is_empty() => {
                         this.voice.error = Some("No speech was recognized. Check the language spoken and try again.".to_owned());
                     }
+                    // Each request starts with an empty field. Preserve corrections typed while waiting.
+                    Ok(_) if !this.voice.text.read(cx).value().is_empty() => {}
                     Ok(transcript) => {
                         let text = transcript.text.trim().to_owned();
                         this.voice.text.update(cx, |input, cx| input.set_value(text, window, cx));
@@ -1241,26 +1426,46 @@ impl Outliner {
         let form = &self.voice;
         let palette = self.palette;
         let ready = !form.busy && VoiceForm::chosen(&form.language, cx).is_some();
-        match (&form.listening.clip, &form.listening.capture) {
+        let Some(id) = form.listening.dialog else { return div().into_any_element() };
+        let run = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            outliner
+                .update(cx, |this, cx| {
+                    let listening = &this.voice.listening;
+                    if !listening.current(id) || this.voice.busy {
+                        return;
+                    }
+                    match listening.phase {
+                        Phase::Idle if listening.clip.is_some() => this.transcribe_clip(window, cx),
+                        Phase::Idle => this.start_recording(window, cx),
+                        Phase::Recording => this.stop_recording(window, cx),
+                        Phase::Starting | Phase::Stopping => {}
+                    }
+                })
+                .ok();
+        };
+        match (&form.listening.clip, &form.listening.phase) {
             (Some((name, _)), _) => Button::new("listen-transcribe")
                 .label("Transcribe")
                 .small()
                 .primary()
                 .tooltip(name.clone())
                 .disabled(!ready)
-                .on_click(move |_, window, cx| {
-                    outliner.update(cx, |this, cx| this.transcribe_clip(window, cx)).ok();
-                })
+                .on_click(run)
                 .into_any_element(),
-            (None, Some(capture)) => {
+            (None, Phase::Starting | Phase::Stopping) => Button::new("listen-transition")
+                .label(if form.listening.phase == Phase::Starting { "Starting…" } else { "Stopping…" })
+                .small()
+                .disabled(true)
+                .into_any_element(),
+            (None, Phase::Recording) => {
+                let capture = form.listening.session.capture.lock().unwrap();
+                let Some(capture) = capture.as_ref() else { return div().into_any_element() };
                 let seconds = capture.elapsed().as_secs();
                 let level = capture.level().clamp(0., 1.);
                 h_stack()
                     .gap_2()
                     .items_center()
-                    .child(Button::new("listen-stop").label("Stop").small().danger().on_click(move |_, window, cx| {
-                        outliner.update(cx, |this, cx| this.toggle_recording(window, cx)).ok();
-                    }))
+                    .child(Button::new("listen-stop").label("Stop").small().danger().on_click(run))
                     .child(
                         div()
                             .w(ui(64.))
@@ -1272,15 +1477,9 @@ impl Outliner {
                     .child(div().text_size(ui(12.)).text_color(palette.muted).child(format!("{}:{:02} / 1:00", seconds / 60, seconds % 60)))
                     .into_any_element()
             }
-            (None, None) => Button::new("listen-record")
-                .label("Record")
-                .small()
-                .primary()
-                .disabled(!ready)
-                .on_click(move |_, window, cx| {
-                    outliner.update(cx, |this, cx| this.toggle_recording(window, cx)).ok();
-                })
-                .into_any_element(),
+            (None, Phase::Idle) => {
+                Button::new("listen-record").label("Record").small().primary().disabled(!ready).on_click(run).into_any_element()
+            }
         }
     }
 }
@@ -1322,8 +1521,8 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
                 ))
                 .into_any_element()
         })
-        .description("Text to Speech and Translate use Google Cloud with this key, kept in the system keychain.")
-        .keywords(["google", "api key", "text to speech", "tts", "translate", "voice"])
+        .description("Your key stays in the system keychain. Google receives text for speech synthesis and translation. Transcribing or dictating sends audio to Google and requires the Cloud Speech-to-Text API.")
+        .keywords(["google", "api key", "text to speech", "tts", "translate", "voice", "speech to text", "dictate"])
     };
     let rate = {
         let outliner = entity.downgrade();
@@ -1355,6 +1554,23 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
 }
 
 /* === Private Functions === */
+
+#[cfg(feature = "media")]
+fn with_audio_path<T>(
+    path: Option<std::path::PathBuf>, read: impl FnOnce() -> Result<Vec<u8>, String>,
+    decode: impl FnOnce(&std::path::Path) -> Result<T, String>,
+) -> Result<T, String> {
+    use std::io::Write as _;
+    if let Some(path) = path {
+        return decode(&path);
+    }
+    let bytes = read()?;
+    let prepare = |error| format!("The recording cannot be prepared: {error}");
+    let mut file = tempfile::NamedTempFile::new().map_err(prepare)?;
+    file.write_all(&bytes).map_err(prepare)?;
+    drop(bytes);
+    decode(file.path())
+}
 
 /// Replaces a menu's rows and selects `chosen` among them.
 fn fill(select: &Entity<Choices>, rows: Vec<Choice>, chosen: Option<String>, window: &mut Window, cx: &mut App) {
@@ -1442,6 +1658,248 @@ fn explain(error: &Error, mode: Mode) -> String {
 mod tests {
     use super::{Choice, Error, Language, Mode, Voice, explain, language_name, plain, voice_name};
     use gpui_kit::component::searchable_list::SearchableListItem as _;
+
+    #[cfg(feature = "media")]
+    mod listening {
+        use super::super::{NodeId, Outliner, Phase, Recognizer, VoiceForm, with_audio_path};
+        use crate::app::{
+            Caret,
+            tests::{act, open},
+        };
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::{Context, IntoElement, TestAppContext, Window, div};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, atomic::Ordering};
+
+        #[derive(Default)]
+        struct FakeRecognizer(AtomicUsize);
+
+        impl Recognizer for FakeRecognizer {
+            fn provider(&self) -> &kastalia_voice::Provider {
+                unreachable!()
+            }
+
+            fn recognize(&self, recording: &kastalia_voice::Recording) -> kastalia_voice::Result<kastalia_voice::Transcript> {
+                assert_eq!(recording.language, "it-IT");
+                let attempt = self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(kastalia_voice::Transcript {
+                    text: if attempt == 1 { "" } else { "heard" }.into(),
+                    confidence: None,
+                    language: None,
+                })
+            }
+        }
+
+        fn setup(this: &mut Outliner, window: &mut Window, cx: &mut Context<Outliner>) -> NodeId {
+            let page = this.workspace.today().unwrap();
+            let block = this.workspace.read(|g| g.node(page).unwrap().children[0]);
+            this.edit(block, Caret::End, window, cx);
+            this.voice.key = Some(Some("test".into()));
+            let mut services = this.voice_services().unwrap();
+            services.recognizer = Arc::new(FakeRecognizer::default());
+            this.voice.services = Some(services);
+            this.settings.speech.listen_language = Some("it-IT".into());
+            block
+        }
+
+        #[gpui_kit::test]
+        fn dismissal_and_replacement_cancel_only_their_own_session(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    setup(this, window, cx);
+                    this.open_dictate(window, cx);
+                    assert!(!this.voice.busy);
+                    assert!(this.voice.voices.is_empty());
+                    assert_eq!(VoiceForm::chosen(&this.voice.language, cx).as_deref(), Some("it-IT"));
+                    this.pick_language("de-DE".into(), window, cx);
+                    let settings = toml::to_string(&this.settings).unwrap();
+                    let saved: crate::settings::Settings = toml::from_str(&settings).unwrap();
+                    assert_eq!(saved.speech.listen_language.as_deref(), Some("de-DE"));
+                    assert_eq!(saved.speech.language, None);
+                })
+            });
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    let first = this.voice.listening.session.clone();
+                    let id = this.voice.listening.dialog.unwrap();
+                    this.voice.generation += 1;
+                    assert!(this.voice.listening.current(id));
+                    window.close_dialog(cx);
+                    crate::dialog::open(window, cx, "Other", |_, _| div().into_any_element());
+                    assert!(!first.active());
+                    assert!(window.has_active_dialog(cx));
+                    window.close_dialog(cx);
+                    this.open_dictate(window, cx);
+                    assert_eq!(VoiceForm::chosen(&this.voice.language, cx).as_deref(), Some("de-DE"));
+                    this.voice.listening.phase = Phase::Starting;
+                    let second = this.voice.listening.session.clone();
+                    this.open_dictate(window, cx);
+                    assert!(!second.active());
+                    assert!(!this.voice.listening.current(id));
+                    let third = this.voice.listening.session.clone();
+                    assert!(third.active());
+                    this.open_api_key(window, cx);
+                    assert!(!third.active());
+                })
+            });
+        }
+
+        #[gpui_kit::test]
+        fn quit_cancels_pending_start(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    setup(this, window, cx);
+                    this.open_dictate(window, cx);
+                    this.voice.listening.phase = Phase::Starting;
+                })
+            });
+            let session = outliner.read_with(cx, |this, _| this.voice.listening.session.clone());
+            assert!(session.active());
+            cx.quit();
+            assert!(!session.active());
+        }
+
+        #[gpui_kit::test]
+        fn cancelled_decode_never_reaches_the_provider(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            let fake = Arc::new(FakeRecognizer::default());
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    setup(this, window, cx);
+                    this.voice.services.as_mut().unwrap().recognizer = fake.clone();
+                    this.open_dictate(window, cx);
+                    let session = this.voice.listening.session.clone();
+                    this.listen_to(
+                        move || {
+                            session.cancel();
+                            Ok(kastalia_media::Pcm { pcm: vec![0], sample_rate: 16000 })
+                        },
+                        window,
+                        cx,
+                    );
+                })
+            });
+            assert_eq!(fake.0.load(Ordering::Relaxed), 0);
+        }
+
+        #[gpui_kit::test]
+        fn retries_clear_old_text_and_preserve_pending_edits(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    let block = setup(this, window, cx);
+                    let bytes = include_bytes!("../../kastalia-media/tests/fixtures/sine.mp3");
+                    this.workspace.add_files(block, &[("clip.MP3".into(), bytes.to_vec())]).unwrap();
+                    this.open_speech_to_text(window, cx);
+                    assert!(this.voice.listening.clip.is_some());
+                    this.transcribe_clip(window, cx);
+                })
+            });
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    assert_eq!(this.voice.text.read(cx).value().as_ref(), "heard");
+                    this.transcribe_clip(window, cx);
+                    assert!(this.voice.text.read(cx).value().is_empty());
+                })
+            });
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    assert!(this.voice.error.as_deref().unwrap().starts_with("No speech"));
+                    assert!(this.voice.text.read(cx).value().is_empty());
+                    this.transcribe_clip(window, cx);
+                    this.voice.text.update(cx, |input, cx| input.set_value("mine", window, cx));
+                })
+            });
+            outliner.read_with(cx, |this, cx| {
+                assert!(!this.voice.busy);
+                assert!(this.voice.error.is_none());
+                assert_eq!(this.voice.text.read(cx).value().as_ref(), "mine");
+            });
+        }
+
+        #[gpui_kit::test]
+        fn insertion_checks_the_whole_block_and_editor(cx: &mut TestAppContext) {
+            let (window, outliner) = open(cx);
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    let block = setup(this, window, cx);
+                    this.open_dictate(window, cx);
+                    let original = this.editor.read(cx).value().to_string();
+                    let fallback = |this: &mut Outliner, text: &str, window: &mut Window, cx: &mut Context<Outliner>| {
+                        let before = this.editor.read(cx).value().to_string();
+                        this.insert_voice_text(text.into(), "transcript", window, cx);
+                        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(text));
+                        assert_eq!(this.editor.read(cx).value().as_ref(), before);
+                    };
+                    let other = kastalia_runtime::Workspace::open_in_memory().unwrap();
+                    this.voice.target.as_mut().unwrap().workspace = other.session();
+                    fallback(this, "other workspace", window, cx);
+                    this.open_dictate(window, cx);
+                    this.reader = true;
+                    fallback(this, "read only", window, cx);
+                    this.reader = false;
+                    this.workspace
+                        .apply(kastalia_domain::EditBlock {
+                            block,
+                            content: format!("{original} external"),
+                        })
+                        .unwrap();
+                    fallback(this, "stale", window, cx);
+                    this.edit(block, Caret::Start, window, cx);
+                    this.open_dictate(window, cx);
+                    this.editor.update(cx, |editor, cx| {
+                        editor.set_value("local", window, cx);
+                        editor.set_selected_range(0..0, cx);
+                    });
+                    fallback(this, "edited", window, cx);
+                    this.open_dictate(window, cx);
+                    this.insert_voice_text("ok ".into(), "transcript", window, cx);
+                    assert_eq!(this.editor.read(cx).value().as_ref(), "ok local");
+                    this.open_dictate(window, cx);
+                    this.workspace.apply(kastalia_domain::DeleteBlock { block }).unwrap();
+                    fallback(this, "deleted", window, cx);
+                })
+            });
+        }
+
+        #[test]
+        fn local_audio_skips_reads_and_fallback_files_are_scoped() {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            with_audio_path(
+                Some(file.path().to_owned()),
+                || panic!("unexpected read"),
+                |path| {
+                    assert_eq!(path, file.path());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let mut paths = Vec::new();
+            let result = with_audio_path(
+                None,
+                || Ok(vec![1]),
+                |first| {
+                    paths.push(first.to_owned());
+                    with_audio_path(
+                        None,
+                        || Ok(vec![2]),
+                        |second| {
+                            paths.push(second.to_owned());
+                            assert_ne!(first, second);
+                            assert_eq!(std::fs::read(first).unwrap(), [1]);
+                            assert_eq!(std::fs::read(second).unwrap(), [2]);
+                            Err::<(), _>("bad audio".to_owned())
+                        },
+                    )
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(paths.len(), 2);
+            assert!(paths.iter().all(|path| !path.exists()));
+        }
+    }
 
     #[test]
     fn fill_progress() {

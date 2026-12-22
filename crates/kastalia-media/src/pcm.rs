@@ -43,6 +43,7 @@ pub struct Pcm {
 }
 
 pub(super) struct Converter {
+    filter: Option<LowPass>,
     samples: Vec<i16>,
     limit: usize,
     channels: usize,
@@ -52,11 +53,53 @@ pub(super) struct Converter {
     phase: u64,
 }
 
+// Odd length gives a symmetric kernel with a single centre tap.
+const TAPS: usize = 63;
+
+struct LowPass {
+    kernel: [f32; TAPS],
+    history: [f32; TAPS],
+    primed: bool,
+}
+
 /* === Enums === */
 
 /* === Traits === */
 
 /* === Implementations === */
+
+impl LowPass {
+    // Hamming-windowed sinc. Leave a transition band below the 8 kHz output Nyquist frequency.
+    fn new(rate: u32) -> Self {
+        use std::f64::consts::PI;
+        let cutoff = 7000. / f64::from(rate);
+        let mut kernel = std::array::from_fn(|i| {
+            let x = PI * (i as f64 - (TAPS / 2) as f64);
+            let sinc = if x == 0. { 2. * cutoff } else { (2. * cutoff * x).sin() / x };
+            let window = 0.54 - 0.46 * (2. * PI * i as f64 / (TAPS - 1) as f64).cos();
+            (sinc * window) as f32
+        });
+        let gain: f32 = kernel.iter().sum();
+        for tap in &mut kernel {
+            *tap /= gain;
+        }
+        Self {
+            kernel,
+            history: [0.; TAPS],
+            primed: false,
+        }
+    }
+
+    fn push(&mut self, sample: f32) -> f32 {
+        if !self.primed {
+            self.history.fill(sample);
+            self.primed = true;
+        }
+        self.history.copy_within(1.., 0);
+        self.history[TAPS - 1] = sample;
+        self.history.iter().zip(&self.kernel).map(|(x, tap)| x * tap).sum()
+    }
+}
 
 impl Converter {
     pub(super) fn new(channels: usize, rate: u32, limit: usize) -> Result<Self> {
@@ -66,6 +109,7 @@ impl Converter {
         let mut samples = Vec::new();
         samples.try_reserve_exact(limit).map_err(|_| Error::InvalidCaptureDuration)?;
         Ok(Self {
+            filter: (rate > RATE).then(|| LowPass::new(rate)),
             samples,
             limit,
             channels,
@@ -91,6 +135,7 @@ impl Converter {
             }
             let mono = frame.iter().map(|&sample| f32::from_sample(sample)).sum::<f32>() / self.channels as f32;
             peak = peak.max(mono.abs());
+            let mono = self.filter.as_mut().map_or(mono, |filter| filter.push(mono));
             if let Some(previous) = self.previous.replace(mono) {
                 while self.phase <= u64::from(RATE) && !self.full() {
                     let fraction = self.phase as f32 / RATE as f32;
@@ -168,10 +213,30 @@ mod tests {
     }
 
     #[test]
+    fn downsampling_rejects_aliases() {
+        let rms = |frequency: f32| {
+            let mut converter = Converter::new(1, 48000, 16000).unwrap();
+            let tone: Vec<_> = (0..48000).map(|i| (std::f32::consts::TAU * frequency * (i as f32 / 48000.)).sin()).collect();
+            for packet in tone.chunks(173) {
+                converter.push(packet);
+            }
+            let pcm = converter.finish().pcm;
+            assert_eq!(pcm.len(), 16000);
+            (pcm.iter().map(|&s| f32::from(s).powi(2)).sum::<f32>() / pcm.len() as f32).sqrt()
+        };
+        let speech = rms(1000.);
+        assert!(speech > 22000.);
+        assert!(rms(12000.) < speech * 0.01);
+    }
+
+    #[test]
     fn sample_limit() {
         let mut converter = Converter::new(1, 48000, 2).unwrap();
         assert_eq!(converter.push(&[0., 0., 0., 0.5, 1., 1.]), 0.5);
         assert!(converter.full());
-        assert_eq!(converter.finish().pcm, [0, 16384]);
+        let samples = converter.finish().pcm;
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0], 0);
+        assert!(samples[1].abs() < 100);
     }
 }

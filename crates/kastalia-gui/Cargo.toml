@@ -28,7 +28,7 @@ path = "src/main.rs"
 
 [features]
 default = ["media"]
-media = ["dep:kastalia-media"]
+media = ["dep:kastalia-media", "dep:tempfile"]
 # Lets an agent or a person drive the running debug app for screenshots: `GPUI_KIT_DRIVER=stdin`.
 driver = ["gpui-kit/driver"]
 
@@ -78,6 +78,7 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 
 # Filesystem
+tempfile = { workspace = true, default-features = true, optional = true }
 
 # Parsing
 regex = { workspace = true }
