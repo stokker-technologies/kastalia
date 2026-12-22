@@ -6784,6 +6784,7 @@ dependencies = [
  "kastalia-ink",
  "kastalia-math",
  "kastalia-media",
+ "kastalia-pdf",
  "kastalia-plugins",
  "kastalia-protocol",
  "kastalia-registry",

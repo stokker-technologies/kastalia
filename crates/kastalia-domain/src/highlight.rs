@@ -23,9 +23,12 @@ use crate::markup;
 
 /* === Constants === */
 
-const BOOK: &str = "book";
-const HIGHLIGHT: &str = "highlight";
-const SOURCE: &str = "highlight-source";
+/// The page property naming the file block a book page belongs to.
+pub const BOOK: &str = "book";
+/// The block property holding a highlight's anchor.
+pub const HIGHLIGHT: &str = "highlight";
+/// The block property naming the file block a highlight marks.
+pub const SOURCE: &str = "highlight-source";
 const COLOR: &str = "color";
 
 /* === Structs === */

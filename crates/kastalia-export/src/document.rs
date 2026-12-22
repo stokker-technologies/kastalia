@@ -44,7 +44,14 @@ use kastalia_domain::{Graph, NodeId, PropertyKind};
 const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n";
 
 /// Page properties that are app bookkeeping, not content, so exports leave them out.
-const HIDDEN: [&str; 3] = [FAVORITE, kastalia_domain::namespace::PARENT, kastalia_domain::layout::EXPORT_TEMPLATE];
+const HIDDEN: [&str; 6] = [
+    FAVORITE,
+    kastalia_domain::namespace::PARENT,
+    kastalia_domain::layout::EXPORT_TEMPLATE,
+    kastalia_domain::highlight::BOOK,
+    kastalia_domain::highlight::HIGHLIGHT,
+    kastalia_domain::highlight::SOURCE,
+];
 
 /// The language of fences that hold D2 diagrams.
 pub const DIAGRAM: &str = "d2";

@@ -70,6 +70,7 @@ mod page_menu;
 mod page_settings;
 mod palette;
 mod panels;
+mod pdf_view;
 mod peers;
 mod plugins;
 mod preview;

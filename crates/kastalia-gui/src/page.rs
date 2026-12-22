@@ -706,6 +706,46 @@ impl Outliner {
             None => text,
             Some(badges) => h_stack().items_start().w_full().child(div().flex_1().min_w_0().child(text)).child(badges).into_any_element(),
         };
+        // A PDF Highlight Shows Its Colour Beside the Quote and Its Page at the End; the Page Opens the
+        // PDF at the Highlight.
+        let marked = self
+            .workspace
+            .read(|graph| graph.node(id).and_then(kastalia_domain::highlight::of))
+            .map(|(anchor, color, _)| (anchor.page, color));
+        let text = match marked {
+            None => text,
+            Some((page, color)) => h_stack()
+                .items_start()
+                .w_full()
+                .child(div().flex_none().w(px(3.)).h(line_height).mr_2().rounded_sm().bg(crate::pdf_view::swatch(color)))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("highlight-page-{id}")))
+                        .flex_none()
+                        .h(line_height)
+                        .flex()
+                        .items_center()
+                        .pl_2()
+                        .child(
+                            div()
+                                .px_1p5()
+                                .rounded_sm()
+                                .text_size(ui(11.))
+                                .text_color(self.palette.muted)
+                                .bg(self.palette.plate)
+                                .cursor_pointer()
+                                .hover(|chip| chip.text_color(self.palette.link))
+                                .child(format!("p. {}", page + 1)),
+                        )
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Show in PDF").build(window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_highlight(id, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        };
         let referrers = (references > 0 && self.refs_open.contains(&id)).then(|| self.render_referrers(id, hosts, cx));
         let badge = template.map(|name| self.render_template_badge(id, name, cx).into_any_element());
         let logbook = task.as_ref().and_then(|task| self.render_logbook(id, task));

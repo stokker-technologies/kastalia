@@ -210,9 +210,9 @@ impl Outliner {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(CheckForUpdates), cx);
             }),
-            Fix::OpenFile => button.label("Open File").on_click(cx.listener(move |this, _, _, cx| {
+            Fix::OpenFile => button.label("Open File").on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_block_file(block, cx);
+                this.open_block_file(block, window, cx);
             })),
             Fix::Learn { label, url } => button.label(label).on_click(move |_, _, cx| {
                 cx.stop_propagation();
