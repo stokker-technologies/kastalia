@@ -6,7 +6,7 @@
 #
 # ***
 
-"""End-to-end journeys against a graph served by kastalia-serve."""
+"""End-to-end journeys against a served graph."""
 
 # === Imports === #
 
@@ -19,114 +19,223 @@ from pathlib import Path
 import pytest
 
 import kastalia
-from kastalia import Outline, Ref, proto
+from kastalia import Outline, Ref
+
+# === Functions === #
+
+
+def texts(node: kastalia.Page | kastalia.Block) -> list[str]:
+    return [block.text for block in node.children]
+
 
 # === Tests === #
 
 
-def test_pages_and_outlines_round_trip(graph: kastalia.Graph) -> None:
-    info = graph.info()
-    assert info.principal == "agent:test"
-    page = graph.create_page("Reading List", [Outline("Books", ["The Odyssey", "The Iliad"]), "Articles"])
-    tree = graph.tree(page)
-    assert tree.info.title == "Reading List"
-    assert [block.content for block in tree.blocks] == ["Books", "Articles"]
-    assert [child.content for child in tree.blocks[0].children] == ["The Odyssey", "The Iliad"]
+def test_pages_hold_an_outline(graph: kastalia.Graph) -> None:
+    page = graph.create_page(
+        "Reading List", Outline("Books", "The Odyssey", Outline("The Iliad", "Book 1")), "Articles"
+    )
+    assert page.title == "Reading List"
+    assert texts(page) == ["Books", "Articles"]
+    books = page.children[0]
+    assert texts(books) == ["The Odyssey", "The Iliad"]
+    assert [block.text for block in page.walk()] == ["Books", "The Odyssey", "The Iliad", "Book 1", "Articles"]
+    assert [block.text for block in books.walk()] == ["The Odyssey", "The Iliad", "Book 1"]
+    assert books.page == page and books.parent == page
+    assert books.children[0].parent == books
+    assert graph.page("reading list") == page
+    assert graph.page("Reading List", create=True) == page
+    assert graph.page("Missing") is None
+    assert graph.page("Missing", create=True).title == "Missing"
 
-    top = graph.insert_block(page, "Top", index=0)
-    second = graph.insert_block(page, "Second", after=top)
-    assert [block.content for block in graph.children(page)] == ["Top", "Second", "Books", "Articles"]
-    graph.move_block(second, tree.blocks[0].id, index=0)
-    assert graph.block(second).parent == tree.blocks[0].id
-    graph.set_content(second, "Moved")
-    books = tree.blocks[0].id
-    graph.set_content(books, "Folded Books", collapsed=True)
+
+def test_blocks_go_anywhere(graph: kastalia.Graph) -> None:
+    page = graph.create_page("Order", "b", "e")
+    b, e = page.children
+    page.insert(0, "a")
+    page.insert(-1, "d")
+    b.insert_after(Outline("c", "nested"))
+    e.insert_before("d2")
+    page.append("f")
+    page.extend(["g", Outline("h", "i")])
+    assert texts(page) == ["a", "b", "c", "d", "d2", "e", "f", "g", "h"]
+    assert texts(page.children[2]) == ["nested"]
+    b.append("inside")
+    b.insert(0, "first")
+    assert texts(b) == ["first", "inside"]
+
+    e.move(b)
+    assert e.parent == b and texts(b) == ["first", "inside", "e"]
+    e.move(b, index=0)
+    assert texts(b) == ["e", "first", "inside"]
+    e.move(before=page.children[0])
+    assert texts(page)[:3] == ["e", "a", "b"]
+    e.move(after=page.children[1])
+    assert texts(page)[:3] == ["a", "e", "b"]
+    with pytest.raises(kastalia.RefusedError):
+        b.move(b.children[0])
+    with pytest.raises(TypeError):
+        e.move(index=0)
+    with pytest.raises(TypeError, match="unpack"):
+        graph.create_page("List", ["not", "unpacked"])
+
+
+def test_edits_show_at_once_and_undo(graph: kastalia.Graph) -> None:
+    page = graph.create_page("Edits", "one")
+    block = page.children[0]
+    block.text = "two"
+    assert block.text == "two"
+    block.collapsed = True
+    assert block.collapsed
+    assert graph.undo() and graph.undo()
+    assert (block.text, block.collapsed) == ("one", False)
+    assert graph.redo()
+    assert block.text == "two"
+    block.delete()
+    assert texts(page) == []
+    assert graph.get(block) is None
+    with pytest.raises(kastalia.NotFoundError):
+        _ = block.text
     assert graph.undo()
-    assert (graph.block(books).content, graph.block(books).collapsed) == ("Books", False)
-    graph.delete_block(top)
-    assert graph.block(top) is None
+    assert texts(page) == ["two"]
+
+
+def test_pages_rename_and_delete(graph: kastalia.Graph) -> None:
+    page = graph.create_page("Homer")
+    notes = graph.create_page("Notes", "Read [[Homer]]")
+    page.title = "Homer the Poet"
+    assert page.title == "Homer the Poet"
+    notes.refresh()
+    assert texts(notes) == ["Read [[Homer the Poet]]"]
+    page.delete()
+    assert graph.page("Homer the Poet") is None
     assert graph.undo()
-    assert graph.block(top) is not None
-    assert graph.page("reading list").id == page
-    assert graph.ensure_page("Reading List") == page
+    assert graph.page("Homer the Poet") == page
 
 
 def test_typed_properties(graph: kastalia.Graph) -> None:
-    page = graph.create_page("Typed", [Outline("block", properties={"rating": 4.5})])
-    graph.set_property(page, "status", "draft")
-    graph.set_property(page, "done", True)
-    graph.set_property(page, "due", datetime.date(2026, 12, 24))
-    graph.set_property(page, "related", Ref(page))
-    values = kastalia.properties(graph.page_by_id(page).properties)
-    assert values == {"done": True, "due": datetime.date(2026, 12, 24), "related": Ref(page), "status": "draft"}
-    assert kastalia.properties(graph.tree(page).blocks[0].properties) == {"rating": 4.5}
-    graph.remove_property(page, "status")
-    assert "status" not in graph.page_by_id(page).properties
-    graph.set_favorite(page)
-    assert [favorite.id for favorite in graph.favorites()] == [page]
+    page = graph.create_page("Typed", Outline("block", properties={"rating": 4.5}))
+    page.properties["stage"] = "draft"
+    page.properties["done"] = True
+    page.properties["due"] = datetime.date(2026, 12, 24)
+    page.properties["pages"] = 300
+    page.properties["related"] = page
+    assert page.properties == {
+        "done": True,
+        "due": datetime.date(2026, 12, 24),
+        "pages": 300,
+        "related": Ref(page.id),
+        "stage": "draft",
+    }
+    assert graph.get(page.properties["related"]) == page
+    assert page.children[0].properties == {"rating": 4.5}
+    del page.properties["stage"]
+    assert "stage" not in page.properties
+    with pytest.raises(KeyError):
+        del page.properties["stage"]
+    with pytest.raises(TypeError):
+        page.properties["due"] = datetime.datetime(2026, 12, 24)
+    page.favorite = True
+    assert page.favorite and graph.favorites() == [page]
+    page.favorite = False
+    assert graph.favorites() == []
+
+
+def test_written_markers_make_tasks(graph: kastalia.Graph) -> None:
+    page = graph.create_page("Work", "TODO write the report", Outline("Plan", "DOING outline it"), "plain")
+    report = page.children[0]
+    assert (report.text, report.status) == ("write the report", "todo")
+    assert page.children[2].status is None
+    (doing,) = graph.tasks("doing")
+    assert doing.text == "outline it"
+    assert doing.clocks[0].end is None and doing.clocks[0].principal == "agent:test"
+    call = page.append("TODO call Anna")
+    assert (call.text, call.status) == ("call Anna", "todo")
+    call.text = "DONE call Anna back"
+    assert (call.text, call.status) == ("call Anna back", "done")
+    assert graph.undo()
+    assert (call.text, call.status) == ("call Anna", "todo")
 
 
 def test_tasks_log_time(graph: kastalia.Graph) -> None:
-    page = graph.create_page("Work", ["write the report", "plain"])
-    block = graph.children(page)[0].id
-    graph.set_task_status(block, "doing")
-    assert [task.id for task in graph.tasks(["doing"])] == [block]
-    graph.set_task_status(block, "done")
-    assert graph.tasks(["doing"]) == []
-    values = kastalia.properties(graph.tasks()[0].properties)
-    assert values["status"] == "done"
-    clocks = [item for key, item in values.items() if key.startswith("logbook/")]
-    assert len(clocks) == 1
-    assert isinstance(clocks[0], kastalia.Clock)
-    assert clocks[0].end is not None
-    assert clocks[0].principal == "agent:test"
-    with pytest.raises(ValueError):
-        graph.set_task_status(block, "someday")
+    page = graph.create_page("Work", "write the report", "plain")
+    task = page.children[0]
+    task.status = "doing"
+    assert graph.tasks("doing") == [task]
+    task.properties["status"] = "done"
+    assert graph.tasks("doing") == [] and graph.tasks() == [task]
+    (clock,) = task.clocks
+    assert clock.end is not None and clock.principal == "agent:test"
+    assert clock.duration >= datetime.timedelta()
+    assert not any(key.startswith("logbook") for key in task.properties)
+    with pytest.raises(kastalia.InvalidArgumentError, match="todo, doing, done, canceled"):
+        task.status = "someday"
+    task.status = None
+    assert graph.tasks() == []
 
 
-def test_search_tags_and_references(graph: kastalia.Graph) -> None:
-    homer = graph.create_page("Homer", ["Poet"])
-    graph.create_page("Notes", ["Read [[Homer]] #todo", "homer was blind", '#todo #tag("Big Idea")'])
+def test_search_tags_and_links(graph: kastalia.Graph) -> None:
+    homer = graph.create_page("Homer", "Poet")
+    graph.create_page("Notes", "Read [[Homer]] #todo", "homer was blind", '#todo #tag("Big Idea")')
     hits = graph.search("homer")
-    assert hits[0].kind == proto.NODE_KIND_PAGE
-    assert len(hits) == 3
-    assert {tag.name: tag.count for tag in graph.tags()}["todo"] == 2
-    assert len(graph.tagged("#todo")) == 2
-    backlinks = graph.backlinks(homer)
-    assert [group.title for group in backlinks] == ["Notes"]
-    assert graph.unlinked_references(homer)[0].blocks[0].content == "homer was blind"
-    assert graph.references(backlinks[0].blocks[0].id) == ["Homer", "todo"]
+    assert (hits[0].kind, hits[0].text) == ("page", "Homer")
+    assert len(hits) == 3 and len(graph.search("homer", limit=1)) == 1
+    assert graph.get(hits[0]) == homer
+    assert graph.tags()["todo"] == 2
+    assert len(graph.blocks(tags="#todo")) == 2
+    (link,) = homer.backlinks()
+    assert link.page.title == "Notes"
+    assert link.links() == ["Homer", "todo"]
+    assert [block.text for block in homer.mentions()] == ["homer was blind"]
+    link.page.append(f"(({link.id}))")
+    assert len(link.backlinks()) == 1
 
 
-def test_metadata_queries(graph: kastalia.Graph) -> None:
-    odyssey = graph.create_page("The Odyssey", [])
-    iliad = graph.create_page("Iliad", ["War #epic"])
-    graph.set_description(odyssey, "Homecoming")
-    graph.set_tags(odyssey, ["Epic", "#Homer"])
-    graph.set_tags(iliad, ["epic"])
-    graph.set_property(iliad, "rating", 5)
-    graph.set_property(odyssey, "rating", 4)
+def test_selecting_pages_and_blocks(graph: kastalia.Graph) -> None:
+    odyssey = graph.create_page("The Odyssey")
+    iliad = graph.create_page("Iliad", "War #epic")
+    odyssey.description = "Homecoming"
+    odyssey.tags = ["Epic", "#Homer"]
+    iliad.tags = "epic"
+    iliad.properties["rating"] = 5
+    odyssey.properties["rating"] = 4
+    odyssey.properties["after"] = iliad
 
-    found = graph.page_by_identifier("the-odyssey")
-    assert found is not None
-    assert found.metadata.label == "The Odyssey"
-    assert found.metadata.description == "Homecoming"
-    assert list(found.metadata.tags) == ["Epic", "Homer"]
-    assert "rating" in found.metadata.attributes
-    assert found.metadata.created_at_ms > 0
+    assert graph.get("the-odyssey") == odyssey
+    assert odyssey.identifier == "the-odyssey"
+    assert odyssey.description == "Homecoming"
+    assert odyssey.tags == ("Epic", "Homer")
+    assert odyssey.created_at <= odyssey.updated_at <= datetime.datetime.now(datetime.UTC)
+    odyssey.description = None
+    assert odyssey.description is None
 
-    newest = graph.query_pages(tags=["EPIC"], sort="created_at", descending=True)
-    assert [page.id for page in newest] == [iliad, odyssey]
-    by_rating = graph.query_pages(attributes={"rating": None}, sort="rating")
-    assert [page.id for page in by_rating] == [odyssey, iliad]
-    assert [page.id for page in graph.query_pages(attributes={"rating": "5"})] == [iliad]
-    blocks = graph.query_blocks(tags=["epic"])
-    assert len(blocks) == 1 and not blocks[0].metadata.HasField("label")
-    assert [page.id for page in graph.tagged_pages("homer")] == [odyssey]
-    table = graph.query("table title, rating\nfrom #epic and pages\nsort rating desc")
-    assert [column.field for column in table.columns] == ["title", "rating"]
-    assert [row.id for row in table.rows] == [iliad, odyssey]
-    assert table.rows[0].cells[0].text == "Iliad"
+    assert set(graph.pages()) == {odyssey, iliad}
+    assert graph.pages(tags="EPIC", sort="created_at", descending=True) == [iliad, odyssey]
+    assert graph.pages(tags=["epic", "homer"]) == [odyssey]
+    assert graph.pages(properties={"rating": None}, sort="rating") == [odyssey, iliad]
+    assert graph.pages(properties={"rating": 5}) == [iliad]
+    assert graph.pages(properties={"after": iliad}) == [odyssey]
+    assert graph.pages(sort="title", limit=1) == [iliad]
+    hour_ago = datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=1)
+    assert graph.pages(created_before=hour_ago) == []
+    assert len(graph.pages(created_after=hour_ago)) == 2
+    assert [block.text for block in graph.blocks(tags="epic")] == ["War #epic"]
+
+
+def test_queries(graph: kastalia.Graph) -> None:
+    for title, rating in (("The Odyssey", 4), ("Iliad", 5)):
+        page = graph.create_page(title)
+        page.tags = "epic"
+        page.properties["rating"] = rating
+    table = graph.query("table title, rating, due\nfrom #epic and pages\nsort rating desc")
+    assert list(table.columns) == ["title", "rating", "due"]
+    assert [dict(row) for row in table] == [
+        {"title": "Iliad", "rating": "5", "due": None},
+        {"title": "The Odyssey", "rating": "4", "due": None},
+    ]
+    assert graph.get(table[0]).title == "Iliad"
+    assert not table.truncated
+    assert graph.query("table title from #epic", limit=1).truncated
     with pytest.raises(kastalia.InvalidArgumentError):
         graph.query("wher rating > 3")
 
@@ -136,78 +245,91 @@ def test_edits_belong_to_their_principal(served: Path) -> None:
         kastalia.connect(served, principal="agent:alice") as alice,
         kastalia.connect(served, principal="agent:bob") as bob,
     ):
-        page = alice.create_page("Shared", ["one"])
-        mine = alice.insert_block(page, "alice")
-        theirs = bob.insert_block(page, "bob")
+        page = alice.create_page("Shared", "one")
+        mine = page.append("alice")
+        theirs = bob.page("Shared").append("bob")
         assert alice.undo()
-        assert alice.block(mine) is None
-        assert alice.block(theirs) is not None
-        actors = {change.actor for change in alice.changes_since()}
-        assert {"agent:alice", "agent:bob"} <= actors
+        assert alice.get(mine) is None
+        assert alice.get(theirs) == theirs
+        changes = alice.changes()
+        assert {change.actor for change in changes} >= {"agent:alice", "agent:bob"}
+        assert alice.changes(after=changes[-1].seq) == []
 
 
 def test_watch_streams_other_writers(served: Path) -> None:
     with kastalia.connect(served, principal="agent:watcher") as watcher:
-        batches: list[list[proto.Change]] = []
+        watcher.create_page("Before")
+        changes: list[kastalia.Change] = []
         stream = watcher.watch()
-        ready = threading.Event()
-
-        def read() -> None:
-            ready.set()
-            batches.append(next(stream))
-
-        reader = threading.Thread(target=read, daemon=True)
+        reader = threading.Thread(target=lambda: changes.append(next(stream)), daemon=True)
         reader.start()
-        ready.wait()
         with kastalia.connect(served, principal="agent:writer") as writer:
             page = writer.create_page("Live")
         reader.join(timeout=10)
-        assert batches, "a batch arrived"
-        assert all(change.actor == "agent:writer" for change in batches[0])
-        assert any(change.node == page for change in batches[0])
+        assert changes, "a change arrived"
+        assert (changes[0].actor, changes[0].action, changes[0].id) == ("agent:writer", "create", page.id)
+        assert watcher.get(changes[0]).title == "Live"
         stream.close()
 
 
-def test_attachments_and_journals(graph: kastalia.Graph, tmp_path: Path) -> None:
-    page = graph.create_page("Files")
-    file = graph.attach(page, "notes.txt", b"hello")
+def test_files(graph: kastalia.Graph, tmp_path: Path) -> None:
+    block = graph.create_page("Files", "notes").children[0]
+    file = block.attach(b"hello", name="notes.txt")
     assert (file.name, file.mime, file.size) == ("notes.txt", "text/plain", 5)
-    assert graph.read_file(file) == b"hello"
+    assert file.read() == b"hello"
+    assert block.files == [file]
+    assert file.save(tmp_path) == tmp_path / "notes.txt"
+    assert (tmp_path / "notes.txt").read_bytes() == b"hello"
     path = tmp_path / "data.csv"
     path.write_text("a,b\n")
-    assert graph.attach_path(page, path).mime == "text/csv"
-    graph.detach(page, file.id)
+    assert block.attach(path).mime == "text/csv"
+    file.detach()
+    block.refresh()
+    assert [file.name for file in block.files] == ["data.csv"]
     assert graph.undo()
+    assert len(block.files) == 2
+    with pytest.raises(TypeError):
+        block.attach(b"nameless")
 
+
+def test_journals(graph: kastalia.Graph) -> None:
     day = datetime.date(2026, 12, 13)
-    assert graph.journal_page(day) is None
+    assert graph.journal(day, create=False) is None
     journal = graph.journal(day)
-    assert graph.journal(day) == journal
-    assert graph.journal_page(day).id == journal
-    assert graph.journals()[0].title == "Dec 13th, 2026"
+    assert journal.date == day and journal.title == "Dec 13th, 2026"
+    assert graph.journal(day, create=False) == journal == graph.journal(day)
+    today = graph.journal()
+    assert graph.journals() == [today, journal]
 
 
 def test_errors_are_typed(served: Path, graph: kastalia.Graph) -> None:
     graph.create_page("Taken")
     with pytest.raises(kastalia.RefusedError):
         graph.create_page("taken")
-    with pytest.raises(kastalia.NotFoundError):
-        graph.tree("019b1b59-0000-7000-8000-000000000000")
-    with pytest.raises(kastalia.InvalidArgumentError):
-        graph.tree("not an id")
-    with pytest.raises(ValueError):
-        graph.insert_block("x", "y", index=0, before="z")
-    with kastalia.connect(served, principal="local") as impostor, pytest.raises(kastalia.DeniedError):
-        impostor.pages()
-    url = kastalia.Endpoint.find(served).url
-    with kastalia.connect(url=url, token="wrong") as stranger, pytest.raises(kastalia.AuthenticationError):
-        stranger.pages()
+    assert graph.get("019b1b59-0000-7000-8000-000000000000") is None
+    with pytest.raises(kastalia.DeniedError):
+        kastalia.connect(served, principal="local")
 
 
-def test_missing_server(tmp_path: Path) -> None:
-    with pytest.raises(kastalia.NotServedError):
-        kastalia.connect(tmp_path)
-
-
-def test_graph_paths_expand_the_home_folder() -> None:
-    assert kastalia.Endpoint.path_for("~/notes/graph.db") == Path.home() / "notes" / "graph.db.endpoint"
+def test_connecting(served: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setenv("KASTALIA_CONFIG", str(config))
+    with pytest.raises(kastalia.NotServedError, match="no graph is open"):
+        kastalia.connect()
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "graph.db.endpoint").write_text('url = "http://127.0.0.1:9"\ntoken = "old"\npid = 1\n')
+    (config / "graphs.toml").write_text(
+        f"[[graph]]\nname = \"Research\"\npath = '{served}'\n\n[[graph]]\nname = \"Old\"\npath = '{closed}'\n"
+    )
+    for name in ((), ("research",), (str(served),), (served / "graph.db",)):
+        with kastalia.connect(*name) as graph:
+            assert graph.path.parent.samefile(served)
+            assert not graph.read_only and graph.principal == "agent:sdk"
+    for missing in ("Old", "nowhere", tmp_path):
+        with pytest.raises(kastalia.NotServedError, match="nothing serves"):
+            kastalia.connect(missing)
+    with pytest.raises(kastalia.AuthenticationError):
+        endpoint = (served / "graph.db.endpoint").read_text()
+        kastalia.connect(url=endpoint.split('"')[1], token="wrong")

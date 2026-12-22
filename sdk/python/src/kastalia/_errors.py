@@ -35,10 +35,6 @@ class Error(Exception):
     """Any error the graph or the connection reports."""
 
 
-class NotServedError(Error):
-    """Nothing serves the graph: open it in the app, or run ``kastalia-serve`` on it."""
-
-
 class NotFoundError(Error, LookupError):
     """No live page, block or file has the id."""
 
@@ -63,12 +59,18 @@ class UnavailableError(Error, ConnectionError):
     """The server could not be reached, or its graph is closed."""
 
 
+class NotServedError(UnavailableError):
+    """Nothing serves the graph: open it in the app, or run ``kastalia serve`` on it."""
+
+
 # === Public Functions === #
 
 
 def translate(error: grpc.RpcError) -> Error:
     """The SDK error for a gRPC error."""
     code = error.code()  # type: ignore[attr-defined]
+    if code == grpc.StatusCode.UNIMPLEMENTED:
+        return Error("the graph is served by an older Kastalia than this package needs; update the app")
     message = error.details() or str(code)  # type: ignore[attr-defined]
     kind = {
         grpc.StatusCode.NOT_FOUND: NotFoundError,

@@ -28,4 +28,4 @@ READMES = {"sdk": SDK / "README.md", "repository": SDK.parents[1] / "README.md"}
 @pytest.mark.parametrize("readme", READMES.values(), ids=READMES)
 def test_example_runs(served: Path, readme: Path) -> None:
     (code,) = re.findall(r"```python\n(.*?)```", readme.read_text(encoding="utf-8"), re.DOTALL)
-    exec(code.replace('"path/to/graph"', repr(str(served))), {})
+    exec(code.replace("connect()", f"connect({str(served)!r})"), {})

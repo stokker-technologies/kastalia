@@ -34,8 +34,8 @@ use crate::plugin as pb;
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::{
-    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
-    SetCollapsed, SetProperty,
+    DeleteBlock, DeletePage, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage,
+    Patch, Query, SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, namespace, plugin, task};
 use kastalia_runtime::{QueryResults, QueryScope, Workspace, files_folder, journal};
@@ -78,6 +78,14 @@ pub struct Graph<'w> {
     principal: String,
 }
 
+/// What turning a task marker into a status needs to know.
+struct Moment {
+    workflow: task::Workflow,
+    now: i64,
+    today: String,
+    principal: String,
+}
+
 struct Reader {
     store: Store,
     index: Index,
@@ -98,6 +106,14 @@ enum Inner<'w> {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Moment {
+    fn set_state(
+        &self, graph: &Model, block: NodeId, state: Option<&str>,
+    ) -> Result<kastalia_domain::SetProperties, kastalia_domain::Error> {
+        task::set_state(graph, block, state, self.now, &self.principal, NodeId::generate(), &self.today)
+    }
+}
 
 impl Default for OpenOptions {
     fn default() -> Self {
@@ -448,11 +464,20 @@ impl<'w> Graph<'w> {
     /// status, priority, dates and time log are its `status`, `priority`, `scheduled`, `deadline` and
     /// `logbook/<entry>` properties.
     pub fn tasks(&self, statuses: &[Status]) -> Vec<BlockInfo> {
+        self.tasks_in(statuses, &[])
+    }
+
+    /// Every task that counts as one of `statuses` or is in one of the graph's own `states`, named as
+    /// `waiting`; every task when both are empty.
+    pub fn tasks_in(&self, statuses: &[Status], states: &[String]) -> Vec<BlockInfo> {
+        let states: Vec<String> = states.iter().map(|state| task::key_of(state)).collect();
         self.view(|graph| {
             graph
                 .tasks()
                 .into_iter()
-                .filter(|(_, task)| statuses.is_empty() || statuses.contains(&task.status))
+                .filter(|(_, task)| {
+                    (statuses.is_empty() && states.is_empty()) || statuses.contains(&task.status) || states.contains(&task.state)
+                })
                 .filter_map(|(id, _)| model::block_info(graph, id))
                 .collect()
         })
@@ -546,7 +571,7 @@ impl<'w> Graph<'w> {
         let empty = [Outline::default()];
         let blocks = if blocks.is_empty() { &empty[..] } else { blocks };
         let mut imported = Vec::new();
-        flatten(page, blocks, None, &mut imported)?;
+        flatten(page, blocks, (None, None), &self.moment(), &mut imported)?;
         let mut properties = Vec::new();
         let name = namespace::parts(&title).and_then(|parts| parts.last().map(|last| (*last).to_owned())).unwrap_or_else(|| title.clone());
         if let Some(above) = namespace::parent_title(&title) {
@@ -577,6 +602,22 @@ impl<'w> Graph<'w> {
         Ok(workspace.page_as(principal, title)?)
     }
 
+    /// Renames `page` to `title` and rewrites every reference to it and to the pages under it, in one
+    /// edit. Fails when another page has the title, and for a journal page.
+    pub fn rename_page(&mut self, page: NodeId, title: &str) -> Result<()> {
+        self.require_page(page)?;
+        let (workspace, principal) = self.writer()?;
+        workspace.rename_page_as(principal, page, title)?;
+        Ok(())
+    }
+
+    /// Deletes a page with its outline. References to it on other pages stay as text; undo brings the
+    /// page back.
+    pub fn delete_page(&mut self, page: NodeId) -> Result<()> {
+        self.require_page(page)?;
+        self.commit(DeletePage { page })
+    }
+
     /// The journal page of `date`, created when missing. Its id is derived from the graph and the
     /// day, as the app derives it, so both create the same page.
     pub fn journal(&mut self, date: Date) -> Result<NodeId> {
@@ -592,26 +633,50 @@ impl<'w> Graph<'w> {
     /// Appends `blocks` with their children to the end of `page`, in one edit. Returns the ids of
     /// the top-level blocks.
     pub fn append_outline(&mut self, page: NodeId, blocks: &[Outline]) -> Result<Vec<NodeId>> {
-        let last = self.view(|graph| {
-            let node = graph
-                .node(page)
-                .filter(|node| node.kind == Kind::Page && !graph.is_project(page))
-                .ok_or(Error::Missing { kind: "page", id: page })?;
-            Ok::<_, Error>(node.children.last().and_then(|child| graph.node(*child)).map(|child| child.order.clone()))
+        self.require_page(page)?;
+        self.insert_outline(page, Position::Last, blocks)
+    }
+
+    /// Inserts `blocks` with their children under the page or block `parent`, at `position`, in one
+    /// edit. Returns the ids of the top-level blocks. As when typed in the app, a leading task marker
+    /// such as `TODO ` becomes the block's status, unless its properties give one.
+    pub fn insert_outline(&mut self, parent: NodeId, position: Position, blocks: &[Outline]) -> Result<Vec<NodeId>> {
+        let (between, on_page) = self.view(|graph| {
+            let between = neighbours(graph, parent, position, None)?;
+            Ok::<_, Error>((between, graph.node(parent).is_some_and(|node| node.kind == Kind::Page)))
         })?;
         let mut imported = Vec::new();
-        let top = flatten(page, blocks, last, &mut imported)?;
-        self.commit(ImportPage {
-            page,
+        let top = flatten(parent, blocks, between, &self.moment(), &mut imported)?;
+        if imported.is_empty() {
+            return Ok(top);
+        }
+        let import = ImportPage {
+            page: parent,
             create: None,
             properties: Vec::new(),
             blocks: imported,
-        })?;
+        };
+        match on_page {
+            true => self.commit(import)?,
+            // An Import Only Targets a Page; Under a Block, Its Operations Are the Same.
+            false => self.commit(Patch {
+                ops: kastalia_domain::Edit::from(import).ops(),
+            })?,
+        }
         Ok(top)
     }
 
-    /// Inserts a block with `content` under the page or block `parent`, at `position`.
+    /// Inserts a block with `content` under the page or block `parent`, at `position`. A leading task
+    /// marker becomes the block's status; see [`Graph::insert_outline`].
     pub fn insert_block(&mut self, parent: NodeId, position: Position, content: &str) -> Result<NodeId> {
+        if self.view(|graph| graph.workflow().strip_marker(content).is_some()) {
+            let outline = Outline {
+                content: content.to_owned(),
+                ..Outline::default()
+            };
+            let top = self.insert_outline(parent, position, &[outline])?;
+            return Ok(top[0]);
+        }
         let order = self.view(|graph| order_for(graph, parent, position, None))?;
         let block = NodeId::generate();
         self.commit(InsertBlock {
@@ -623,17 +688,36 @@ impl<'w> Graph<'w> {
         Ok(block)
     }
 
-    /// Replaces a block's text.
+    /// Replaces a block's text. A leading task marker such as `DONE ` moves the block to that status
+    /// instead of staying in the text, in the same edit.
     pub fn set_content(&mut self, block: NodeId, content: &str) -> Result<()> {
-        self.require_block(block)?;
-        self.commit(EditBlock { block, content: content.to_owned() })
+        self.replace_content(block, content, None)
     }
 
     /// Replaces a block's text and folds or unfolds it in one edit, so one undo reverts both.
     pub fn set_content_and_collapsed(&mut self, block: NodeId, content: &str, collapsed: bool) -> Result<()> {
+        self.replace_content(block, content, Some(collapsed))
+    }
+
+    fn replace_content(&mut self, block: NodeId, content: &str, collapsed: Option<bool>) -> Result<()> {
         self.require_block(block)?;
-        let mut ops = kastalia_domain::Edit::from(EditBlock { block, content: content.to_owned() }).ops();
-        ops.extend(kastalia_domain::Edit::from(SetCollapsed { block, collapsed }).ops());
+        let moment = self.moment();
+        let marked = moment.workflow.strip_marker(content);
+        let edit = EditBlock {
+            block,
+            content: marked.map_or(content, |(_, rest)| rest).to_owned(),
+        };
+        if marked.is_none() && collapsed.is_none() {
+            return self.commit(edit);
+        }
+        let mut ops = kastalia_domain::Edit::from(edit).ops();
+        if let Some((state, _)) = marked {
+            let status = self.view(|graph| moment.set_state(graph, block, Some(&state.key)))?;
+            ops.extend(kastalia_domain::Edit::from(status).ops());
+        }
+        if let Some(collapsed) = collapsed {
+            ops.extend(kastalia_domain::Edit::from(SetCollapsed { block, collapsed }).ops());
+        }
         self.commit(Patch { ops })
     }
 
@@ -728,20 +812,28 @@ impl<'w> Graph<'w> {
     /// running entry.
     pub fn set_task_status(&mut self, block: NodeId, status: Option<Status>) -> Result<()> {
         self.require_block(block)?;
-        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
-        let now = i64::try_from(now).unwrap_or(i64::MAX);
-        let principal = self.principal.clone();
-        let today = kastalia_runtime::journal::today();
-        let today = format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day());
-        let edit = self.view(|graph| task::set_status(graph, block, status, now, &principal, NodeId::generate(), &today))?;
+        let moment = self.moment();
+        let edit =
+            self.view(|graph| task::set_status(graph, block, status, moment.now, &moment.principal, NodeId::generate(), &moment.today))?;
+        self.commit(edit)
+    }
+
+    /// Moves a block to one of the graph's own statuses, named by key or label such as `waiting`, as
+    /// [`Graph::set_task_status`] describes. Fails when the graph has no such status.
+    pub fn set_task_state(&mut self, block: NodeId, state: &str) -> Result<()> {
+        self.require_block(block)?;
+        let moment = self.moment();
+        let Some(found) = moment.workflow.find(state) else {
+            let known: Vec<&str> = moment.workflow.states.iter().map(|state| state.key.as_str()).collect();
+            return Err(Error::Invalid(format!("{state:?} is not a status of this graph; use {}", known.join(", "))));
+        };
+        let edit = self.view(|graph| moment.set_state(graph, block, Some(&found.key)))?;
         self.commit(edit)
     }
 
     /// Sets a page's description, or removes it when `description` is blank.
     pub fn set_description(&mut self, page: NodeId, description: &str) -> Result<()> {
-        if self.page_by_id(page).is_none() {
-            return Err(Error::Missing { kind: "page", id: page });
-        }
+        self.require_page(page)?;
         self.commit(metadata::set_description(page, description))
     }
 
@@ -758,9 +850,7 @@ impl<'w> Graph<'w> {
 
     /// Pins a page to the sidebar's Favorites, or unpins it.
     pub fn set_favorite(&mut self, page: NodeId, favorite: bool) -> Result<()> {
-        if self.page_by_id(page).is_none() {
-            return Err(Error::Missing { kind: "page", id: page });
-        }
+        self.require_page(page)?;
         match favorite {
             true => self.set_property(page, FAVORITE, true),
             false => self.remove_property(page, FAVORITE),
@@ -855,9 +945,29 @@ impl<'w> Graph<'w> {
         }
     }
 
+    /// When and for whom an edit made now sets task statuses, and the statuses the graph has.
+    fn moment(&self) -> Moment {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let today = journal::today();
+        Moment {
+            workflow: self.view(|graph| graph.workflow()),
+            now: i64::try_from(now).unwrap_or(i64::MAX),
+            today: format!("{:04}-{:02}-{:02}", today.year(), u8::from(today.month()), today.day()),
+            principal: self.principal.clone(),
+        }
+    }
+
     fn commit(&mut self, edit: impl Into<kastalia_domain::Edit>) -> Result<()> {
         let (workspace, principal) = self.writer()?;
         Ok(workspace.apply_as(principal, edit)?)
+    }
+
+    fn require_page(&self, page: NodeId) -> Result<()> {
+        let found = self.view(|graph| graph.node(page).is_some_and(|node| node.kind == Kind::Page && !graph.is_project(page)));
+        match found {
+            true => Ok(()),
+            false => Err(Error::Missing { kind: "page", id: page }),
+        }
     }
 
     fn require_block(&self, block: NodeId) -> Result<()> {
@@ -933,6 +1043,12 @@ fn group(graph: &View<'_>, groups: Vec<(NodeId, Vec<NodeId>)>) -> Vec<Backlinks>
 
 /// The order key that puts a block at `position` under `parent`, counting siblings without `moving`.
 fn order_for(graph: &Model, parent: NodeId, position: Position, moving: Option<NodeId>) -> Result<String> {
+    let (before, after) = neighbours(graph, parent, position, moving)?;
+    Ok(kastalia_domain::order::between(before.as_deref(), after.as_deref()))
+}
+
+/// The order keys on either side of `position` under `parent`, counting siblings without `moving`.
+fn neighbours(graph: &Model, parent: NodeId, position: Position, moving: Option<NodeId>) -> Result<(Option<String>, Option<String>)> {
     let node = graph.node(parent).filter(|_| !graph.is_project(parent)).ok_or(Error::Missing { kind: "node", id: parent })?;
     let siblings: Vec<NodeId> = node.children.iter().copied().filter(|child| Some(*child) != moving).collect();
     let find = |sibling: NodeId| {
@@ -945,18 +1061,21 @@ fn order_for(graph: &Model, parent: NodeId, position: Position, moving: Option<N
         Position::Before(sibling) => find(sibling)?,
         Position::After(sibling) => find(sibling)? + 1,
     };
-    Ok(graph.order_at(parent, index, moving))
+    let order = |index: usize| siblings.get(index).and_then(|sibling| graph.node(*sibling)).map(|sibling| sibling.order.clone());
+    Ok((index.checked_sub(1).and_then(order), order(index)))
 }
 
-/// Lists `blocks` and their children parents first, as an import adds them, after the order key
-/// `after`. Returns the ids of the top-level blocks.
-fn flatten(parent: NodeId, blocks: &[Outline], after: Option<String>, out: &mut Vec<ImportedBlock>) -> Result<Vec<NodeId>> {
-    let mut previous = after;
+/// Lists `blocks` and their children parents first, as an import adds them, between the order keys
+/// `between`, with leading task markers turned into statuses. Returns the ids of the top-level blocks.
+fn flatten(
+    parent: NodeId, blocks: &[Outline], between: (Option<String>, Option<String>), moment: &Moment, out: &mut Vec<ImportedBlock>,
+) -> Result<Vec<NodeId>> {
+    let (mut previous, next) = between;
     let mut top = Vec::with_capacity(blocks.len());
     for block in blocks {
         let id = NodeId::generate();
-        let order = kastalia_domain::order::between(previous.as_deref(), None);
-        let properties = block
+        let order = kastalia_domain::order::between(previous.as_deref(), next.as_deref());
+        let mut properties = block
             .properties
             .iter()
             .map(|(key, value)| {
@@ -966,15 +1085,20 @@ fn flatten(parent: NodeId, blocks: &[Outline], after: Option<String>, out: &mut 
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let given = properties.iter().any(|entry| entry.key == task::STATUS);
+        let marked = if given { None } else { moment.workflow.strip_marker(&block.content) };
+        if let Some((state, _)) = marked {
+            properties.extend(task::starting_in(state, moment.now, &moment.principal, NodeId::generate(), &moment.today));
+        }
         out.push(ImportedBlock {
             id,
             parent,
             order: order.clone(),
-            content: block.content.clone(),
+            content: marked.map_or(block.content.as_str(), |(_, rest)| rest).to_owned(),
             collapsed: block.collapsed,
             properties,
         });
-        flatten(id, &block.children, None, out)?;
+        flatten(id, &block.children, (None, None), moment, out)?;
         previous = Some(order);
         top.push(id);
     }

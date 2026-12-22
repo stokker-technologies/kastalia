@@ -2,39 +2,18 @@
 
 ## Development Setup
 
-Install [mise](https://mise.jdx.dev). On Linux, building the GPUI window also needs its system
-libraries, for example on Debian or Ubuntu:
+Install [mise](https://mise.jdx.dev) and run `mise install` in the repository root.
+It installs the pinned Rust toolchain, `cargo-nextest` and `cargo-llvm-cov`.
+Run it again after pulling, since the pinned tools change. Building GPUI needs the Visual Studio C++
+build tools on Windows, Xcode on macOS and its system libraries on Linux, on Debian or Ubuntu:
 
 ```sh
 sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
   libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
 ```
 
-Playing AAC, M4A and MP4 audio on Linux also needs the GStreamer plugins listed in the
-[guide](docs/guide.md#installers).
-
-On Windows it needs the Visual Studio C++ build tools, and on macOS Xcode. Then, from the
-repository root, run `mise install` first (and again after pulling, since the pinned tools change):
-
-```sh
-mise install
-mise run run
-```
-
-`mise run dev` runs the app on the [showcase graph](assets/showcase) instead, and rebuilds and
-restarts it whenever a source file changes. It keeps its own settings and graphs in
-`target/showcase/dev`, so your own graphs are never touched; `mise run dev --reset` rebuilds the
-showcase graph from its source. `mise run screenshots` photographs the showcase in the light and
-dark themes into `docs/images`, the pictures in the README (`--only journals,math` takes some).
-
-Pass a database path to open another file without registering it:
-
-```sh
-mise run run ./scratch.db
-```
-
-The `KASTALIA_DB` environment variable selects the file as well. `mise run package` builds this
-platform's installers into `target/package`.
+`mise run dev` runs the app on the [showcase graph](assets/showcase) with settings of its own, and
+restarts it when a source file changes; `--reset` rebuilds that graph. `mise run run` opens your own.
 
 ## Development Workflow
 

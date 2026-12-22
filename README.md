@@ -1,67 +1,60 @@
-<div align="center">
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/organization/logos/transparent-on-dark.svg">
+    <img src="assets/organization/logos/transparent-on-light.svg" width="140" alt="">
+  </picture>
+  <br>
+  Kastalia
+</h1>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/organization/logos/transparent-on-dark.svg">
-  <img src="assets/organization/logos/transparent-on-light.svg" height="140" alt="Kastalia">
-</picture>
+<p align="center">
+  <b>Think in blocks. Print like a book.</b><br>
+  A native, local-first outliner with Typst math, live diagrams, a whiteboard and AI agents that ask first.
+</p>
 
-# Kastalia
+<p align="center">
+  <a href="https://github.com/stokker-technologies/kastalia/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/stokker-technologies/kastalia"></a>
+  <a href="https://github.com/stokker-technologies/kastalia/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/stokker-technologies/kastalia/ci.yml?branch=dev&label=CI"></a>
+  <a href="LICENSE"><img alt="Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
 
-**Outline like Logseq. Typeset like Typst.**
-
-A native, local-first knowledge base where any block can be a formula, a diagram, a drawing<br>or a live query, and your agents write beside you.
-
-[![Release](https://img.shields.io/github/v/release/stokker-technologies/kastalia)](https://github.com/stokker-technologies/kastalia/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/stokker-technologies/kastalia/ci.yml?branch=dev&label=CI)](https://github.com/stokker-technologies/kastalia/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-
-[**Download**](https://github.com/stokker-technologies/kastalia/releases/latest) · [Guide](docs/guide.md) · [Python](#script-it-in-python) · [MCP](#invite-your-agents) · [Self-Host](#sync-through-your-own-server) · [vs Logseq](#kastalia-vs-logseq)
+<p align="center">
+  <a href="https://github.com/stokker-technologies/kastalia/releases/latest"><b>Download</b></a> ·
+  <a href="#python">Python</a> ·
+  <a href="#ai-agents">MCP</a> ·
+  <a href="docs/usage.md">Using Kastalia</a> ·
+  <a href="#coming-from-logseq">Coming from Logseq?</a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/project-dark.png">
   <img src="docs/images/project-light.png" alt="A project page with properties, a D2 diagram, goals and decisions">
 </picture>
 
-</div>
+## Outline
 
-## Install
-
-**[Download the latest release](https://github.com/stokker-technologies/kastalia/releases/latest)** for Windows, macOS (Apple Silicon and Intel) or Linux (x86_64 and arm64).
-
-Coming from Logseq or Obsidian? **File > Import** brings your graph or vault, with its tasks, references and files.
-
-## Write
-
-### Journals, Links and Tasks
-
-`[[Pages]]`, `#tags`, block references, embeds, and a clock on every task you are doing.
+Blocks, journals, `[[links]]`, `#tags`, references and embeds you edit in place.
 
 <table>
 <tr>
-<td width="50%" valign="top">
-
-**Journals**
-
+<td width="50%">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/journals-dark.png">
-  <img src="docs/images/journals-light.png" alt="Journal with tasks, inline math, a live block reference and an embed">
+  <img src="docs/images/journals-light.png" alt="A journal day with a task, inline math, a live block reference and an embed">
 </picture>
-
 </td>
-<td width="50%" valign="top">
-
-**Graph View**
-
+<td width="50%">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph-light.png" alt="Graph of pages, journals and tags">
+  <img src="docs/images/graph-light.png" alt="The graph of pages, journals and tags">
 </picture>
-
 </td>
 </tr>
 </table>
 
-### Math
+## Math
+
+Real [Typst](https://typst.app), typeset as you write.
 
 ```typst
 $ hat(f)(xi) = integral_(-oo)^(oo) f(t) e^(-2 pi i xi t) dif t $
@@ -69,193 +62,162 @@ $ hat(f)(xi) = integral_(-oo)^(oo) f(t) e^(-2 pi i xi t) dif t $
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/math-dark.png">
-  <img src="docs/images/math-light.png" alt="Display formulas typeset in place">
+  <img src="docs/images/math-light.png" alt="A page of display formulas typeset with Typst">
 </picture>
 
-### Diagrams
+## Diagrams
 
-[D2](https://d2lang.com) in, drawing out, as you type.
+Type [D2](https://d2lang.com). The drawing follows.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/d2-dark.png">
-  <img src="docs/images/d2-light.png" alt="D2 source with its diagram drawn below">
+  <img src="docs/images/d2-light.png" alt="D2 source in a block with its diagram below">
 </picture>
 
-### Whiteboards
+## Queries
 
-Sketch in the page, then expand to an infinite canvas.
+Ask your notes. The answer stays live, and you edit right in it. [Query language →](docs/queries.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/query-editing-dark.png">
+  <img src="docs/images/query-editing-light.png" alt="A three-line query with its table of open tasks below">
+</picture>
+
+## Whiteboard
+
+Sketch in any page, then expand it to an infinite canvas. Annotate images with the same pen.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/whiteboard-dark.png">
-  <img src="docs/images/whiteboard-light.png" alt="A sketch on the full-window whiteboard">
+  <img src="docs/images/whiteboard-light.png" alt="A hand-drawn mountain sketch on the full-window whiteboard">
 </picture>
 
-### Annotated Images
+## Print
 
-Draw on a picture, or around it. The original stays untouched.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/annotate-dark.png">
-  <img src="docs/images/annotate-light.png" alt="An image with an arrow, a shape and a label drawn on it">
-</picture>
-
-### Callouts and Columns
-
-```typst
-#warning(title: "Station 4")[Swap the panel before the next storm.]
-```
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/callouts-dark.png">
-  <img src="docs/images/callouts-light.png" alt="Callout panels and a two-column layout">
-</picture>
-
-## Read
-
-### PDF and EPUB
-
-Read beside your outline. Every highlight becomes a block.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/reader-dark.png">
-  <img src="docs/images/reader-light.png" alt="A PDF open beside the outline, its highlights kept as notes">
-</picture>
-
-## Ask
-
-### Queries
-
-```sql
-table title, status, priority, deadline, page
-from #project
-where status in (todo, doing) and deadline <= today+7d
-sort priority desc
-```
-
-Results are the real blocks: edit them where they are. [Query language](docs/queries.md)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/queries-dark.png">
-  <img src="docs/images/queries-light.png" alt="Open tasks across the graph as a live, editable table">
-</picture>
-
-## Publish
-
-### Print-Ready PDF
-
-Formulas, diagrams and drawings, typeset offline by Typst through [your own template](docs/pdf-templates.md). PDF/A-2b for the archive.
+Pages in, typeset PDF out. Archival PDF/A-2b too, with [your own Typst template](docs/pdf-templates.md).
 
 <table>
 <tr>
-<td width="50%" valign="top">
-
-**Export**
-
+<td width="50%">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/export-dark.png">
-  <img src="docs/images/export-light.png" alt="The Export Pages dialog">
+  <img src="docs/images/export-light.png" alt="The Export Pages dialog with PDF/A-2b chosen">
 </picture>
-
 </td>
-<td width="50%" valign="top">
-
-**The PDF**
-
-<img src="docs/images/pdf-page.png" alt="First page of the exported PDF">
-
+<td width="50%">
+<img src="docs/images/pdf-page.png" alt="The first page of the exported PDF">
 </td>
 </tr>
 </table>
 
-## Automate
+## AI Agents
 
-### Script It in Python
+Claude Code, Cursor or any [MCP](https://modelcontextprotocol.io) client works in your open graph.
+You approve its first edit, watch its cursor and undo its changes without touching yours.
 
 ```sh
-uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia@dev#subdirectory=sdk/python"
+claude mcp add --transport http kastalia http://127.0.0.1:47630/mcp --header "Authorization: Bearer <token>"
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agents-dark.png">
+  <img src="docs/images/agents-light.png" alt="Claude Code's cursor in the journal, and its edits listed beside it with Undo Last">
+</picture>
+
+**View > Panels > Agent Edits** pairs an agent and copies this command with its token.
+[All 24 tools →](docs/mcp.md)
+
+## Python
+
+Script the graph you have open. Edits appear in the app as they land.
 
 ```python
 import kastalia
 from kastalia import Outline
 
-with kastalia.connect("path/to/graph", principal="agent:lab") as graph:
-    graph.append_outline(graph.journal(), [
-        Outline("Calibration run #lab", [
-            "Offset $Delta T = 0.3 degree$",
-            Outline("Repeat at 80 % humidity", properties={"status": "todo", "priority": "high"}),
-        ]),
-    ])
+with kastalia.connect() as graph:
+    page = graph.create_page("Reading List", Outline("Books #book", "The Odyssey", "TODO The Iliad"))
+    page.properties["rating"] = 5
 
-    for row in graph.query("table title, priority, page where status = todo").rows:
-        print(*(cell.text for cell in row.cells), sep=" | ")
+    for task in graph.tasks("todo"):
+        print(task.text, "on", task.page.title)
+
+    graph.query("table title, deadline where status = todo sort deadline")
+    graph.undo()  # takes back this script's last edit, never yours
 ```
-
-```text
-Repeat at 80 % humidity | high | Dec 22nd, 2026
-```
-
-Blocks appear in the open app at once, and `graph.undo()` takes back only what your script wrote. [Python](sdk/python) · [Rust](sdk/rust) · [How it works](docs/sdk.md)
-
-### Invite Your Agents
-
-The app is an [MCP](https://modelcontextprotocol.io) server. Pair an agent in **View > Panels > Agent Edits**, then paste:
 
 ```sh
-claude mcp add --scope user --transport http kastalia http://127.0.0.1:47630/mcp --header "Authorization: Bearer <token>"
+uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia#subdirectory=sdk/python"
 ```
 
-It asks before an agent's first edit, shows its cursor, and gives each agent its own undo. [24 tools](docs/mcp.md#tools), any MCP client.
+No app running? `kastalia-serve path/to/graph` serves it headless.
+[Python SDK →](sdk/python) · [Rust SDK →](sdk/rust)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/agents-dark.png">
-  <img src="docs/images/agents-light.png" alt="Claude Code's edit in the journal, with its cursor and the Agent Edits panel">
-</picture>
+## Sync
 
-## Sync Through Your Own Server
+End-to-end encrypted, through a server you own: this PC, or one container.
 
 ```sh
 docker run -d --name kastalia -p 8080:8080 -v kastalia-data:/data ghcr.io/stokker-technologies/kastalia-server
-docker logs kastalia   # your setup code
+docker logs kastalia  # prints your setup code
 ```
 
-End-to-end encrypted: the server stores what it cannot read. Or skip Docker and share straight from the app. [Server guide](docs/server.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/server-dark.png">
+  <img src="docs/images/server-light.png" alt="Settings for the server built into the app">
+</picture>
 
-## Own Your Notes
+[Run a server →](docs/server.md)
 
-```sh
-sqlite3 graph.db "select content from blocks limit 5"
-```
+## And
 
-One graph, one SQLite file, one [documented schema](docs/storage.md). No account needed.
+- **Tasks** with priorities, deadlines, repeats and a running clock. [→](docs/tasks.md)
+- **PDF and EPUB readers** beside your outline; highlights become notes.
+- **Voice**: dictate and translate on your device. [→](docs/voice.md)
+- **Anki** cards written in your notes. [→](plugins/anki/README.md)
+- **Plugins** in sandboxed WebAssembly. [→](docs/plugins.md)
+- **Vim mode**, a command palette and editable keybindings. [→](docs/usage.md#keyboard)
+- **One SQLite file** per graph, in a documented format. [→](docs/storage.md)
 
-## Kastalia vs Logseq
+## Coming from Logseq?
 
-| | Kastalia | Logseq 2.0 |
+**File > Import > Logseq DB Graph.** Your pages, tasks, references and files come along. Markdown
+graphs and Obsidian vaults import too, and Markdown export takes you back out.
+
+| | Kastalia | Logseq DB |
 | --- | --- | --- |
-| **App** | Native, GPU-rendered Rust | Electron |
-| **Markup** | Typst | Markdown |
-| **PDF export** | PDF and PDF/A-2b, with templates | No |
-| **Diagrams** | D2, built in | Through plugins |
-| **Whiteboards** | Built in | [Removed from database graphs](https://github.com/logseq/docs/blob/master/db-version-changes.md) |
-| **MCP** | Read and write, per-agent approval and undo | Read and write, [no property edits yet](https://github.com/logseq/docs/blob/master/db-version.md#mcp-server) |
-| **Scripting** | Python and Rust SDKs | JavaScript plugin API, CLI |
-| **Encrypted sync** | Free, server included | [Paid](https://github.com/logseq/docs/blob/master/db-version.md#sync), or self-hosted |
-| **License** | Apache-2.0 | AGPL-3.0 |
-| **Mobile and web** | Not yet | Yes |
-| **Plugins** | [Early](docs/plugins.md) | Large ecosystem |
+| App | Native, GPU-drawn Rust | [Electron](https://github.com/logseq/logseq/blob/master/resources/package.json) |
+| Math | Typst | [KaTeX](https://github.com/logseq/logseq/blob/master/package.json) |
+| Whiteboard | Built in | [Removed](https://github.com/logseq/docs/blob/master/db-version-changes.md) |
+| Page export | PDF, PDF/A-2b, Markdown | [Text, OPML, HTML, PNG](https://github.com/logseq/docs/blob/master/pages/Export.md) |
+| Agents (MCP) | Ask first, visible cursor, own undo; full block trees, properties and tasks | [Shared undo; nested blocks and property edits to do](https://github.com/logseq/docs/blob/master/db-version.md#mcp-server) |
+| Encrypted sync | Free, self-hosted | [Paid, or self-hosted](https://github.com/logseq/docs/blob/master/db-version.md#sync) |
+| Web and mobile | Not yet | [Yes](https://github.com/logseq/logseq#-database-version) |
+| License | Apache-2.0 | AGPL-3.0 |
 
-<sub>Checked against Logseq 2.0.4 in December 2026. Something out of date? [Open an issue](https://github.com/stokker-technologies/kastalia/issues).</sub>
+<sub>Logseq 2.0.4, from its own repository and docs, December 2026.</sub>
 
-## Contributing
+## Install
+
+Get the [latest release](https://github.com/stokker-technologies/kastalia/releases/latest). The Windows setup, the macOS app and the AppImage update themselves.
+
+| | |
+| --- | --- |
+| **Windows** x86_64 | `-setup.exe`, `.msi` or `.zip` |
+| **macOS** 11+, Apple Silicon and Intel | `.dmg` or `.tar.gz` |
+| **Linux** x86_64 and arm64 | `.AppImage`, `.deb`, `.rpm` or `.tar.gz` |
+
+Every file is attested: [verify a download](SECURITY.md#verifying-releases).
+
+## Build
+
+With [mise](https://mise.jdx.dev) and your [platform's build tools](CONTRIBUTING.md#development-setup):
 
 ```sh
 mise install
-mise run dev
+mise run dev  # the graph in these screenshots
 ```
 
-That builds Kastalia and opens the notebook in these screenshots. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [architecture](docs/architecture.md).
+[Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
 
-## License
-
-[Apache-2.0](LICENSE), by [Stokker Technologies](https://stokkertechnologies.ch). Named after the spring at Delphi where poets went to drink, and the scholars' province in Hesse's *The Glass Bead Game*.
+<sub>Named after the Castalian spring at Delphi. Built from scratch by [Stokker Technologies](https://stokkertechnologies.ch), [Apache-2.0](LICENSE); see [NOTICE](NOTICE) for trademarks.</sub>
