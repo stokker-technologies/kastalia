@@ -1,0 +1,172 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+//! The `kastalia` command line.
+//!
+//! The desktop app calls [`dispatch`] first, so one program opens graphs, serves them, imports into
+//! them and lists them. The `kastalia-cli` binary is the same command line without the app: Windows
+//! installs it as `bin\kastalia.exe`, because a GUI executable has no console there, and it starts
+//! the app when asked to open a graph.
+
+/* === Modules === */
+
+mod forward;
+mod graphs;
+mod import;
+mod mcp;
+mod serve;
+mod target;
+
+/* === Re-Exports === */
+
+pub use forward::forward;
+pub use target::Target;
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+// Third Party Imports
+use clap::{Args, Parser, Subcommand};
+
+// Local Imports
+
+/* === Constants === */
+
+const GRAPHS: &str = "GRAPH is a graph's name in the app, its folder, or its graph.db. Left out, it is the default graph.
+Write ./name for a folder that shares its name with a graph or a command.";
+
+/* === Structs === */
+
+/// Opens, serves and imports Kastalia graphs.
+#[derive(Debug, Parser)]
+#[command(name = "kastalia", bin_name = "kastalia", version, after_help = GRAPHS, args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(flatten)]
+    open: Open,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args, Debug)]
+struct Open {
+    /// The graph to open in the app
+    graph: Option<PathBuf>,
+
+    /// Create the graph when it does not exist
+    #[arg(long, requires = "graph")]
+    create: bool,
+}
+
+/* === Enums === */
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Serve a graph to scripts and SDKs, without the app
+    Serve(serve::Arguments),
+
+    /// Serve a graph to AI agents over the Model Context Protocol
+    Mcp(mcp::Arguments),
+
+    /// Import a Logseq graph or a folder of Markdown files
+    Import(import::Arguments),
+
+    /// List the graphs the app knows
+    Graphs,
+}
+
+/* === Public Functions === */
+
+/// Runs the command this process was started with. Returns the graph to open in the app, `None`
+/// when none was named, or the exit code of a command that is done.
+pub fn dispatch() -> Result<Option<Target>, ExitCode> {
+    let cli = Cli::try_parse().map_err(|error| {
+        let _ = error.print();
+        ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2))
+    })?;
+    let Some(command) = cli.command else {
+        let Some(graph) = cli.open.graph else { return Ok(None) };
+        return Target::find(Some(&graph), cli.open.create).map(Some).map_err(|message| report(&message));
+    };
+    // Standard Output Carries Results and, for `mcp`, the Protocol, So Logs Go to Standard Error.
+    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    let result = match command {
+        Command::Serve(arguments) => serve::run(arguments),
+        Command::Mcp(arguments) => mcp::run(arguments),
+        Command::Import(arguments) => import::run(arguments),
+        Command::Graphs => graphs::run(),
+    };
+    Err(match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => report(&message),
+    })
+}
+
+/// This program's executable, through any link, so what is installed beside it is found. Windows
+/// keeps the plain path, because its resolved form is one that few programs accept.
+pub fn executable() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if cfg!(windows) { Ok(exe) } else { exe.canonicalize() }
+}
+
+/// Prints `message` as this program's error and returns the failure code.
+pub fn report(message: &str) -> ExitCode {
+    eprintln!("kastalia: {message}");
+    ExitCode::FAILURE
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("kastalia").chain(arguments.iter().copied()))
+    }
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_graph_opens_and_a_command_runs() {
+        let open = parse(&["notes"]).unwrap();
+        assert_eq!(open.open.graph, Some(PathBuf::from("notes")));
+        assert!(open.command.is_none());
+        assert!(matches!(parse(&["serve", "notes", "--create"]).unwrap().command, Some(Command::Serve(_))));
+        assert!(parse(&[]).unwrap().open.graph.is_none());
+    }
+
+    #[test]
+    fn help_and_version_are_never_graphs() {
+        for (flag, kind) in [("--help", clap::error::ErrorKind::DisplayHelp), ("--version", clap::error::ErrorKind::DisplayVersion)] {
+            assert_eq!(parse(&[flag]).unwrap_err().kind(), kind);
+        }
+        assert_eq!(parse(&["--bogus"]).unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn mcp_takes_a_graph_or_an_address() {
+        // `--graph` Is How `kastalia-mcp` Named It, So Agents Set Up Before Keep Working.
+        for arguments in
+            [&["mcp", "notes"][..], &["mcp", "--graph", "notes"], &["mcp"], &["mcp", "--url", "http://127.0.0.1:1", "--token", "t"]]
+        {
+            assert!(parse(arguments).is_ok(), "{arguments:?}");
+        }
+        for arguments in [&["mcp", "notes", "--url", "http://127.0.0.1:1"][..], &["mcp", "a", "--graph", "b"], &["mcp", "--token", "t"]] {
+            assert!(parse(arguments).is_err(), "{arguments:?}");
+        }
+    }
+}

@@ -15,6 +15,8 @@
 
 /* === Re-Exports === */
 
+pub use kastalia_registry::{config_dir, data_dir};
+
 /* === Imports === */
 
 // Standard Library Imports
@@ -536,38 +538,6 @@ impl Updates {
 }
 
 /* === Public Functions === */
-
-/// Where settings and themes live: `%APPDATA%\Kastalia`, or `$XDG_CONFIG_HOME/kastalia`.
-pub fn config_dir() -> PathBuf {
-    if let Some(base) = std::env::var_os("KASTALIA_CONFIG") {
-        return PathBuf::from(base);
-    }
-    if let Some(base) = std::env::var_os("APPDATA") {
-        return PathBuf::from(base).join("Kastalia");
-    }
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("kastalia")
-}
-
-/// Where new graphs and the log go: `KASTALIA_DATA`, the `KASTALIA_CONFIG` folder when only that is
-/// set, so a moved config never touches the real data, or `%APPDATA%\Kastalia`, or
-/// `$XDG_DATA_HOME/kastalia`.
-pub fn data_dir() -> PathBuf {
-    if let Some(base) = std::env::var_os("KASTALIA_DATA").or_else(|| std::env::var_os("KASTALIA_CONFIG")) {
-        return PathBuf::from(base);
-    }
-    if let Some(base) = std::env::var_os("APPDATA") {
-        return PathBuf::from(base).join("Kastalia");
-    }
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("kastalia")
-}
 
 /// Where drawn diagrams and other rebuildable files go: `KASTALIA_CACHE`, a `cache` folder in the
 /// data folder when `KASTALIA_DATA` or `KASTALIA_CONFIG` moved it, `%LOCALAPPDATA%\Kastalia\Cache`,

@@ -10,7 +10,7 @@
 
 [package]
 name = "kastalia"
-description = "Rust client for the Kastalia graph service: read and edit graphs open in the app or served by kastalia-serve."
+description = "Rust client for the Kastalia graph service: read and edit graphs open in the app or served by kastalia serve."
 readme = "README.md"
 keywords = ["outliner", "notes", "graph", "sdk"]
 categories = ["api-bindings"]

@@ -202,7 +202,7 @@ release. No account with us, and your notes stay on machines you control.
 - **PDF Export**: File > Export > Page as PDF… opens a dialog to pick the page and writes it as PDF or PDF/A-2b through Typst, with blocks as paragraphs, D2 diagrams as vector art, the app's fonts and no network; Settings picks a Typst template (a `.typ` file or a folder with images and fonts).
 - **Open Property Model**: Pages and blocks are both nodes with typed properties (text, number, checkbox, date, node).
 - **SDKs**: Rust and Python clients that read and edit graphs over a local gRPC service.
-- **MCP Server**: `kastalia-mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in View > Panels > Agent Edits, which also shows how to pair an agent.
+- **MCP Server**: `kastalia mcp` gives AI agents search, reading and editing tools, with their own undo history. The app asks before an agent's first edit, shows agents' cursors and changes in their colour, and lists them in View > Panels > Agent Edits, which also shows how to pair an agent.
 - **Updates**: The app checks for new releases on launch and every hour, downloads and verifies them in the background, and installs them on restart or quit (the Windows setup, the macOS app and the AppImage; packages link to the download); Help > Check for Updates… asks at once. The feed is configurable for self-hosted builds ([docs/updates.md](docs/updates.md)).
 
 The screenshots show the [showcase graph](assets/showcase), which `mise run dev` opens, and
@@ -297,7 +297,7 @@ attestation; see [SECURITY.md](SECURITY.md#verifying-releases) to check a downlo
 
 ## SDKs
 
-The app serves the graph it has open to scripts and agents over gRPC, and `kastalia-serve <graph>`
+The app serves the graph it has open to scripts and agents over gRPC, and `kastalia serve <graph>`
 does the same without the app (`--create` makes a new graph). Clients for [Rust](sdk/rust) and
 [Python](sdk/python), installed from this repository as their READMEs show, read pages, search,
 follow backlinks, watch changes and make edits that show in the app at once and undo separately
@@ -311,9 +311,9 @@ with kastalia.connect("path/to/graph", principal="agent:notes") as graph:
     page = graph.create_page("Reading List", [kastalia.Outline("Books", ["The Odyssey"])])
 ```
 
-See [docs/sdk.md](docs/sdk.md).
+See [docs/sdk.md](docs/sdk.md), and [docs/cli.md](docs/cli.md) for every command.
 
-AI agents use the graph through `kastalia-mcp --graph <folder>`, an MCP server over stdio or
+AI agents use the graph through `kastalia mcp <graph>`, an MCP server over stdio or
 streamable HTTP; see [docs/mcp.md](docs/mcp.md).
 
 ## Quick Start

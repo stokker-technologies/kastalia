@@ -9,7 +9,7 @@
 
 //! Rust client for the Kastalia graph service.
 //!
-//! A graph is served by the desktop app while it has the graph open, or by `kastalia-serve`
+//! A graph is served by the desktop app while it has the graph open, or by `kastalia serve`
 //! without the app. Either writes `graph.db.endpoint` beside the graph with its address and token,
 //! so [`Client::connect`] needs only the graph's folder. Edits are made for the client's principal
 //! (`agent:sdk` unless [`Connect::principal`] names another): they enter the graph's history and

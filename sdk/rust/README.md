@@ -1,7 +1,7 @@
 # Kastalia Rust SDK
 
 `kastalia` reads and edits Kastalia graphs from Rust, through the graph service that the desktop
-app runs for the graph it has open, or that `kastalia-serve` runs without the app.
+app runs for the graph it has open, or that `kastalia serve` runs without the app.
 
 ## Install
 
@@ -16,7 +16,7 @@ tokio = { version = "1", features = ["macros", "rt"] }
 ## Quick Start
 
 A client talks to the server of one graph: the app serves the graph it has open, and
-`kastalia-serve <graph folder> --create` serves one without the app. Pass the graph's folder; the
+`kastalia serve <graph folder> --create` serves one without the app. Pass the graph's folder; the
 app shows it in View > Panels > Agent Edits under Pair an Agent.
 
 ```rust,no_run

@@ -148,7 +148,7 @@ impl Config {
     }
 
     /// Settings for a server that keeps nothing on disk and serves only the graphs attached to it,
-    /// such as `kastalia-serve`'s.
+    /// such as `kastalia serve`'s.
     pub fn memory(name: &str) -> Self {
         Self {
             data: PathBuf::new(),
@@ -201,7 +201,7 @@ fn backup_settings(
     let keep = get("KASTALIA_BACKUP_KEEP").or(file.keep);
     if recipients.is_empty() {
         if target.is_some() || interval.is_some() || keep.is_some() {
-            return Err("backups need KASTALIA_BACKUP_RECIPIENTS; make a key with `kastalia-server backup-key`".to_owned());
+            return Err("backups need KASTALIA_BACKUP_RECIPIENTS; make a key with `kastalia-server backup key`".to_owned());
         }
         return Ok(None);
     }

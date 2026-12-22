@@ -24,10 +24,6 @@ publish.workspace = true
 name = "kastalia-server"
 path = "src/main.rs"
 
-[[bin]]
-name = "kastalia-serve"
-path = "src/bin/serve.rs"
-
 # === Dependencies === #
 
 [dependencies]
@@ -48,6 +44,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 # Utilities
+clap = { workspace = true }
 sha2 = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

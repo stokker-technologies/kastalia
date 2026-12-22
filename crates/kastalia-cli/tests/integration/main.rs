@@ -1,0 +1,151 @@
+/* ***
+ *
+ * kastalia
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * ***
+ */
+
+// The command line run as a person or an agent runs it, with its own config folder.
+
+/* === Imports === */
+
+// Standard Library Imports
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
+
+// Third Party Imports
+use serde_json::{Value, json};
+
+/* === Constants === */
+
+const KASTALIA: &str = env!("CARGO_BIN_EXE_kastalia-cli");
+const OLD_MCP: &str = env!("CARGO_BIN_EXE_kastalia-mcp");
+const OLD_SERVE: &str = env!("CARGO_BIN_EXE_kastalia-serve");
+
+/* === Structs === */
+
+/// `kastalia serve` or its old name, stopped by closing its standard input.
+struct Served(Child);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/* === Private Functions === */
+
+fn command(program: &str, config: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env("KASTALIA_CONFIG", config).env_remove("KASTALIA_DATA");
+    command
+}
+
+fn run(config: &Path, arguments: &[&str]) -> Output {
+    command(KASTALIA, config).args(arguments).output().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn serve(program: &str, config: &Path, arguments: &[&str]) -> Served {
+    let mut child = command(program, config)
+        .args(arguments)
+        .env("KASTALIA_SERVE_STDIN", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut address = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    let served = Served(child);
+    assert!(address.starts_with("http://127.0.0.1:"), "{address:?}");
+    served
+}
+
+/// The tools an agent is offered when it starts `program` with `arguments`.
+fn tools(program: &str, config: &Path, arguments: &[&str]) -> Vec<String> {
+    fn answer(output: &mut BufReader<ChildStdout>) -> Value {
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    let mut child = command(program, config).args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let client = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } });
+    writeln!(input, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": client })).unwrap();
+    answer(&mut output);
+    writeln!(input, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).unwrap();
+    writeln!(input, "{}", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+    let listed = answer(&mut output);
+    drop(input);
+    child.wait().unwrap();
+    listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+}
+
+/* === Tests === */
+
+#[test]
+fn help_and_version_print_and_open_nothing() {
+    let config = tempfile::tempdir().unwrap();
+    let help = run(config.path(), &["--help"]);
+    assert!(help.status.success());
+    for name in ["serve", "mcp", "import", "graphs"] {
+        assert!(text(&help.stdout).contains(name), "{}", text(&help.stdout));
+    }
+    let version = run(config.path(), &["--version"]);
+    assert_eq!(text(&version.stdout).trim(), format!("kastalia {}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(std::fs::read_dir(config.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_mistyped_command_makes_no_graph() {
+    let config = tempfile::tempdir().unwrap();
+    let output = command(KASTALIA, config.path()).current_dir(config.path()).arg("sevre").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).contains("no graph is named sevre"), "{}", text(&output.stderr));
+    assert_eq!(std::fs::read_dir(config.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_graph_is_imported_listed_and_served_by_name() {
+    let config = tempfile::tempdir().unwrap();
+    let notes = config.path().join("vault");
+    std::fs::create_dir(&notes).unwrap();
+    std::fs::write(notes.join("Reading List.md"), "- The Odyssey\n").unwrap();
+    let folder = config.path().join("graphs").join("notes");
+    let folder = folder.to_str().unwrap();
+
+    let refused = run(config.path(), &["import", notes.to_str().unwrap(), folder]);
+    assert!(!refused.status.success() && !Path::new(folder).exists());
+    let imported = run(config.path(), &["import", notes.to_str().unwrap(), folder, "--create"]);
+    assert!(imported.status.success(), "{}", text(&imported.stderr));
+    assert!(text(&imported.stdout).starts_with("Imported 1 blocks"), "{}", text(&imported.stdout));
+
+    let database = Path::new(folder).join("graph.db");
+    let list = format!("default = \"Notes\"\n[[graph]]\nname = \"Notes\"\npath = '{}'\n", database.display());
+    std::fs::write(config.path().join("graphs.toml"), list).unwrap();
+    let listed = text(&run(config.path(), &["graphs"]).stdout);
+    assert!(listed.starts_with("Notes  ") && listed.trim_end().ends_with("(default)"), "{listed}");
+
+    let _served = serve(KASTALIA, config.path(), &["serve", "notes"]);
+    let all = tools(KASTALIA, config.path(), &["mcp"]);
+    let reading = tools(KASTALIA, config.path(), &["mcp", "Notes", "--read-only"]);
+    assert!(!reading.is_empty() && reading.len() < all.len(), "{reading:?} {all:?}");
+}
+
+/// Agents set up before `kastalia mcp` start `kastalia-mcp --graph <folder>`.
+#[test]
+fn the_old_programs_still_work() {
+    let config = tempfile::tempdir().unwrap();
+    let folder = config.path().join("graph");
+    let folder = folder.to_str().unwrap();
+    let _served = serve(OLD_SERVE, config.path(), &[folder, "--create"]);
+    assert!(!tools(OLD_MCP, config.path(), &["--graph", folder, "--principal", "agent:claude-code"]).is_empty());
+}

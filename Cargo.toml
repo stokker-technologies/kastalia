@@ -30,6 +30,7 @@ publish = false
 # Local
 kastalia-bibliography = { path = "crates/kastalia-bibliography" }
 kastalia-blobs = { path = "crates/kastalia-blobs" }
+kastalia-cli = { path = "crates/kastalia-cli" }
 kastalia-crypto = { path = "crates/kastalia-crypto" }
 kastalia-diagram = { path = "crates/kastalia-diagram" }
 kastalia-domain = { path = "crates/kastalia-domain" }
@@ -96,6 +97,7 @@ tracing = { version = "0.1.44", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 # Utilities
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 lru = { version = "0.19.2", default-features = false }
 # Update Signatures Are Minisign, as cargo-packager's Signer Writes Them; minisign Signs Only in Tests.

@@ -37,8 +37,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Nothing serves the graph: open it in the app, or run `kastalia-serve` on it.
-    #[error("nothing serves the graph at {}; open it in the app or run `kastalia-serve` on it", path.display())]
+    /// Nothing serves the graph: open it in the app, or run `kastalia serve` on it.
+    #[error("nothing serves the graph at {}; open it in the app or run `kastalia serve` on it", path.display())]
     NotServed { path: PathBuf },
 
     /// The endpoint file could not be read.

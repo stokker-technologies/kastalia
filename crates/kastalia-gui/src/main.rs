@@ -187,33 +187,6 @@ pub(crate) fn open(path: PathBuf, remotes: Option<&[kastalia_registry::Remote]>)
     Ok(workspace)
 }
 
-/// The flag that imports an outline folder into a graph and exits, so tools such as
-/// `tools/scripts/showcase.py` can seed the showcase graph with the app they then start.
-const IMPORT_FLAG: &str = "--import-outline";
-
-/// Imports the outline folder `source` into the graph at `target`, creating it when missing.
-fn import_outline(target: Option<PathBuf>, source: Option<PathBuf>) -> ExitCode {
-    let (Some(target), Some(source)) = (target, source) else {
-        eprintln!("usage: kastalia {IMPORT_FLAG} <graph.db> <outline folder>");
-        return ExitCode::FAILURE;
-    };
-    let result = open(target, None).map_err(|error| error.to_string()).and_then(|mut workspace| {
-        let report = kastalia_import::import_outline(&mut workspace, &source).map_err(|error| error.to_string())?;
-        workspace.close().map_err(|error| error.to_string())?;
-        Ok(report)
-    });
-    match result {
-        Ok(report) => {
-            println!("{}", report.summary());
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("kastalia: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 /// The system allocator, counting what a Typst worker holds so a snippet cannot exhaust memory.
 #[global_allocator]
 static ALLOCATOR: kastalia_math::snippet::Limited = kastalia_math::snippet::Limited;
@@ -237,16 +210,16 @@ fn main() -> ExitCode {
     if let Some(code) = kastalia_export::worker::dispatch() {
         return code;
     }
-    if std::env::args_os().nth(1).is_some_and(|argument| argument == IMPORT_FLAG) {
-        let mut arguments = std::env::args_os().skip(2).map(PathBuf::from);
-        return import_outline(arguments.next(), arguments.next());
-    }
+    let target = match kastalia_cli::dispatch() {
+        Ok(target) => target,
+        Err(code) => return code,
+    };
     logging();
     // An Update Staged Before an Unclean Exit Goes In First; the New Version Then Starts Instead.
     if updates::install_pending() {
         return ExitCode::SUCCESS;
     }
-    let (path, graph_name, remotes) = database();
+    let (path, graph_name, remotes) = database(target);
     let workspace = match open(path, remotes.as_deref()) {
         Ok(workspace) => workspace,
         Err(error) => {
@@ -349,10 +322,13 @@ fn logging() {
     }));
 }
 
-/// The graph to open and its name: the first argument or `KASTALIA_DB`, opened without registering
-/// it, else the registered graph last opened, the first registered one, or a new one.
-fn database() -> (PathBuf, String, Option<Vec<kastalia_registry::Remote>>) {
-    if let Some(path) = std::env::args_os().nth(1).or_else(|| std::env::var_os("KASTALIA_DB")) {
+/// The graph to open and its name: `target`, the one named on the command line, or `KASTALIA_DB`, neither
+/// of which is registered by opening it, else the registered graph last opened, the first registered one, or a new one.
+fn database(target: Option<kastalia_cli::Target>) -> (PathBuf, String, Option<Vec<kastalia_registry::Remote>>) {
+    if let Some(target) = target {
+        return (target.path, target.name, target.registered.map(|graph| graph.remotes));
+    }
+    if let Some(path) = std::env::var_os("KASTALIA_DB") {
         let path = PathBuf::from(path);
         let name = kastalia_registry::name_for(&path);
         return (path, name, None);

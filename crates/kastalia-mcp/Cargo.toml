@@ -20,10 +20,6 @@ publish.workspace = true
 
 # === Package Targets === #
 
-[[bin]]
-name = "kastalia-mcp"
-path = "src/bin/mcp.rs"
-
 # === Features === #
 
 # === Dependencies === #
@@ -38,7 +34,6 @@ kastalia = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 # Utilities
 time = { workspace = true }
@@ -57,7 +52,7 @@ serde_json = { workspace = true }
 # Concurrency
 
 # Async
-tokio = { workspace = true, features = ["macros", "net", "signal"] }
+tokio = { workspace = true, features = ["macros", "net"] }
 tokio-util = { workspace = true }
 
 # Networking

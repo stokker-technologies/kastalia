@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is twenty-seven crates with dependencies pointing down the list, plus the client and plugin SDKs in `sdk/`.
+Kastalia is twenty-eight crates with dependencies pointing down the list, plus the client and plugin SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -24,10 +24,11 @@ Kastalia is twenty-seven crates with dependencies pointing down the list, plus t
 | `kastalia-diagram` | D2 diagrams for ```` ```d2 ```` blocks: drawn to themed SVG in a worker process, cached, and turned into images |
 | `kastalia-import` | Readers for other outliners' graphs, starting with Logseq DB graphs, and the neutral outline they read into |
 | `kastalia-transport` | Peer transport for graph sync over iroh |
-| `kastalia-engine` | The call-level `Graph` API over a workspace, the gRPC `GraphServer` and its host queue, and the headless `kastalia-serve` binary |
+| `kastalia-engine` | The call-level `Graph` API over a workspace, and the gRPC `GraphServer` and its host queue |
 | `kastalia-plugins` | Plugin manifests and, with the optional `runtime` feature, local packages, device grants and Harmos guests ([plugins](plugins.md)) |
 | `kastalia-server` | The sync server: accounts signed in with one-time codes, device tokens, and graphs hosted per account over gRPC and gRPC-Web ([server.md](server.md)) |
-| `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: the `kastalia-mcp` binary (stdio or streamable HTTP) and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
+| `kastalia-mcp` | MCP tools and page resources for agents, as a client of the graph service: stdio and streamable HTTP servers, and `AgentRoutes`, the `/mcp` route the app's embedded server mounts with a token per agent |
+| `kastalia-cli` | The `kastalia` command line: `serve`, `mcp`, `import` and `graphs`, and finding the graph a command names ([Command Line](cli.md)) |
 | `kastalia-update` | Self-update: the signed release feed, minisign checks while downloading, telling installs apart and replacing the app in place ([Updates](updates.md)) |
 | `kastalia-update-helper` | The separate executable that applies an update |
 | `kastalia-gui` | The `kastalia` binary: GPUI views, themes and settings, and no graph state of its own |
@@ -532,7 +533,7 @@ for a missing node. SQLite retains the complete operation log for deduplication 
 
 `kastalia-engine` serves a graph over gRPC on a loopback port for scripts, agents and the SDKs
 (`sdk/rust`, `sdk/python`). Each call is a job for whoever owns the workspace: the app's GUI loop
-for the graph it has open, or the thread `kastalia-serve` runs. Edits commit through the workspace
+for the graph it has open, or the thread `kastalia serve` runs. Edits commit through the workspace
 for the caller's principal, so they show in the app at once and only that principal's undo takes
 them back. A workspace opened for writing holds `graph.db.lock`, so one process writes a graph.
 [docs/sdk.md](sdk.md) describes the service and the SDKs, [docs/mcp.md](mcp.md) the MCP server

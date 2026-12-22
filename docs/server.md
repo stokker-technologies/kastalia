@@ -26,7 +26,7 @@ flag) that owns graphs and signed-in devices.
   app shows those as locked. Settings > Server shows your own account id and, under People, the id
   of everyone you share graphs with, and the server logs the id of every new account. Names do not
   work in `KASTALIA_ADMINS`, because people choose their own.
-- **Invites.** An operator mints an invite code (in the app, or `kastalia-server invite --name Ana`).
+- **Invites.** An operator mints an invite code (in the app, or `kastalia-server account invite --name Ana`).
   Redeeming it creates a new account. Invites work once, for 7 days.
 - **Another device.** A signed-in device mints a pairing code (10 minutes) that signs another
   device in to the same account. Or the new device asks to sign in and shows a short code, and a
@@ -113,12 +113,13 @@ caller shares graphs with) and `ListShareCodes` (the caller's live share codes) 
 
 ### Commands
 
-The binary also manages accounts from the same data folder, while the server runs or not:
+The program also manages accounts from the same data folder, while the server runs or not. The names
+from before these (`invite`, `accounts`, `pair`, `backup-key`, `backups` and `restore`) still work:
 
 ```sh
-docker exec kastalia kastalia-server invite --name Ana      # a code that creates Ana's account
-docker exec kastalia kastalia-server accounts               # ids, names and roles
-docker exec kastalia kastalia-server pair <account id>      # signs a device in to that account
+docker exec kastalia kastalia-server account invite --name Ana      # a code that creates Ana's account
+docker exec kastalia kastalia-server account list                   # ids, names and roles
+docker exec kastalia kastalia-server account pair <account id>      # signs a device in to that account
 ```
 
 ### Backups
@@ -129,7 +130,7 @@ seals them to the recipients and writes them to the target, with each stored fil
 The server holds only public keys, so neither it nor the bucket can read the backups.
 
 ```sh
-kastalia-server backup-key        # prints a secret (keep it offline) and its recipient
+kastalia-server backup key        # prints a secret (keep it offline) and its recipient
 ```
 
 | Variable | `[backup]` key | Default | Meaning |
@@ -144,10 +145,10 @@ guards against mistakes; use another volume or a bucket. `GET /backupz` reports 
 the last error after it and `overdue` once two intervals pass without one; `/healthz` never
 depends on it, so a late backup restarts nothing.
 
-`kastalia-server backup` runs one now and `kastalia-server backups` lists them. To restore, start
+`kastalia-server backup` runs one now and `kastalia-server backup list` lists them. To restore, start
 with an empty data folder, the same backup settings and `KASTALIA_BACKUP_SECRET`: `serve` restores
 the newest backup before it opens, which works on hosts without a shell, and
-`kastalia-server restore [<archive>]` does it by hand. Every file is checked against the archive's
+`kastalia-server backup restore [<archive>]` does it by hand. Every file is checked against the archive's
 manifest before it lands.
 
 ## Upgrading to End-to-End Encrypted Sync

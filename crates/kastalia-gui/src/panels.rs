@@ -41,9 +41,6 @@ use kastalia_domain::{NodeId, toc};
 /// The right sidebar's width.
 const RIGHT_WIDTH: f32 = 400.;
 
-/// The MCP server's executable, without the platform's suffix.
-const MCP: &str = "kastalia-mcp";
-
 /// The principal a paired agent edits as unless the person names it; it shows as "Assistant".
 const PAIRED: &str = "agent:assistant";
 
@@ -58,7 +55,7 @@ const CLAUDE_CODE: &str = "agent:claude-code";
 
 /// What to give an agent so it reaches the open graph: a Claude Code command and an `mcpServers`
 /// configuration that most other agents read, either for the app's MCP endpoint or for the
-/// `kastalia-mcp` command that agents start themselves.
+/// `kastalia mcp` command that agents start themselves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairing {
     pub claude_code: String,
@@ -90,16 +87,16 @@ impl Pairing {
         }
     }
 
-    /// The pairing for the graph in `folder`, for agents that start the MCP server with `command`.
+    /// The pairing for the graph in `folder`, for agents that start `command`, the `kastalia` program.
     pub fn stdio(command: &str, folder: &Path) -> Self {
         let folder = folder.display().to_string();
         let claude_code =
-            format!("claude mcp add --scope user kastalia -- {} --graph {} --principal agent:claude-code", quote(command), quote(&folder));
+            format!("claude mcp add --scope user kastalia -- {} mcp {} --principal agent:claude-code", quote(command), quote(&folder));
         let json = serde_json::json!({
             "mcpServers": {
                 "kastalia": {
                     "command": command,
-                    "args": ["--graph", folder, "--principal", PAIRED],
+                    "args": ["mcp", folder, "--principal", PAIRED],
                 }
             }
         });
@@ -286,7 +283,7 @@ impl Outliner {
     }
 
     /// How to pair an agent with the open graph, with the configuration to copy: a token for the
-    /// app's MCP endpoint, or the `kastalia-mcp` command for agents that only start commands.
+    /// app's MCP endpoint, or the `kastalia mcp` command for agents that only start commands.
     fn render_pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let folder = self.workspace.path().and_then(Path::parent).map(Path::to_path_buf);
@@ -294,7 +291,7 @@ impl Outliner {
         let url = server.and_then(|server| server.mcp_url());
         let paired = server.and_then(|server| server.paired_agents().ok()).unwrap_or_default();
         let fresh = self.agent_token.clone().zip(url.clone()).map(|((principal, token), url)| (principal, Pairing::http(&url, &token)));
-        let stdio = folder.as_deref().map(|folder| Pairing::stdio(&mcp_command(), folder));
+        let stdio = folder.as_deref().map(|folder| Pairing::stdio(&command(), folder));
         let text = |content: &str| div().text_size(ui(13.)).text_color(palette.ink).child(content.to_owned());
         let note = |content: &str| div().text_size(ui(12.)).text_color(palette.faint).child(content.to_owned());
         let step = |number: usize, content: &str| {
@@ -363,7 +360,7 @@ impl Outliner {
                     stack
                         .child(snippet("pair-json", "Claude Desktop and Agents That Start a Command", pairing.json, &palette, cx))
                         .child(note(
-                            "Claude Desktop: Settings > Developer > Edit Config. This starts kastalia-mcp for this graph and needs no token. Change \
+                            "Claude Desktop: Settings > Developer > Edit Config. This starts `kastalia mcp` for this graph and needs no token. Change \
                              agent:assistant to the agent's name, such as agent:desktop, to tell agents apart here. Add --read-only to let it read \
                              but never change the graph. docs/mcp.md has every option.",
                         ))
@@ -375,14 +372,15 @@ impl Outliner {
 
 /* === Public Functions === */
 
-/// The command that starts the MCP server: the copy installed beside the app when there is one, so
-/// agents find it without it being on the `PATH`, otherwise its bare name.
-pub fn mcp_command() -> String {
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(format!("{MCP}{}", std::env::consts::EXE_SUFFIX))));
-    match beside.filter(|path| path.is_file()) {
-        Some(path) => path.display().to_string(),
-        None => MCP.to_owned(),
+/// The `kastalia` program agents start, by its full path so it need not be on the `PATH`: the
+/// AppImage, the console program Windows installs in `bin`, or this executable.
+pub fn command() -> String {
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        return image.to_string_lossy().into_owned();
     }
+    let Ok(exe) = kastalia_cli::executable() else { return "kastalia".to_owned() };
+    let console = exe.with_file_name("bin").join("kastalia.exe");
+    if cfg!(windows) && console.is_file() { console } else { exe }.display().to_string()
 }
 
 /* === Private Functions === */
@@ -428,16 +426,16 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn pairing_names_the_graph_folder_and_quotes_spaces() {
-        let pairing = Pairing::stdio("/opt/Kastalia App/kastalia-mcp", Path::new("/home/me/graphs/default"));
+        let pairing = Pairing::stdio("/opt/Kastalia App/kastalia", Path::new("/home/me/graphs/default"));
         assert_eq!(
             pairing.claude_code,
-            "claude mcp add --scope user kastalia -- \"/opt/Kastalia App/kastalia-mcp\" --graph /home/me/graphs/default --principal agent:claude-code"
+            "claude mcp add --scope user kastalia -- \"/opt/Kastalia App/kastalia\" mcp /home/me/graphs/default --principal agent:claude-code"
         );
         let json: serde_json::Value = serde_json::from_str(&pairing.json).unwrap();
         let server = &json["mcpServers"]["kastalia"];
-        assert_eq!(server["command"], "/opt/Kastalia App/kastalia-mcp");
+        assert_eq!(server["command"], "/opt/Kastalia App/kastalia");
         let args: Vec<&str> = server["args"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
-        assert_eq!(args, ["--graph", "/home/me/graphs/default", "--principal", PAIRED]);
+        assert_eq!(args, ["mcp", "/home/me/graphs/default", "--principal", PAIRED]);
     }
 
     #[::core::prelude::v1::test]
@@ -455,8 +453,8 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn windows_paths_stay_valid_json() {
-        let pairing = Pairing::stdio(r"C:\Program Files\Kastalia\kastalia-mcp.exe", Path::new(r"C:\Users\me\graphs\default"));
+        let pairing = Pairing::stdio(r"C:\Program Files\Kastalia\bin\kastalia.exe", Path::new(r"C:\Users\me\graphs\default"));
         let json: serde_json::Value = serde_json::from_str(&pairing.json).unwrap();
-        assert_eq!(json["mcpServers"]["kastalia"]["command"], r"C:\Program Files\Kastalia\kastalia-mcp.exe");
+        assert_eq!(json["mcpServers"]["kastalia"]["command"], r"C:\Program Files\Kastalia\bin\kastalia.exe");
     }
 }

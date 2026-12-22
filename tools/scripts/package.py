@@ -50,9 +50,13 @@ from pathlib import Path
 
 CRATE = "kastalia-gui"
 CRATE_DIR = Path("crates") / CRATE
-# Command-line tools shipped beside the app, by crate and binary: the headless graph service and the
-# MCP server for agents.
-TOOLS = [("kastalia-server", "kastalia-serve"), ("kastalia-mcp", "kastalia-mcp")]
+# Programs shipped beside the app, by crate and binary: the old names of `kastalia serve` and
+# `kastalia mcp`, which pass their arguments on so agents set up before keep working.
+TOOLS = [("kastalia-cli", "kastalia-serve"), ("kastalia-cli", "kastalia-mcp")]
+# The command line Windows installs as bin/kastalia.exe, because the app's own executable has no
+# console there. Elsewhere the app is the command line too.
+CONSOLE = "kastalia-cli"
+CONSOLE_PATH = "bin/kastalia.exe"
 # Programs only Windows ships beside the app: the helper that swaps a staged update into the install
 # folder once the app has exited (docs/updates.md).
 WINDOWS_TOOLS = [("kastalia-update-helper", "kastalia-update-helper")]
@@ -285,7 +289,7 @@ def build(target: str, release: Path, binary: str, pack: Pack) -> None:
     targets = MAC_TARGETS if target == UNIVERSAL else [target]
     if shutil.which("rustup"):
         run(["rustup", "target", "add", *targets])
-    packages = [arg for crate, _ in [(CRATE, binary), *tool_crates(os_name(target))] for arg in ("-p", crate)]
+    packages = [arg for crate in dict.fromkeys([CRATE, *(crate for crate, _ in tool_crates(os_name(target)))]) for arg in ("-p", crate)]
     for triple in targets:
         run(["cargo", "build", "--locked", "--release", *packages, "--target", triple], pack.build_environment())
     if target == UNIVERSAL:
@@ -329,6 +333,8 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         {**item, "src": str(STAGED.resolve()) if item.get("target") == PACK_FOLDER else absolute(item["src"])} if isinstance(item, dict) else absolute(item)
         for item in config.get("resources", [])
     ]
+    if os_name(target) == "windows":
+        config["resources"].append({"src": str((release / f"{CONSOLE}.exe").resolve()), "target": CONSOLE_PATH})
     images = {key: str(pack.file(path)) for key, path in pack.installer_images().items()}
     if images:
         config["nsis"] = {**config.get("nsis", {}), **images}
@@ -426,6 +432,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
         with zipfile.ZipFile(PACKAGE / f"{stem}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
             for name in [binary, *tools(system)]:
                 archive.write(release / f"{name}.exe", f"{stem}/{name}.exe")
+            archive.write(release / f"{CONSOLE}.exe", f"{stem}/{CONSOLE_PATH}")
             for path in sorted(NOTICES.iterdir()):
                 archive.write(path, f"{stem}/notices/{path.name}")
             for folder, name in [(STAGED, PACK_FOLDER), (WELCOME, "welcome"), (WHATS_NEW, "whats-new")]:

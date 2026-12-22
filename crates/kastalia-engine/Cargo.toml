@@ -10,7 +10,7 @@
 
 [package]
 name = "kastalia-engine"
-description = "Access to a Kastalia graph and the gRPC graph service the app and kastalia-serve expose to SDKs."
+description = "Access to a Kastalia graph and the gRPC graph service the app and `kastalia serve` expose to SDKs."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
