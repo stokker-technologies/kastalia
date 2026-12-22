@@ -6,6 +6,10 @@
 #
 # ***
 
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["pillow>=11"]
+# ///
 """Seeds the showcase graph, runs the dev app on it and photographs it for the README.
 
 The showcase graph's source is the outline folder `assets/showcase`. Seeding copies it with every
@@ -98,6 +102,8 @@ class Scene:
     steps: tuple[str, ...]
     # Steps after the screenshot, which put the view back for the next scene.
     after: tuple[str, ...] = ()
+    # The part of the window kept, as left, top, right and bottom in logical pixels; all of it by default.
+    crop: tuple[int, int, int, int] | None = None
 
 
 def version() -> str:
@@ -112,9 +118,9 @@ def page(title: str) -> tuple[str, ...]:
 
 
 SCENES = (
-    Scene("journals", ("key escape", "key alt-1")),
+    Scene("journals", ("key escape", "key alt-1"), crop=(485, 85, 1215, 575)),
     Scene("project", page("Parnassus Stations")),
-    Scene("math", page("Fourier Transform")),
+    Scene("math", page("Fourier Transform"), crop=(485, 320, 1215, 885)),
     Scene("formatting", page("Formatting")),
     Scene("drawing", page("Delphi Trip")),
     # The drawing block sits at the middle of the Delphi Trip page; clicking it opens its tools.
@@ -122,9 +128,10 @@ SCENES = (
         "whiteboard",
         (*page("Delphi Trip"), "click 860 400", "wait 800", "click id:expand", "wait 800", "click id:zoom-in"),
         ("key escape", "key escape"),
+        crop=(250, 0, 1190, 660),
     ),
     # Clicking the D2 diagram on the project page edits it: its source above, the drawing below.
-    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",)),
+    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",), crop=(515, 446, 1210, 891)),
     Scene(
         "export",
         (
@@ -140,20 +147,32 @@ SCENES = (
             "click label:PDF/A-2b",
         ),
         ("@pdf",),
+        crop=(503, 91, 943, 616),
     ),
     Scene("telemetry", page("Telemetry")),
     # A table query and a list query, then the table query edited: its source above, live results below.
     Scene("queries", page("Open Work")),
-    Scene("query-editing", (*page("Open Work"), "click 700 280", "wait 800"), ("key escape",)),
+    Scene(
+        "query-editing",
+        (*page("Open Work"), "click 700 280", "wait 800"),
+        ("key escape",),
+        crop=(515, 262, 1215, 748),
+    ),
     Scene("tag", page("book")),
     Scene("tasks", ("key escape", "key alt-6")),
     Scene("pages", ("key escape", "key alt-2")),
-    Scene("graph", ("key escape", "key alt-5")),
-    Scene("agents", ("key escape", "key alt-1", "@agent", "wait 800", "key secondary-alt-b"), ("key secondary-alt-b",)),
+    Scene("graph", ("key escape", "key alt-5"), crop=(410, 190, 1290, 780)),
+    Scene(
+        "agents",
+        ("key escape", "key alt-1", "@agent", "wait 800", "key secondary-alt-b"),
+        ("key secondary-alt-b",),
+        crop=(290, 62, 1440, 692),
+    ),
     Scene(
         "server",
         ("key escape", "key alt-1", "wait 500", "key secondary-,", "wait 800", "click label:Server"),
         ("key escape",),
+        crop=(291, 91, 1151, 715),
     ),
     # The query language's one-line form in All Pages and the Tasks view; last, as the lines stay filled.
     Scene(
@@ -378,6 +397,8 @@ def photograph(executable: Path, mcp: Path, profile: Profile, scenes: list[Scene
             driver.send("wait 2500")
             path = output / f"{scene.name}-{theme}.png"
             capture(driver, path)
+            if scene.crop:
+                crop(path, scene.crop)
             print(f"showcase: wrote {shown(path)}")
             for step in scene.after:
                 run(scene, step)
@@ -477,6 +498,16 @@ def capture(driver: Driver, path: Path) -> None:
         subprocess.run(["import", "-window", "root", str(path)], check=True)
         return
     sys.exit(f"showcase: cannot take a screenshot: {reply}")
+
+
+def crop(path: Path, box: tuple[int, int, int, int]) -> None:
+    """Keeps `box`, in logical pixels, of the window's PNG at `path`, whatever the screen's scale."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        scale = image.width / SIZE[0]
+        part = image.convert("RGB").crop(tuple(round(edge * scale) for edge in box))
+    part.save(path, optimize=True)
 
 
 class display:
