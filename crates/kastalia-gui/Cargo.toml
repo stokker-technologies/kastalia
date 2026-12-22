@@ -29,6 +29,7 @@ path = "src/main.rs"
 [features]
 default = ["media"]
 media = ["dep:kastalia-media", "dep:tempfile"]
+whisper = ["kastalia-voice/whisper"]
 # Lets an agent or a person drive the running debug app for screenshots: `GPUI_KIT_DRIVER=stdin`.
 driver = ["gpui-kit/driver"]
 

@@ -45,6 +45,18 @@ pub enum Error {
     #[error("Recordings over a minute need a shorter clip")]
     RecordingTooLong,
 
+    /// A model could not be read, verified or installed.
+    #[error("Whisper model: {0}")]
+    Model(String),
+
+    /// A model download was cancelled before publication.
+    #[error("model download cancelled")]
+    Cancelled,
+
+    /// Local recognition or communication with the worker failed.
+    #[error("Whisper worker: {0}")]
+    Worker(String),
+
     /// The provider rejected the credential.
     #[error("invalid API key: {0}")]
     InvalidKey(String),

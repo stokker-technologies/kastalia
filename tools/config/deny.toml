@@ -42,11 +42,14 @@ allow = [
   "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.93
-# iroh's Browser Support Pulls These Unlicense (Public Domain) Crates, Built Only for wasm32.
 exceptions = [
+  # iroh's Browser Support Pulls These Unlicense (Public Domain) Crates, Built Only for wasm32.
   { allow = ["Unlicense"], crate = "async_io_stream" },
   { allow = ["Unlicense"], crate = "pharos" },
   { allow = ["Unlicense"], crate = "ws_stream_wasm" },
+  # Rust bindings for the MIT-licensed whisper.cpp engine.
+  { allow = ["Unlicense"], crate = "whisper-rs" },
+  { allow = ["Unlicense"], crate = "whisper-rs-sys" },
 ]
 
 # === Bans === #
