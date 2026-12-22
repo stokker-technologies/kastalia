@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 // Third Party Imports
 use kastalia_blobs::BlobStore;
+use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::label;
 use kastalia_domain::markup::{self, InlineKind, PrefixKind, ReferenceKind, Script, Style};
 use kastalia_domain::metadata::TAGS;
@@ -389,7 +390,7 @@ fn properties(graph: &Graph, node: &Node) -> Vec<(String, String)> {
     let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (key, property) in node.visible_properties() {
         let (base, member) = key.split_once('/').map_or((key.as_str(), None), |(base, member)| (base, Some(member)));
-        if matches!(base, SCHEDULED | DEADLINE | LOGBOOK | REPEAT) {
+        if BOOKKEEPING.contains(&key.as_str()) || matches!(base, SCHEDULED | DEADLINE | LOGBOOK | REPEAT) {
             continue;
         }
         let value = match (base, member) {
@@ -585,6 +586,28 @@ mod tests {
         );
         assert_eq!(to_markdown("+ first"), "1. first");
         assert_eq!(to_markdown("#warning(title: \"Mind\")[the *gap*]"), "> [!WARNING] Mind\n> the **gap**");
+    }
+
+    #[test]
+    fn highlight_bookkeeping_is_hidden() {
+        use kastalia_domain::highlight::{self, Anchor, Color};
+
+        let mut graph = Graph::default();
+        let library = add(&mut graph, Node::page("Library", None));
+        let source = add(&mut graph, Node::block(library, "Private source text"));
+        let anchor = Anchor {
+            hash: "ab".repeat(32),
+            page: 0,
+            quads: vec![[0., 0., 20., 0., 20., 10., 0., 10.]],
+            exact: "Quoted passage".into(),
+            prefix: "before".into(),
+            suffix: "after".into(),
+        };
+        let (edit, _) = highlight::add(&graph, source, "Essay.pdf", anchor, Color::Pink).unwrap();
+        edit.commit_to(&mut graph).unwrap();
+        let book = highlight::book_page(&graph, source).unwrap();
+        let bundle = page(&graph, book, "Essay.md").unwrap();
+        assert_eq!(bundle.files[0].1, "---\ntitle: Essay\n---\n\n- Quoted passage\n  color:: pink\n");
     }
 
     #[test]

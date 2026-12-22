@@ -1235,10 +1235,15 @@ impl Workspace {
         if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == file.size) {
             return Ok(path);
         }
-        let bytes = self.blobs.get(&file.hash)?;
+        let bytes = self.file_bytes(file)?;
         std::fs::create_dir_all(&folder).map_err(kastalia_blobs::Error::from)?;
         std::fs::write(&path, bytes).map_err(kastalia_blobs::Error::from)?;
         Ok(path)
+    }
+
+    /// Reads an attachment through the configured blob store without creating a temporary copy.
+    pub fn file_bytes(&self, file: &File) -> Result<Vec<u8>> {
+        Ok(self.blobs.get(&file.hash)?)
     }
 
     /// The store that holds attached files' bytes, for viewers that need them or a local file.

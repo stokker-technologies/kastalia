@@ -1,0 +1,40 @@
+# ***
+#
+# Kastalia
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# ***
+
+# === Package === #
+
+[package]
+name = "kastalia-pdf"
+description = "PDF rendering, navigation and text selection for Kastalia."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# === Dependencies === #
+
+[dependencies]
+hayro.workspace = true
+hayro-interpret.workspace = true
+hayro-syntax.workspace = true
+kurbo.workspace = true
+roxmltree.workspace = true
+unicode-bidi.workspace = true
+unicode-normalization.workspace = true
+
+# === Dev Dependencies === #
+
+[dev-dependencies]
+pdf-writer.workspace = true
+
+# === Lints === #
+
+[lints]
+workspace = true

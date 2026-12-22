@@ -40,6 +40,7 @@ kastalia-ink = { path = "crates/kastalia-ink" }
 kastalia-media = { path = "crates/kastalia-media" }
 kastalia-math = { path = "crates/kastalia-math" }
 kastalia-mcp = { path = "crates/kastalia-mcp" }
+kastalia-pdf = { path = "crates/kastalia-pdf" }
 kastalia-plugin = { path = "sdk/plugin-rust" }
 kastalia-plugins = { path = "crates/kastalia-plugins" }
 kastalia-protocol = { path = "crates/kastalia-protocol" }
@@ -64,6 +65,15 @@ harmos-packaging = { git = "https://github.com/stokker-technologies/harmos", rev
 harmos-protocol = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-runtime = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
 harmos-storage = { git = "https://github.com/stokker-technologies/harmos", rev = "a47d4a11c5dc2a81698a49860ee65af0b55b1f44", version = "=0.1.35", default-features = false }
+
+# PDF Reader
+hayro = "0.10"
+hayro-interpret = "0.10"
+hayro-syntax = "0.10"
+kurbo = "0.13"
+pdf-writer = "0.15"
+roxmltree = "0.21"
+unicode-bidi = "0.3"
 
 # Cryptography
 # End-to-End Encryption: XChaCha20-Poly1305 Payloads, X25519 Key Wrapping, Ed25519 Signatures, Argon2id Unlock Keys (RustCrypto and dalek).

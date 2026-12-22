@@ -18,6 +18,7 @@ pub mod file_block;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixture;
 pub mod graph;
+pub mod highlight;
 pub mod index;
 pub mod label;
 pub mod layout;

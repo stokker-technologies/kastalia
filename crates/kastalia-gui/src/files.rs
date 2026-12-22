@@ -333,9 +333,15 @@ impl Outliner {
                         })),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_file(&opened, cx);
+                // A PDF in a File Block Opens in the Viewer Beside the Outline.
+                match holder {
+                    Holder::Block(block) if crate::pdf_view::is_pdf(&opened) => {
+                        this.open_pdf(block, opened.clone(), window, cx);
+                    }
+                    _ => this.open_file(&opened, cx),
+                }
             }))
             .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu, editable))
     }
@@ -525,10 +531,14 @@ impl Outliner {
     }
 
     /// Opens the file of the file block `block`, as the Open File fix on its error card does.
-    pub(crate) fn open_block_file(&mut self, block: NodeId, cx: &mut Context<Self>) {
+    pub(crate) fn open_block_file(&mut self, block: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.workspace.read(|graph| graph.node(block).and_then(file_block::file_of).cloned());
-        if let Some(file) = file {
-            self.open_file(&file, cx);
+        match file {
+            Some(file) if crate::pdf_view::is_pdf(&file) => {
+                self.open_pdf(block, file, window, cx);
+            }
+            Some(file) => self.open_file(&file, cx),
+            None => {}
         }
     }
 }
@@ -561,7 +571,15 @@ fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, 
                 }))
                 .separator()
         })
-        .item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
+        .when_some(block.filter(|_| crate::pdf_view::is_pdf(file)), |popup, block| {
+            let viewer = outliner.clone();
+            popup
+                .item(PopupMenuItem::new("Open in Viewer").on_click(move |_, window, cx| {
+                    viewer.update(cx, |this, cx| this.open_block_file(block, window, cx)).ok();
+                }))
+                .separator()
+        })
+        .item(PopupMenuItem::new(if crate::pdf_view::is_pdf(file) { "Open Externally" } else { "Open" }).on_click(move |_, _, cx| {
             open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
         }))
         .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {

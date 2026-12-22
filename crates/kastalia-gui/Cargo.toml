@@ -47,6 +47,7 @@ kastalia-engine = { workspace = true }
 kastalia-export = { workspace = true }
 kastalia-import = { workspace = true }
 kastalia-media = { workspace = true, optional = true }
+kastalia-pdf.workspace = true
 kastalia-math = { workspace = true }
 kastalia-plugins = { workspace = true, features = ["runtime"] }
 kastalia-voice = { workspace = true }

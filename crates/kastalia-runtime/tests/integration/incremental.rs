@@ -269,6 +269,45 @@ fn attached_files_survive_reopening_and_undo_keeps_their_blobs() {
 }
 
 #[test]
+fn first_highlight_and_book_page_share_one_history_step() {
+    use kastalia_domain::highlight::{self, Anchor, Color};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let page = workspace.page("Library").unwrap();
+    let bytes = b"%PDF-1.7";
+    let source = workspace.add_files(page, &[("Paper.pdf".into(), bytes.to_vec())]).unwrap()[0];
+    let file = workspace.read(|graph| graph.node(source).unwrap().files[0].clone());
+    assert_eq!(workspace.file_bytes(&file).unwrap(), bytes);
+    let anchor = Anchor {
+        hash: file.hash,
+        page: 0,
+        quads: vec![[2., 3., 8., 3., 8., 6., 2., 6.]],
+        exact: "A *literal* quote".into(),
+        prefix: String::new(),
+        suffix: String::new(),
+    };
+    let (edit, block) = workspace.read(|graph| highlight::add(graph, source, &file.name, anchor.clone(), Color::Blue)).unwrap();
+    workspace.apply(edit).unwrap();
+    let book = workspace.read(|graph| highlight::book_page(graph, source)).unwrap();
+    assert!(stored(&workspace));
+    assert!(workspace.undo().unwrap());
+    workspace.read(|graph| {
+        assert!(graph.node(block).is_none() && graph.node(book).is_none());
+        assert!(graph.node(source).is_some());
+    });
+    assert!(stored(&workspace));
+    assert!(workspace.redo().unwrap());
+    drop(workspace);
+    let reopened = Workspace::open(&path).unwrap();
+    reopened.read(|graph| {
+        assert_eq!(highlight::book_page(graph, source), Some(book));
+        assert_eq!(highlight::highlights(graph, source), [(block, anchor, Color::Blue)]);
+    });
+}
+
+#[test]
 fn exported_files_keep_their_name_and_never_overwrite() {
     let directory = tempfile::tempdir().unwrap();
     let mut workspace = Workspace::open(directory.path().join("graph.db")).unwrap();

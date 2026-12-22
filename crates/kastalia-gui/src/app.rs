@@ -300,6 +300,8 @@ pub struct Outliner {
     /// The diagram shown over the whole window, when one is.
     pub(crate) diagram_board: Option<crate::fenced::DiagramBoard>,
     pub(crate) image_board: Option<crate::image_board::ImageBoard>,
+    /// The PDF viewer beside the main column, when a PDF is open.
+    pub(crate) pdf: crate::pdf_view::PdfPane,
 
     /// Open time logs, the Tasks view's filter, and the ticker that repaints running clocks.
     pub(crate) tasks: crate::tasks::Tasks,
@@ -576,6 +578,7 @@ impl Outliner {
             sketch: None,
             diagram_board: None,
             image_board: None,
+            pdf: Default::default(),
             tasks: crate::tasks::Tasks::default(),
             _ticker: Self::start_ticker(cx),
             board_fullscreen: false,
@@ -1789,6 +1792,8 @@ impl Outliner {
         self.service = None;
         self.peers.stop();
         self.media.update(cx, |player, cx| player.close(cx));
+        // The Viewer's PDF and Highlights Belong to the Previous Graph.
+        self.pdf = Default::default();
         let previous = std::mem::replace(&mut self.workspace, workspace);
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
@@ -2089,6 +2094,8 @@ impl Render for Outliner {
         if self.reader {
             return self.render_reader(cx);
         }
+        // While the PDF Viewer Has Focus, Block Selection and Vim Keys Stay With the Outline.
+        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx));
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
@@ -2108,13 +2115,17 @@ impl Render for Outliner {
                 this.pressed = Some(Instant::now());
                 this.note_activity();
             }))
-            .key_context(match (self.selection.is_some(), self.vim_normal()) {
+            .key_context(match (self.selection.is_some() && !reading, self.vim_normal() && !reading) {
                 (false, false) => OUTLINER,
                 (true, false) => concat!("Outliner", " ", "selecting"),
                 (false, true) => concat!("Outliner", " ", "vim_normal"),
                 (true, true) => concat!("Outliner", " ", "selecting", " ", "vim_normal"),
             })
             .on_key_down(cx.listener(Self::sketch_key))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.resize_pdf(event, cx);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.pdf.resizing = None))
             .on_action(cx.listener(Self::on_indent))
             .on_action(cx.listener(Self::on_outdent))
             .on_action(cx.listener(Self::on_move_up))
@@ -2243,6 +2254,7 @@ impl Render for Outliner {
                     .min_h_0()
                     .child(self.render_sidebar(cx))
                     .child(self.render_main(cx))
+                    .children(self.render_pdf_pane(window, cx))
                     .when(self.settings.right_sidebar, |row| row.child(self.render_right(cx))),
             )
             .children(self.render_status())
