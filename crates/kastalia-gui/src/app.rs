@@ -4855,6 +4855,14 @@ pub(crate) mod tests {
         act(window, cx, |window, cx| window.press("escape", cx));
         outliner.read_with(cx, |this, _| assert!(this.sketch.is_none(), "annotations have no place but the board"));
 
+        // In the Page They Lie Exactly Over the Picture.
+        act(window, cx, |window, _| {
+            let picture = window.find(gpui_kit::SharedString::from(format!("picture-{}", file.id))).bounds();
+            let annotations = window.find(gpui_kit::SharedString::from(format!("annotations-{}", file.id))).bounds();
+            assert!(picture.size.width > px(0.));
+            assert_eq!(annotations, picture);
+        });
+
         // Removing Them Leaves the Image and Its Caption, and Undo Brings Them Back.
         outliner.update(cx, |this, cx| this.remove_annotations(block, cx));
         assert_eq!(content(cx), file_block::fence_with(&file.hash, "The valley"));
