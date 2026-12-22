@@ -13,4 +13,4 @@ description:: Templates for /template commands.
 	- == What Went Well
 	- == What Got in the Way
 	- == Next Week's Three Things
-		+ One
+		- + One

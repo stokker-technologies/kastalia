@@ -20,9 +20,9 @@ stations:: 6
 	  ```
 	- Details of the wire format live in [[Projects/Parnassus Stations/Telemetry]].
 - == Goals
-	+ Publish a live wind and snow map for the hiking trail by *spring*.
-	+ Keep every station alive through the winter on a #highlight[single 20 W panel].
-	+ Open the data under a permissive licence for the #link("https://example.org/meteo")[regional meteorology group].
+	- + Publish a live wind and snow map for the hiking trail by *spring*.
+	- + Keep every station alive through the winter on a #highlight[single 20 W panel].
+	- + Open the data under a permissive licence for the #link("https://example.org/meteo")[regional meteorology group].
 - == Decisions
 	- #decision Send readings as fixed 24-byte frames, not JSON, so one LoRa packet carries a full reading at spreading factor 10.
 	  id:: 6a2f8c10-7d4e-4b1a-9c3e-0a1b2c3d4e01
