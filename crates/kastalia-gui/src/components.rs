@@ -154,7 +154,7 @@ pub struct ToolButton {
 }
 
 /// Content with a small toolbar in its top-right corner that shows on hover, the same on every
-/// rendered block: Copy, Expand, Export, Align and Edit Source, each where the block has it and
+/// rendered block: Copy, Expand, Export, Align, Annotate and Edit Source, each where the block has it and
 /// always in that order.
 #[derive(IntoElement)]
 pub struct HoverTools {
@@ -164,6 +164,7 @@ pub struct HoverTools {
     expand: Option<AnyElement>,
     export: Option<AnyElement>,
     align: Option<AnyElement>,
+    annotate: Option<AnyElement>,
     edit: Option<AnyElement>,
 }
 
@@ -487,6 +488,7 @@ impl HoverTools {
             expand: None,
             export: None,
             align: None,
+            annotate: None,
             edit: None,
         }
     }
@@ -516,6 +518,12 @@ impl HoverTools {
         self
     }
 
+    /// Opens the block to draw on it.
+    pub fn annotate(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.annotate = Some(ToolButton::new("annotate", "pen").tooltip("Annotate").on_click(handler).into_any_element());
+        self
+    }
+
     /// Opens the block's source for editing.
     pub fn edit(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.edit = Some(ToolButton::new("edit-source", "square-pen").tooltip("Edit Source").on_click(handler).into_any_element());
@@ -526,7 +534,7 @@ impl HoverTools {
 impl RenderOnce for HoverTools {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let tools = [self.copy, self.expand, self.export, self.align, self.edit].into_iter().flatten();
+        let tools = [self.copy, self.expand, self.export, self.align, self.annotate, self.edit].into_iter().flatten();
         div().id(self.id).relative().group("hover-tools").child(self.content).child(
             h_stack()
                 .absolute()

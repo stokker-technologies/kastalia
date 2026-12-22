@@ -3816,14 +3816,14 @@ pub(crate) mod tests {
         let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
         outliner.update(cx, |this, cx| {
             this.sketch_press(at(picture.x + 10., picture.y + 10.), cx);
-            this.sketch_drag(at(picture.x + 40., picture.y + 30.), px(0.), cx);
+            this.sketch_drag(at(picture.x + 40., picture.y + 30.), px(0.), false, cx);
             this.sketch_release(cx);
         });
         let moved = drawn(&outliner, cx).pictures().next().unwrap().clone();
         assert_eq!((moved.x, moved.y), (picture.x + 30., picture.y + 20.));
         outliner.update(cx, |this, cx| {
             this.sketch_press(at(moved.x + moved.width, moved.y + moved.height), cx);
-            this.sketch_drag(at(moved.x + moved.width + 100., moved.y + moved.height), px(0.), cx);
+            this.sketch_drag(at(moved.x + moved.width + 100., moved.y + moved.height), px(0.), false, cx);
             this.sketch_release(cx);
         });
         let resized = drawn(&outliner, cx).pictures().next().unwrap().clone();
@@ -3839,7 +3839,7 @@ pub(crate) mod tests {
         outliner.update(cx, |this, cx| {
             this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
             this.sketch_press(at(resized.x - 20., resized.y + 30.), cx);
-            this.sketch_drag(at(resized.x + 60., resized.y + 30.), px(0.), cx);
+            this.sketch_drag(at(resized.x + 60., resized.y + 30.), px(0.), false, cx);
             this.sketch_release(cx);
             this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Select;
             this.sketch_press(at(resized.x - 20., resized.y + 30.), cx);
@@ -4001,7 +4001,7 @@ pub(crate) mod tests {
         outliner.update(cx, |this, cx| {
             this.sketch_press(at(10., 10.), cx);
             for step in 1..=20 {
-                this.sketch_drag(at(10. + step as f32 * 5., 10. + step as f32 * 2.), px(0.), cx);
+                this.sketch_drag(at(10. + step as f32 * 5., 10. + step as f32 * 2.), px(0.), false, cx);
             }
             this.sketch_release(cx);
         });
@@ -4029,7 +4029,7 @@ pub(crate) mod tests {
         outliner.update(cx, |this, cx| {
             this.sketch.as_mut().unwrap().brush = crate::drawing::Brush::Pen;
             this.sketch_press(at(-30., 50.), cx);
-            this.sketch_drag(at(Drawing::new().width + 200., 60.), px(0.), cx);
+            this.sketch_drag(at(Drawing::new().width + 200., 60.), px(0.), false, cx);
             this.sketch_release(cx);
         });
         let grown = Drawing::parse(kastalia_domain::markup::fence(&content(&outliner, cx)).unwrap().body);
@@ -4743,5 +4743,134 @@ pub(crate) mod tests {
                 assert_eq!(kastalia_domain::file_block::caption(&node.content), Some("The valley"));
             })
         });
+    }
+
+    #[gpui_kit::test]
+    fn shapes_are_drawn_resized_and_coloured_as_edits(cx: &mut TestAppContext) {
+        use crate::drawing::Brush;
+        use kastalia_ink::{Colour, Drawing, Item, Point, ShapeKind};
+        let (window, outliner) = open(cx);
+        let (_, blocks) = outline_page(&outliner, "Shapes", &["here"], "", cx);
+        let block = blocks[0];
+        outliner.update(cx, |this, _| {
+            this.workspace.apply(kastalia_domain::edits::EditBlock { block, content: Drawing::new().fence() }).unwrap()
+        });
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_sketch(block, window, cx)));
+        let items = |cx: &mut TestAppContext| {
+            let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
+            Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body).items
+        };
+        let drag = |brush: Brush, from: (f32, f32), to: (f32, f32), even: bool, cx: &mut TestAppContext| {
+            let at = |(x, y): (f32, f32)| Point { x, y, pressure: 0.5 };
+            outliner.update(cx, |this, cx| {
+                this.sketch.as_mut().unwrap().brush = brush;
+                this.sketch_press(at(from), cx);
+                this.sketch_drag(at(to), px(0.), even, cx);
+                this.sketch_release(cx);
+            });
+        };
+        for (index, kind) in ShapeKind::ALL.into_iter().enumerate() {
+            let left = 20. + index as f32 * 150.;
+            drag(Brush::Shape(kind), (left, 20.), (left + 100., 80.), false, cx);
+        }
+        let shape = |item: &Item| match item {
+            Item::Shape(shape) => *shape,
+            other => panic!("not a shape: {other:?}"),
+        };
+        let corners = |item: &Item| {
+            let shape = shape(item);
+            let ((ax, ay), (bx, by)) = (shape.from, shape.to);
+            (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
+        };
+        assert_eq!(items(cx).iter().map(|item| shape(item).kind).collect::<Vec<_>>(), ShapeKind::ALL);
+        assert_eq!((shape(&items(cx)[0]).from, shape(&items(cx)[0]).to), ((20., 20.), (120., 80.)));
+
+        // A Click Draws Nothing, and Shift Draws a Square.
+        drag(Brush::Shape(ShapeKind::Rectangle), (300., 150.), (301., 150.), false, cx);
+        assert_eq!(items(cx).len(), 4);
+        drag(Brush::Shape(ShapeKind::Rectangle), (300., 120.), (360., 140.), true, cx);
+        let (left, top, right, bottom) = corners(&items(cx)[4]);
+        assert_eq!(right - left, bottom - top, "Shift keeps the sides equal");
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(items(cx).len(), 4, "a shape is one undo step");
+
+        // The Select Tool Picks a Shape by Its Line; Its Handle Resizes It and a Colour Colours It.
+        drag(Brush::Select, (70., 20.), (70., 20.), false, cx);
+        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().selected, Some(0)));
+        drag(Brush::Select, (120., 80.), (140., 100.), false, cx);
+        let (left, top, right, bottom) = corners(&items(cx)[0]);
+        assert_eq!((left, top, right, bottom), (20., 20., 140., 100.));
+        outliner.update(cx, |this, cx| this.choose_colour(Colour::Blue, cx));
+        assert_eq!(shape(&items(cx)[0]).colour, Colour::Blue);
+        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().unwrap().brush, Brush::Select));
+    }
+
+    #[gpui_kit::test]
+    fn images_are_annotated_without_changing_the_file(cx: &mut TestAppContext) {
+        use kastalia_domain::file_block;
+        use kastalia_ink::{Drawing, Point};
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Pictures", &["above"], "", cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(400, 40, image::Rgba([255, 255, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[0], Caret::End, window, cx)));
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        let (block, file) = outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| Some((id, file_block::file_of(node)?.clone()))).unwrap())
+        });
+        let content = |cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
+        };
+        let plain = content(cx);
+        let drawn = |cx: &mut TestAppContext| file_block::annotations(&content(cx)).and_then(|body| Drawing::overlay(&body));
+
+        // Annotate Opens the Image on the Board, and Opening Alone Changes Nothing.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, window, cx)));
+        assert_eq!(content(cx), plain);
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        outliner.update(cx, |this, cx| {
+            assert!(this.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()));
+            this.sketch_press(at(20., 20.), cx);
+            this.sketch_drag(at(120., 30.), px(0.), false, cx);
+            this.sketch_release(cx);
+        });
+        let annotations = drawn(cx).expect("the stroke is stored on the file block");
+        assert_eq!((annotations.width, annotations.height), (400., 40.), "the canvas is the image, however small");
+        assert_eq!(annotations.items.len(), 1);
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.blobs().has(&file.hash).unwrap());
+            assert_eq!(this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap()).cloned()), Some(file.clone()));
+            assert!(this.annotations(block).is_some());
+        });
+
+        // A Caption Keeps Them, an Image on the Clipboard Is Not Placed Among Them, and Escape Closes the Board.
+        outliner.update(cx, |this, cx| {
+            this.describe_file(block, "valley.png", "The valley", cx);
+            assert!(!this.paste_picture(cx));
+        });
+        assert_eq!(drawn(cx), Some(annotations.clone()));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_none(), "annotations have no place but the board"));
+
+        // Removing Them Leaves the Image and Its Caption, and Undo Brings Them Back.
+        outliner.update(cx, |this, cx| this.remove_annotations(block, cx));
+        assert_eq!(content(cx), file_block::fence_with(&file.hash, "The valley"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(drawn(cx), Some(annotations));
+
+        // Undo While Annotating Takes Back a Stroke and Keeps the Board Open.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, window, cx)));
+        outliner.update(cx, |this, cx| {
+            this.sketch_press(at(200., 10.), cx);
+            this.sketch_drag(at(300., 30.), px(0.), false, cx);
+            this.sketch_release(cx);
+        });
+        assert_eq!(drawn(cx).unwrap().items.len(), 2);
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(drawn(cx).unwrap().items.len(), 1);
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
     }
 }

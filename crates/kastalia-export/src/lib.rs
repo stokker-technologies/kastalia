@@ -757,10 +757,11 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn figures_export_as_one_page_the_size_of_the_picture() {
-        let picture = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><rect width=\"200\" height=\"100\" fill=\"#c23b22\"/><image x=\"10\" y=\"10\" width=\"20\" height=\"20\" href=\"data:image/png;base64,{}\"/></svg>",
-            base64_png()
-        );
+        let blobs = Memory::default();
+        let hash = blobs.put(PNG).unwrap();
+        let drawing = kastalia_ink::Drawing::overlay("size 200 100\npen red 12 10,10 80,80").unwrap().over(&hash);
+        let picture = kastalia_ink::svg_document(&drawing, kastalia_ink::Colour::light, None, |hash| blobs.get(hash).ok());
+        assert!(picture.find("<image").unwrap() < picture.find("<path").unwrap());
         let exporter = Exporter::new();
         for standard in [Standard::Pdf, Standard::PdfA] {
             let pdf = exporter.figure(&picture, standard).unwrap();
@@ -772,13 +773,106 @@ mod tests {
         assert!(exporter.figure("not svg", Standard::Pdf).is_err());
     }
 
-    fn base64_png() -> String {
-        // A 1x1 PNG.
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==".to_owned()
-    }
+    /// A rectangle around a pen stroke and a highlighter stroke.
+    const DRAWING: &str = "```drawing\nsize 400 120\npen blue 3 10,10,0.5 200,100,0.7 390,20,0.4\n\
+        highlighter amber 14 20,60 380,60\nrectangle red 2 5,5 395,115\n```";
 
-    /// A drawing of a pen stroke and a highlighter stroke.
-    const DRAWING: &str = "```drawing\nsize 400 120\npen blue 3 10,10,0.5 200,100,0.7 390,20,0.4\nhighlighter amber 14 20,60 380,60\n```";
+    /// A picture in the shape of a phone's screen, taller than a page as wide as the column.
+    const SVG_TALL: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1080\" height=\"2400\"><rect width=\"1080\" height=\"2400\" fill=\"#2f5fa8\"/></svg>";
+
+    #[::core::prelude::v1::test]
+    fn annotations_keep_the_image_and_the_next_attachment_in_place() {
+        use kastalia_domain::{file_block, layout};
+        use typst::layout::{Frame, FrameItem, Point, Size};
+
+        fn images(frame: &Frame, origin: Point, boxes: &mut Vec<(Point, Size)>) {
+            for (at, item) in frame.items() {
+                match item {
+                    FrameItem::Image(_, size, _) => boxes.push((origin + *at, *size)),
+                    FrameItem::Group(group) => images(&group.frame, origin + *at, boxes),
+                    _ => {}
+                }
+            }
+        }
+
+        let blobs = Memory::default();
+        let photo = blobs.put(SVG.as_bytes()).unwrap();
+        let dot = blobs.put(PNG).unwrap();
+        let mut graph = Graph::default();
+        let (page, block) = (NodeId::generate(), NodeId::generate());
+        let mut node = Node::page("Maps", None);
+        node.children.push(block);
+        graph.nodes.insert(page, node);
+        let text = file_block::fence_with(&photo, "A map");
+        let mut map = Node::block(page, text.clone());
+        map.properties.insert(layout::ALIGN.into(), layout::set_align(block, layout::Align::Right).value.unwrap());
+        for (hash, name, mime) in [(&photo, "map.svg", "image/svg+xml"), (&dot, "dot.png", "image/png")] {
+            map.files.push(File {
+                id: kastalia_domain::FileId::generate(),
+                hash: hash.clone(),
+                name: name.into(),
+                mime: mime.into(),
+                size: blobs.get(hash).unwrap().len() as u64,
+            });
+        }
+        graph.nodes.insert(block, map);
+        let plain = document::write(&graph, page).unwrap();
+        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, "size bad\npen red 12 100,100").unwrap();
+        assert_eq!(document::write(&graph, page).unwrap().source, plain.source);
+
+        // A Different Aspect Ratio Makes Both Axes of the Overlay Count.
+        let body = format!("size 4000 3000\npen red 12 100,100 200,200\nimage blob:{dot} 400 300 2000 1500\narrow blue 8 200,200 400,300");
+        graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, &body).unwrap();
+        let annotated = document::write(&graph, page).unwrap();
+        let path = format!("\"/files/{photo}\"");
+        let image = format!("{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8, ");
+        assert!(plain.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(right, {image}")));
+        assert!(annotated.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(right, {{ let photo = {image}")));
+        assert_eq!(annotated.source.matches("format: \"svg\", width: 100%, height: 100%, fit: \"stretch\"").count(), 2);
+        assert!(annotated.source.contains("L400.00 300.00"));
+        assert!(annotated.fallbacks[0].text.starts_with("#attachment(\"map.svg\""));
+        assert_eq!(annotated.images, [photo, dot]);
+
+        let compile = |mut document: Document| {
+            let mut assets = Assets::new(&Template::default()).unwrap();
+            for hash in &document.images {
+                assets.files.insert(image_id(hash), Bytes::new(blobs.get(hash).unwrap()));
+            }
+            document.fallbacks.clear();
+            let compiled = Compiler::new().compile(&document, &mut assets, &Template::default(), None, &mut Vec::new()).unwrap();
+            let mut boxes = Vec::new();
+            for page in compiled.pages() {
+                images(&page.frame, Point::zero(), &mut boxes);
+            }
+            let pdf = typst_pdf::pdf(&compiled, &options(Standard::Pdf).unwrap()).unwrap();
+            assert!(pdf.starts_with(b"%PDF-"));
+            boxes
+        };
+        let plain = compile(plain);
+        let marked = compile(annotated);
+        assert_eq!(plain.len(), 2);
+        assert_eq!(marked.len(), 5);
+        assert_eq!(marked[0], plain[0]);
+        assert_eq!(marked[1], plain[0]);
+        assert!(marked[2].1.x.approx_eq(plain[0].1.x / 2.));
+        assert!(marked[2].1.y.approx_eq(plain[0].1.y / 2.));
+        assert!(marked[2].0.x.approx_eq(plain[0].0.x + plain[0].1.x / 10.));
+        assert!(marked[2].0.y.approx_eq(plain[0].0.y + plain[0].1.y / 10.));
+        assert_eq!(marked[3], plain[0]);
+        assert_eq!(marked[4], plain[1]);
+
+        // An Image Taller Than the Page Is Shown Whole, and Its Annotations Still Cover It Exactly.
+        let tall = SVG_TALL.as_bytes();
+        let hash = blobs.put(tall).unwrap();
+        let node = graph.nodes.get_mut(&block).unwrap();
+        node.files.truncate(1);
+        node.files[0].hash = hash.clone();
+        node.content = file_block::annotate(&file_block::fence(&hash), "size 1080 2400\npen red 12 100,600 900,600").unwrap();
+        let boxes = compile(document::write(&graph, page).unwrap());
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0], boxes[1]);
+        assert!((boxes[0].1.y / boxes[0].1.x - 2400. / 1080.).abs() < 1e-3);
+    }
 
     #[::core::prelude::v1::test]
     fn drawings_export_as_vector_images_over_their_pictures_without_falling_back() {
@@ -796,6 +890,7 @@ mod tests {
         assert!(document.source.contains("let s = calc.min(1, size.width / 300.0pt)"));
         assert!(document.source.contains(&format!("place(dx: 15.0pt * s, dy: 7.5pt * s, image(\"/files/{png}\"")));
         assert!(document.source.contains("format: \"svg\", width: 100%"));
+        assert!(document.source.contains("M4.00 4.00"));
         assert_eq!(document.images, vec![png.clone()]);
         // Without Fallbacks, a Drawing That Failed to Typeset Would Fail the Export.
         document.fallbacks.clear();

@@ -10,7 +10,8 @@
 // An image file shown over the whole window, on the same board as a diagram in full screen and a
 // drawing's whiteboard (see `board`): the wheel zooms around the pointer, the middle or left button
 // pans, Fit shows all of it and Escape or the shrink button closes it. Its toolbar has the image's
-// own tools, Copy Image, Open and Download, before the view tools.
+// own tools, Copy Image, Open, Download and Annotate, before the view tools. What is drawn on the
+// image (see `annotate`) shows over it.
 
 /* === Modules === */
 
@@ -24,14 +25,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 // Third Party Imports
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 // Local Imports
 use crate::app::Outliner;
 use crate::board::{self, View};
 use crate::components::ToolButton;
+use crate::drawing::{Inked, paint_annotations_at};
 use crate::theme::{Palette, ui};
-use kastalia_domain::File;
+use kastalia_domain::{File, NodeId};
 
 /* === Constants === */
 
@@ -41,8 +44,10 @@ use kastalia_domain::File;
 
 /* === Structs === */
 
-/// An image shown over the whole window: its file, its size in pixels and the view.
+/// An image shown over the whole window: its file, the file block that shows it, if one does, its
+/// size in pixels and the view.
 pub struct ImageBoard {
+    block: Option<NodeId>,
     file: File,
     size: (f32, f32),
     pub view: Rc<Cell<View>>,
@@ -55,15 +60,16 @@ pub struct ImageBoard {
 /* === Implementations === */
 
 impl Outliner {
-    /// Shows the image `file` over the whole window in full screen; nothing happens when its bytes
+    /// Shows the image `file` of file block `block` over the whole window in full screen; nothing happens when its bytes
     /// are not on this device or do not read as an image.
-    pub(crate) fn expand_image(&mut self, file: File, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn expand_image(&mut self, block: Option<NodeId>, file: File, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(path) = self.workspace.blobs().local_path(&file.hash) else { return };
         let Some((width, height)) = self.attachments.image_size(&file.hash, &path) else { return };
         self.commit_text(window, cx);
         self.stop_editing();
         self.close_diagram(cx);
         self.image_board = Some(ImageBoard {
+            block,
             file,
             size: (width.max(1) as f32, height.max(1) as f32),
             view: Rc::new(Cell::new(View::new())),
@@ -97,8 +103,10 @@ impl Outliner {
         let palette = self.palette;
         let picture = self.inks.picture(&board.file.hash, self.workspace.blobs());
         let surface = div().id("image-board-surface").relative().flex_1().overflow_hidden();
+        let block = board.block;
+        let inked = block.and_then(|block| self.annotations(block));
         let surface = match picture {
-            Some(image) => surface.child(paint_image(image, board.size, board.view.clone(), palette, cx.entity().downgrade())),
+            Some(image) => surface.child(paint_image(image, inked, board.size, board.view.clone(), palette, cx.entity().downgrade())),
             None => surface.child(
                 div()
                     .absolute()
@@ -116,7 +124,7 @@ impl Outliner {
             .child(
                 ToolButton::new("copy-image", "copy")
                     .tooltip("Copy Image")
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_file(&copied, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_image(block, &copied, cx))),
             )
             .child(
                 ToolButton::new("open-image", "external-link")
@@ -128,6 +136,13 @@ impl Outliner {
                     .tooltip("Download")
                     .on_click(cx.listener(move |this, _, _, cx| this.download_file(&downloaded, cx))),
             )
+            .when_some(block.filter(|_| !self.read_only()), |toolbar, block| {
+                toolbar.child(
+                    ToolButton::new("annotate-image", "pen")
+                        .tooltip("Annotate")
+                        .on_click(cx.listener(move |this, _, window, cx| this.annotate_image(block, window, cx))),
+                )
+            })
             .child(board::separator(palette))
             .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_image, |this, cx| {
                 this.close_image(cx);
@@ -140,10 +155,11 @@ impl Outliner {
 
 /* === Private Functions === */
 
-/// Paints `image`, `size` pixels large, on a board's dot grid at `view`. The left or middle button
+/// Paints `image`, `size` pixels large, and the annotations `inked` over it on a board's dot grid at `view`. The left or middle button
 /// pans and the wheel zooms around the pointer, as on every board.
 fn paint_image(
-    image: Arc<RenderImage>, size: (f32, f32), view: Rc<Cell<View>>, palette: Palette, outliner: WeakEntity<Outliner>,
+    image: Arc<RenderImage>, inked: Option<Rc<Inked>>, size: (f32, f32), view: Rc<Cell<View>>, palette: Palette,
+    outliner: WeakEntity<Outliner>,
 ) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -164,6 +180,11 @@ fn paint_image(
                 let corner = point(origin.x + px(offset.0), origin.y + px(offset.1));
                 let rect = Bounds::new(corner, gpui_kit::size(px(size.0 * zoom), px(size.1 * zoom)));
                 window.paint_image(bounds, rect, Corners::default(), image.clone(), 0, false).ok();
+                if let Some(inked) = &inked {
+                    window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
+                        paint_annotations_at(window, inked, corner, zoom, &palette);
+                    });
+                }
             });
             board::pointer_pans(window, &hitbox, &view, true);
             board::on_scroll(window, hitbox, view.clone(), origin, outliner.clone());

@@ -17,7 +17,7 @@ Kastalia is twenty-seven crates with dependencies pointing down the list, plus t
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
-| `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
+| `kastalia-ink` | ```` ```drawing ```` blocks and image annotations: the stroke and shape format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
 | `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
@@ -150,7 +150,9 @@ have ordered children, a collapsed flag and typed properties. Journal pages carr
 backlinks are derived, not stored as edits. A node can carry attached files: rows with the SHA-256
 of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
 then adds one child block per file in a single undoable `InsertFiles` edit. Each block holds
-its file row and a `file` fence with a `source blob:<sha-256>` line. Audio and video recordings
+its file row and a `file` fence with a `source blob:<sha-256>` line and an optional `caption` line.
+For images, drawing lines can follow them. Their `size W H` gives the image dimensions in pixels.
+Editing these annotations changes only the block text and leaves the blob intact. Audio and video recordings
 use the same format. The matching row's media type identifies a recording. A missing or generic type falls back to the file name extension.
 
 A named page can be filed under another through its `parent` page property, which
@@ -278,7 +280,7 @@ Typst alignment that PDF export applies with `#align(..)`, centred by default).
 ## Drawings
 
 `kastalia-ink` reads and writes ```` ```drawing ```` blocks. A drawing stays block text: a `size`
-line with the canvas size in logical pixels, then one line per stroke with its tool (`pen` or
+line with the canvas size in logical pixels, then one line per item. A stroke has its tool (`pen` or
 `highlighter`), a colour name (`ink`, `red`, `blue`, `green`, `amber`), its width and its points as
 `x,y,pressure`. Colours are names so drawings follow the theme; exports use the light colours.
 `outline` turns a stroke into one filled shape (points eased toward their neighbours, offset by a
@@ -291,7 +293,13 @@ hover Copy button (a PNG at twice the canvas size on the page background) and a 
 eraser, five colours, Undo and Done above it and a grip below that changes its height. Each
 finished stroke, erase gesture or resize is one `EditBlock`, so undo takes back one stroke and the
 op log and SQLite see one change per stroke; while the pointer moves only the stroke in progress
-grows. The eraser removes whole strokes.
+grows. The eraser removes whole strokes and shapes.
+
+A shape is a line such as `arrow red 2.5 10,10 90,50`: `rectangle`, `ellipse`, `line` or `arrow`, its
+colour, its width and the two points it was dragged between. `Item::contours` gives the polygons
+that fill it, as `outline` does for a stroke, so shapes take the same path to the screen, PNG, SVG
+and PDF. Shift while drawing keeps a shape even (`ShapeKind::constrain`); the select tool resizes
+one from its handles, and choosing a colour colours the selected stroke or shape.
 
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are
@@ -304,6 +312,17 @@ with the hand, pans; the wheel zooms around the pointer and pans with Shift or C
 the same on a diagram's and an image's full-screen board (`board`, `image_board`). The view
 lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
 again. Escape closes the board, then the drawing.
+
+The same tools annotate an image (`annotate`): Annotate, on an image's hover tools, right-click menu
+and full-screen board, opens it on the board with the pen, highlighter, eraser and select tool. The
+image's bytes are never changed. What is drawn is written into the file block's text after its
+`source` and `caption` lines (`file_block::annotations`), as a `size` line with the image's size in
+pixels and the same item lines a drawing has, so a stroke is one `EditBlock` and sits in the same
+place at every size the image is shown. The canvas is the image: it does not grow, and points stay
+inside it. Colours are the fixed light ones in every theme, since the image does not follow the
+theme. The annotations are painted over the image in galleries, on its board and in PDF export; Copy
+Image and Export give the annotated image (`Drawing::over`), Open, Download and the Markdown export
+the original file.
 
 Pictures go on drawings with the secondary key and V (the clipboard's image) or Insert Image. The
 bytes go to the blob store first, and the drawing gains an `image blob:<hash> x y w h` line in the
@@ -552,7 +571,8 @@ unchanged.
 | `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
 | `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
-| `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download and the view tools |
+| `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download, Annotate and the view tools |
+| `annotate` | Annotating images: opening an image with the drawing tools, storing what is drawn on its file block, removing it, and copying the annotated image |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |
