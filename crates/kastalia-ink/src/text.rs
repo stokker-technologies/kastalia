@@ -117,6 +117,10 @@ struct Layout {
     width: f32,
     lines: Vec<String>,
 
+    /// The widths that break the text into these lines, from the first up to but not including the
+    /// second, in parts of the text size.
+    widths: (f32, f32),
+
     /// The glyphs' contours for a box at the origin.
     outlines: OnceLock<Contours>,
 }
@@ -186,6 +190,15 @@ impl TextBox {
 
     pub fn height(&self) -> f32 {
         self.layout().lines.len() as f32 * self.line_height()
+    }
+
+    /// The width nearest to the box's own that breaks the text into the same lines with `slack` to
+    /// spare either way, or half way between the widths that do when they are closer than that. A
+    /// text field this wide breaks its text as the box does, though its width is rounded to pixels.
+    pub fn steady_width(&self, slack: f32) -> f32 {
+        let (least, most) = self.layout().widths;
+        let (least, most) = (least * self.used_size() + slack, most * self.used_size() - slack);
+        if least < most { within(self.used_width(), least, most) } else { least.midpoint(most) }
     }
 
     /// The canvas y of the baseline of the line at `index`: Roboto's ascent and descent centred in
@@ -291,15 +304,17 @@ impl TextBox {
 
 impl Layout {
     fn new(fonts: &mut Fonts, text: &str, size: f32, width: f32) -> Self {
-        let mut lines = Vec::new();
+        let (mut lines, mut widths) = (Vec::new(), (0_f32, f32::INFINITY));
         for line in shown(text).split('\n') {
-            fonts.wrap(line, width / size, &mut lines);
+            let (least, most) = fonts.wrap(line, width / size, &mut lines);
+            widths = (widths.0.max(least), widths.1.min(most));
         }
         Self {
             text: text.to_owned(),
             size,
             width,
             lines,
+            widths,
             outlines: OnceLock::new(),
         }
     }
@@ -368,28 +383,39 @@ impl Fonts {
     }
 
     /// Breaks `line` into lines no wider than `width` parts of the text size and adds them to `lines`.
-    fn wrap(&mut self, line: &str, width: f32, lines: &mut Vec<String>) {
+    /// Gives the widths that break it the same way: the least, and the first that is too wide.
+    fn wrap(&mut self, line: &str, width: f32, lines: &mut Vec<String>) -> (f32, f32) {
         let ends = line.grapheme_indices(true).map(|(start, grapheme)| start + grapheme.len()).collect::<Vec<_>>();
         let breaks = unicode_linebreak::linebreaks(line)
             .map(|(index, _)| index)
             .filter(|index| ends.binary_search(index).is_ok())
             .collect::<Vec<_>>();
-        let mut start = 0;
+        let (mut start, mut least, mut most) = (0, 0_f32, f32::INFINITY);
         loop {
             let ends = &ends[ends.partition_point(|&end| end <= start)..];
             let count = leading(ends.len(), |index| self.place(&line[start..ends[index]]).1 <= width);
             if count == ends.len() {
                 lines.push(line[start..].to_owned());
-                return;
+                return (least.max(self.place(&line[start..]).1), most);
             }
             // One Character Is Shown Even Where None Fits.
             let fitting = ends[count.max(1) - 1];
             let allowed = breaks[..breaks.partition_point(|&index| index <= fitting)].last().copied();
-            let end = allowed.filter(|&index| index > start).unwrap_or(fitting);
+            let allowed = allowed.filter(|&index| index > start);
+            let end = allowed.unwrap_or(fitting);
             if end == line.len() {
                 lines.push(line[start..].to_owned());
-                return;
+                return (least, most);
             }
+            // The Line Stays the Same Until It Is Too Narrow or the Next Word, or Character, Fits as Well.
+            if count > 0 {
+                least = least.max(self.place(&line[start..end]).1);
+            }
+            let next = match allowed {
+                Some(_) => breaks[breaks.partition_point(|&index| index <= end)],
+                None => ends[count.max(1)],
+            };
+            most = most.min(self.place(&line[start..next]).1);
             lines.push(line[start..end].trim_end().to_owned());
             start = end;
         }
@@ -895,6 +921,44 @@ mod tests {
         assert_eq!(glyphs.len(), 2);
         assert!(narrower < width);
         assert_eq!(fonts.chosen["λ"], None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_steady_width_keeps_the_lines() {
+        let texts = [
+            "To and fro the pilgrims washed before they asked their question",
+            "well-known AVATAR waters\nrun  down past the olive trees",
+            "anunbrokenwordthatiswiderthanthebox and more",
+            "short",
+            "",
+        ];
+        for text in texts {
+            for step in 0..16 {
+                let mut text_box = TextBox {
+                    colour: Colour::Ink,
+                    size: 14.,
+                    x: 0.,
+                    y: 0.,
+                    width: 60. + step as f32 * 9.37,
+                    text: text.to_owned(),
+                };
+                let lines = text_box.lines();
+                let (least, most) = text_box.layout().widths;
+                assert!(least * 14. <= text_box.width + 0.001 && text_box.width < most * 14. + 0.001);
+                let steady = text_box.steady_width(0.7);
+                if (most - least) * 14. > 1.5 {
+                    for width in [steady - 0.69, steady, steady + 0.69] {
+                        text_box.width = width;
+                        assert_eq!(text_box.lines(), lines, "{text:?} at {width}");
+                    }
+                }
+                // Outside the Range the Lines Do Change.
+                if most.is_finite() {
+                    text_box.width = most * 14. + 0.01;
+                    assert_ne!(text_box.lines(), lines, "{text:?} at {}", text_box.width);
+                }
+            }
+        }
     }
 
     #[::core::prelude::v1::test]

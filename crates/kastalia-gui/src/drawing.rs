@@ -945,10 +945,17 @@ impl Outliner {
         let text = &sketch.typing.as_ref()?.text;
         let palette = self.palette;
         let size = text.size * scale;
+        // The Field's Width Is Rounded to Pixels, Which Must Not Move a Word to Another Line.
+        let typed = TextBox {
+            text: self.text_box.read(cx).value().to_string(),
+            ..text.clone()
+        };
+        let spare = (typed.steady_width(1. / scale.max(0.01)) - text.width) * scale;
         let field = Textarea::new(&self.text_box)
             .appearance(false)
             .p_0()
             .font_family(SANS)
+            .font_features(kerned())
             .text_size(px(size))
             .line_height(px(size * TextBox::LINE_HEIGHT))
             .text_color(ink(text.colour, sketch.image.is_some(), &palette));
@@ -967,7 +974,9 @@ impl Outliner {
                 }))
                 .child(div().absolute().inset(px(-STROKE_FRAME)).rounded(px(2.)).border_1().border_color(palette.accent))
                 // The Field Pads Its Text, as the Block Editor Does, and Wraps It Short of Its Own Width.
-                .child(div().ml(px(-EDITOR_INSET_X)).mr(px(-EDITOR_INSET_X - FIELD_WRAP_MARGIN)).my(px(-EDITOR_INSET_Y)).child(field)),
+                .child(
+                    div().ml(px(-EDITOR_INSET_X)).mr(px(-EDITOR_INSET_X - FIELD_WRAP_MARGIN - spare)).my(px(-EDITOR_INSET_Y)).child(field),
+                ),
         )
     }
 
@@ -983,6 +992,7 @@ impl Outliner {
                 self.store_typing(cx);
             }
             InputEvent::Change => {
+                cx.notify();
                 let value = field.read(cx).value();
                 if value.contains('\t') {
                     let caret = value[..field.read(cx).selected_range().end].replace('\t', TextBox::TAB).len();
@@ -1450,7 +1460,7 @@ fn paint_text(
     let shape = |line: SharedString, window: &Window| {
         let run = TextRun {
             len: line.len(),
-            font: font(SANS),
+            font: Font { features: kerned(), ..font(SANS) },
             color: colour,
             background_color: None,
             underline: None,
@@ -1467,6 +1477,12 @@ fn paint_text(
         let origin = point(corner.x, corner.y + px(index as f32 * line_height * scale) + (roboto - below(&shaped)) / 2.);
         shaped.paint(origin, px(line_height * scale), TextAlign::Left, None, window, cx).ok();
     }
+}
+
+/// The features of a text box's font. Windows kerns no text unless asked, while `TextBox` measures and
+/// exports it kerned, so its lines would break elsewhere on screen.
+fn kerned() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("kern".to_owned(), 1)]))
 }
 
 /// Where a selected item is resized from: a picture's corner, a shape's ends or corners, the right
