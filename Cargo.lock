@@ -7174,6 +7174,7 @@ dependencies = [
  "notify-rust",
  "regex",
  "robius-authentication",
+ "rust-embed",
  "semver",
  "serde",
  "serde_json",

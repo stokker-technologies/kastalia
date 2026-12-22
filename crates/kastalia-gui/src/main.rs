@@ -415,3 +415,16 @@ mod window_tests {
         assert_eq!(bounds.center(), work_area.center());
     }
 }
+
+#[cfg(test)]
+mod asset_tests {
+    use gpui_kit::{AssetSource, assets::AllAssets};
+    use std::borrow::Cow;
+
+    /// Icons read from the build machine's cargo registry come back owned, and are missing on every other machine.
+    #[test]
+    fn icons_are_embedded_in_debug_builds() {
+        let icon = AllAssets.load("icons/search.svg").unwrap();
+        assert!(matches!(icon, Some(Cow::Borrowed(_))));
+    }
+}
