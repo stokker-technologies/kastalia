@@ -28,8 +28,7 @@ An unavailable local model never switches translation to Google.
 
 Settings writes run in order in the background. A failed save displays a warning
 and can leave the previous provider on disk. Before sending text to Google, Translate
-asks you to confirm **Use Google** once per launch, and again after a provider change
-or failed save. Closing Translate cancels pending submissions from that dialog.
+asks you to confirm **Use Google** after a failed save or a provider change. Closing Translate cancels pending submissions from that dialog.
 
 For Google services, add a Google Cloud API key on the same page (the key stays in the
 system keychain). Enable the APIs you use in the key's project. Google recognition

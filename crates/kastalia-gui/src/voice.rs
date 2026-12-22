@@ -269,7 +269,8 @@ pub struct VoiceForm {
 
     translation: Weak<TranslationSession>,
     translated: Option<Passage>,
-    // A previous launch may have failed to persist a switch away from Google.
+    /// Whether Google may receive text without asking first: false after a failed settings save,
+    /// which may have lost a switch away from Google.
     google_confirmed: bool,
 
     /// The saved API key, read from the keychain once: `None` until then.
@@ -508,7 +509,7 @@ impl VoiceForm {
             target: None,
             translation: Weak::new(),
             translated: None,
-            google_confirmed: false,
+            google_confirmed: true,
             key: None,
             generation: 0,
             #[cfg(any(feature = "whisper", feature = "translate-local"))]
@@ -2546,7 +2547,7 @@ mod tests {
         }
 
         #[gpui_kit::test]
-        fn failed_save_warns_and_old_google_setting_requires_confirmation(cx: &mut TestAppContext) {
+        fn failed_save_warns_and_requires_confirmation_before_google(cx: &mut TestAppContext) {
             let (_, outliner) = open(cx);
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("settings.toml");
@@ -2572,29 +2573,6 @@ mod tests {
             });
             let saved = crate::settings::Settings::load(&path);
             assert_eq!(saved.speech.translator.as_deref(), Some("google"));
-            let (other, restarted) = open(cx);
-            let mut fake = None;
-            act(other, cx, |window, cx| {
-                restarted.update(cx, |this, cx| {
-                    this.settings = saved;
-                    fake = Some(google(this, window, cx));
-                    this.editor.update(cx, |editor, cx| {
-                        editor.set_value("hello", window, cx);
-                        editor.set_selected_range(0..5, cx);
-                    });
-                    this.open_translate(window, cx);
-                    assert_eq!(this.passage(cx).text, "hello");
-                });
-            });
-            let fake = fake.unwrap();
-            assert!(fake.sent.lock().unwrap().is_empty());
-            act(other, cx, |window, cx| window.click("dialog-confirm", cx));
-            assert_eq!(fake.sent.lock().unwrap()[0].text, "hello");
-            act(other, cx, |window, cx| window.click("dialog-confirm", cx));
-            act(other, cx, |window, cx| {
-                assert!(!window.has_active_dialog(cx));
-                assert_eq!(restarted.read(cx).editor.read(cx).value().as_ref(), "in en");
-            });
             fs::remove_dir(blocked).unwrap();
             outliner.update(cx, |this, _| {
                 for id in ["google", LOCAL] {
