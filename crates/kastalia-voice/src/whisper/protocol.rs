@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 // Local Imports
 use crate::Segment;
+use crate::worker::{read_body, read_frame, write_frame, write_length};
 
 /* === Constants === */
 
@@ -75,12 +76,8 @@ pub(super) fn send_request(mut writer: impl Write, header: &Header, pcm: &[i16])
 }
 
 pub(super) fn receive_request(mut reader: impl Read) -> io::Result<Option<(Header, Vec<f32>)>> {
+    let Some(header) = read_frame(&mut reader, HEADER_LIMIT)? else { return Ok(None) };
     let mut length = [0; 4];
-    if reader.read(&mut length[..1])? == 0 {
-        return Ok(None);
-    }
-    reader.read_exact(&mut length[1..])?;
-    let header = read_body(&mut reader, length, HEADER_LIMIT)?;
     let header = serde_json::from_slice(&header)?;
     reader.read_exact(&mut length)?;
     if length[0] & 1 != 0 {
@@ -100,33 +97,6 @@ pub(super) fn receive_reply(mut reader: impl Read) -> io::Result<Reply> {
     let mut length = [0; 4];
     reader.read_exact(&mut length)?;
     Ok(serde_json::from_slice(&read_body(reader, length, REPLY_LIMIT)?)?)
-}
-
-/* === Private Functions === */
-
-fn write_frame(mut writer: impl Write, bytes: &[u8], limit: usize) -> io::Result<()> {
-    write_length(&mut writer, bytes.len(), limit)?;
-    writer.write_all(bytes)
-}
-
-fn write_length(mut writer: impl Write, length: usize, limit: usize) -> io::Result<()> {
-    validate(length, limit)?;
-    writer.write_all(&(length as u32).to_le_bytes())
-}
-
-fn read_body(mut reader: impl Read, length: [u8; 4], limit: usize) -> io::Result<Vec<u8>> {
-    let length = u32::from_le_bytes(length) as usize;
-    validate(length, limit)?;
-    let mut bytes = vec![0; length];
-    reader.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn validate(length: usize, limit: usize) -> io::Result<()> {
-    if length == 0 || length > limit {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Whisper frame length"));
-    }
-    Ok(())
 }
 
 /* === Tests === */

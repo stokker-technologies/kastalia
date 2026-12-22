@@ -46,15 +46,15 @@ pub enum Error {
     RecordingTooLong,
 
     /// A model could not be read, verified or installed.
-    #[error("Whisper model: {0}")]
+    #[error("local model: {0}")]
     Model(String),
 
     /// A model download was cancelled before publication.
     #[error("model download cancelled")]
     Cancelled,
 
-    /// Local recognition or communication with the worker failed.
-    #[error("Whisper worker: {0}")]
+    /// Local inference or communication with the worker failed.
+    #[error("local worker: {0}")]
     Worker(String),
 
     /// The provider rejected the credential.

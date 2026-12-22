@@ -16,15 +16,21 @@ mod audio;
 mod cache;
 mod error;
 mod google;
+#[cfg(feature = "translate-local")]
+pub mod marian;
 mod models;
 #[cfg(feature = "whisper")]
 pub mod whisper;
+#[cfg(any(feature = "whisper", feature = "translate-local"))]
+mod worker;
 
 /* === Re-Exports === */
 
 pub use cache::{Clip, ClipKey, Speaker, Translations, clip_key};
 pub use error::{Error, Result};
 pub use google::{GoogleRecognize, GoogleSpeech, GoogleTranslate};
+#[cfg(feature = "translate-local")]
+pub use marian::{LocalTranslator, TRANSLATION_PAIRS, TranslationPair};
 pub use models::{LOCAL_MODELS, LocalModel, ModelFile, Models};
 #[cfg(feature = "whisper")]
 pub use whisper::WhisperRecognizer;

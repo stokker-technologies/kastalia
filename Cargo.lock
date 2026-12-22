@@ -7540,6 +7540,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "lru 0.19.2",
+ "prost",
  "reqwest 0.12.28",
  "rustfft",
  "serde",

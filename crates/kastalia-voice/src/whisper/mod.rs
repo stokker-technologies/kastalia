@@ -29,9 +29,9 @@ use std::sync::Mutex;
 // Third Party Imports
 
 // Local Imports
+use crate::worker::Worker;
 use crate::{DetailedTranscript, Error, LOCAL_MODELS, Models, Provider, ProviderKind, Recognizer, Recording, Result, Transcript};
 use protocol::{Header, MAX_SAMPLES};
-use worker::Worker;
 
 /* === Constants === */
 
@@ -112,7 +112,7 @@ impl Recognizer for WhisperRecognizer {
         let (_generation, path) = self.models.acquire(&LOCAL_MODELS[self.index])?;
         let mut slot = WORKERS[self.index].lock().map_err(|_| Error::Worker("worker lock poisoned".into()))?;
         let header = Header { path, language };
-        let result = Worker::request(&mut slot, header, &recording.pcm)?;
+        let result = worker::request(&mut slot, header, &recording.pcm)?;
         Ok(DetailedTranscript {
             transcript: Transcript {
                 text: result.text,

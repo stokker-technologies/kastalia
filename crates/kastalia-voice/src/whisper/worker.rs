@@ -17,10 +17,8 @@
 
 // Standard Library Imports
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, ExitCode, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
-use std::thread::{self, JoinHandle};
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::Duration;
 
 // Third Party Imports
@@ -29,26 +27,14 @@ use std::time::Duration;
 use super::WORKER_FLAG;
 use super::inference::Context;
 use super::protocol::{self, Header, Recognition, Reply};
-use crate::{Error, Result};
+use crate::Result;
+use crate::worker::Worker;
 
 /* === Constants === */
 
 const TIMEOUT: Duration = Duration::from_secs(120);
-const IDLE: Duration = Duration::from_secs(180);
-
-/* === Macros === */
-
-/* === Type Aliases === */
 
 /* === Structs === */
-
-pub(super) struct Worker {
-    pub(super) path: PathBuf,
-    input: ChildStdin,
-    output: ChildStdout,
-    timer: SyncSender<Duration>,
-    supervisor: JoinHandle<bool>,
-}
 
 #[derive(Default)]
 struct Engine {
@@ -61,71 +47,13 @@ struct Engine {
 
 /* === Implementations === */
 
+pub(super) fn request(slot: &mut Option<Worker>, header: Header, pcm: &[i16]) -> Result<Recognition> {
+    // Allow the same budget per 30 s encoder window, including in dev builds.
+    let timeout = TIMEOUT * pcm.len().div_ceil(candle_transformers::models::whisper::N_SAMPLES).max(1) as u32;
+    Worker::request(slot, WORKER_FLAG, &header.path, timeout, |worker| worker.exchange(&header, pcm))
+}
+
 impl Worker {
-    pub(super) fn request(slot: &mut Option<Self>, header: Header, pcm: &[i16]) -> Result<Recognition> {
-        // Allow the same budget per 30 s encoder window, including in dev builds.
-        let timeout = TIMEOUT * pcm.len().div_ceil(candle_transformers::models::whisper::N_SAMPLES).max(1) as u32;
-        let mut worker = match slot.take() {
-            Some(worker) if worker.path == header.path && worker.timer.send(timeout).is_ok() => worker,
-            _ => {
-                let mut command = Command::new(std::env::current_exe().map_err(failed)?);
-                command.arg(WORKER_FLAG);
-                Self::start(command, &header.path, timeout).map_err(failed)?
-            }
-        };
-        let reply = worker.exchange(&header, pcm);
-        match reply {
-            Ok(reply) => {
-                if worker.timer.send(IDLE).is_ok() {
-                    *slot = Some(worker);
-                }
-                reply.map_err(Error::Worker)
-            }
-            Err(error) => {
-                drop(worker.timer);
-                if worker.supervisor.join().unwrap_or(false) {
-                    Err(Error::Worker("transcription timed out".into()))
-                } else {
-                    Err(failed(error))
-                }
-            }
-        }
-    }
-
-    fn start(mut command: Command, path: &Path, timeout: Duration) -> io::Result<Self> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        let input = child.stdin.take().expect("piped stdin");
-        let output = child.stdout.take().expect("piped stdout");
-        // A rendezvous either rearms the watchdog or reports that the idle process is gone.
-        // Owning the child here lets a deadline interrupt blocked pipe writes as well as reads.
-        let (timer, receiver) = mpsc::sync_channel(0);
-        let supervisor = thread::Builder::new().name("whisper-watchdog".into()).spawn(move || {
-            let mut duration = timeout;
-            let expired = loop {
-                match receiver.recv_timeout(duration) {
-                    Ok(next) => duration = next,
-                    Err(reason) => break reason == RecvTimeoutError::Timeout,
-                }
-            };
-            let _ = child.kill();
-            let _ = child.wait();
-            expired
-        })?;
-        Ok(Self {
-            path: path.to_owned(),
-            input,
-            output,
-            timer,
-            supervisor,
-        })
-    }
-
     fn exchange(&mut self, header: &Header, pcm: &[i16]) -> io::Result<Reply> {
         protocol::send_request(&mut self.input, header, pcm)?;
         protocol::receive_reply(&mut self.output)
@@ -166,16 +94,13 @@ fn serve_with(mut input: impl Read, mut output: impl Write, mut transcribe: impl
     Ok(())
 }
 
-fn failed(error: io::Error) -> Error {
-    Error::Worker(error.to_string())
-}
-
 /* === Tests === */
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Segment;
+    use crate::{Error, Segment};
+    use std::{path::Path, process::Command, thread};
 
     const CHILD: &str = "KASTALIA_WHISPER_TEST_CHILD";
 
@@ -267,14 +192,14 @@ mod tests {
     fn reuses_child_and_recovers_from_provider_error() {
         let mut slot = Some(start("mock"));
         let pcm = [-16384, 0];
-        let first = Worker::request(&mut slot, header("fr"), &pcm).unwrap();
+        let first = request(&mut slot, header("fr"), &pcm).unwrap();
         assert_eq!(first.language.as_deref(), Some("fr"));
         assert_eq!(first.text, "test 1");
         assert_eq!(first.segments[0].start_ms, 20);
         assert_eq!(first.segments[0].end_ms, 180);
-        assert!(matches!(Worker::request(&mut slot, header("error"), &pcm), Err(Error::Worker(message)) if message == "test error"));
-        assert_eq!(Worker::request(&mut slot, header("it"), &pcm).unwrap().text, "test 3");
-        assert!(Worker::request(&mut slot, header("stop"), &pcm).is_err());
+        assert!(matches!(request(&mut slot, header("error"), &pcm), Err(Error::Worker(message)) if message == "test error"));
+        assert_eq!(request(&mut slot, header("it"), &pcm).unwrap().text, "test 3");
+        assert!(request(&mut slot, header("stop"), &pcm).is_err());
         assert!(slot.is_none());
     }
 
