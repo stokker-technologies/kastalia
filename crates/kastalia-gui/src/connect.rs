@@ -127,9 +127,41 @@ impl Outliner {
                 .child(div().text_size(ui(13.)).child(text))
                 .child(div().font_family(mono_family()).text_size(ui(20.)).child(code))
         });
+        let typed = normalize_url(&form.url.read(cx).value());
+        let pack = crate::pack::Pack::get(cx);
+        let (presets, radius) = (pack.servers().to_vec(), px(pack.radii().lg));
+        let suggested = (!presets.is_empty()).then(|| {
+            v_stack().gap_1().child(field("Suggested Servers")).children(presets.into_iter().enumerate().map(|(row, preset)| {
+                let chosen = !typed.is_empty() && normalize_url(&preset.url) == typed;
+                let outliner = outliner.clone();
+                let url = preset.url.clone();
+                v_stack()
+                    .id(("server-preset", row))
+                    .px_2()
+                    .py_1()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(if chosen { palette.accent } else { palette.rule })
+                    .cursor_pointer()
+                    .hover(|row| row.bg(palette.plate.opacity(0.6)))
+                    .child(
+                        h_stack()
+                            .gap_2()
+                            .child(div().child(preset.name.clone()))
+                            .child(div().font_family(mono_family()).text_size(ui(12.)).text_color(palette.faint).child(preset.url.clone())),
+                    )
+                    .when_some(preset.description.clone(), |row, description| {
+                        row.child(div().text_size(ui(12.)).text_color(palette.muted).child(description))
+                    })
+                    .on_click(move |_, window, cx| {
+                        outliner.update(cx, |this, cx| this.use_server_preset(&url, window, cx)).ok();
+                    })
+            }))
+        });
         v_stack()
             .gap_1()
             .text_size(ui(14.))
+            .children(suggested)
             .child(field("Server Address"))
             .child(Input::new(&form.url).small())
             .child(note(address_hint(&form.url.read(cx).value())))
@@ -165,6 +197,13 @@ impl Outliner {
         self.server.error = None;
         self.server.shown = None;
         self.server.code.update(cx, |input, cx| input.set_value("", window, cx));
+        // The Organization Pack Can Name the Server Its People Use, So They Only Need a Code.
+        if self.server.url.read(cx).value().trim().is_empty()
+            && let Some(preset) = crate::pack::Pack::get(cx).default_server()
+        {
+            let url = preset.url.clone();
+            self.server.url.update(cx, |input, cx| input.set_value(url, window, cx));
+        }
         let outliner = cx.entity().downgrade();
         let (body, confirm) = (outliner.clone(), outliner.clone());
         crate::dialog::Form::new("Add Server", move |window, cx| {
@@ -181,6 +220,15 @@ impl Outliner {
         .keep_open()
         .open(window, cx);
         self.server.url.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Fills Add Server's address with a server the organization pack suggests.
+    pub(crate) fn use_server_preset(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.server.error = None;
+        let url = url.to_owned();
+        self.server.url.update(cx, |input, cx| input.set_value(url, window, cx));
+        self.server.code.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
     }
 
     /// The server account signed in on this device as a session, with its token from the keychain.
