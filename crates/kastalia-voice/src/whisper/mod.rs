@@ -35,6 +35,15 @@ use worker::Worker;
 
 /* === Constants === */
 
+/// Language tokens shared by the pinned multilingual Base and Small tokenizers.
+pub const LANGUAGES: &[&str] = &[
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he", "uk",
+    "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn",
+    "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si", "km", "sn",
+    "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my",
+    "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su",
+];
+
 /// Re-execute the application as a local speech worker.
 pub const WORKER_FLAG: &str = "--transcribe-whisper";
 
@@ -99,11 +108,10 @@ impl Recognizer for WhisperRecognizer {
             return Err(Error::Invalid("Whisper recordings cannot exceed 10 minutes"));
         }
         let language = language(&recording.language)?;
+        // Always take the generation lock before the worker slot, as writers do.
+        let (_generation, path) = self.models.acquire(&LOCAL_MODELS[self.index])?;
         let mut slot = WORKERS[self.index].lock().map_err(|_| Error::Worker("worker lock poisoned".into()))?;
-        let header = Header {
-            path: self.models.installed_path(&LOCAL_MODELS[self.index])?,
-            language,
-        };
+        let header = Header { path, language };
         let result = Worker::request(&mut slot, header, &recording.pcm)?;
         Ok(DetailedTranscript {
             transcript: Transcript {
@@ -119,6 +127,16 @@ impl Recognizer for WhisperRecognizer {
 /* === Public Functions === */
 
 /* === Private Functions === */
+
+/// Called under the exclusive generation lock, after all active requests finish.
+pub(crate) fn release(id: &str, path: &std::path::Path) {
+    if let Some(index) = LOCAL_MODELS.iter().position(|model| model.id == id)
+        && let Ok(mut slot) = WORKERS[index].lock()
+        && slot.as_ref().is_some_and(|worker| worker.path == path)
+    {
+        slot.take();
+    }
+}
 
 fn language(tag: &str) -> Result<Option<String>> {
     let tag = tag.trim();
@@ -138,7 +156,8 @@ fn language(tag: &str) -> Result<Option<String>> {
         "cmn" | "yue" => Some("zh".into()),
         "in" => Some("id".into()),
         "iw" => Some("he".into()),
-        _ => Some(primary),
+        _ if LANGUAGES.contains(&primary.as_str()) => Some(primary),
+        _ => return Err(Error::Invalid("unsupported Whisper language")),
     })
 }
 
@@ -166,6 +185,8 @@ mod tests {
             assert_eq!(language(tag).unwrap(), None);
         }
         assert!(language("x\0").is_err());
+        assert!(language("rw-RW").is_err());
+        assert!(language("st-ZA").is_err());
     }
 
     #[test]

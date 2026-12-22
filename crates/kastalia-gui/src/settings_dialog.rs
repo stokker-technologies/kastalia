@@ -168,6 +168,13 @@ impl Row {
 
 /// Opens the Settings dialog on the page it was last left on.
 pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
+    #[cfg(feature = "whisper")]
+    {
+        let owner = outliner.clone();
+        cx.defer(move |cx| {
+            owner.update(cx, |this, cx| this.refresh_models(cx)).ok();
+        });
+    }
     window.open_dialog(cx, move |dialog, window, cx| {
         let (viewport, rem) = (window.viewport_size(), window.rem_size());
         let width = ui(WIDTH).to_pixels(rem).min(viewport.width - px(MARGIN));
@@ -253,7 +260,7 @@ pub(crate) fn switch(
 
 /// A button showing the current choice that opens a menu of every choice, the current one checked.
 pub(crate) fn dropdown(id: &'static str, choices: Vec<(String, bool, Pick)>) -> impl IntoElement {
-    let current = choices.iter().find(|(_, checked, _)| *checked).map(|(name, ..)| name.clone()).unwrap_or_default();
+    let current = choices.iter().find(|(_, checked, _)| *checked).map(|(name, ..)| name.clone()).unwrap_or_else(|| "Choose…".into());
     Button::new(id).label(current).small().outline().dropdown_caret(true).dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
         choices.iter().fold(menu, |menu, (name, checked, pick)| {
             let pick = pick.clone();

@@ -172,7 +172,7 @@ pub struct Speech {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listen_language: Option<String>,
 
-    /// What transcribes speech: Google when unset, or a local Whisper model such as `whisper-base`.
+    /// A provider ID, `unselected` after recovery, or the legacy Google default when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recognizer: Option<String>,
 
@@ -395,16 +395,26 @@ impl Settings {
     /// that exists but does not parse, such as one with a typo from a hand edit, is first copied aside
     /// as `settings.toml.broken`, so the next save cannot overwrite the only copy of it.
     pub fn load(path: &Path) -> Self {
-        let text = std::fs::read_to_string(path).ok();
-        let parsed = text.as_deref().map(toml::from_str::<Self>);
-        if let Some(Err(error)) = &parsed {
-            let aside = path.with_extension("toml.broken");
-            tracing::warn!(%error, path = %path.display(), aside = %aside.display(), "cannot read settings; kept a copy and using defaults");
+        let aside = path.with_extension("toml.broken");
+        let parsed = match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str::<Self>(&text).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.to_string()),
+        };
+        let mut settings = parsed.unwrap_or_else(|error| {
+            tracing::warn!(%error, path = %path.display(), "cannot read settings; using defaults");
             if let Err(error) = std::fs::copy(path, &aside) {
                 tracing::warn!(%error, "cannot keep a copy of the unreadable settings");
             }
+            let mut settings = Self::default();
+            settings.speech.recognizer = Some("unselected".into());
+            settings
+        });
+        // The device-local backup also covers defaults saved by an older build
+        // after a parse failure. Only an explicit choice may re-enable Google.
+        if settings.speech.recognizer.is_none() && aside.exists() {
+            settings.speech.recognizer = Some("unselected".into());
         }
-        let mut settings: Self = parsed.and_then(Result::ok).unwrap_or_default();
         if let Some(width) = settings.content_width {
             settings.set_content_width(width);
         }
@@ -662,7 +672,16 @@ mod tests {
         assert!(!path.with_extension(format!("{}.tmp", std::process::id())).exists());
 
         std::fs::write(&path, "theme = [unclosed").unwrap();
-        assert_eq!(Settings::load(&path), Settings::default());
+        let mut recovered = Settings::load(&path);
+        assert_eq!(recovered.speech.recognizer.as_deref(), Some("unselected"));
+        recovered.visit("graph", "page");
+        recovered.save(&path);
+        assert_eq!(Settings::load(&path), recovered);
+        Settings::default().save(&path);
+        assert_eq!(Settings::load(&path).speech.recognizer.as_deref(), Some("unselected"));
+        recovered.speech.recognizer = Some("google".into());
+        recovered.save(&path);
+        assert_eq!(Settings::load(&path), recovered);
         assert_eq!(std::fs::read_to_string(root.path().join("settings.toml.broken")).unwrap(), "theme = [unclosed");
     }
 }

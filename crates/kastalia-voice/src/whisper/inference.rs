@@ -104,7 +104,11 @@ impl Context {
             segments: Vec::new(),
             language: None,
         };
-        for (index, window) in samples.chunks(w::N_SAMPLES).enumerate() {
+        let mut seek = 0;
+        while seek < samples.len() {
+            let window = &samples[seek..samples.len().min(seek + w::N_SAMPLES)];
+            let offset = (seek * 1000 / w::SAMPLE_RATE) as u64;
+            seek += window.len();
             if window.iter().all(|&v| v == 0.0) {
                 continue;
             }
@@ -112,16 +116,21 @@ impl Context {
             let audio = self.model.encoder.forward(&mel, true)?;
             // The first forward pass flushes the previous window's cross-attention cache.
             let first = self.logits(&audio, &[self.tokens.start])?;
-            if probability(&first, self.tokens.no_speech) > w::NO_SPEECH_THRESHOLD as f32 {
-                continue;
-            }
-            let (id, _) = language.get_or_insert_with(|| {
+            let likely_silent = probability(&first, self.tokens.no_speech) > w::NO_SPEECH_THRESHOLD as f32;
+            let candidate = language.clone().unwrap_or_else(|| {
                 self.tokens.languages.iter().max_by(|(a, _), (b, _)| first[*a as usize].total_cmp(&first[*b as usize])).unwrap().clone()
             });
-            let offset = (index * w::CHUNK_LENGTH * 1000) as u64;
             let duration = (window.len() * 1000).div_ceil(w::SAMPLE_RATE) as u64;
-            let generated = self.decode(&audio, *id, duration)?;
-            self.tokens.append(&self.tokenizer, &generated, offset, duration, &mut result)?;
+            let Some((generated, limited)) = self.decode(&audio, candidate.0, duration, likely_silent)? else {
+                continue;
+            };
+            // Noise in a skipped window must not fix the language for the rest of the recording.
+            language = Some(candidate);
+            let (finished, advance) = self.tokens.completed(&generated, limited, duration);
+            self.tokens.append(&self.tokenizer, finished, offset, advance, &mut result)?;
+            if advance < duration {
+                seek = seek - window.len() + advance as usize * (w::SAMPLE_RATE / 1000);
+            }
         }
         result.text = result.text.trim().to_owned();
         result.language = language.map(|(_, code)| code);
@@ -137,24 +146,37 @@ impl Context {
         Ok(self.model.decoder.final_linear(&last)?.flatten_all()?.to_vec1()?)
     }
 
-    fn decode(&mut self, audio: &Tensor, language: u32, duration: u64) -> Result<Vec<u32>> {
+    fn decode(&mut self, audio: &Tensor, language: u32, duration: u64, likely_silent: bool) -> Result<Option<(Vec<u32>, bool)>> {
         let mut ids = vec![self.tokens.start, language, self.tokens.transcribe];
         let prompt = ids.len();
+        let mut logprob = 0.;
+        let mut steps = 0;
+        let mut limited = true;
         while ids.len() < self.model.config.max_target_positions {
             let mut scores = self.logits(audio, &ids)?;
             for &id in &self.model.config.suppress_tokens {
                 scores[id as usize] = f32::NEG_INFINITY;
             }
             let next = self.tokens.next(&mut scores, &ids[prompt..]);
+            // Only ambiguous windows need the extra softmax over the vocabulary.
+            if likely_silent {
+                logprob += probability(&scores, next).ln();
+                steps += 1;
+            }
             if next == self.tokens.end {
+                limited = false;
                 break;
             }
             ids.push(next);
             if next >= self.tokens.timestamp && u64::from(next - self.tokens.timestamp) * STEP_MS >= duration {
+                limited = false;
                 break;
             }
         }
-        Ok(ids.split_off(prompt))
+        if likely_silent && !confident(logprob, steps) {
+            return Ok(None);
+        }
+        Ok(Some((ids.split_off(prompt), limited)))
     }
 }
 
@@ -187,6 +209,8 @@ impl Tokens {
         // No task, language or other control tokens in generated text.
         scores[end + 1..ts].fill(f32::NEG_INFINITY);
         if generated.is_empty() {
+            scores[..ts].fill(f32::NEG_INFINITY);
+            scores[ts + INITIAL_STEPS + 1..].fill(f32::NEG_INFINITY);
             return self.timestamp + best(&scores[ts..=ts + INITIAL_STEPS]) as u32;
         }
         if let Some(i) = generated.iter().rposition(|&id| id >= self.timestamp) {
@@ -194,6 +218,7 @@ impl Tokens {
             let opening = i == 0 || generated[i - 1] >= self.timestamp;
             if at_boundary && opening {
                 // An opening timestamp must be followed by text.
+                scores[end..].fill(f32::NEG_INFINITY);
                 return best(&scores[..end]) as u32;
             }
             if at_boundary {
@@ -211,16 +236,30 @@ impl Tokens {
         if peak.is_finite()
             && (peak >= scores[word] || scores[ts..].iter().map(|v| (v - peak).exp()).sum::<f32>().ln() + peak > scores[word])
         {
+            scores[..ts].fill(f32::NEG_INFINITY);
             time as u32
         } else {
             word as u32
         }
     }
 
+    /// On exhaustion, retry the unfinished tail in the next window. With no
+    /// positive closing timestamp, retain the partial text and advance a whole
+    /// window so a degenerate decoder cannot keep retrying the same samples.
+    fn completed<'a>(&self, ids: &'a [u32], limited: bool, duration: u64) -> (&'a [u32], u64) {
+        if limited && let Some(i) = ids.windows(2).rposition(|pair| pair[0] < self.end && pair[1] >= self.timestamp) {
+            let end = u64::from(ids[i + 1] - self.timestamp) * STEP_MS;
+            if end > 0 && end < duration {
+                return (&ids[..i + 2], end);
+            }
+        }
+        (ids, duration)
+    }
+
     fn append(&self, tokenizer: &Tokenizer, ids: &[u32], offset: u64, duration: u64, result: &mut Recognition) -> Result<()> {
         let mut text = Vec::new();
         let mut start = 0;
-        // A final incomplete segment (token limit) ends at the clip boundary.
+        // Close any remaining text only after deciding how much audio to consume.
         for &id in ids.iter().chain([self.timestamp + (w::N_FRAMES / 2) as u32].iter()) {
             if id < self.end {
                 text.push(id);
@@ -251,6 +290,10 @@ impl Tokens {
 
 fn best(scores: &[f32]) -> usize {
     scores.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).unwrap().0
+}
+
+fn confident(logprob: f32, steps: usize) -> bool {
+    steps > 0 && logprob / steps as f32 > w::LOGPROB_THRESHOLD as f32
 }
 
 fn probability(scores: &[f32], id: u32) -> f32 {
@@ -294,6 +337,26 @@ mod tests {
         assert_eq!(result.segments[1].text, "world");
         assert_eq!(result.segments[1].start_ms, 30_040);
         assert_eq!(result.segments[1].end_ms, 30_320);
+    }
+
+    #[test]
+    fn exhausted_window_retries_only_the_unfinished_tail() {
+        let tokens = Tokens::new(&tokenizer()).unwrap();
+        let ids = [10, 0, 60, 65, 1, 110, 120, 0];
+        assert_eq!(tokens.completed(&ids, true, 30_000), (&ids[..6], 2_000));
+        assert_eq!(tokens.completed(&ids[..6], true, 30_000), (&ids[..6], 2_000));
+        assert_eq!(tokens.completed(&ids[..6], false, 30_000), (&ids[..6], 30_000));
+        for partial in [&[10, 0][..], &[10, 0, 10, 10, 1], &[]] {
+            assert_eq!(tokens.completed(partial, true, 30_000), (partial, 30_000));
+        }
+    }
+
+    #[test]
+    fn confident_transcript_overrides_no_speech() {
+        assert!(confident(-2.9, 3));
+        assert!(!confident(-3., 3));
+        assert!(!confident(-4., 3));
+        assert!(!confident(0., 0));
     }
 
     #[test]

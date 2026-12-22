@@ -181,6 +181,14 @@ impl Models {
         Ok(path)
     }
 
+    /// Pin the current generation across validation, child startup and inference.
+    #[cfg(any(feature = "whisper", test))]
+    pub(crate) fn acquire(&self, model: &LocalModel) -> Result<(fs::File, PathBuf)> {
+        let file = lock_file(&self.directory.join(model.id))?;
+        file.lock_shared().map_err(file_error)?;
+        Ok((file, self.installed_path(model)?))
+    }
+
     /// Verify all files before publishing the directory. Progress is cumulative across
     /// files. Cancellation is checked between reads and before publication.
     pub fn download(&self, id: &str, progress: impl FnMut(u64, u64), cancel: &AtomicBool) -> Result<PathBuf> {
@@ -218,6 +226,8 @@ impl Models {
         let _lock = lock(&root)?;
         let Some(path) = current(&root)? else { return Ok(()) };
         fs::remove_file(root.join("current")).map_err(file_error)?;
+        #[cfg(feature = "whisper")]
+        crate::whisper::release(id, &path);
         match fs::remove_dir_all(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result.map_err(file_error),
@@ -278,14 +288,24 @@ impl Models {
         pointer.write_all(part.path().file_name().unwrap().as_encoded_bytes()).map_err(file_error)?;
         pointer.as_file().sync_all().map_err(file_error)?;
         let _lock = lock(&root)?;
-        let previous = current(&root)?;
         check_cancel(cancel)?;
+        let previous = match current(&root) {
+            Err(Error::Invalid(_)) => {
+                // Never follow a malformed pointer, even during cleanup.
+                let quarantine = root.join(format!("invalid-{}", part.path().file_name().unwrap().to_string_lossy()));
+                fs::rename(root.join("current"), quarantine).map_err(file_error)?;
+                None
+            }
+            other => other?,
+        };
         pointer.persist(root.join("current")).map_err(|e| file_error(e.error))?;
         let path = part.keep();
-        if let Some(previous) = previous
-            && let Err(error) = fs::remove_dir_all(&previous)
-        {
-            tracing::warn!(%error, "could not remove previous Whisper model");
+        if let Some(previous) = previous {
+            #[cfg(feature = "whisper")]
+            crate::whisper::release(model.id, &previous);
+            if let Err(error) = fs::remove_dir_all(&previous) {
+                tracing::warn!(%error, "could not remove previous Whisper model");
+            }
         }
         Ok(path)
     }
@@ -298,14 +318,19 @@ impl Models {
 fn current(root: &Path) -> Result<Option<PathBuf>> {
     match fs::read_to_string(root.join("current")) {
         Ok(name) if name.len() == 16 && name.bytes().all(|b| b.is_ascii_alphanumeric()) => Ok(Some(root.join(name))),
-        Ok(_) => Err(Error::Model("invalid model directory name".into())),
+        Ok(_) => Err(Error::Invalid("invalid model directory name")),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(Error::Invalid("invalid model directory encoding")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(file_error(e)),
     }
 }
 
+fn lock_file(root: &Path) -> Result<fs::File> {
+    fs::File::options().create(true).truncate(false).read(true).write(true).open(root.join(".lock")).map_err(file_error)
+}
+
 fn lock(root: &Path) -> Result<fs::File> {
-    let file = fs::File::options().create(true).truncate(false).read(true).write(true).open(root.join(".lock")).map_err(file_error)?;
+    let file = lock_file(root)?;
     file.lock().map_err(file_error)?;
     Ok(file)
 }
@@ -377,6 +402,37 @@ mod tests {
         models.remove("base").unwrap();
         models.remove("base").unwrap();
         assert!(!new_path.exists());
+    }
+
+    #[test]
+    fn generation_is_pinned_until_the_last_reader_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::new(dir.path());
+        let path = models.install(&SAMPLE, fixture, |_, _| {}, &AtomicBool::new(false)).unwrap();
+        let (first, loaded) = models.acquire(&SAMPLE).unwrap();
+        let (second, _) = models.acquire(&SAMPLE).unwrap();
+        assert_eq!(loaded, path);
+        let writer = lock_file(path.parent().unwrap()).unwrap();
+        drop(first);
+        assert!(matches!(writer.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        drop(second);
+        writer.try_lock().unwrap();
+    }
+
+    #[test]
+    fn verified_install_quarantines_malformed_pointers() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = Models::new(dir.path());
+        let root = dir.path().join("base");
+        fs::create_dir(&root).unwrap();
+        for bad in [b"../untrusted".as_slice(), &[0xff]] {
+            fs::write(root.join("current"), bad).unwrap();
+            assert!(models.installed_path(&SAMPLE).is_err());
+            let path = models.install(&SAMPLE, fixture, |_, _| {}, &AtomicBool::new(false)).unwrap();
+            assert_eq!(models.installed_path(&SAMPLE).unwrap(), path);
+            let quarantine = root.join(format!("invalid-{}", path.file_name().unwrap().to_string_lossy()));
+            assert_eq!(fs::read(quarantine).unwrap(), bad);
+        }
     }
 
     #[test]

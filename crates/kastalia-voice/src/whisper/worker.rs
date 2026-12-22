@@ -43,7 +43,7 @@ const IDLE: Duration = Duration::from_secs(180);
 /* === Structs === */
 
 pub(super) struct Worker {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     input: ChildStdin,
     output: ChildStdout,
     timer: SyncSender<Duration>,
@@ -63,12 +63,14 @@ struct Engine {
 
 impl Worker {
     pub(super) fn request(slot: &mut Option<Self>, header: Header, pcm: &[i16]) -> Result<Recognition> {
+        // Allow the same budget per 30 s encoder window, including in dev builds.
+        let timeout = TIMEOUT * pcm.len().div_ceil(candle_transformers::models::whisper::N_SAMPLES).max(1) as u32;
         let mut worker = match slot.take() {
-            Some(worker) if worker.path == header.path && worker.timer.send(TIMEOUT).is_ok() => worker,
+            Some(worker) if worker.path == header.path && worker.timer.send(timeout).is_ok() => worker,
             _ => {
                 let mut command = Command::new(std::env::current_exe().map_err(failed)?);
                 command.arg(WORKER_FLAG);
-                Self::start(command, &header.path, TIMEOUT).map_err(failed)?
+                Self::start(command, &header.path, timeout).map_err(failed)?
             }
         };
         let reply = worker.exchange(&header, pcm);
