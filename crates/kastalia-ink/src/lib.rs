@@ -612,11 +612,11 @@ impl Shape {
                 let (left, right) = (x.min(end_x), x.max(end_x));
                 let (top, bottom) = (y.min(end_y), y.max(end_y));
                 let border = |offset: f32| {
-                    let (l, t, r, b) = (left - offset, top - offset, right + offset, bottom + offset);
                     if self.kind == ShapeKind::Rectangle {
+                        let (l, t, r, b) = (left - offset, top - offset, right + offset, bottom + offset);
                         vec![(l, t), (r, t), (r, b), (l, b)]
                     } else {
-                        ellipse(l, t, r, b, (right - left).max(bottom - top) + self.width)
+                        ellipse((left, top, right, bottom), offset, self.width)
                     }
                 };
                 let mut contours = vec![border(radius)];
@@ -980,15 +980,23 @@ fn coordinate(value: f64) -> f32 {
     value.clamp(f32::MIN as f64, f32::MAX as f64) as f32
 }
 
-/// Samples both borders at the same angles, including all four extrema. The chord error stays
-/// below a tenth of a pixel on a 4000 px image.
-fn ellipse(left: f32, top: f32, right: f32, bottom: f32, diameter: f32) -> Vec<(f32, f32)> {
-    let segments = 4 * (2. * diameter).sqrt().ceil().clamp(8., 256.) as usize;
-    let between = |a: f32, b: f32, t: f64| ((a as f64 * (1. - t) + b as f64 * (1. + t)) / 2.) as f32;
+/// The ellipse within `(left, top, right, bottom)` moved `offset` outward along its normals, so a line
+/// `width` wide between two of them is even all around. Both borders of a line are sampled at the same
+/// angles, including the four extrema. Where the inner border folds over itself at the ends of a flat
+/// ellipse, the folds wind like the outer one and stay filled. The chord error stays below a tenth of a
+/// pixel on a 4000 px image.
+fn ellipse((left, top, right, bottom): (f32, f32, f32, f32), offset: f32, width: f32) -> Vec<(f32, f32)> {
+    let (left, top, right, bottom, offset) = (left as f64, top as f64, right as f64, bottom as f64, offset as f64);
+    let (x, y, across, down) = ((left + right) / 2., (top + bottom) / 2., (right - left) / 2., (bottom - top) / 2.);
+    let segments = 4 * (4. * across.max(down) + 2. * width as f64).sqrt().ceil().clamp(8., 256.) as usize;
     (0..segments)
         .map(|step| {
-            let angle = step as f64 / segments as f64 * std::f64::consts::TAU;
-            (between(left, right, angle.cos()), between(top, bottom, angle.sin()))
+            let (sin, cos) = (step as f64 / segments as f64 * std::f64::consts::TAU).sin_cos();
+            let (nx, ny) = (down * cos, across * sin);
+            let length = nx.hypot(ny);
+            // The Ends of an Ellipse Without Height, and a Mere Point, Have No Normal of Their Own.
+            let (nx, ny) = if length > 1e-9 { (nx / length, ny / length) } else { (cos, sin) };
+            (coordinate(x + across * cos + nx * offset), coordinate(y + down * sin + ny * offset))
         })
         .collect()
 }
@@ -1195,6 +1203,22 @@ mod tests {
             assert_eq!(drawing.item_at(50., 6., 2.), Some(0));
             assert!(drawing.erase(point(50., 10.), 0.));
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_flat_ellipse_keeps_its_line_width_and_its_hole() {
+        let drawing = Drawing::parse("size 420 40\nellipse red 2.5 10,10 410,30");
+        let (contours, _, _) = drawing.items[0].contours().unwrap();
+        let [outer, inner] = &contours[..] else { panic!("an outer and an inner border") };
+        for ((ax, ay), (bx, by)) in outer.iter().zip(inner.iter().rev()) {
+            assert!(((ax - bx).hypot(ay - by) - 2.5).abs() < 1e-3);
+        }
+        let bytes = png(&drawing, 1., Colour::light, None, |_| None).unwrap();
+        let pixels = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        assert_eq!(pixels.get_pixel(210, 20).0[3], 0);
+        assert!(pixels.get_pixel(10, 20).0[3] > 200, "the end where the inner border folds is filled");
+        assert_eq!(drawing.item_at(210., 20., 2.), None);
+        assert_eq!(drawing.item_at(10., 20., 0.), Some(0));
     }
 
     #[::core::prelude::v1::test]

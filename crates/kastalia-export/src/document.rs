@@ -580,7 +580,11 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                 let start = out.source.len();
                 // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
                 let path = format!("\"/files/{}\"", file.hash);
-                let image = format!("image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8))");
+                // Typst Crops an Image Taller Than the Page, So It Is Made Narrower Until It Fits.
+                let image = format!(
+                    "{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8, \
+                     size.height * (natural.width / natural.height))) }}"
+                );
                 if !out.images.contains(&file.hash) {
                     out.images.push(file.hash.clone());
                 }
@@ -595,7 +599,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                         out.source,
                         "{{ let photo = {image}; let area = measure(photo, width: size.width, height: size.height); \
                          let sx = area.width / {}; let sy = area.height / {}; \
-                         block(width: area.width, height: area.height, breakable: false, clip: true, {{ place(top + left, dx: 0pt, dy: 0pt, photo); ",
+                         block(width: area.width, height: area.height, inset: 0pt, breakable: false, clip: true, {{ place(top + left, dx: 0pt, dy: 0pt, photo); ",
                         drawing.width, drawing.height
                     );
                     layers(&drawing, true, out);
