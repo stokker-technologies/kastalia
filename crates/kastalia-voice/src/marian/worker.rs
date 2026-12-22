@@ -133,4 +133,16 @@ mod tests {
         let second = request(&mut slot, &path, "Thank you. Good morning!").unwrap();
         assert!(second.to_lowercase().contains("dank") && second.ends_with(&first), "{second}");
     }
+
+    #[test]
+    #[ignore = "requires KASTALIA_MARIAN_MODEL pointing to an installed English to Russian model"]
+    fn translates_russian_vocabulary() {
+        let path = PathBuf::from(std::env::var_os("KASTALIA_MARIAN_MODEL").expect("set KASTALIA_MARIAN_MODEL"));
+        let mut slot = start(&path);
+        for (input, expected) in [("soul", "душа"), ("to read", "читать"), ("“to read”", "“читать”"), ("to write", "писать")]
+        {
+            let output = request(&mut slot, &path, input).unwrap();
+            assert_eq!(output.to_lowercase(), expected, "{input}");
+        }
+    }
 }
