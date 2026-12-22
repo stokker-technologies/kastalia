@@ -491,7 +491,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
         return;
     }
     let out = &mut *writer.out;
-    // A Diagram, Drawing or Image Sits Where Its Block Places It, Centred Unless It Says Otherwise.
+    // A Diagram, Drawing or Image Sits Where Its Block Places It, or at Its Kind's Default.
     let align = kastalia_domain::layout::align(node).typst();
     // A File Block Prints as Its File, Below, Not as the Fence That Names It.
     let empty = node.content.trim().is_empty() || file_block::is_file_block(&node.content);
