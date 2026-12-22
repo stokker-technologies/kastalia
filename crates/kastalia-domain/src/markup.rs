@@ -640,7 +640,7 @@ impl<'a> Parser<'a> {
         let rest = self.rest();
         match c {
             '\\' => {
-                let Some(next) = rest[1..].chars().next().filter(|next| ESCAPABLE.contains(next)) else { return false };
+                let Some(next) = escape_marker(&rest[1..]) else { return false };
                 self.pending.push(next);
                 self.cursor += 1 + next.len_utf8();
                 true
@@ -820,26 +820,8 @@ impl<'a> Parser<'a> {
     }
 
     fn url(&mut self, rest: &'a str) -> bool {
-        if !self.previous().is_none_or(|previous| previous.is_whitespace() || matches!(previous, '(' | '<' | '"' | '\'')) {
-            return false;
-        }
-        if !(rest.starts_with("https://") || rest.starts_with("http://")) {
-            return false;
-        }
-        let mut end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        while let Some(last) = rest[..end].chars().next_back() {
-            let unbalanced = last == ')' && rest[..end].matches('(').count() < rest[..end].matches(')').count();
-            if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>') || unbalanced {
-                end -= last.len_utf8();
-            } else {
-                break;
-            }
-        }
-        let address = &rest[..end];
-        if address.trim_start_matches("https://").trim_start_matches("http://").is_empty() {
-            return false;
-        }
-        self.push(address.to_owned(), self.style, InlineKind::Url(address.to_owned()), self.cursor + end);
+        let Some(address) = url_at(rest, self.previous()) else { return false };
+        self.push(address.to_owned(), self.style, InlineKind::Url(address.to_owned()), self.cursor + address.len());
         true
     }
 
@@ -1422,13 +1404,22 @@ pub fn label_refs(text: &str) -> Vec<(String, Range<usize>)> {
 }
 
 /// Writes literal text as markup, escaping the same markers the parser accepts.
-pub fn escape(text: &str) -> String {
+pub fn escape(mut text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if ESCAPABLE.contains(&ch) {
+    while let Some(ch) = text.chars().next() {
+        // The parser keeps every character inside a bare URL, including backslashes.
+        if ch == 'h'
+            && let Some(address) = url_at(text, out.chars().next_back())
+        {
+            out.push_str(address);
+            text = &text[address.len()..];
+            continue;
+        }
+        if escape_marker(text).is_some() {
             out.push('\\');
         }
         out.push(ch);
+        text = &text[ch.len_utf8()..];
     }
     out
 }
@@ -1449,6 +1440,36 @@ pub fn normalize(title: &str) -> String {
 }
 
 /* === Private Functions === */
+
+/// A backslash escapes an opening parenthesis only where a block reference can start.
+fn escape_marker(rest: &str) -> Option<char> {
+    let ch = rest.chars().next()?;
+    (ESCAPABLE.contains(&ch) || block_id(rest).is_some()).then_some(ch)
+}
+
+/// The bare URL at the start of `rest`, excluding trailing punctuation.
+fn url_at(rest: &str, previous: Option<char>) -> Option<&str> {
+    if !previous.is_none_or(|previous| previous.is_whitespace() || matches!(previous, '(' | '<' | '"' | '\'')) {
+        return None;
+    }
+    if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+        return None;
+    }
+    let mut end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    while let Some(last) = rest[..end].chars().next_back() {
+        let unbalanced = last == ')' && rest[..end].matches('(').count() < rest[..end].matches(')').count();
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>') || unbalanced {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let address = &rest[..end];
+    if address.trim_start_matches("https://").trim_start_matches("http://").is_empty() {
+        return None;
+    }
+    Some(address)
+}
 
 /// The bytes of the Typst identifier, with any `.field`s, that `rest` opens with; 0 when none.
 fn name_len(rest: &str) -> usize {
@@ -2038,6 +2059,32 @@ mod tests {
     fn escapes_write_markers_literally() {
         assert_eq!(plain(r"\#notatag and \*star\*"), "#notatag and *star*");
         assert!(titles(r"\#notatag").is_empty());
+    }
+
+    #[test]
+    fn escaped_text_round_trips() {
+        for text in [
+            "https://example.com/a_b",
+            "See (http://example.com/a_b*c~d). Then *literal*.",
+            "xhttps://example.com/_not_a_url_",
+            "((0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6a7b))",
+            "(((0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6a7b)))",
+            "[[page]]",
+            "#tag",
+            r"\path\\file\*",
+            "$x$",
+            "`code`",
+        ] {
+            assert_eq!(plain(&escape(text)), text);
+        }
+        let url = "https://example.com/a_b*c~d";
+        assert_eq!(parse(&escape(url))[0].kind, InlineKind::Url(url.into()));
+    }
+
+    #[test]
+    fn escaped_references_are_plain_text() {
+        let text = "((0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6a7b)) and [[page]]";
+        assert!(parse(&escape(text)).iter().all(|inline| inline.kind == InlineKind::Plain));
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub const BOOK: &str = "book";
 pub const HIGHLIGHT: &str = "highlight";
 /// The block property naming the file block a highlight marks.
 pub const SOURCE: &str = "highlight-source";
+/// Internal properties omitted when exporting a book page and its highlights.
+pub const BOOKKEEPING: [&str; 3] = [BOOK, HIGHLIGHT, SOURCE];
 const COLOR: &str = "color";
 
 /* === Structs === */

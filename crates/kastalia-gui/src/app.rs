@@ -1792,6 +1792,8 @@ impl Outliner {
         self.service = None;
         self.peers.stop();
         self.media.update(cx, |player, cx| player.close(cx));
+        // The Viewer's PDF and Highlights Belong to the Previous Graph.
+        self.pdf = Default::default();
         let previous = std::mem::replace(&mut self.workspace, workspace);
         if let Err(error) = previous.close() {
             tracing::warn!(%error, "closing the previous graph");
@@ -2092,6 +2094,8 @@ impl Render for Outliner {
         if self.reader {
             return self.render_reader(cx);
         }
+        // While the PDF Viewer Has Focus, Block Selection and Vim Keys Stay With the Outline.
+        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx));
         let root = div();
         let root = self.selection_actions(root, cx);
         let root = self.format_actions(root, cx);
@@ -2111,7 +2115,7 @@ impl Render for Outliner {
                 this.pressed = Some(Instant::now());
                 this.note_activity();
             }))
-            .key_context(match (self.selection.is_some(), self.vim_normal()) {
+            .key_context(match (self.selection.is_some() && !reading, self.vim_normal() && !reading) {
                 (false, false) => OUTLINER,
                 (true, false) => concat!("Outliner", " ", "selecting"),
                 (false, true) => concat!("Outliner", " ", "vim_normal"),

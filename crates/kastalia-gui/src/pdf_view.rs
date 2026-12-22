@@ -149,6 +149,8 @@ struct Find {
     matches: Vec<Match>,
     current: Option<usize>,
     searching: bool,
+    /// Counts searches, so a search that finishes after a newer one or a clear is dropped.
+    generation: u64,
 }
 
 /// The PDF viewer pane: one PDF file block's pages, its view and its selection.
@@ -266,6 +268,7 @@ impl PdfView {
                 matches: Vec::new(),
                 current: None,
                 searching: false,
+                generation: 0,
             },
             contents: false,
             page_input,
@@ -416,11 +419,20 @@ impl PdfView {
         let view = self.surface.get().size;
         let at = at.unwrap_or((view.width.as_f32() / 2., view.height.as_f32() / 2.));
         let kept = self.locate(at);
+        let place = self.position();
         self.zoom = zoom;
-        if let (Some((page, point)), Some(info)) = (kept, self.info()) {
-            let tops = self.tops(info);
-            let (left, top) = self.corner(info, &tops, page, view.width.as_f32());
-            self.scroll = (left + point.x * zoom - at.0, top + point.y * zoom - at.1);
+        match (kept, self.info()) {
+            (Some((page, point)), Some(info)) => {
+                let tops = self.tops(info);
+                let (left, top) = self.corner(info, &tops, page, view.width.as_f32());
+                self.scroll = (left + point.x * zoom - at.0, top + point.y * zoom - at.1);
+            }
+            // Over a Margin or a Gap: the Page in View Stays in View.
+            _ => {
+                if let Some((page, fraction)) = place {
+                    self.restore(page, fraction, cx);
+                }
+            }
         }
         self.clamp_scroll();
         cx.notify();
@@ -500,7 +512,7 @@ impl PdfView {
             .workspace
             .read(|graph| highlight::highlights(graph, block))
             .into_iter()
-            .filter(|(_, anchor, _)| anchor.hash.is_empty() || anchor.hash.trim_start_matches("sha256:") == hash)
+            .filter(|(_, anchor, _)| anchor.hash.is_empty() || same_file(&anchor.hash, &hash))
             .map(|(block, anchor, color)| Shown { block, anchor, color })
             .collect();
     }
@@ -521,6 +533,10 @@ impl PdfView {
             let pixels = size.width * scale * size.height * scale;
             let drawings = self.drawings.get(&page).cloned().unwrap_or_default();
             if pixels <= WHOLE {
+                // The Whole Page Is Sharp Enough Now: a Detailed Part From a Deeper Zoom Goes.
+                if let Some(part) = self.drawings.get_mut(&page).and_then(|drawings| drawings.part.take()) {
+                    self.retired.push(part.image);
+                }
                 let fresh = drawings.whole.as_ref().is_some_and(|drawn| drawn.scale == scale);
                 if !fresh {
                     asks.push((page, scale, whole(size.width, size.height, scale), false));
@@ -568,7 +584,7 @@ impl PdfView {
             let drawing = cx.background_spawn(async move { document.render(page, scale, area, &cancel, generation) });
             cx.spawn(async move |this, cx| {
                 let drawn = drawing.await;
-                this.update(cx, |this, cx| this.drawn(key, scale, area, drawn, cx)).ok();
+                this.update(cx, |this, cx| this.drawn(key, generation, scale, area, drawn, cx)).ok();
             })
             .detach();
         }
@@ -603,7 +619,13 @@ impl PdfView {
         }
     }
 
-    fn drawn(&mut self, key: Wanted, scale: f32, area: Area, drawn: Result<Raster, kastalia_pdf::Error>, cx: &mut Context<Self>) {
+    fn drawn(
+        &mut self, key: Wanted, generation: u64, scale: f32, area: Area, drawn: Result<Raster, kastalia_pdf::Error>, cx: &mut Context<Self>,
+    ) {
+        // A Drawing Asked Before the Last Restart Is Stale, and Its Key May Be a Newer Ask's.
+        if generation != self.generation {
+            return;
+        }
         self.pending.remove(&key);
         let Ok(raster) = drawn else { return };
         let Some(image) = image(raster) else { return };
@@ -683,8 +705,10 @@ impl PdfView {
     fn find_next(&mut self, forward: bool, _: &mut Window, cx: &mut Context<Self>) {
         let query = self.find.input.read(cx).value().trim().to_owned();
         if query.is_empty() {
+            self.find.generation += 1;
             self.find.matches.clear();
             self.find.current = None;
+            self.find.searching = false;
             return cx.notify();
         }
         if query == self.find.query && !self.find.matches.is_empty() {
@@ -697,10 +721,17 @@ impl PdfView {
         let Some(document) = self.document.clone() else { return };
         self.find.query = query.clone();
         self.find.searching = true;
+        self.find.generation += 1;
+        self.find.matches.clear();
+        self.find.current = None;
+        let generation = self.find.generation;
         let searching = cx.background_spawn(async move { document.search(&query, MATCHES) });
         cx.spawn(async move |this, cx| {
             let found = searching.await;
             this.update(cx, |this, cx| {
+                if this.find.generation != generation {
+                    return;
+                }
                 this.find.searching = false;
                 this.find.matches = found.unwrap_or_default();
                 // The First Match at or After the Page in View.
@@ -732,12 +763,13 @@ impl PdfView {
                 self.pending_reveal = None;
                 let Some(document) = self.document.clone() else { return };
                 let reading = cx.background_spawn(async move { document.text(found.page) });
+                let generation = self.find.generation;
                 cx.spawn(async move |this, cx| {
                     let text = reading.await;
                     this.update(cx, |this, cx| {
                         if let Ok(text) = text {
                             this.texts.insert(found.page, text);
-                            if this.find.current == Some(index) {
+                            if this.find.generation == generation && this.find.current == Some(index) {
                                 this.show_match(index, cx);
                             }
                         }
@@ -750,6 +782,8 @@ impl PdfView {
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.generation += 1;
+        self.find.searching = false;
         self.find.matches.clear();
         self.find.current = None;
         self.find.query.clear();
@@ -869,7 +903,8 @@ impl PdfView {
             self.zoom_to(self.zoom * 1.002_f32.powf(delta.y.as_f32()), Some(at), cx);
             return;
         }
-        let (dx, dy) = match event.modifiers.shift {
+        // Shift Turns a Vertical Wheel Sideways, Unless the Platform Already Has.
+        let (dx, dy) = match event.modifiers.shift && delta.x.as_f32() == 0. {
             true => (delta.y.as_f32(), 0.),
             false => (delta.x.as_f32(), delta.y.as_f32()),
         };
@@ -890,6 +925,10 @@ impl PdfView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Keys Typed Into the Page and Find Fields Are Theirs.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let view = self.surface.get().size.height.as_f32();
         let keystroke = &event.keystroke;
         let secondary = keystroke.modifiers.secondary(cx);
@@ -989,7 +1028,9 @@ impl PdfView {
                         },
                     )))
                     .child(ToolButton::new("pdf-close", "x").tooltip("Close").on_click(cx.listener(|this, _, _, cx| {
-                        this.outliner.update(cx, |outliner, cx| outliner.close_pdf(cx)).ok();
+                        // The Outliner Must Not Read This View While It Is Being Updated.
+                        let (hash, place) = (this.file.hash.clone(), this.position());
+                        this.outliner.update(cx, |outliner, cx| outliner.forget_pdf(hash, place, cx)).ok();
                     }))),
             )
             .child(
@@ -1190,8 +1231,9 @@ impl PdfView {
                     let view = view.clone();
                     cx.defer(move |cx| {
                         view.update(cx, |this, cx| {
-                            if this.fit {
-                                this.fit_width(cx);
+                            match this.fit {
+                                true => this.fit_width(cx),
+                                false => this.clamp_scroll(),
                             }
                             cx.notify();
                         })
@@ -1221,11 +1263,25 @@ impl PdfView {
                         let paint = |window: &mut Window, quads: &[[f32; 8]], color: Hsla| {
                             for quad in quads {
                                 let (x0, y0, x1, y1) = extent_of(*quad);
-                                let shape = Bounds::new(
-                                    point(corner.x + px(x0 * zoom), corner.y + px(y0 * zoom)),
-                                    gpui_kit::size(px((x1 - x0) * zoom), px((y1 - y0) * zoom)),
-                                );
-                                window.paint_quad(fill(shape, color));
+                                if upright(*quad) {
+                                    let shape = Bounds::new(
+                                        point(corner.x + px(x0 * zoom), corner.y + px(y0 * zoom)),
+                                        gpui_kit::size(px((x1 - x0) * zoom), px((y1 - y0) * zoom)),
+                                    );
+                                    window.paint_quad(fill(shape, color));
+                                    continue;
+                                }
+                                // Turned or Slanted Text Is Painted as Its Own Four Corners.
+                                let at = |index: usize| point(corner.x + px(quad[index] * zoom), corner.y + px(quad[index + 1] * zoom));
+                                let mut path = PathBuilder::fill();
+                                path.move_to(at(0));
+                                for index in [2, 4, 6] {
+                                    path.line_to(at(index));
+                                }
+                                path.close();
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, color);
+                                }
                             }
                         };
                         for (on, quads, color) in &highlights {
@@ -1377,7 +1433,7 @@ impl Outliner {
     /// Opens the PDF of the file block `block` in the viewer beside the outline, at the place it
     /// was left, or shows it when it is already open.
     pub(crate) fn open_pdf(&mut self, block: NodeId, file: File, window: &mut Window, cx: &mut Context<Self>) -> Entity<PdfView> {
-        if let Some(view) = self.pdf.view.clone().filter(|view| view.read(cx).block() == block) {
+        if let Some(view) = self.pdf.view.clone().filter(|view| view.read(cx).block() == block && view.read(cx).file().hash == file.hash) {
             let focus = view.read(cx).focus_handle().clone();
             window.focus(&focus, cx);
             return view;
@@ -1398,6 +1454,15 @@ impl Outliner {
         self.pdf.view = Some(view.clone());
         cx.notify();
         view
+    }
+
+    /// Closes the viewer from inside it: `place` is where its PDF, `hash`, was left.
+    pub(crate) fn forget_pdf(&mut self, hash: String, place: Option<(usize, f32)>, cx: &mut Context<Self>) {
+        self.pdf.view = None;
+        if let Some(place) = place {
+            self.pdf.places.insert(hash, place);
+        }
+        cx.notify();
     }
 
     /// Closes the viewer, remembering where its PDF was left for this session.
@@ -1422,12 +1487,25 @@ impl Outliner {
             self.inform("The PDF this highlight marks is no longer in the graph.");
             return cx.notify();
         };
+        let same = same_file(&anchor.hash, &file.hash);
         let view = self.open_pdf(source, file, window, cx);
-        view.update(cx, |view, cx| view.reveal(&anchor, cx));
+        match same {
+            true => view.update(cx, |view, cx| view.reveal(&anchor, cx)),
+            false => {
+                self.inform("The PDF has changed since this highlight was made, so its place is not shown.");
+                cx.notify();
+            }
+        }
     }
 
     /// Adds a highlight of `color` at `anchor` to the book page of the file block `block`.
     pub(crate) fn add_highlight(&mut self, block: NodeId, name: &str, anchor: Anchor, color: Color, cx: &mut Context<Self>) {
+        let current =
+            self.workspace.read(|graph| graph.node(block).and_then(kastalia_domain::file_block::file_of).map(|file| file.hash.clone()));
+        if !current.is_some_and(|hash| same_file(&anchor.hash, &hash)) {
+            self.inform("The PDF has changed since it was opened; open it again to highlight it.");
+            return cx.notify();
+        }
         let made = self.workspace.read(|graph| highlight::add(graph, block, name, anchor, color));
         if let Some((edit, _)) = self.report(made.map_err(Into::into)) {
             let applied = self.workspace.apply(edit);
@@ -1506,6 +1584,11 @@ impl Focusable for PdfView {
 /* === Public Functions === */
 
 /// Whether `file` opens in the PDF viewer.
+/// Whether a highlight's file hash names the file `hash`; either may carry a `sha256:` prefix.
+fn same_file(anchor: &str, hash: &str) -> bool {
+    anchor.trim_start_matches("sha256:") == hash.trim_start_matches("sha256:")
+}
+
 pub fn is_pdf(file: &File) -> bool {
     file.media_type() == "application/pdf" || file.name.to_ascii_lowercase().ends_with(".pdf")
 }
@@ -1574,7 +1657,8 @@ fn covers(outer: Area, inner: Area) -> bool {
 
 /// The scroll bar thumb's top and length for a column `height` tall seen `view` at a time.
 fn thumb(scroll: f32, height: f32, view: f32) -> (f32, f32) {
-    let length = (view * view / height.max(1.)).clamp(24., view);
+    let view = view.max(0.);
+    let length = (view * view / height.max(1.)).clamp(24_f32.min(view), view);
     let travel = (view - length).max(0.);
     let top = scroll / (height - view).max(1.) * travel;
     (top, length)
@@ -1601,9 +1685,24 @@ fn extent_of(quad: [f32; 8]) -> (f32, f32, f32, f32) {
     )
 }
 
-fn contains(quad: [f32; 8], at: PdfPoint) -> bool {
+/// Whether `quad` lies along the page's axes, so its extent is the quad itself.
+fn upright(quad: [f32; 8]) -> bool {
     let (x0, y0, x1, y1) = extent_of(quad);
-    at.x >= x0 && at.x <= x1 && at.y >= y0 && at.y <= y1
+    (0..4).all(|corner| {
+        let (x, y) = (quad[corner * 2], quad[corner * 2 + 1]);
+        ((x - x0).abs() < 0.01 || (x - x1).abs() < 0.01) && ((y - y0).abs() < 0.01 || (y - y1).abs() < 0.01)
+    })
+}
+
+/// Whether `at` lies in the convex `quad`: on the same side of each of its edges.
+fn contains(quad: [f32; 8], at: PdfPoint) -> bool {
+    let side = |index: usize| {
+        let (ax, ay) = (quad[index * 2], quad[index * 2 + 1]);
+        let (bx, by) = (quad[(index + 1) % 4 * 2], quad[(index + 1) % 4 * 2 + 1]);
+        (bx - ax) * (at.y - ay) - (by - ay) * (at.x - ax)
+    };
+    let sides = [side(0), side(1), side(2), side(3)];
+    sides.iter().all(|side| *side >= -0.01) || sides.iter().all(|side| *side <= 0.01)
 }
 
 fn title_case(word: &str) -> String {
@@ -1622,6 +1721,25 @@ fn image(raster: Raster) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn turned_quads_are_hit_inside_their_corners_only() {
+        let upright_quad = [0., 0., 10., 0., 10., 5., 0., 5.];
+        assert!(upright(upright_quad));
+        assert!(contains(upright_quad, PdfPoint { x: 5., y: 2. }));
+        // A Diamond: Its Box's Corners Are Outside It.
+        let diamond = [5., 0., 10., 5., 5., 10., 0., 5.];
+        assert!(!upright(diamond));
+        assert!(contains(diamond, PdfPoint { x: 5., y: 5. }));
+        assert!(!contains(diamond, PdfPoint { x: 1., y: 1. }));
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_short_pane_keeps_a_thumb() {
+        let (top, length) = thumb(0., 1000., 10.);
+        assert_eq!((top, length), (0., 10.));
+        assert_eq!(thumb(0., 1000., 0.), (0., 0.));
+    }
 
     #[::core::prelude::v1::test]
     fn drawing_scales_come_in_steps() {
