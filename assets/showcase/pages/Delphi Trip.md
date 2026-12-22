@@ -18,10 +18,10 @@ favorite:: true
   pen red 2.5 296.0,36.0,0.50 304.0,36.0,0.50
   ```
 - == Itinerary
-	+ *Day 1*: fly to Athens, bus to Delphi (3 h), walk down to the #highlight[Kastalian spring] at dusk.
-	+ *Day 2*: the sanctuary and museum early, before the tour buses; visit the gateway on the museum roof.
-	+ *Day 3*: hike the E4 trail to Lykeri and service station 4.
-	+ *Day 4*: Hosios Loukas monastery on the way back.
+	- + *Day 1*: fly to Athens, bus to Delphi (3 h), walk down to the #highlight[Kastalian spring] at dusk.
+	- + *Day 2*: the sanctuary and museum early, before the tour buses; visit the gateway on the museum roof.
+	- + *Day 3*: hike the E4 trail to Lykeri and service station 4.
+	- + *Day 4*: Hosios Loukas monastery on the way back.
 - == To Do
 	- TODO Book the bus from Liosion station
 	  DEADLINE: <2026-12-23 Wed>

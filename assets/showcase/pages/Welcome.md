@@ -5,6 +5,7 @@ favorite:: true
 - == Where to Look
 	- [[Projects/Parnassus Stations]] has decisions you can reference from anywhere, tasks with time logs and a D2 diagram of the system.
 	- [[Fourier Transform]] shows display math typeset with Typst, and [[Formatting]] every inline style.
+	- [[Projects/Parnassus Stations/Field Guide]] has callouts and columns, [[Projects/Parnassus Stations/Station Map]] an image to draw on, and [[Reading/Rime on Anemometers]] a PDF to highlight.
 	- [[Delphi Trip]] has a drawing, a numbered itinerary and tasks with deadlines.
 	- [[Reading/The Glass Bead Game]] and [[Reading/Thinking in Systems]] carry the book tag, so they are listed on its page.
 	- The journals start today; press `Alt+6` for every open task across the graph.
