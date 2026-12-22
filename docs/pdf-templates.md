@@ -64,8 +64,27 @@ the same name:
 | `reference(body)` | A `[[page reference]]` |
 | `tag(body)` | A `#tag` |
 | `attachment(name, size)` | A file attached to a block that is not an image |
+| `task-mark(status)` | The box before a task: empty, dotted, checked or struck through |
+| `task-line(status: "todo", label: none, priority: none, scheduled: none, deadline: none, repeat: none, completed: none, body)` | A task, around its text |
 | `section(title: none, properties: (), depth: 0)` | Each page after the first in an export of several pages; `depth` counts its exported ancestors |
 | `nested(depth, body)` | A child block, `depth` levels down; top-level blocks are plain paragraphs |
+
+A task prints as the app shows it, with its mark before the text and its priority, dates and repeat at
+the end of the line. `status` is `"todo"`, `"doing"`, `"done"` or `"canceled"`: a status of the graph's
+own naming arrives as the one it counts as, with its name in `label`. The other arguments are strings,
+or `none` when unset: `priority` and `repeat` in words (`High`, `Every Week`), the dates as
+`2026-12-24`. Every argument is always given. This version prints only the mark and the due date:
+
+```typst
+#let task-line(status: "todo", deadline: none, ..details, body) = {
+  [#task-mark(status) #body]
+  if deadline != none [ (due #deadline)]
+}
+```
+
+A page's tags follow its title and properties as a line of `tag`s, and are not part of `properties`.
+The page title, the properties, the tags and headings are sticky blocks, so none of them ends a sheet
+without the text it introduces. In a template of your own, give the title's block `sticky: true`.
 
 Code blocks are `raw` elements with `block: true` and their fence's language, so a template styles
 them with `show raw.where(block: true)`. D2 diagrams arrive as vector images with their labels

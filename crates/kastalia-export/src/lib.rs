@@ -990,6 +990,135 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-"));
     }
 
+    /// The text of each sheet of `document` in the built-in layout.
+    fn sheets(document: &Document) -> Vec<String> {
+        fn collect(frame: &typst::layout::Frame, text: &mut String) {
+            for (_, item) in frame.items() {
+                match item {
+                    typst::layout::FrameItem::Text(run) => text.push_str(&run.text),
+                    typst::layout::FrameItem::Group(group) => collect(&group.frame, text),
+                    _ => {}
+                }
+            }
+        }
+        let mut assets = Assets::new(&Template::default()).unwrap();
+        let compiled = Compiler::new().compile(document, &mut assets, &Template::default(), None, &mut Vec::new()).unwrap();
+        compiled
+            .pages()
+            .iter()
+            .map(|page| {
+                let mut text = String::new();
+                collect(&page.frame, &mut text);
+                text
+            })
+            .collect()
+    }
+
+    /// Wherever the sheet ends, a further page's title and a heading, nested or not, share a sheet
+    /// with the text after them.
+    #[test]
+    fn titles_and_headings_stay_with_the_text_after_them() {
+        let text = |value: &str| Property {
+            kind: PropertyKind::Text,
+            value: value.into(),
+        };
+        let mut seen = [false; 3];
+        for lines in 18..34 {
+            let mut graph = Graph::default();
+            let (first, second) = (NodeId::generate(), NodeId::generate());
+            graph.nodes.insert(first, Node::page("First", None));
+            let mut guide = Node::page("Guide", None);
+            guide.properties.insert("description".into(), text("Describes"));
+            guide.properties.insert("tags/project".into(), text("project"));
+            graph.nodes.insert(second, guide);
+            let mut add = |parent: NodeId, content: &str| {
+                let id = NodeId::generate();
+                graph.nodes.insert(id, Node::block(parent, content));
+                graph.nodes.get_mut(&parent).unwrap().children.push(id);
+                id
+            };
+            for _ in 0..lines {
+                add(first, "Filler");
+            }
+            add(second, "Opening");
+            let top = add(second, "= Outer");
+            let nested = add(top, "== Inner");
+            add(nested, "Deepest");
+            let document = document::write_pages(&graph, &[(first, 0), (second, 1)], &Diagrams::new(), &Snippets::new()).unwrap();
+            let sheets = sheets(&document);
+            for (index, chain) in [&["Guide", "Describes", "#project", "Opening"][..], &["Outer", "Inner", "Deepest"]].iter().enumerate() {
+                let sheet = sheets.iter().position(|sheet| sheet.contains(chain[0])).unwrap();
+                assert!(chain.iter().all(|part| sheets[sheet].contains(part)), "{lines} lines: {chain:?} is split in {sheets:?}");
+                seen[index] |= sheet == 1;
+            }
+            seen[2] |= sheets.len() == 1;
+        }
+        assert_eq!(seen, [true; 3], "the sheet ended before, inside and after each of them");
+    }
+
+    /// Tasks in every state, with everything a task can say.
+    fn tasks() -> (Graph, NodeId) {
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        graph.nodes.insert(page, Node::page("Tasks", None));
+        let mut statuses = Node::page(kastalia_domain::task::STATUSES_TITLE, None);
+        let workflow = Property {
+            kind: PropertyKind::Text,
+            value: "To-Do, Doing, Waiting, Done, Canceled".into(),
+        };
+        statuses.properties.insert(kastalia_domain::task::STATUSES.into(), workflow);
+        graph.nodes.insert(kastalia_domain::task::STATUSES_PAGE, statuses);
+        let long = "A task whose text is long enough to wrap onto a second line, which starts under the first word and not under the mark";
+        for (content, properties) in [
+            ("Open", &[("status", "todo"), ("priority", "high"), ("deadline", "2026-12-20")][..]),
+            ("Doing", &[("status", "doing"), ("scheduled", "2026-12-18")]),
+            ("Done", &[("status", "done"), ("completed", "2026-12-14")]),
+            ("Canceled", &[("status", "canceled")]),
+            ("Own", &[("status", "Waiting"), ("priority", "low")]),
+            (long, &[("status", "todo"), ("priority", "medium"), ("scheduled", "2026-12-18"), ("repeat", ".+1w")]),
+            ("= Heading", &[("status", "todo"), ("deadline", "2026-12-20")]),
+            ("Display $ x^2 $", &[("status", "todo")]),
+            ("#warning[Mind it]", &[("status", "todo")]),
+        ] {
+            let id = NodeId::generate();
+            let mut node = Node::block(page, content);
+            for (key, value) in properties {
+                node.properties.insert(
+                    (*key).into(),
+                    Property {
+                        kind: PropertyKind::Text,
+                        value: (*value).into(),
+                    },
+                );
+            }
+            graph.nodes.insert(id, node);
+            graph.nodes.get_mut(&page).unwrap().children.push(id);
+        }
+        (graph, page)
+    }
+
+    #[test]
+    fn task_lines_show_what_a_task_says_and_archive() {
+        let (graph, page) = tasks();
+        let document = document::write(&graph, page).unwrap();
+        let text = sheets(&document).concat().replace(char::is_whitespace, "");
+        for expected in
+            ["OpenHigh·Due2026-12-20", "DoingScheduled2026-12-18", "DoneDone2026-12-14", "OwnWaiting·Low", "EveryWeek", "Mindit"]
+        {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        let pdf = export_page(&graph, page, &Memory::default(), Standard::PdfA, &Template::default(), &Diagrams::new()).unwrap();
+        assert!(contains(&pdf, b"<pdfaid:part>2</pdfaid:part>"));
+        // A Template Puts Its Own Line in the Built-In One's Place, and Keeps Its Own Sections and Nesting.
+        let own = Template::from_source(
+            "#let task-line(status: none, ..details, body) = [*#status* #body]\n\
+             #let section(title: none, properties: (), depth: 0) = heading(title)\n\
+             #let nested(depth, body) = pad(left: 1em, body)\n\
+             #let template(title: none, properties: (), body) = body\n",
+        );
+        assert!(export_page(&graph, page, &Memory::default(), Standard::Pdf, &own, &Diagrams::new()).is_ok());
+    }
+
     /// A 1×1 PNG.
     const PNG: &[u8] = &[
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
