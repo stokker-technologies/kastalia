@@ -2542,6 +2542,23 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn spelling_languages_move_up_and_down_in_priority(cx: &mut TestAppContext) {
+        let (_, outliner) = open(cx);
+        let codes = |this: &Outliner| this.settings.spelling.languages.join(" ");
+        outliner.update(cx, |this, cx| {
+            this.settings.spelling.languages = ["en", "de-CH", "it"].map(str::to_owned).to_vec();
+            this.move_spelling_language("it", true, cx);
+            assert_eq!(codes(this), "en it de-CH");
+            this.move_spelling_language("en", false, cx);
+            assert_eq!(codes(this), "it en de-CH");
+            this.move_spelling_language("it", true, cx);
+            this.move_spelling_language("de-CH", false, cx);
+            this.move_spelling_language("fr", true, cx);
+            assert_eq!(codes(this), "it en de-CH", "the ends and unknown languages stay put");
+        });
+    }
+
+    #[gpui_kit::test]
     fn appearance_steps_and_resets_page_width_and_wide_mode(cx: &mut TestAppContext) {
         let (window, outliner) = open(cx);
         let config = tempfile::tempdir().unwrap();

@@ -77,6 +77,9 @@ pub(crate) struct Row {
     keywords: Vec<SharedString>,
     reset: Option<Reset>,
     control: Control,
+
+    /// Whether the control sits under the text at the row's full width, as a table does.
+    below: bool,
 }
 
 /* === Enums === */
@@ -96,7 +99,14 @@ impl Row {
             keywords: Vec::new(),
             reset: None,
             control: Rc::new(move |window, cx| control(window, cx).into_any_element()),
+            below: false,
         }
+    }
+
+    /// Puts the control under the title and description at the row's full width.
+    pub(crate) fn below(mut self) -> Self {
+        self.below = true;
+        self
     }
 
     /// A row with no control, only its title and description.
@@ -169,6 +179,7 @@ impl Row {
             Rc::new(move |_, _| Button::new(id.clone()).label(label.clone()).small().outline().disabled(true).into_any_element())
         };
         self.reset = None;
+        self.below = false;
         self.description(format!("{description}Managed by your organization"))
     }
 
@@ -176,7 +187,7 @@ impl Row {
     pub(crate) fn item(self) -> SettingItem {
         let keywords: Vec<SharedString> =
             std::iter::once(self.title.clone()).chain(self.description.clone()).chain(self.keywords).collect();
-        let (title, description, reset, control) = (self.title, self.description, self.reset, self.control);
+        let (title, description, reset, control, below) = (self.title, self.description, self.reset, self.control, self.below);
         SettingItem::render(move |options, window, cx| {
             let palette = Palette::get(cx);
             let changed = reset.as_ref().filter(|(modified, _)| modified(cx)).map(|(_, reset)| reset.clone());
@@ -202,13 +213,16 @@ impl Row {
                     .tooltip("Reset to Default")
                     .on_click(move |_, window, cx| reset(window, cx))
             });
-            let control = h_stack().gap_1().flex_shrink_0().children(undo).child(control(window, cx));
-            let row =
-                if options.layout() == Axis::Vertical { v_stack().items_start().gap_2() } else { h_stack().justify_between().gap_4() };
-            row.w_full()
-                .when(options.item_ix() > 0, |this| this.border_t_1().border_color(cx.theme().border).pt_4())
-                .child(text)
-                .child(control)
+            let control = control(window, cx);
+            let row = if below {
+                v_stack().gap_3().child(h_stack().w_full().gap_4().child(text).children(undo)).child(div().w_full().child(control))
+            } else {
+                let control = h_stack().gap_1().flex_shrink_0().children(undo).child(control);
+                let row =
+                    if options.layout() == Axis::Vertical { v_stack().items_start().gap_2() } else { h_stack().justify_between().gap_4() };
+                row.child(text).child(control)
+            };
+            row.w_full().when(options.item_ix() > 0, |this| this.border_t_1().border_color(cx.theme().border).pt_4())
         })
         .keywords(keywords)
     }

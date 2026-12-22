@@ -31,14 +31,14 @@ use gpui_kit::component::input::{CorrectSpelling, LearnSpelling, SpellChecker, T
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::setting::{SettingGroup, SettingPage};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use kastalia_spell::{Personal, Speller, catalog};
 
 // Local Imports
 use crate::app::Outliner;
-use crate::components::{h_stack, v_stack};
+use crate::components::{Column, Table, TableRow, h_stack, v_stack};
 use crate::settings_dialog::{Row, page, switch};
 use crate::theme::{Palette, ui};
 
@@ -49,6 +49,9 @@ const DICTIONARIES: &str = "dictionaries";
 
 /// The personal word list, in the dictionaries folder.
 const PERSONAL: &str = "personal.txt";
+
+/// The height of a row of the languages table.
+const LANGUAGE_ROW: f32 = 36.;
 
 /// What a new personal word list starts with.
 const PERSONAL_HEADER: &str = "# Words Kastalia accepts in every language, one per line. Lines starting with # are ignored.\n";
@@ -132,6 +135,8 @@ impl Outliner {
                 if let Some(problem) = this.spelling.problem.clone() {
                     this.status = Some(problem);
                 }
+                // The Order May Have Changed While the Dictionaries Were Read.
+                speller.prioritize(&this.settings.spelling.languages);
                 this.spelling.speller = Some(Arc::new(speller));
                 this.apply_spelling(cx);
                 cx.notify();
@@ -175,6 +180,21 @@ impl Outliner {
         self.settings.spelling.languages.retain(|known| known != code);
         self.save_settings();
         self.load_spelling(cx);
+    }
+
+    /// Moves `code` one place up the order of priority, or down it, which decides whose suggestions
+    /// come first. The dictionaries stay loaded.
+    pub(crate) fn move_spelling_language(&mut self, code: &str, up: bool, cx: &mut Context<Self>) {
+        let languages = &mut self.settings.spelling.languages;
+        let Some(from) = languages.iter().position(|known| known == code) else { return };
+        let to = if up { from.checked_sub(1) } else { Some(from + 1).filter(|to| *to < languages.len()) };
+        let Some(to) = to else { return };
+        languages.swap(from, to);
+        if let Some(speller) = &self.spelling.speller {
+            speller.prioritize(languages);
+        }
+        self.save_settings();
+        cx.notify();
     }
 
     pub(crate) fn reset_spelling_languages(&mut self, cx: &mut Context<Self>) {
@@ -289,8 +309,9 @@ pub fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
             languages(&entity, cx).into_any_element()
         })
-        .description("Words are checked in all of these at once. English (United States) comes with Kastalia; other languages download once, each under its own licence.")
-        .keywords(["language", "dictionary", "hunspell", "english", "german", "italian", "french"])
+        .description("Words are checked in all of these at once, and suggestions from the language at the top come first. English (United States) comes with Kastalia; other languages download once, each under its own licence.")
+        .below()
+        .keywords(["language", "dictionary", "hunspell", "english", "german", "italian", "french", "priority", "order"])
         .resets(
             reader(entity, |this| this.settings.spelling.languages != crate::settings::Spelling::default().languages),
             writer(entity, |this, cx| this.reset_spelling_languages(cx)),
@@ -326,7 +347,8 @@ pub fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
 
 /* === Private Functions === */
 
-/// The chosen languages, each with a button that removes it, and a menu that adds another.
+/// The chosen languages in order of priority, each with arrows that move it and a button that
+/// removes it, over a menu that adds another.
 fn languages(entity: &Entity<Outliner>, cx: &App) -> impl IntoElement {
     let this = entity.read(cx);
     let palette = Palette::get(cx);
@@ -339,22 +361,49 @@ fn languages(entity: &Entity<Outliner>, cx: &App) -> impl IntoElement {
         .filter(|(code, _)| !chosen.contains(code))
         .collect();
     choices.sort_by(|(_, left), (_, right)| left.cmp(right));
-    let rows = chosen.iter().map(|code| {
-        let (outliner, removed) = (entity.downgrade(), code.clone());
-        h_stack().gap_1().child(div().text_size(ui(13.)).text_color(palette.ink).child(catalog::name(code))).child(
-            Button::new(SharedString::from(format!("remove-language-{code}")))
-                .icon(Icon::empty().path("icons/x.svg"))
-                .ghost()
-                .xsmall()
-                .tooltip("Remove Language")
-                .on_click(move |_, _, cx| {
-                    outliner.update(cx, |this, cx| this.remove_spelling_language(&removed, cx)).ok();
-                }),
-        )
-    });
+    let outliner = entity.downgrade();
+    let columns = vec![Column::new("Priority").width(72.), Column::new("Language"), Column::new("").width(96.).end()];
+    let count = chosen.len();
+    let table = Table::new("spelling-languages", columns, count, LANGUAGE_ROW, move |range, _, _| {
+        range
+            .map(|index| {
+                let code = &chosen[index];
+                let tool = |name: &str, icon: &str, tooltip: &'static str| {
+                    Button::new(SharedString::from(format!("{name}-language-{code}")))
+                        .icon(Icon::empty().path(format!("icons/{icon}.svg")))
+                        .ghost()
+                        .xsmall()
+                        .tooltip(tooltip)
+                };
+                let shift = |up: bool| {
+                    let (outliner, code) = (outliner.clone(), code.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        outliner.update(cx, |this, cx| this.move_spelling_language(&code, up, cx)).ok();
+                    }
+                };
+                let remove = {
+                    let (outliner, code) = (outliner.clone(), code.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        outliner.update(cx, |this, cx| this.remove_spelling_language(&code, cx)).ok();
+                    }
+                };
+                TableRow::new(SharedString::from(format!("language-{code}")))
+                    .cell(div().text_size(ui(13.)).text_color(palette.muted).child((index + 1).to_string()))
+                    .cell(div().min_w_0().truncate().text_size(ui(13.)).text_color(palette.ink).child(catalog::name(code)))
+                    .cell(
+                        h_stack()
+                            .gap_1()
+                            .child(tool("raise", "arrow-up", "Move Up").disabled(index == 0).on_click(shift(true)))
+                            .child(tool("lower", "arrow-down", "Move Down").disabled(index + 1 == count).on_click(shift(false)))
+                            .child(tool("remove", "x", "Remove Language").on_click(remove)),
+                    )
+            })
+            .collect()
+    })
+    .empty("No languages, so nothing is checked.");
     let outliner = entity.downgrade();
     let add = Button::new("add-language").label("Add Language").small().outline().dropdown_caret(true).dropdown_menu_with_anchor(
-        Anchor::TopRight,
+        Anchor::TopLeft,
         move |menu, _, _| {
             choices.iter().fold(menu.scrollable(true).max_h(px(360.)), |menu, (code, name)| {
                 let (outliner, code) = (outliner.clone(), code.clone());
@@ -369,15 +418,14 @@ fn languages(entity: &Entity<Outliner>, cx: &App) -> impl IntoElement {
     } else {
         this.spelling.problem.clone().map(|problem| (problem, palette.danger))
     };
-    v_stack()
-        .items_end()
-        .gap_1()
-        .children(rows)
-        .when(chosen.is_empty(), |this| this.child(div().text_size(ui(13.)).text_color(palette.muted).child("None")))
-        .child(add)
-        .when_some(status, |this, (text, color): (SharedString, Hsla)| {
-            this.child(div().max_w(ui(280.)).text_size(ui(12.)).text_color(color).child(text))
-        })
+    v_stack().w_full().gap_3().child(table).child(
+        h_stack().w_full().gap_3().child(div().flex_shrink_0().child(add)).when_some(
+            status,
+            |this, (text, color): (SharedString, Hsla)| {
+                this.child(div().flex_1().min_w_0().text_size(ui(12.)).text_color(color).child(text))
+            },
+        ),
+    )
 }
 
 /// Reads one setting of the outliner, or false once it is gone.

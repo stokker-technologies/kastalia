@@ -8,13 +8,14 @@
  */
 
 // Checks words against every dictionary chosen at once: a word any of them knows, or one in the
-// personal word list, is spelled right. Guesses come from each dictionary in turn, so writing in
-// two languages suggests from both.
+// personal word list, is spelled right. Guesses follow the languages' order of priority: the first
+// language's guesses lead, and every other language that has a guess still gets a place.
 
 /* === Imports === */
 
 // Standard Library Imports
 use std::ops::Range;
+use std::sync::RwLock;
 
 // Third Party Imports
 use spellbook::Dictionary;
@@ -33,20 +34,32 @@ pub const GUESSES: usize = 6;
 /// The dictionaries of the chosen languages and the personal word list.
 pub struct Speller {
     dictionaries: Vec<(String, Dictionary)>,
+
+    /// The dictionaries' indices, highest priority first.
+    order: RwLock<Vec<usize>>,
     personal: Personal,
 }
 
 /* === Implementations === */
 
 impl Speller {
-    /// A speller over `dictionaries`, by language code, and the `personal` word list.
+    /// A speller over `dictionaries`, by language code and highest priority first, and the
+    /// `personal` word list.
     pub fn new(dictionaries: Vec<(String, Dictionary)>, personal: Personal) -> Self {
-        Self { dictionaries, personal }
+        let order = RwLock::new((0..dictionaries.len()).collect());
+        Self { dictionaries, order, personal }
     }
 
-    /// The languages checked, by code, in the order they were chosen.
-    pub fn languages(&self) -> impl Iterator<Item = &str> {
-        self.dictionaries.iter().map(|(code, _)| code.as_str())
+    /// Puts the languages in the order `languages` lists them, highest priority first. Ones it does
+    /// not list go last. No dictionary is read again.
+    pub fn prioritize(&self, languages: &[String]) {
+        let Ok(mut order) = self.order.write() else { return };
+        order.sort_by_key(|&index| languages.iter().position(|code| *code == self.dictionaries[index].0).unwrap_or(usize::MAX));
+    }
+
+    /// The languages checked, by code, highest priority first.
+    pub fn languages(&self) -> Vec<&str> {
+        self.ranked().into_iter().map(|index| self.dictionaries[index].0.as_str()).collect()
     }
 
     /// The personal word list.
@@ -82,27 +95,25 @@ impl Speller {
         words(text).into_iter().filter(|range| !self.check(&text[range.clone()])).collect()
     }
 
-    /// What `word` may have been meant to be, best first: each dictionary's guesses in turn.
+    /// What `word` may have been meant to be, best first: the highest-priority language's guesses
+    /// lead, and at least one from each other language follows while there is room.
     pub fn guesses(&self, word: &str) -> Vec<String> {
         let word = word.replace('\u{2019}', "'");
         let lists: Vec<Vec<String>> = self
-            .dictionaries
-            .iter()
-            .map(|(_, dictionary)| {
+            .ranked()
+            .into_iter()
+            .map(|index| {
                 let mut out = Vec::new();
-                dictionary.suggest(&word, &mut out);
+                self.dictionaries[index].1.suggest(&word, &mut out);
                 out
             })
             .collect();
-        let mut guesses: Vec<String> = Vec::new();
-        for rank in 0..lists.iter().map(Vec::len).max().unwrap_or(0) {
-            for guess in lists.iter().filter_map(|list| list.get(rank)) {
-                if guesses.len() < GUESSES && !guesses.contains(guess) {
-                    guesses.push(guess.clone());
-                }
-            }
-        }
-        guesses
+        merge(&lists)
+    }
+
+    /// The dictionaries' indices, highest priority first.
+    fn ranked(&self) -> Vec<usize> {
+        self.order.read().map_or_else(|_| (0..self.dictionaries.len()).collect(), |order| order.clone())
     }
 
     /// The fix for a word just finished in `text`: when the caret at `caret` follows a space or a
@@ -143,6 +154,27 @@ impl Speller {
 }
 
 /* === Private Functions === */
+
+/// At most [`GUESSES`] guesses from `lists`, which come highest priority first: each list in full
+/// as far as there is room, keeping one place for every later list with something new.
+fn merge(lists: &[Vec<String>]) -> Vec<String> {
+    let mut guesses: Vec<String> = Vec::new();
+    for (index, list) in lists.iter().enumerate() {
+        let leading = &list[..list.len().min(GUESSES)];
+        let new = |guess: &String| !guesses.contains(guess) && !leading.contains(guess);
+        let waiting = lists[index + 1..].iter().filter(|later| later.iter().any(new)).count();
+        let end = GUESSES.saturating_sub(waiting).max(guesses.len() + 1).min(GUESSES);
+        for guess in list {
+            if guesses.len() >= end {
+                break;
+            }
+            if !guesses.contains(guess) {
+                guesses.push(guess.clone());
+            }
+        }
+    }
+    guesses
+}
 
 /// `guess` capitalised like `word` when the word starts with a capital and the guess does not.
 fn match_case(word: &str, guess: &str) -> String {
@@ -199,6 +231,29 @@ mod tests {
     #[test]
     fn guesses_include_the_word_meant() {
         assert!(english().guesses("sentense").iter().any(|guess| guess == "sentence"));
+    }
+
+    #[test]
+    fn the_first_language_leads_and_the_others_keep_a_place() {
+        let list = |name: &str, count: usize| (0..count).map(|index| format!("{name}{index}")).collect::<Vec<_>>();
+        assert_eq!(merge(&[list("a", 9), list("b", 9)]), ["a0", "a1", "a2", "a3", "a4", "b0"]);
+        assert_eq!(merge(&[list("a", 2), list("b", 9)]), ["a0", "a1", "b0", "b1", "b2", "b3"]);
+        assert_eq!(merge(&[list("a", 9), list("a", 1)]).len(), GUESSES);
+        assert_eq!(merge(&(0..8).map(|index| list(&format!("l{index}-"), 3)).collect::<Vec<_>>()).len(), GUESSES);
+        assert!(merge(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_order_of_languages_decides_whose_guess_is_best() {
+        let dictionary = |word: &str| Dictionary::new("SET UTF-8\nTRY abcdefghijklmnopqrstuvwxyz\n", &format!("1\n{word}\n")).unwrap();
+        let speller =
+            Speller::new(vec![("one".to_owned(), dictionary("house")), ("two".to_owned(), dictionary("mouse"))], Personal::default());
+        assert_eq!(speller.guesses("wouse"), ["house", "mouse"]);
+        speller.prioritize(&["two".to_owned(), "one".to_owned()]);
+        assert_eq!(speller.languages(), ["two", "one"]);
+        assert_eq!(speller.guesses("wouse"), ["mouse", "house"]);
+        assert_eq!(speller.fix_all("wouse").as_deref(), Some("mouse"));
+        assert!(speller.check("house") && speller.check("mouse"));
     }
 
     #[test]
