@@ -74,9 +74,11 @@ struct Open {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Serve a graph to scripts and SDKs, without the app
+    #[command(long_about = serve::ABOUT)]
     Serve(serve::Arguments),
 
     /// Serve a graph to AI agents over the Model Context Protocol
+    #[command(long_about = mcp::ABOUT)]
     Mcp(mcp::Arguments),
 
     /// Import a Logseq graph or a folder of Markdown files

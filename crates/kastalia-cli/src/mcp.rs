@@ -26,7 +26,8 @@ use kastalia_mcp::{DEFAULT_PRINCIPAL, GraphTools, HttpServer, Scope};
 
 /* === Constants === */
 
-const ABOUT: &str = "Serve a graph to AI agents over the Model Context Protocol
+/// What `--help` says; the one-line summary is the command's own.
+pub const ABOUT: &str = "Serve a graph to AI agents over the Model Context Protocol
 
 Speaks MCP on standard input and output, for agents that start a command. The graph must be open in
 the app or served by `kastalia serve`.";
@@ -34,7 +35,6 @@ the app or served by `kastalia serve`.";
 /* === Structs === */
 
 #[derive(Args, Debug)]
-#[command(long_about = ABOUT)]
 pub struct Arguments {
     /// The graph's name, folder or graph.db; the default graph when left out
     graph: Option<PathBuf>,

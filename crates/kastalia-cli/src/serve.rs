@@ -28,7 +28,8 @@ use kastalia_server::{GraphOptions, serve_graph};
 
 /* === Constants === */
 
-const ABOUT: &str = "Serve a graph to scripts and SDKs, without the app
+/// What `--help` says; the one-line summary is the command's own.
+pub const ABOUT: &str = "Serve a graph to scripts and SDKs, without the app
 
 Prints the address and writes graph.db.endpoint beside the graph, where the SDKs look for it. Stop it
 with Ctrl+C. The app already serves the graph it has open, so this is for graphs that are not.";
@@ -36,7 +37,6 @@ with Ctrl+C. The app already serves the graph it has open, so this is for graphs
 /* === Structs === */
 
 #[derive(Args, Debug)]
-#[command(long_about = ABOUT)]
 pub struct Arguments {
     /// The graph's name, folder or graph.db; the default graph when left out
     graph: Option<PathBuf>,

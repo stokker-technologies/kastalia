@@ -46,7 +46,7 @@ docs/server.md explains each one.";
 
 /// Hosts Kastalia graphs for accounts, and manages those accounts and their backups.
 #[derive(Debug, Parser)]
-#[command(name = "kastalia-server", version, after_help = SETTINGS)]
+#[command(name = "kastalia-server", bin_name = "kastalia-server", version, after_help = SETTINGS)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
