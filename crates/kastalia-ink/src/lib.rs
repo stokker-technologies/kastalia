@@ -48,6 +48,7 @@ use std::fmt::Write as _;
 // Third Party Imports
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use image::ImageDecoder as _;
 use tiny_skia::{FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 // Local Imports
@@ -187,8 +188,21 @@ impl Drawing {
     /// Reads the body of a drawing fence like `parse`, and also says which lines were skipped
     /// because they did not read, counted from 1 within the body.
     pub fn read(body: &str) -> (Self, Vec<usize>) {
+        let (mut drawing, unread, _) = Self::read_lines(body);
+        drawing.set_height(drawing.height);
+        (drawing, unread)
+    }
+
+    /// Reads image annotations in pixels. Without a readable image size there is no overlay.
+    pub fn overlay(body: &str) -> Option<Self> {
+        let (drawing, _, sized) = Self::read_lines(body);
+        sized.then_some(drawing)
+    }
+
+    fn read_lines(body: &str) -> (Self, Vec<usize>, bool) {
         let mut drawing = Self::new();
         let mut unread = Vec::new();
+        let mut sized = false;
         for (index, line) in body.lines().enumerate() {
             let mut words = line.split_whitespace();
             let read = match words.next() {
@@ -197,7 +211,8 @@ impl Drawing {
                     match (number(), number()) {
                         (Some(width), Some(height)) => {
                             drawing.width = width.clamp(1., 100_000.);
-                            drawing.height = height.clamp(MIN_HEIGHT, MAX_HEIGHT);
+                            drawing.height = height.clamp(1., 100_000.);
+                            sized = true;
                             true
                         }
                         _ => false,
@@ -211,7 +226,23 @@ impl Drawing {
                 unread.push(index + 1);
             }
         }
-        (drawing, unread)
+        (drawing, unread, sized)
+    }
+
+    /// A copy of this drawing with the picture named by `hash` filling the canvas beneath it.
+    pub fn over(&self, hash: &str) -> Self {
+        let mut drawing = self.clone();
+        drawing.items.insert(
+            0,
+            Item::Picture(Picture {
+                hash: hash.to_owned(),
+                x: 0.,
+                y: 0.,
+                width: self.width,
+                height: self.height,
+            }),
+        );
+        drawing
     }
 
     /// The fence body that reads back as this drawing.
@@ -324,8 +355,8 @@ impl Drawing {
                 item.translate(shift.0, shift.1);
             }
         }
-        self.width = (self.width + shift.0).max((right + shift.0 + margin).ceil()).min(100_000.);
-        self.height = (self.height + shift.1).max((bottom + shift.1 + margin).ceil()).min(MAX_HEIGHT);
+        self.width = (self.width + shift.0).max((right + shift.0 + margin).ceil()).min(100_000_f32.max(self.width));
+        self.height = (self.height + shift.1).max((bottom + shift.1 + margin).ceil()).min(MAX_HEIGHT.max(self.height));
         shift
     }
 
@@ -596,13 +627,15 @@ pub fn outline(stroke: &Stroke) -> Vec<(f32, f32)> {
 
 /// The drawing as a PNG at `scale` times its size, in stacking order: pictures with the bytes
 /// `picture` finds for their hash and strokes in the colours `colour` gives, on `background` or on
-/// a transparent canvas.
+/// a transparent canvas. Returns `None` if the canvas exceeds the image decoder's allocation
+/// limit or the PNG cannot be written.
 pub fn png(
     drawing: &Drawing, scale: f32, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>,
     picture: impl Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<Vec<u8>> {
     let width = (drawing.width * scale).ceil().max(1.) as u32;
     let height = (drawing.height * scale).ceil().max(1.) as u32;
+    image::Limits::default().reserve_buffer(width, height, image::ColorType::Rgba8).ok()?;
     let mut pixmap = Pixmap::new(width, height)?;
     if let Some([r, g, b]) = background {
         pixmap.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
@@ -779,7 +812,12 @@ pub fn is_hash(text: &str) -> bool {
 
 /// Pictures in any format the app reads, as a premultiplied pixmap.
 fn decode(bytes: &[u8]) -> Option<Pixmap> {
-    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    image::Limits::default().reserve(decoder.total_bytes()).ok()?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    let image = image.into_rgba8();
     let (width, height) = image.dimensions();
     let mut pixmap = Pixmap::new(width, height)?;
     for (pixel, target) in image.pixels().zip(pixmap.pixels_mut()) {
@@ -848,6 +886,56 @@ mod tests {
         assert_eq!(read.strokes().count(), 1);
         assert_eq!(read.strokes().next().unwrap().points[2].pressure, 1.);
         assert_eq!(Drawing::parse(""), Drawing::new());
+    }
+
+    #[::core::prelude::v1::test]
+    fn overlays_keep_the_image_size_and_stacking_order() {
+        assert_eq!(Drawing::overlay("size NaN 3000\nsize 4000 inf\nsize 2\npen red 12 1,1"), None);
+        let small = Drawing::overlay("size 100001 0").unwrap();
+        assert_eq!((small.width, small.height), (100_000., 1.));
+        let hash = "a".repeat(64);
+        let body = format!(
+            "bad\nsize 4000 3000\npen red 12 100.5,100,0.55 200,200,0.5\nimage blob:{hash} 10.25 20 30 40\nhighlighter amber 200 500,500"
+        );
+        let mut drawing = Drawing::overlay(&body).unwrap();
+        drawing.grow_to_fit(0.);
+        assert_eq!((drawing.width, drawing.height), (4000., 3000.));
+        assert_eq!(drawing.strokes().map(|s| s.width).collect::<Vec<_>>(), [12., 200.]);
+        assert_eq!(Drawing::overlay(&drawing.body()).unwrap(), drawing);
+        let base = "b".repeat(64);
+        let over = drawing.over(&base);
+        assert_eq!(over.items[1..], drawing.items);
+        let picture = over.pictures().next().unwrap();
+        assert_eq!(picture.hash, base);
+        assert_eq!((picture.x, picture.y, picture.width, picture.height), (0., 0., 4000., 3000.));
+        assert_eq!(Drawing::overlay(&over.body()).unwrap(), over);
+    }
+
+    #[::core::prelude::v1::test]
+    fn overlays_export_at_full_resolution() {
+        let drawing = Drawing::overlay("size 4000 3000\npen red 12 100,100 200,200").unwrap();
+        // Read Only the Header and Skip Resampling a Full Photograph.
+        let bytes = png(&drawing, 1., Colour::light, None, |_| None).unwrap();
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+        assert_eq!(reader.into_dimensions().unwrap(), (4000, 3000));
+        let huge = Drawing::overlay("size 1e30 1e30").unwrap();
+        assert!(png(&huge, 1., Colour::light, None, |_| None).is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn jpeg_orientation_is_applied_before_placement() {
+        use image::ImageEncoder as _;
+
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        // Little-Endian TIFF With One Orientation Tag, 6 for a Clockwise Quarter Turn.
+        encoder.set_exif_metadata(vec![73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        let pixels = image::RgbImage::from_fn(16, 8, |x, _| image::Rgb([if x < 8 { 0 } else { 255 }; 3]));
+        encoder.encode_image(&pixels).unwrap();
+        let image = decode(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (8, 16));
+        assert!(image.pixels().first().unwrap().red() < 10);
+        assert!(image.pixels().last().unwrap().red() > 245);
     }
 
     #[::core::prelude::v1::test]
@@ -1004,7 +1092,7 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut red), image::ImageFormat::Png)
             .unwrap();
         let covered = Drawing::parse(&format!("size 100 100\npen ink 6 10,50 90,50\nimage blob:{hash} 0 0 100 100"));
-        let shown = Drawing::parse(&format!("size 100 100\nimage blob:{hash} 0 0 100 100\npen ink 6 10,50 90,50"));
+        let shown = Drawing::overlay("size 100 100\npen ink 6 10,50 90,50").unwrap().over(&hash);
         let pixel = |drawing: &Drawing| {
             let png = png(drawing, 1., Colour::light, None, |_| Some(red.clone())).unwrap();
             image::load_from_memory(&png).unwrap().into_rgba8().get_pixel(50, 50).0

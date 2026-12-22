@@ -14,9 +14,12 @@
 //     ```file
 //     source blob:<sha-256>
 //     caption A caption shown under it
+//     size 4000 3000
+//     pen red 12 100,100,0.5 200,200,0.5
 //     ```
 //
-// The caption line is optional.
+// The caption and the drawing lines after it are optional. The drawing annotates the image in
+// its own pixels. An `EditBlock` changes the annotations without touching the file row or blob.
 // Pasting or picking files in a block adds one file block per file beside it, taking its place when
 // it is empty, in one `PlaceFiles` edit; dropping files on a block adds them under it, in one
 // `InsertFiles` edit. Renaming a file or changing its caption is one `EditFileBlock` edit. The app shows each by its type, and the file blocks under one parent as a
@@ -54,7 +57,7 @@ const CAPTION: &str = "caption";
 
 /// The text of a file block for the blob `hash`.
 pub fn fence(hash: &str) -> String {
-    format!("```{LANGUAGE}\n{SOURCE} blob:{hash}\n```")
+    file_text(hash, "", None)
 }
 
 /// The blob hash a file block's text names, or `None` when `text` is not a file block.
@@ -69,11 +72,7 @@ pub fn source(text: &str) -> Option<&str> {
 /// The text of a file block for the blob `hash` with `caption` under it; an empty caption writes no
 /// caption line, and a caption's line breaks become spaces.
 pub fn fence_with(hash: &str, caption: &str) -> String {
-    let caption = caption.split_whitespace().collect::<Vec<_>>().join(" ");
-    match caption.is_empty() {
-        true => fence(hash),
-        false => format!("```{LANGUAGE}\n{SOURCE} blob:{hash}\n{CAPTION} {caption}\n```"),
-    }
+    file_text(hash, &single_line(caption), None)
 }
 
 /// The caption a file block's text gives its file, or `None` when it gives none.
@@ -83,6 +82,45 @@ pub fn caption(text: &str) -> Option<&str> {
         let rest = line.trim_start().strip_prefix(CAPTION)?;
         rest.starts_with(char::is_whitespace).then(|| rest.trim()).filter(|caption| !caption.is_empty())
     })
+}
+
+/// The drawing lines in a file block, or `None` when there are none.
+pub fn annotations(text: &str) -> Option<String> {
+    let fence = markup::fence(text).filter(|fence| fence.language == LANGUAGE)?;
+    annotation_body(fence.body)
+}
+
+/// Replaces a file block's drawing, ignoring source and caption lines in `body`. A blank body
+/// clears the drawing. Returns `None` unless the block names a blob.
+pub fn annotate(text: &str, body: &str) -> Option<String> {
+    Some(file_text(source(text)?, caption(text).unwrap_or_default(), annotation_body(body)))
+}
+
+fn annotation_body(body: &str) -> Option<String> {
+    let lines =
+        body.lines().filter(|line| !matches!(line.split_whitespace().next(), Some(SOURCE | CAPTION))).collect::<Vec<_>>().join("\n");
+    (!lines.trim().is_empty()).then_some(lines)
+}
+
+fn single_line(caption: &str) -> String {
+    caption.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn file_text(hash: &str, caption: &str, annotations: Option<String>) -> String {
+    let mut text = format!("```{LANGUAGE}\n{SOURCE} blob:{hash}\n");
+    if !caption.is_empty() {
+        text.push_str(CAPTION);
+        text.push(' ');
+        text.push_str(caption);
+        text.push('\n');
+    }
+    if let Some(body) = annotations {
+        text.push_str(&body);
+        text.push('\n');
+    }
+    // Only the Last Backtick Line Can Close a Fence, So Earlier Ones Stay in the Body.
+    text.push_str("```");
+    text
 }
 
 /// Whether `text` is written as a file block, named blob or not.
@@ -167,7 +205,7 @@ pub fn describe(graph: &Graph, block: NodeId, name: &str, caption: &str) -> Opti
     file.name = name.to_owned();
     Some(EditFileBlock {
         block,
-        content: fence_with(&file.hash, caption),
+        content: file_text(&file.hash, &single_line(caption), annotations(&node.content)),
         file,
     })
 }
@@ -283,6 +321,67 @@ mod tests {
         assert_eq!(fence_with(HASH, " "), fence(HASH));
         assert_eq!(caption(&fence(HASH)), None);
         assert_eq!(caption("```file\ncaptioned\n```"), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn annotations_cannot_change_the_file_or_its_caption() {
+        let text = fence(HASH);
+        let body = format!("  source blob:{}\r\n\tcaption\tFake\n```  \nsize 40 30\n```", "b".repeat(64));
+        let written = annotate(&text, &body).unwrap();
+        assert_eq!(source(&written), Some(HASH));
+        assert_eq!(caption(&written), None);
+        assert!(markup::fence(&written).unwrap().closed);
+        assert_eq!(annotations(&written).as_deref(), Some("```  \nsize 40 30\n```"));
+        assert_eq!(annotate(&written, " \n\t").unwrap(), text);
+        assert_eq!(annotations(&text), None);
+        assert_eq!(annotations("```file\n \n\t\n```"), None);
+        assert_eq!(annotations("```drawing\nsize 40 30\n```"), None);
+        assert_eq!(annotate("```file\nsource missing\n```", &body), None);
+        assert_eq!(annotate("plain", &body), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn annotations_undo_and_survive_renaming() {
+        use crate::{Edit, EditBlock};
+        use harmos_runtime::state::Invertible;
+
+        let mut graph = Graph::default();
+        let block = NodeId(2);
+        let mut node = Node::block(NodeId(1), fence(HASH));
+        node.files.push(File {
+            id: crate::FileId(1),
+            hash: HASH.into(),
+            name: "map.png".into(),
+            mime: "image/png".into(),
+            size: 42,
+        });
+        graph.nodes.insert(block, node);
+        Edit::from(describe(&graph, block, "map.png", "A map").unwrap()).commit_to(&mut graph).unwrap();
+        let node = graph.node(block).unwrap();
+        let original = node.content.clone();
+        let files = node.files.clone();
+        let body = "size 4000 3000\npen red 12 100,100 200,200";
+        let edit = Edit::from(EditBlock {
+            block,
+            content: annotate(&original, body).unwrap(),
+        });
+        let undo = edit.inverse(&graph);
+        edit.commit_to(&mut graph).unwrap();
+        let node = graph.node(block).unwrap();
+        assert_eq!(node.files, files);
+        assert_eq!(file_of(node), files.first());
+        assert_eq!(source(&node.content), Some(HASH));
+        assert_eq!(caption(&node.content), Some("A map"));
+        assert_eq!(annotations(&node.content).as_deref(), Some(body));
+        undo.commit_to(&mut graph).unwrap();
+        assert_eq!(graph.node(block).unwrap().content, original);
+        assert_eq!(graph.node(block).unwrap().files, files);
+
+        edit.commit_to(&mut graph).unwrap();
+        Edit::from(describe(&graph, block, "route.png", "The\nroute").unwrap()).commit_to(&mut graph).unwrap();
+        let node = graph.node(block).unwrap();
+        assert_eq!(file_of(node).unwrap().name, "route.png");
+        assert_eq!(node.content, format!("```file\nsource blob:{HASH}\ncaption The route\n{body}\n```"));
     }
 
     #[::core::prelude::v1::test]

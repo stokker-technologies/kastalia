@@ -37,7 +37,7 @@ use typst::syntax::{LinkedNode, SyntaxKind, ast};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, prefix};
-use kastalia_domain::{Graph, NodeId, PropertyKind};
+use kastalia_domain::{Graph, NodeId, PropertyKind, file_block};
 
 /* === Constants === */
 
@@ -494,7 +494,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
     // A Diagram, Drawing or Image Sits Where Its Block Places It, Centred Unless It Says Otherwise.
     let align = kastalia_domain::layout::align(node).typst();
     // A File Block Prints as Its File, Below, Not as the Fence That Names It.
-    let empty = node.content.trim().is_empty() || kastalia_domain::file_block::is_file_block(&node.content);
+    let empty = node.content.trim().is_empty() || file_block::is_file_block(&node.content);
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
     if !empty || !node.files.is_empty() {
         if depth > 0 {
@@ -573,23 +573,41 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
             }
             out.source.push_str("\n\n");
         }
+        let source = file_block::file_of(node);
         for file in &node.files {
             let attachment = format!("#attachment({}, {:?})\n\n", string(&file.name), size_text(file.size));
             if is_image(file.media_type()) {
                 let start = out.source.len();
                 // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
                 let path = format!("\"/files/{}\"", file.hash);
-                let _ = write!(
-                    out.source,
-                    "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8)))))\n\n"
-                );
+                let image = format!("image({path}, width: calc.min(measure(image({path})).width, size.width * 0.8))");
+                if !out.images.contains(&file.hash) {
+                    out.images.push(file.hash.clone());
+                }
+                let overlay = source
+                    .filter(|source| *source == file)
+                    .and_then(|_| file_block::annotations(&node.content))
+                    .and_then(|body| kastalia_ink::Drawing::overlay(&body));
+                let _ = write!(out.source, "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, ");
+                if let Some(drawing) = overlay {
+                    // Measure the Sized Image, Keeping Its DPI and the Column's Limits.
+                    let _ = write!(
+                        out.source,
+                        "{{ let photo = {image}; let area = measure(photo, width: size.width, height: size.height); \
+                         let sx = area.width / {}; let sy = area.height / {}; \
+                         block(width: area.width, height: area.height, breakable: false, clip: true, {{ place(top + left, photo); ",
+                        drawing.width, drawing.height
+                    );
+                    layers(&drawing, true, out);
+                    out.source.push_str("}) }");
+                } else {
+                    out.source.push_str(&image);
+                }
+                out.source.push_str(")))\n\n");
                 out.fallbacks.push(Fallback {
                     range: start..out.source.len(),
                     text: attachment,
                 });
-                if !out.images.contains(&file.hash) {
-                    out.images.push(file.hash.clone());
-                }
             } else {
                 out.source.push_str(&attachment);
             }
@@ -648,17 +666,32 @@ fn drawing(body: &str, align: &str, out: &mut Document) {
         pt(drawing.width),
         pt(drawing.height)
     );
+    layers(&drawing, false, out);
+    out.source.push_str("})) })");
+    out.fallbacks.push(Fallback {
+        range: start..out.source.len(),
+        text: "#text(fill: muted)[Drawing]".to_owned(),
+    });
+}
+
+/// Paints the layers in order, scaling each axis to the measured image for an overlay.
+fn layers(drawing: &kastalia_ink::Drawing, overlay: bool, out: &mut Document) {
+    let length = |pixels: f32, axis: &str| {
+        if overlay { format!("{pixels} * {axis}") } else { format!("{:.1}pt * s", pixels * 0.75) }
+    };
+    let origin = if overlay { "top + left, " } else { "" };
+    let stretch = if overlay { ", height: 100%, fit: \"stretch\"" } else { "" };
     for layer in drawing.layers() {
         match layer {
             kastalia_ink::Layer::Picture(picture) => {
                 let _ = write!(
                     out.source,
-                    "place(dx: {} * s, dy: {} * s, image(\"/files/{}\", width: {} * s, height: {} * s, fit: \"stretch\")); ",
-                    pt(picture.x),
-                    pt(picture.y),
+                    "place({origin}dx: {}, dy: {}, image(\"/files/{}\", width: {}, height: {}, fit: \"stretch\")); ",
+                    length(picture.x, "sx"),
+                    length(picture.y, "sy"),
                     picture.hash,
-                    pt(picture.width),
-                    pt(picture.height)
+                    length(picture.width, "sx"),
+                    length(picture.height, "sy")
                 );
                 if !out.images.contains(&picture.hash) {
                     out.images.push(picture.hash.clone());
@@ -667,17 +700,12 @@ fn drawing(body: &str, align: &str, out: &mut Document) {
             kastalia_ink::Layer::Strokes(strokes) => {
                 let _ = write!(
                     out.source,
-                    "place(image(bytes({}), format: \"svg\", width: 100%)); ",
-                    string(&kastalia_ink::svg(&drawing, &strokes))
+                    "place({origin}image(bytes({}), format: \"svg\", width: 100%{stretch})); ",
+                    string(&kastalia_ink::svg(drawing, &strokes))
                 );
             }
         }
     }
-    out.source.push_str("})) })");
-    out.fallbacks.push(Fallback {
-        range: start..out.source.len(),
-        text: "#text(fill: muted)[Drawing]".to_owned(),
-    });
 }
 
 /// A drawn D2 diagram as vector SVG at its own size or the column's width, whichever is smaller,

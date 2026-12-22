@@ -150,7 +150,9 @@ have ordered children, a collapsed flag and typed properties. Journal pages carr
 backlinks are derived, not stored as edits. A node can carry attached files: rows with the SHA-256
 of the bytes, a name, a media type and a size. Attaching stores the bytes in the blob store first,
 then adds one child block per file in a single undoable `InsertFiles` edit. Each block holds
-its file row and a `file` fence with a `source blob:<sha-256>` line. Audio and video recordings
+its file row and a `file` fence with a `source blob:<sha-256>` line and an optional `caption` line.
+For images, drawing lines can follow them. Their `size W H` gives the image dimensions in pixels.
+Editing these annotations changes only the block text and leaves the blob intact. Audio and video recordings
 use the same format. The matching row's media type identifies a recording. A missing or generic type falls back to the file name extension.
 
 A named page can be filed under another through its `parent` page property, which

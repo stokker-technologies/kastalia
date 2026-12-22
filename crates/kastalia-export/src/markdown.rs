@@ -725,6 +725,28 @@ mod tests {
     }
 
     #[test]
+    fn annotated_images_link_the_original_file() {
+        use kastalia_domain::file_block;
+
+        let mut graph = Graph::default();
+        let page = add(&mut graph, Node::page("Maps", None));
+        let hash = "ab".repeat(32);
+        let text = file_block::annotate(&file_block::fence(&hash), "size 4000 3000\npen red 12 100,100 200,200").unwrap();
+        let mut block = Node::block(page, text);
+        block.files.push(File {
+            id: FileId(1),
+            hash: hash.clone(),
+            name: "map.png".into(),
+            mime: "image/png".into(),
+            size: 3,
+        });
+        add(&mut graph, block);
+        let bundle = super::page(&graph, page, "Maps.md").unwrap();
+        assert_eq!(bundle.files[0].1, "---\ntitle: Maps\n---\n\n- ![map.png](assets/map.png)\n");
+        assert_eq!(bundle.assets, vec![(PathBuf::from("assets/map.png"), hash)]);
+    }
+
+    #[test]
     fn a_document_page_exports_as_paragraphs() {
         let mut graph = Graph::default();
         let mut page = Node::page("Essay", None);
