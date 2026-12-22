@@ -941,6 +941,11 @@ impl Outliner {
             ..text.clone()
         };
         let spare = (typed.steady_width(1. / scale.max(0.01)) - text.width) * scale;
+        // The Field Has One Colour, So Black Text Across the Edge of an Image Is Typed on Paper, Which
+        // Shows It on Both Sides of the Edge.
+        let place = Item::Text(typed).bounds();
+        let (on_image, beside) = if sketch.image.is_some() { grounds(&sketch.inked.drawing, place) } else { (false, false) };
+        let paper = on_image && beside && palette.dark && text.colour == Colour::Ink;
         let field = Textarea::new(&self.text_box)
             .appearance(false)
             .p_0()
@@ -948,7 +953,7 @@ impl Outliner {
             .font_features(kerned())
             .text_size(px(size))
             .line_height(px(size * TextBox::LINE_HEIGHT))
-            .text_color(ink(text.colour, sketch.image.is_some() && over_image(&sketch.inked.drawing, text.x, text.y), &palette));
+            .text_color(ink(text.colour, on_image, &palette));
         Some(
             div()
                 .id("text-box-field")
@@ -962,7 +967,15 @@ impl Outliner {
                 .on_action(cx.listener(|this, _: &input::Escape, window, cx| {
                     this.stop_typing(window, cx);
                 }))
-                .child(div().absolute().inset(px(-STROKE_FRAME)).rounded(px(2.)).border_1().border_color(palette.accent))
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(-STROKE_FRAME))
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(palette.accent)
+                        .when(paper, |frame| frame.bg(white())),
+                )
                 // The Field Pads Its Text, as the Block Editor Does, and Wraps It Short of Its Own Width.
                 .child(
                     div().ml(px(-EDITOR_INSET_X)).mr(px(-EDITOR_INSET_X - FIELD_WRAP_MARGIN - spare)).my(px(-EDITOR_INSET_Y)).child(field),
@@ -1396,9 +1409,12 @@ pub(crate) fn paint_annotations_at(
 
 /* === Private Functions === */
 
-/// Whether the canvas point `(x, y)` is on the image `drawing` annotates, not beside it.
-fn over_image(drawing: &Drawing, x: f32, y: f32) -> bool {
-    (0. ..=drawing.width).contains(&x) && (0. ..=drawing.height).contains(&y)
+/// Whether the canvas rectangle (left, top, right, bottom) lies on the image `drawing` annotates, and
+/// whether it lies beside it; both when it crosses the image's edge.
+fn grounds(drawing: &Drawing, (left, top, right, bottom): (f32, f32, f32, f32)) -> (bool, bool) {
+    let on = right > 0. && bottom > 0. && left < drawing.width && top < drawing.height;
+    let within = left >= 0. && top >= 0. && right <= drawing.width && bottom <= drawing.height;
+    (on, !within)
 }
 
 /// Paints the stroke, shape or text box `item` as its `look` within `bounds`, its canvas points placed
@@ -1828,6 +1844,19 @@ mod tests {
         assert_eq!(colour_of(Colour::Ink, &dark), dark.ink);
         assert!(colour_of(Colour::Blue, &dark).l > colour_of(Colour::Blue, &light).l);
         assert_eq!(rgb(hsla(0., 0., 1., 1.)), [255, 255, 255]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_box_lies_on_the_image_beside_it_or_across_its_edge() {
+        let drawing = Drawing {
+            width: 400.,
+            height: 300.,
+            items: Vec::new(),
+        };
+        assert_eq!(grounds(&drawing, (10., 10., 100., 40.)), (true, false));
+        assert_eq!(grounds(&drawing, (420., 10., 500., 40.)), (false, true));
+        assert_eq!(grounds(&drawing, (350., 10., 450., 40.)), (true, true));
+        assert_eq!(grounds(&drawing, (-50., 10., 450., 40.)), (true, true));
     }
 
     #[::core::prelude::v1::test]
