@@ -69,6 +69,7 @@ impl Outliner {
             hash: file.hash,
             size: (width.max(1) as f32, height.max(1) as f32),
         };
+        self.stop_typing(window, cx);
         self.commit_text(window, cx);
         self.stop_editing();
         self.close_diagram(cx);

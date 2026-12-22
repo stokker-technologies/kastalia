@@ -57,9 +57,9 @@ const SUMMARY_ATTRIBUTES: usize = 4;
 const COLUMN_PADDING: f32 = 48.;
 
 /// Horizontal text inset of a medium gpui-component multi-line editor.
-const EDITOR_INSET_X: f32 = 10.;
+pub(crate) const EDITOR_INSET_X: f32 = 10.;
 /// Vertical text inset of a medium gpui-component multi-line editor.
-const EDITOR_INSET_Y: f32 = 8.;
+pub(crate) const EDITOR_INSET_Y: f32 = 8.;
 
 /* === Macros === */
 

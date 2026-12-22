@@ -190,7 +190,7 @@ pub fn separator(palette: Palette) -> Div {
 /// The view tools of an open board: zoom out, the zoom, zoom in, Fit, and the shrink button that
 /// closes the board.
 pub fn view_tools(
-    zoom: f32, palette: Palette, cx: &mut Context<Outliner>, zoom_by: ZoomBy, close: fn(&mut Outliner, &mut Context<Outliner>),
+    zoom: f32, palette: Palette, cx: &mut Context<Outliner>, zoom_by: ZoomBy, close: fn(&mut Outliner, &mut Window, &mut Context<Outliner>),
 ) -> Div {
     h_stack()
         .gap_0p5()
@@ -209,7 +209,7 @@ pub fn view_tools(
         .child(
             ToolButton::new("shrink", "minimize-2")
                 .tooltip("Exit Full Screen")
-                .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),
         )
 }
 

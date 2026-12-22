@@ -144,7 +144,7 @@ impl Outliner {
                 )
             })
             .child(board::separator(palette))
-            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_image, |this, cx| {
+            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_image, |this, _, cx| {
                 this.close_image(cx);
             }));
         Some(board::overlay("image-board", palette, toolbar, surface))
@@ -182,7 +182,7 @@ fn paint_image(
                 window.paint_image(bounds, rect, Corners::default(), image.clone(), 0, false).ok();
                 if let Some(inked) = &inked {
                     window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
-                        paint_annotations_at(window, inked, corner, zoom, &palette);
+                        paint_annotations_at(window, inked, corner, zoom, &palette, cx);
                     });
                 }
             });

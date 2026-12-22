@@ -235,6 +235,11 @@ tree-sitter = { version = "0.27.2", default-features = false }
 tree-sitter-d2 = { version = "=0.7.2", default-features = false }
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+# The Text of Drawings: the Shaper and Font Finder Typst Uses, and the Line Breaks of gpui-kit's Text Fields.
+fontdb = { version = "0.23.0" }
+rustybuzz = { version = "0.20.1" }
+unicode-linebreak = { version = "0.1.5" }
+unicode-segmentation = { version = "1.14.0" }
 
 # Build
 # Compiles the Vendored Time Stretcher.

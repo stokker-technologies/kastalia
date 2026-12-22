@@ -7214,8 +7214,13 @@ version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "criterion",
+ "fontdb 0.23.0",
  "image",
+ "rustybuzz",
  "tiny-skia",
+ "unicode-bidi",
+ "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]
