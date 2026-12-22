@@ -363,7 +363,11 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         for item in config.get("resources", [])
     ]
     if os_name(target) == "windows":
-        console = str((release / f"{CONSOLE}.exe").resolve())
+        # The MSI names an installed file after its source, whatever its target says, so the source has the final name.
+        named = WORK / CONSOLE_PATH
+        named.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(release / f"{CONSOLE}.exe", named)
+        console = str(named.resolve())
         config["resources"].append({"src": console, "target": CONSOLE_PATH})
         config["nsis"] = {**config.get("nsis", {}), "preinstall-section": NSIS_PATH.replace("@CONSOLE@", console)}
         guid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config['identifier']}/{config['product-name']}/path")).upper()
