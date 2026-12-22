@@ -259,6 +259,55 @@ fn task_status_logs_time_that_survives_reopening() {
 }
 
 #[test]
+fn a_written_task_marker_becomes_a_status() {
+    use kastalia_engine::model::Status;
+    let mut graph = Graph::in_memory().unwrap();
+    let text = |graph: &Graph<'_>, block| graph.block(block).unwrap().content;
+    let status = |graph: &Graph<'_>, block| match graph.block(block).unwrap().properties.get("status") {
+        Some(Value::Text(status)) => Some(status.clone()),
+        _ => None,
+    };
+    let given = Outline::new("TODO as written").property("status", "done");
+    let page = graph.create_page("Work", &[Outline::new("Plan").child(Outline::new("DOING write it")), given]).unwrap();
+    let tree = graph.tree(page).unwrap();
+    let doing = tree.blocks[0].children[0].id;
+    assert_eq!((text(&graph, doing), status(&graph, doing)), ("write it".into(), Some("doing".into())));
+    assert!(graph.block(doing).unwrap().properties.keys().any(|key| key.starts_with("logbook/")), "doing runs a clock");
+    assert_eq!(text(&graph, tree.blocks[1].id), "TODO as written", "a status given with the block leaves its text alone");
+
+    let todo = graph.insert_block(page, Position::First, "TODO buy milk").unwrap();
+    assert_eq!((text(&graph, todo), status(&graph, todo)), ("buy milk".into(), Some("todo".into())));
+    graph.set_content(todo, "DONE buy oat milk").unwrap();
+    assert_eq!((text(&graph, todo), status(&graph, todo)), ("buy oat milk".into(), Some("done".into())));
+    assert!(graph.block(todo).unwrap().properties.contains_key("completed"));
+    assert!(graph.undo().unwrap());
+    assert_eq!((text(&graph, todo), status(&graph, todo)), ("buy milk".into(), Some("todo".into())), "one undo takes back both");
+
+    let plain = graph.insert_block(page, Position::Last, "To do lists are TODO lists").unwrap();
+    assert_eq!(status(&graph, plain), None);
+    assert_eq!(graph.tasks(&[Status::Todo]).len(), 1);
+    assert!(matches!(graph.set_task_state(plain, "someday"), Err(Error::Invalid(_))));
+    graph.set_task_state(plain, "Canceled").unwrap();
+    assert_eq!(graph.tasks_in(&[], &["canceled".into()]).len(), 1);
+}
+
+#[test]
+fn an_outline_goes_anywhere_in_order() {
+    let mut graph = Graph::in_memory().unwrap();
+    let page = graph.create_page("Order", &[Outline::new("a"), Outline::new("d")]).unwrap();
+    let a = graph.children(page).unwrap()[0].id;
+    let order = |graph: &Graph<'_>, parent| graph.children(parent).unwrap().into_iter().map(|block| block.content).collect::<Vec<_>>();
+    graph.insert_outline(page, Position::After(a), &[Outline::new("b"), Outline::new("c")]).unwrap();
+    assert_eq!(order(&graph, page), ["a", "b", "c", "d"]);
+    graph.insert_outline(a, Position::Last, &[Outline::new("2").child(Outline::new("x"))]).unwrap();
+    let top = graph.insert_outline(a, Position::First, &[Outline::new("0"), Outline::new("1")]).unwrap();
+    assert_eq!(top.len(), 2);
+    assert_eq!(order(&graph, a), ["0", "1", "2"]);
+    assert!(graph.undo().unwrap());
+    assert_eq!(order(&graph, a), ["2"], "one undo takes back the outline");
+}
+
+#[test]
 fn metadata_sorts_and_filters_pages() {
     use kastalia_engine::model::{Condition, Query, Sort};
 

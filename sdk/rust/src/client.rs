@@ -283,12 +283,22 @@ impl Client {
         Ok(self.service.list_tagged(pb::ListTaggedRequest { tag: tag.to_owned() }).await?.into_inner().pages)
     }
 
+    /// Tasks in one of the graph's own `states`, by name, such as `waiting`.
+    pub async fn tasks_in_states(&mut self, states: &[&str]) -> Result<Vec<pb::BlockInfo>> {
+        let request = pb::ListTasksRequest {
+            statuses: Vec::new(),
+            states: states.iter().map(|state| (*state).to_owned()).collect(),
+        };
+        Ok(self.service.list_tasks(request).await?.into_inner().blocks)
+    }
+
     /// Tasks in page and outline order, only those with one of `statuses` unless it is empty. Each
     /// block's `status`, `priority`, `scheduled`, `deadline` and `logbook/<entry>` properties describe
     /// the task.
     pub async fn tasks(&mut self, statuses: &[TaskStatus]) -> Result<Vec<pb::BlockInfo>> {
         let request = pb::ListTasksRequest {
             statuses: statuses.iter().map(|status| *status as i32).collect(),
+            states: Vec::new(),
         };
         Ok(self.service.list_tasks(request).await?.into_inner().blocks)
     }
@@ -373,6 +383,17 @@ impl Client {
         Ok(self.service.append_outline(request).await?.into_inner().blocks)
     }
 
+    /// Inserts `blocks` with their children under the page or block `parent`, in one edit. Returns the
+    /// ids of the top-level blocks.
+    pub async fn insert_outline(&mut self, parent: &str, position: Position, blocks: &[Outline]) -> Result<Vec<String>> {
+        let request = pb::InsertOutlineRequest {
+            parent: parent.to_owned(),
+            position: Some(position.message()),
+            blocks: blocks.iter().map(Outline::message).collect(),
+        };
+        Ok(self.service.insert_outline(request).await?.into_inner().blocks)
+    }
+
     /// Inserts a block with `content` under the page or block `parent`.
     pub async fn insert_block(&mut self, parent: &str, position: Position, content: &str) -> Result<String> {
         let request = pb::InsertBlockRequest {
@@ -431,6 +452,18 @@ impl Client {
         let request = pb::SetTaskStatusRequest {
             block: block.to_owned(),
             status: status as i32,
+            state: None,
+        };
+        self.service.set_task_status(request).await?;
+        Ok(())
+    }
+
+    /// Moves a block to one of the graph's own task statuses, by name, such as `waiting`.
+    pub async fn set_task_state(&mut self, block: &str, state: &str) -> Result<()> {
+        let request = pb::SetTaskStatusRequest {
+            block: block.to_owned(),
+            status: TaskStatus::Unspecified as i32,
+            state: Some(state.to_owned()),
         };
         self.service.set_task_status(request).await?;
         Ok(())

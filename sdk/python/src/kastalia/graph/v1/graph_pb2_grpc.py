@@ -167,6 +167,11 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.AppendOutlineRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.AppendOutlineResponse.FromString,
                 _registered_method=True)
+        self.InsertOutline = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/InsertOutline',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertOutlineRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertOutlineResponse.FromString,
+                _registered_method=True)
         self.InsertBlock = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/InsertBlock',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertBlockRequest.SerializeToString,
@@ -427,6 +432,13 @@ class GraphServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def InsertOutline(self, request, context):
+        """Inserts an outline anywhere: under a page or a block, at a position, as one edit.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def InsertBlock(self, request, context):
         """Inserts a block.
         """
@@ -657,6 +669,11 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.AppendOutline,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.AppendOutlineRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.AppendOutlineResponse.SerializeToString,
+            ),
+            'InsertOutline': grpc.unary_unary_rpc_method_handler(
+                    servicer.InsertOutline,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertOutlineRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertOutlineResponse.SerializeToString,
             ),
             'InsertBlock': grpc.unary_unary_rpc_method_handler(
                     servicer.InsertBlock,
@@ -1434,6 +1451,33 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/AppendOutline',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.AppendOutlineRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.AppendOutlineResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def InsertOutline(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/InsertOutline',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertOutlineRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.InsertOutlineResponse.FromString,
             options,
             channel_credentials,
             insecure,

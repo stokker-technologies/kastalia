@@ -121,6 +121,7 @@ impl GraphService for GraphServer {
                     path: graph.path().map(|path| path.display().to_string()).unwrap_or_default(),
                     read_only: graph.is_read_only(),
                     principal: graph.principal().unwrap_or_default().to_owned(),
+                    last_change: graph.last_change()?,
                 }),
             })
         })
@@ -232,9 +233,10 @@ impl GraphService for GraphServer {
 
     async fn list_tasks(&self, request: Request<pb::ListTasksRequest>) -> CallResult<pb::ListTasksResponse> {
         let statuses: Vec<_> = request.get_ref().statuses().filter_map(convert::status_from).collect();
+        let states = request.get_ref().states.clone();
         self.call(&request, move |graph| {
             Ok(pb::ListTasksResponse {
-                blocks: graph.tasks(&statuses).iter().map(convert::block_info).collect(),
+                blocks: graph.tasks_in(&statuses, &states).iter().map(convert::block_info).collect(),
             })
         })
         .await
@@ -399,6 +401,18 @@ impl GraphService for GraphServer {
         .await
     }
 
+    async fn insert_outline(&self, request: Request<pb::InsertOutlineRequest>) -> CallResult<pb::InsertOutlineResponse> {
+        let pb::InsertOutlineRequest { parent, position, blocks } = request.get_ref().clone();
+        self.edit(&request, move |graph| {
+            let position = convert::position(position.as_ref())?;
+            let ids = graph.insert_outline(convert::id(&parent)?, position, &convert::outline(&blocks)?)?;
+            Ok(pb::InsertOutlineResponse {
+                blocks: ids.iter().map(ToString::to_string).collect(),
+            })
+        })
+        .await
+    }
+
     async fn insert_block(&self, request: Request<pb::InsertBlockRequest>) -> CallResult<pb::InsertBlockResponse> {
         let pb::InsertBlockRequest { parent, position, content } = request.get_ref().clone();
         self.edit(&request, move |graph| {
@@ -459,8 +473,12 @@ impl GraphService for GraphServer {
     async fn set_task_status(&self, request: Request<pb::SetTaskStatusRequest>) -> CallResult<pb::SetTaskStatusResponse> {
         let block = request.get_ref().block.clone();
         let status = convert::status_from(request.get_ref().status());
+        let state = request.get_ref().state.clone();
         self.edit(&request, move |graph| {
-            graph.set_task_status(convert::id(&block)?, status)?;
+            match state {
+                Some(state) => graph.set_task_state(convert::id(&block)?, &state)?,
+                None => graph.set_task_status(convert::id(&block)?, status)?,
+            }
             Ok(pb::SetTaskStatusResponse {})
         })
         .await

@@ -282,10 +282,12 @@ class ListTaggedResponse(_message.Message):
     def __init__(self, blocks: _Optional[_Iterable[_Union[BlockInfo, _Mapping]]] = ..., pages: _Optional[_Iterable[_Union[PageInfo, _Mapping]]] = ...) -> None: ...
 
 class ListTasksRequest(_message.Message):
-    __slots__ = ("statuses",)
+    __slots__ = ("statuses", "states")
     STATUSES_FIELD_NUMBER: _ClassVar[int]
+    STATES_FIELD_NUMBER: _ClassVar[int]
     statuses: _containers.RepeatedScalarFieldContainer[TaskStatus]
-    def __init__(self, statuses: _Optional[_Iterable[_Union[TaskStatus, str]]] = ...) -> None: ...
+    states: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, statuses: _Optional[_Iterable[_Union[TaskStatus, str]]] = ..., states: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class ListTasksResponse(_message.Message):
     __slots__ = ("blocks",)
@@ -429,6 +431,22 @@ class AppendOutlineResponse(_message.Message):
     blocks: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, blocks: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class InsertOutlineRequest(_message.Message):
+    __slots__ = ("parent", "position", "blocks")
+    PARENT_FIELD_NUMBER: _ClassVar[int]
+    POSITION_FIELD_NUMBER: _ClassVar[int]
+    BLOCKS_FIELD_NUMBER: _ClassVar[int]
+    parent: str
+    position: Position
+    blocks: _containers.RepeatedCompositeFieldContainer[OutlineBlock]
+    def __init__(self, parent: _Optional[str] = ..., position: _Optional[_Union[Position, _Mapping]] = ..., blocks: _Optional[_Iterable[_Union[OutlineBlock, _Mapping]]] = ...) -> None: ...
+
+class InsertOutlineResponse(_message.Message):
+    __slots__ = ("blocks",)
+    BLOCKS_FIELD_NUMBER: _ClassVar[int]
+    blocks: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, blocks: _Optional[_Iterable[str]] = ...) -> None: ...
+
 class InsertBlockRequest(_message.Message):
     __slots__ = ("parent", "position", "content")
     PARENT_FIELD_NUMBER: _ClassVar[int]
@@ -496,12 +514,14 @@ class SetCollapsedResponse(_message.Message):
     def __init__(self) -> None: ...
 
 class SetTaskStatusRequest(_message.Message):
-    __slots__ = ("block", "status")
+    __slots__ = ("block", "status", "state")
     BLOCK_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
     block: str
     status: TaskStatus
-    def __init__(self, block: _Optional[str] = ..., status: _Optional[_Union[TaskStatus, str]] = ...) -> None: ...
+    state: str
+    def __init__(self, block: _Optional[str] = ..., status: _Optional[_Union[TaskStatus, str]] = ..., state: _Optional[str] = ...) -> None: ...
 
 class SetTaskStatusResponse(_message.Message):
     __slots__ = ()
@@ -606,16 +626,18 @@ class RedoResponse(_message.Message):
     def __init__(self, redone: _Optional[bool] = ...) -> None: ...
 
 class GraphInfo(_message.Message):
-    __slots__ = ("id", "path", "read_only", "principal")
+    __slots__ = ("id", "path", "read_only", "principal", "last_change")
     ID_FIELD_NUMBER: _ClassVar[int]
     PATH_FIELD_NUMBER: _ClassVar[int]
     READ_ONLY_FIELD_NUMBER: _ClassVar[int]
     PRINCIPAL_FIELD_NUMBER: _ClassVar[int]
+    LAST_CHANGE_FIELD_NUMBER: _ClassVar[int]
     id: str
     path: str
     read_only: bool
     principal: str
-    def __init__(self, id: _Optional[str] = ..., path: _Optional[str] = ..., read_only: _Optional[bool] = ..., principal: _Optional[str] = ...) -> None: ...
+    last_change: int
+    def __init__(self, id: _Optional[str] = ..., path: _Optional[str] = ..., read_only: _Optional[bool] = ..., principal: _Optional[str] = ..., last_change: _Optional[int] = ...) -> None: ...
 
 class PageInfo(_message.Message):
     __slots__ = ("id", "title", "journal", "properties", "block_count", "metadata")
