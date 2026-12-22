@@ -9,22 +9,42 @@ Before validation, cache lookup or submission, the caches and Google providers n
 text to Unicode NFC, trim it and replace each run of whitespace with one space. This
 includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
 
-## In the App
+## Settings
 
-Add a Google Cloud API key under **Settings > Speech and Translation** (the key stays in the
+In **Settings > Speech and Translation**, choose **Translation** independently of
+**Speech to Text**. **Google** sends the text to Google. **On This Device** keeps the
+text on this device and needs no API key.
+
+Under **Translation Models**, choose **Download** beside German, Russian, Chinese,
+Italian, French or Spanish. Kastalia downloads the two directions between English and
+that language one at a time. **Cancel** stops the current download. A completed direction
+remains usable, and **Download** resumes with the missing direction. **Remove** deletes
+both directions. Speech and translation share one download at a time.
+
+In `settings.toml`, `[speech]` stores `translator = "local"` or `translator = "google"`.
+An omitted setting defaults to Google. If Kastalia cannot read the file, it asks you
+to choose each provider again. A saved key alone cannot re-enable Google after recovery.
+An unavailable local model never switches translation to Google.
+
+For Google services, add a Google Cloud API key on the same page (the key stays in the
 system keychain). Enable the APIs you use in the key's project. Google recognition
 sends audio to Google and requires the Cloud Speech-to-Text API. Text synthesis uses the
-Cloud Text-to-Speech API and translation uses the Cloud Translation API. The same page
+Cloud Text-to-Speech API and Google translation uses the Cloud Translation API. The same page
 sets the speaking rate for new clips.
+
+## In the App
 
 - `/text-to-speech` (also **Graph > Text to Speech…**) speaks the selection, or the block's text
   when nothing is selected. **Add Audio** adds the clip as an audio file block under the block.
   Kastalia then remembers the language and its voice, including an automatically selected voice.
   Cancelling leaves the saved choices alone. Kastalia reuses a clip from the graph or this
   device's cache when its text, language, voice and rate match.
-- `/translate` (also **Graph > Translate…**) translates as you type. **From** can detect the
-  language, the arrow swaps the languages, and the pair is remembered for each graph on this
-  device. **Insert** writes the translation at the caret, or in place of the selection.
+- `/translate` (also **Graph > Translate…**) translates as you type. Google offers **Detect Language**.
+  On this device, choose **From** and **To** from the installed directions. Translation between
+  two other languages goes through English. The arrow swaps languages when the reverse direction
+  is available. Kastalia remembers the pair for each graph on this device. If that pair is
+  unavailable locally, the dialog shows the first available pair and keeps your preference
+  until you choose a language. **Insert** writes the translation at the caret or replaces the selection.
 - `/speech-to-text` transcribes an audio attachment on the current block or a child. Choose
   the language spoken and click **Transcribe**.
 - `/dictate` records from the microphone. **Stop** or the one-minute limit starts transcription.
@@ -150,12 +170,11 @@ The test sends a synthetic English WAV through the worker. Tests never download 
 ## Local translation
 
 The default desktop build enables `translate-local` and dispatches the Marian child process.
-The provider is available to Rust callers. The translation dialog still uses Google.
 Local translation runs entirely on the CPU. Only an explicit model download contacts Hugging
 Face. Source text, intermediate English and results stay on the device. An unavailable route
 returns an error without contacting a cloud service.
 
-Each download covers **one direction**. The table gives the combined size of `config.json`,
+Each model covers **one direction**. The table gives the combined size of `config.json`,
 `vocab.json`, `source.spm`, `target.spm` and `model.safetensors`.
 
 | Direction | Bytes | Model card license | Pinned Hugging Face API tree |
@@ -261,7 +280,7 @@ call starts fresh.
 ## Privacy
 
 All Google providers use the user's API key in the `X-Goog-Api-Key` header over HTTPS.
-Synthesis and translation send only the text acted on and the requested language and voice settings.
+Google synthesis and translation send only the text acted on and the requested language and voice settings.
 Google recognition sends the selected audio to Google. Closing the
 dialog cannot retract audio already submitted. Listing voices or languages sends no document text.
 Cache hits make no provider request.
