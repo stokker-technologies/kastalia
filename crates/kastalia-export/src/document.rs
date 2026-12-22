@@ -595,7 +595,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                         out.source,
                         "{{ let photo = {image}; let area = measure(photo, width: size.width, height: size.height); \
                          let sx = area.width / {}; let sy = area.height / {}; \
-                         block(width: area.width, height: area.height, breakable: false, clip: true, {{ place(top + left, photo); ",
+                         block(width: area.width, height: area.height, breakable: false, clip: true, {{ place(top + left, dx: 0pt, dy: 0pt, photo); ",
                         drawing.width, drawing.height
                     );
                     layers(&drawing, true, out);
@@ -652,7 +652,7 @@ fn layout(writer: &mut Writer, layout: &Layout, children: &[NodeId], depth: usiz
     }
 }
 
-/// A drawing block in its stacking order: its pictures, and each run of strokes between them as
+/// A drawing block in its stacking order: its pictures, and each run of ink between them as
 /// vector SVG in the light theme's colours, at its own size or the column's width, whichever is smaller (a canvas pixel is 0.75 pt, as on screen at 96 dpi),
 /// placed across the column at the Typst alignment `align`.
 fn drawing(body: &str, align: &str, out: &mut Document) {
@@ -680,6 +680,8 @@ fn layers(drawing: &kastalia_ink::Drawing, overlay: bool, out: &mut Document) {
         if overlay { format!("{pixels} * {axis}") } else { format!("{:.1}pt * s", pixels * 0.75) }
     };
     let origin = if overlay { "top + left, " } else { "" };
+    // A Template Can Give `place` an Offset, Which Must Not Move the Ink off Its Image.
+    let still = if overlay { "top + left, dx: 0pt, dy: 0pt, " } else { "" };
     let stretch = if overlay { ", height: 100%, fit: \"stretch\"" } else { "" };
     for layer in drawing.layers() {
         match layer {
@@ -697,11 +699,11 @@ fn layers(drawing: &kastalia_ink::Drawing, overlay: bool, out: &mut Document) {
                     out.images.push(picture.hash.clone());
                 }
             }
-            kastalia_ink::Layer::Strokes(strokes) => {
+            kastalia_ink::Layer::Ink(items) => {
                 let _ = write!(
                     out.source,
-                    "place({origin}image(bytes({}), format: \"svg\", width: 100%{stretch})); ",
-                    string(&kastalia_ink::svg(drawing, &strokes))
+                    "place({still}image(bytes({}), format: \"svg\", width: 100%{stretch})); ",
+                    string(&kastalia_ink::svg(drawing, &items))
                 );
             }
         }

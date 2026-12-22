@@ -17,7 +17,7 @@ Kastalia is twenty-seven crates with dependencies pointing down the list, plus t
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
-| `kastalia-ink` | Handwritten ```` ```drawing ```` blocks: the stroke format, pressure-aware outlines, erasing, PNG and SVG |
+| `kastalia-ink` | ```` ```drawing ```` blocks and image annotations: the stroke and shape format, pressure-aware outlines, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
 | `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |

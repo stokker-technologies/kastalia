@@ -773,8 +773,9 @@ mod tests {
         assert!(exporter.figure("not svg", Standard::Pdf).is_err());
     }
 
-    /// A drawing of a pen stroke and a highlighter stroke.
-    const DRAWING: &str = "```drawing\nsize 400 120\npen blue 3 10,10,0.5 200,100,0.7 390,20,0.4\nhighlighter amber 14 20,60 380,60\n```";
+    /// A rectangle around a pen stroke and a highlighter stroke.
+    const DRAWING: &str = "```drawing\nsize 400 120\npen blue 3 10,10,0.5 200,100,0.7 390,20,0.4\n\
+        highlighter amber 14 20,60 380,60\nrectangle red 2 5,5 395,115\n```";
 
     #[::core::prelude::v1::test]
     fn annotations_keep_the_image_and_the_next_attachment_in_place() {
@@ -817,7 +818,7 @@ mod tests {
         assert_eq!(document::write(&graph, page).unwrap().source, plain.source);
 
         // A Different Aspect Ratio Makes Both Axes of the Overlay Count.
-        let body = format!("size 4000 3000\npen red 12 100,100 200,200\nimage blob:{dot} 400 300 2000 1500\npen blue 8 200,200");
+        let body = format!("size 4000 3000\npen red 12 100,100 200,200\nimage blob:{dot} 400 300 2000 1500\narrow blue 8 200,200 400,300");
         graph.nodes.get_mut(&block).unwrap().content = file_block::annotate(&text, &body).unwrap();
         let annotated = document::write(&graph, page).unwrap();
         let path = format!("\"/files/{photo}\"");
@@ -825,6 +826,7 @@ mod tests {
         assert!(plain.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(right, {image}))")));
         assert!(annotated.source.contains(&format!("block(above: 0.6em, below: 0.6em, align(right, {{ let photo = {image}")));
         assert_eq!(annotated.source.matches("format: \"svg\", width: 100%, height: 100%, fit: \"stretch\"").count(), 2);
+        assert!(annotated.source.contains("L400.00 300.00"));
         assert!(annotated.fallbacks[0].text.starts_with("#attachment(\"map.svg\""));
         assert_eq!(annotated.images, [photo, dot]);
 
@@ -872,6 +874,7 @@ mod tests {
         assert!(document.source.contains("let s = calc.min(1, size.width / 300.0pt)"));
         assert!(document.source.contains(&format!("place(dx: 15.0pt * s, dy: 7.5pt * s, image(\"/files/{png}\"")));
         assert!(document.source.contains("format: \"svg\", width: 100%"));
+        assert!(document.source.contains("M4.00 4.00"));
         assert_eq!(document.images, vec![png.clone()]);
         // Without Fallbacks, a Drawing That Failed to Typeset Would Fail the Export.
         document.fallbacks.clear();

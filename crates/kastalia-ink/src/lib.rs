@@ -9,21 +9,23 @@
 
 // Handwritten drawings written in ```` ```drawing ```` blocks.
 //
-// A drawing is text, one line per stroke, so it stays ordinary block content: each finished stroke
+// A drawing is text, one line per item, so it stays ordinary block content: each finished stroke
 // is one edit, which undo takes back, SQLite stores and sync carries like any other text. The first
 // line gives the canvas size in logical pixels; each stroke line names its tool, its colour and its
-// width, then its points as `x,y,pressure`:
+// width, then its points as `x,y,pressure`. A rectangle, ellipse, line or arrow names its kind,
+// colour and width, then two `x,y` points, opposite corners or the ends of the line or arrow.
 //
 //     size 720 240
 //     pen ink 2.5 10.0,20.0,0.50 12.5,21.0,0.55
 //     highlighter amber 14 40.0,60.0,0.50 90.0,62.0,0.50
+//     rectangle red 2.5 10,10 90,50
 //     image blob:9f86d081… 40 30 320 180
 //
 // An `image` line places a picture from the graph's blob store, named by the SHA-256 of its bytes,
 // with its left, top, width and height. The `blob:` prefix is the graph's generic way for block text to reference a blob, so garbage
 // collection keeps what a drawing shows.
 //
-// The lines after `size` are the drawing's stacking order, bottom first: each picture and stroke
+// The lines after `size` are the drawing's stacking order, bottom first: each item
 // paints over the ones before it. `arrange` moves one up or down that order. Pictures used to be
 // written before every stroke, so drawings from before stacking order look as they always did.
 //
@@ -31,10 +33,9 @@
 // maps each name to its palette, and exports use the light theme's colours.
 //
 // `outline` turns a stroke into the closed shape that is filled to draw it: the points smoothed,
-// then offset on both sides by a radius that follows the pressure, with round ends. The same shape
-// is painted by the app, rasterized by `png` and written as SVG by `svg`, so a drawing looks the
-// same on screen, on the clipboard and on paper. The shape is self-overlapping at sharp turns, so it
-// is filled with the non-zero rule.
+// then offset on both sides by a radius that follows the pressure, with round ends. The app, PNG
+// and SVG fill each item's contours together with the non-zero rule, so sharp turns can overlap
+// and the inner contour of a rectangle or ellipse winds the other way to leave a hole.
 
 /* === Modules === */
 
@@ -82,6 +83,8 @@ const CAP_SEGMENTS: usize = 8;
 
 /* === Type Aliases === */
 
+type Contours = Vec<Vec<(f32, f32)>>;
+
 /* === Structs === */
 
 /// A drawing: its canvas size and what is drawn on it, in stacking order from the bottom up.
@@ -113,6 +116,16 @@ pub struct Stroke {
     pub points: Vec<Point>,
 }
 
+/// An outline between two ends or opposite corners in canvas pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    pub colour: Colour,
+    pub width: f32,
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+}
+
 /// A point of a stroke, in the canvas's logical pixels, with the pen pressure from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
@@ -128,6 +141,7 @@ pub struct Point {
 pub enum Item {
     Picture(Picture),
     Stroke(Stroke),
+    Shape(Shape),
 }
 
 /// A move along a drawing's stacking order, with the keys Inkscape gives it.
@@ -155,7 +169,15 @@ pub enum Tool {
     Highlighter,
 }
 
-/// The colours a stroke can have, named so they follow the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShapeKind {
+    Rectangle,
+    Ellipse,
+    Line,
+    Arrow,
+}
+
+/// The colours of strokes and shapes, named so they follow the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Colour {
     Ink,
@@ -219,7 +241,7 @@ impl Drawing {
                     }
                 }
                 Some("image") => Picture::parse(words).map(|picture| drawing.items.push(Item::Picture(picture))).is_some(),
-                Some(tool) => Stroke::parse(tool, words).map(|stroke| drawing.items.push(Item::Stroke(stroke))).is_some(),
+                Some(name) => Item::parse_ink(name, words).map(|item| drawing.items.push(item)).is_some(),
                 None => true,
             };
             if !read {
@@ -253,6 +275,7 @@ impl Drawing {
             match item {
                 Item::Picture(picture) => picture.write(&mut body),
                 Item::Stroke(stroke) => stroke.write(&mut body),
+                Item::Shape(shape) => shape.write(&mut body),
             }
         }
         body
@@ -267,7 +290,7 @@ impl Drawing {
     pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
         self.items.iter().filter_map(|item| match item {
             Item::Picture(picture) => Some(picture),
-            Item::Stroke(_) => None,
+            Item::Stroke(_) | Item::Shape(_) => None,
         })
     }
 
@@ -275,38 +298,38 @@ impl Drawing {
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
         self.items.iter().filter_map(|item| match item {
             Item::Stroke(stroke) => Some(stroke),
-            Item::Picture(_) => None,
+            Item::Picture(_) | Item::Shape(_) => None,
         })
     }
 
-    /// The drawing as layers to paint bottom first: each picture alone, and each run of strokes
+    /// The drawing as layers to paint bottom first: each picture alone, and each run of ink
     /// between pictures together, so an export can draw a run as one vector image.
     pub fn layers(&self) -> Vec<Layer<'_>> {
         let mut layers = Vec::new();
         for item in &self.items {
             match (item, layers.last_mut()) {
                 (Item::Picture(picture), _) => layers.push(Layer::Picture(picture)),
-                (Item::Stroke(stroke), Some(Layer::Strokes(run))) => run.push(stroke),
-                (Item::Stroke(stroke), _) => layers.push(Layer::Strokes(vec![stroke])),
+                (_, Some(Layer::Ink(run))) => run.push(item),
+                _ => layers.push(Layer::Ink(vec![item])),
             }
         }
         layers
     }
 
-    /// Removes the strokes that pass within `radius` of `at`; true when any was removed.
+    /// Removes the strokes and shapes within `radius` of `at` and reports whether any were removed.
     pub fn erase(&mut self, at: Point, radius: f32) -> bool {
         let before = self.items.len();
-        self.items.retain(|item| !matches!(item, Item::Stroke(stroke) if stroke.touches(at, radius)));
+        self.items.retain(|item| !item.ink_touches(at, radius));
         self.items.len() != before
     }
 
     /// The topmost item at `(x, y)`, as an index into `items`: a picture under the point, or a
-    /// stroke that passes within `reach` of it.
+    /// stroke or shape that passes within `reach` of it.
     pub fn item_at(&self, x: f32, y: f32, reach: f32) -> Option<usize> {
         let at = Point { x, y, pressure: 0.5 };
         self.items.iter().rposition(|item| match item {
             Item::Picture(picture) => x >= picture.x && x <= picture.x + picture.width && y >= picture.y && y <= picture.y + picture.height,
-            Item::Stroke(stroke) => stroke.touches(at, reach),
+            _ => item.ink_touches(at, reach),
         })
     }
 
@@ -337,7 +360,7 @@ impl Drawing {
         Some(to)
     }
 
-    /// Grows the canvas so every stroke and picture lies inside it with `margin` to spare, moving
+    /// Grows the canvas so every item lies inside it with `margin` to spare, moving
     /// them right and down when some reach past the top or left edge. Returns how far they moved, so
     /// a view can follow them. The canvas never shrinks.
     pub fn grow_to_fit(&mut self, margin: f32) -> (f32, f32) {
@@ -373,10 +396,52 @@ impl Default for Drawing {
 }
 
 impl Item {
+    fn parse_ink<'a>(name: &str, mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
+        let colour = Colour::named(words.next()?)?;
+        let width = words.next()?.parse::<f32>().ok().filter(|width| width.is_finite() && *width > 0.)?.min(200.);
+        if let Some(tool) = Tool::named(name) {
+            let points = words.filter_map(Point::parse).collect::<Vec<_>>();
+            return (!points.is_empty()).then_some(Self::Stroke(Stroke { tool, colour, width, points }));
+        }
+        let kind = ShapeKind::ALL.into_iter().find(|kind| kind.name() == name)?;
+        let mut point = || {
+            let (x, y) = words.next()?.split_once(',')?;
+            let (x, y) = (x.parse::<f32>().ok()?, y.parse::<f32>().ok()?);
+            (x.is_finite() && y.is_finite()).then_some((x, y))
+        };
+        let (from, to) = (point()?, point()?);
+        words.next().is_none().then_some(Self::Shape(Shape { kind, colour, width, from, to }))
+    }
+
+    /// The closed polygons to fill together with the non-zero rule, their colour and opacity.
+    /// Pictures have no ink contours.
+    pub fn contours(&self) -> Option<(Contours, Colour, f32)> {
+        match self {
+            Self::Picture(_) => None,
+            Self::Stroke(stroke) => Some((vec![outline(stroke)], stroke.colour, stroke.tool.alpha())),
+            Self::Shape(shape) => Some((shape.contours(), shape.colour, 1.)),
+        }
+    }
+
+    fn ink_touches(&self, at: Point, radius: f32) -> bool {
+        match self {
+            Self::Picture(_) => false,
+            Self::Stroke(stroke) => stroke.touches(at, radius),
+            Self::Shape(shape) => shape.touches(at, radius),
+        }
+    }
+
     /// The left, top, right and bottom of what the item paints.
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         match self {
             Self::Picture(picture) => (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height),
+            Self::Shape(shape) => shape
+                .contours()
+                .into_iter()
+                .flatten()
+                .fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(left, top, right, bottom), (x, y)| {
+                    (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                }),
             Self::Stroke(stroke) => {
                 let radius = stroke.max_radius();
                 stroke.points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(left, top, right, bottom), point| {
@@ -392,6 +457,12 @@ impl Item {
             Self::Picture(picture) => {
                 picture.x += dx;
                 picture.y += dy;
+            }
+            Self::Shape(shape) => {
+                for (x, y) in [&mut shape.from, &mut shape.to] {
+                    *x = coordinate(*x as f64 + dx as f64);
+                    *y = coordinate(*y as f64 + dy as f64);
+                }
             }
             Self::Stroke(stroke) => {
                 for point in &mut stroke.points {
@@ -458,22 +529,16 @@ impl Picture {
     }
 }
 
-impl Stroke {
-    fn parse<'a>(tool: &str, mut words: impl Iterator<Item = &'a str>) -> Option<Self> {
-        let tool = Tool::named(tool)?;
-        let colour = Colour::named(words.next()?)?;
-        let width = words.next()?.parse::<f32>().ok().filter(|width| width.is_finite() && *width > 0.)?.min(200.);
-        let points: Vec<Point> = words
-            .filter_map(|word| {
-                let mut parts = word.split(',').map(|part| part.parse::<f32>().ok().filter(|value| value.is_finite()));
-                let (x, y) = (parts.next()??, parts.next()??);
-                let pressure = parts.next().flatten().unwrap_or(0.5).clamp(0., 1.);
-                Some(Point { x, y, pressure })
-            })
-            .collect();
-        (!points.is_empty()).then_some(Self { tool, colour, width, points })
+impl Point {
+    fn parse(word: &str) -> Option<Self> {
+        let mut parts = word.split(',').map(|part| part.parse::<f32>().ok().filter(|value| value.is_finite()));
+        let (x, y) = (parts.next()??, parts.next()??);
+        let pressure = parts.next().flatten().unwrap_or(0.5).clamp(0., 1.);
+        Some(Self { x, y, pressure })
     }
+}
 
+impl Stroke {
     fn write(&self, out: &mut String) {
         let _ = write!(out, "{} {} {}", self.tool.name(), self.colour.name(), number(self.width));
         for point in &self.points {
@@ -503,6 +568,168 @@ impl Stroke {
             [only] => distance_squared(*only, at) <= reach_squared,
             points => points.windows(2).any(|pair| segment_distance_squared(at, pair[0], pair[1]) <= reach_squared),
         }
+    }
+}
+
+impl Shape {
+    fn write(&self, out: &mut String) {
+        let _ = write!(out, "{} {} {}", self.kind.name(), self.colour.name(), number(self.width));
+        for (x, y) in [self.from, self.to] {
+            let _ = write!(out, " {},{}", number(x), number(y));
+        }
+    }
+
+    /// Lines and arrows have handles 0 and 1 at `from` and `to`. For rectangles and ellipses
+    /// the order is 0 at `from`, 1 at (to.x, from.y), 2 at `to`, then 3 at (from.x, to.y).
+    pub fn handles(&self) -> Vec<(f32, f32)> {
+        match self.kind {
+            ShapeKind::Line | ShapeKind::Arrow => vec![self.from, self.to],
+            ShapeKind::Rectangle | ShapeKind::Ellipse => vec![self.from, (self.to.0, self.from.1), self.to, (self.from.0, self.to.1)],
+        }
+    }
+
+    /// Moves one handle, keeping its opposite fixed and its index even when the two cross.
+    /// An unknown index leaves the shape unchanged.
+    pub fn drag_handle(&self, index: usize, to: (f32, f32)) -> Shape {
+        let mut shape = *self;
+        match (self.kind, index) {
+            (_, 0) => shape.from = to,
+            (ShapeKind::Line | ShapeKind::Arrow, 1) => shape.to = to,
+            (ShapeKind::Rectangle | ShapeKind::Ellipse, 1) => (shape.to.0, shape.from.1) = to,
+            (ShapeKind::Rectangle | ShapeKind::Ellipse, 2) => shape.to = to,
+            (ShapeKind::Rectangle | ShapeKind::Ellipse, 3) => (shape.from.0, shape.to.1) = to,
+            _ => {}
+        }
+        shape
+    }
+
+    fn contours(&self) -> Contours {
+        let radius = self.width / 2.;
+        let ((x, y), (end_x, end_y)) = (self.from, self.to);
+        match self.kind {
+            ShapeKind::Rectangle | ShapeKind::Ellipse => {
+                let (left, right) = (x.min(end_x), x.max(end_x));
+                let (top, bottom) = (y.min(end_y), y.max(end_y));
+                let border = |offset: f32| {
+                    let (l, t, r, b) = (left - offset, top - offset, right + offset, bottom + offset);
+                    if self.kind == ShapeKind::Rectangle {
+                        vec![(l, t), (r, t), (r, b), (l, b)]
+                    } else {
+                        ellipse(l, t, r, b, (right - left).max(bottom - top) + self.width)
+                    }
+                };
+                let mut contours = vec![border(radius)];
+                if left + radius < right - radius && top + radius < bottom - radius {
+                    let mut inner = border(-radius);
+                    inner.reverse();
+                    contours.push(inner);
+                }
+                contours
+            }
+            ShapeKind::Line | ShapeKind::Arrow => {
+                // Subtract in Double Precision Even for Ends at Opposite Limits of f32.
+                let (dx, dy) = (end_x as f64 - x as f64, end_y as f64 - y as f64);
+                let length = dx.hypot(dy);
+                let (ux, uy) = if length == 0. { (1., 0.) } else { ((dx / length) as f32, (dy / length) as f32) };
+                let side = |(x, y): (f32, f32), offset: f32| (x - uy * offset, y + ux * offset);
+                let mut shaft = vec![side(self.from, radius)];
+                let mut contours = Vec::new();
+                if self.kind == ShapeKind::Arrow && length > 0. {
+                    // The Shaft Ends Inside the Triangle. A Short Arrow Is All Head.
+                    let depth = (4. * self.width).min(length as f32);
+                    let base = (end_x - ux * depth, end_y - uy * depth);
+                    let half = depth / 2.;
+                    contours.push(vec![side(base, half), self.to, side(base, -half)]);
+                    if depth == length as f32 {
+                        return contours;
+                    }
+                    let end = (end_x - ux * depth * 0.75, end_y - uy * depth * 0.75);
+                    shaft.extend([side(end, radius), side(end, -radius)]);
+                } else {
+                    shaft.push(side(self.to, radius));
+                    cap(&mut shaft, self.to, radius, (-uy, ux));
+                    shaft.push(side(self.to, -radius));
+                }
+                shaft.push(side(self.from, -radius));
+                cap(&mut shaft, self.from, radius, (uy, -ux));
+                contours.push(shaft);
+                contours
+            }
+        }
+    }
+
+    /// Tests the same winding as the fill, also counting points within reach of any edge.
+    fn touches(&self, at: Point, radius: f32) -> bool {
+        let mut winding = 0;
+        for polygon in self.contours() {
+            let Some(&(mut x, mut y)) = polygon.last() else { continue };
+            for (next_x, next_y) in polygon {
+                let (dx, dy) = (next_x as f64 - x as f64, next_y as f64 - y as f64);
+                let (px, py) = (at.x as f64 - x as f64, at.y as f64 - y as f64);
+                let length = dx * dx + dy * dy;
+                let t = if length > 0. { ((px * dx + py * dy) / length).clamp(0., 1.) } else { 0. };
+                if (px - t * dx).powi(2) + (py - t * dy).powi(2) <= (radius as f64).powi(2) {
+                    return true;
+                }
+                // Count Crossings of a Ray to the Right Once at Each Vertex.
+                if (y > at.y) != (next_y > at.y) && px < py * dx / dy {
+                    winding += if next_y > y { 1 } else { -1 };
+                }
+                (x, y) = (next_x, next_y);
+            }
+        }
+        winding != 0
+    }
+}
+
+impl ShapeKind {
+    /// Every shape in toolbar order.
+    pub const ALL: [Self; 4] = [Self::Rectangle, Self::Ellipse, Self::Line, Self::Arrow];
+
+    /// The name written in a drawing.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rectangle => "rectangle",
+            Self::Ellipse => "ellipse",
+            Self::Line => "line",
+            Self::Arrow => "arrow",
+        }
+    }
+
+    /// The shape's label in the interface.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Rectangle => "Rectangle",
+            Self::Ellipse => "Ellipse",
+            Self::Line => "Line",
+            Self::Arrow => "Arrow",
+        }
+    }
+
+    /// Constrains a Shift drag to a square, a circle or the nearest 45 degrees at the same length.
+    pub fn constrain(self, from: (f32, f32), to: (f32, f32)) -> (f32, f32) {
+        let (x, y) = (from.0 as f64, from.1 as f64);
+        let (dx, dy) = (to.0 as f64 - x, to.1 as f64 - y);
+        let (dx, dy) = match self {
+            Self::Rectangle | Self::Ellipse => {
+                let side = dx.abs().max(dy.abs());
+                (side.copysign(dx), side.copysign(dy))
+            }
+            Self::Line | Self::Arrow => {
+                // The Slope Halfway to a Diagonal Is tan(22.5°).
+                let slope = std::f64::consts::SQRT_2 - 1.;
+                let length = dx.hypot(dy);
+                if dy.abs() <= dx.abs() * slope {
+                    (length.copysign(dx), 0.)
+                } else if dx.abs() <= dy.abs() * slope {
+                    (0., length.copysign(dy))
+                } else {
+                    let side = length * std::f64::consts::FRAC_1_SQRT_2;
+                    (side.copysign(dx), side.copysign(dy))
+                }
+            }
+        };
+        (coordinate(x + dx), coordinate(y + dy))
     }
 }
 
@@ -572,12 +799,11 @@ impl Colour {
     }
 }
 
-/// A layer of a drawing for an export to paint: one picture, or strokes that lie on top of each
-/// other with no picture between them.
+/// A layer to paint in an export, either a picture or a run of strokes and shapes.
 #[derive(Debug, PartialEq)]
 pub enum Layer<'a> {
     Picture(&'a Picture),
-    Strokes(Vec<&'a Stroke>),
+    Ink(Vec<&'a Item>),
 }
 
 /* === Public Functions === */
@@ -617,16 +843,16 @@ pub fn outline(stroke: &Stroke) -> Vec<(f32, f32)> {
     shape.extend_from_slice(&left);
     // The End Turns From the Left Side Through the Direction of Travel to the Right Side.
     let last = points[count - 1];
-    cap(&mut shape, last, stroke.radius(last.pressure), normals[count - 1]);
+    cap(&mut shape, (last.x, last.y), stroke.radius(last.pressure), normals[count - 1]);
     shape.extend(right.iter().rev());
     // The Start Turns From the Right Side Back Through the Opposite Direction to the Left Side.
     let (nx, ny) = normals[0];
-    cap(&mut shape, first, stroke.radius(first.pressure), (-nx, -ny));
+    cap(&mut shape, (first.x, first.y), stroke.radius(first.pressure), (-nx, -ny));
     shape
 }
 
 /// The drawing as a PNG at `scale` times its size, in stacking order: pictures with the bytes
-/// `picture` finds for their hash and strokes in the colours `colour` gives, on `background` or on
+/// `picture` finds for their hash and ink in the colours `colour` gives, on `background` or on
 /// a transparent canvas. Returns `None` if the canvas exceeds the image decoder's allocation
 /// limit or the PNG cannot be written.
 pub fn png(
@@ -653,20 +879,22 @@ pub fn png(
                 let at = transform.pre_translate(placed.x, placed.y).pre_scale(sx, sy);
                 pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, None);
             }
-            Item::Stroke(stroke) => {
-                let shape = outline(stroke);
+            Item::Stroke(_) | Item::Shape(_) => {
+                let (contours, tint, alpha) = item.contours()?;
                 let mut path = PathBuilder::new();
-                let mut points = shape.iter();
-                let Some(&(x, y)) = points.next() else { continue };
-                path.move_to(x, y);
-                for &(x, y) in points {
-                    path.line_to(x, y);
+                for polygon in contours {
+                    let mut points = polygon.into_iter();
+                    let Some((x, y)) = points.next() else { continue };
+                    path.move_to(x, y);
+                    for (x, y) in points {
+                        path.line_to(x, y);
+                    }
+                    path.close();
                 }
-                path.close();
                 let Some(path) = path.finish() else { continue };
-                let [r, g, b] = colour(stroke.colour);
+                let [r, g, b] = colour(tint);
                 let mut paint = Paint::default();
-                paint.set_color_rgba8(r, g, b, (stroke.tool.alpha() * 255.).round() as u8);
+                paint.set_color_rgba8(r, g, b, (alpha * 255.).round() as u8);
                 paint.anti_alias = true;
                 pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
             }
@@ -675,19 +903,19 @@ pub fn png(
     pixmap.encode_png().ok()
 }
 
-/// `strokes` as an SVG document the size of `drawing`'s canvas, in the light theme's colours, for
-/// exports, which paint each of the drawing's `layers` in turn and place its pictures themselves.
-pub fn svg(drawing: &Drawing, strokes: &[&Stroke]) -> String {
+/// The ink in `items` as an SVG the size of `drawing`'s canvas in the light theme's colours.
+/// Pictures are skipped because exports place them separately.
+pub fn svg(drawing: &Drawing, items: &[&Item]) -> String {
     let mut out = svg_start(drawing);
-    for stroke in strokes {
-        write_stroke(&mut out, stroke, stroke.colour.light());
+    for item in items {
+        write_ink(&mut out, item, Colour::light);
     }
     out.push_str("</svg>");
     out
 }
 
 /// The whole drawing as one SVG document, in stacking order, for saving: pictures embedded with the
-/// bytes `picture` finds for their hash, strokes in the colours `colour` gives, on `background` or
+/// bytes `picture` finds for their hash, ink in the colours `colour` gives, on `background` or
 /// on a transparent canvas. A picture that is missing or does not decode is left out.
 pub fn svg_document(
     drawing: &Drawing, colour: impl Fn(Colour) -> [u8; 3], background: Option<[u8; 3]>, picture: impl Fn(&str) -> Option<Vec<u8>>,
@@ -710,7 +938,7 @@ pub fn svg_document(
                     BASE64.encode(bytes),
                 );
             }
-            Item::Stroke(stroke) => write_stroke(&mut out, stroke, colour(stroke.colour)),
+            Item::Stroke(_) | Item::Shape(_) => write_ink(&mut out, item, &colour),
         }
     }
     out.push_str("</svg>");
@@ -719,25 +947,47 @@ pub fn svg_document(
 
 /* === Private Functions === */
 
+/// Keeps a translated or constrained coordinate finite even at the limits of the stored range.
+fn coordinate(value: f64) -> f32 {
+    value.clamp(f32::MIN as f64, f32::MAX as f64) as f32
+}
+
+/// Samples both borders at the same angles, including all four extrema. The chord error stays
+/// below a tenth of a pixel on a 4000 px image.
+fn ellipse(left: f32, top: f32, right: f32, bottom: f32, diameter: f32) -> Vec<(f32, f32)> {
+    let segments = 4 * (2. * diameter).sqrt().ceil().clamp(8., 256.) as usize;
+    let between = |a: f32, b: f32, t: f64| ((a as f64 * (1. - t) + b as f64 * (1. + t)) / 2.) as f32;
+    (0..segments)
+        .map(|step| {
+            let angle = step as f64 / segments as f64 * std::f64::consts::TAU;
+            (between(left, right, angle.cos()), between(top, bottom, angle.sin()))
+        })
+        .collect()
+}
+
 /// The opening tag of an SVG document the size of `drawing`'s canvas.
 fn svg_start(drawing: &Drawing) -> String {
     let (width, height) = (number(drawing.width), number(drawing.height));
     format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">")
 }
 
-/// Writes `stroke` as a filled SVG path in `[r, g, b]`.
-fn write_stroke(out: &mut String, stroke: &Stroke, [r, g, b]: [u8; 3]) {
-    let shape = outline(stroke);
-    if shape.is_empty() {
+/// Writes all contours of one item as a single filled SVG path.
+fn write_ink(out: &mut String, item: &Item, colour: impl Fn(Colour) -> [u8; 3]) {
+    let Some((contours, tint, alpha)) = item.contours() else { return };
+    if contours.iter().all(Vec::is_empty) {
         return;
     }
+    let [r, g, b] = colour(tint);
     out.push_str("<path d=\"");
-    for (index, (x, y)) in shape.iter().enumerate() {
-        let _ = write!(out, "{}{:.2} {:.2}", if index == 0 { "M" } else { "L" }, x, y);
+    for polygon in contours {
+        for (index, (x, y)) in polygon.iter().enumerate() {
+            let _ = write!(out, "{}{:.2} {:.2}", if index == 0 { "M" } else { "L" }, x, y);
+        }
+        out.push('Z');
     }
-    let _ = write!(out, "Z\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-rule=\"nonzero\"");
-    if stroke.tool.alpha() < 1. {
-        let _ = write!(out, " fill-opacity=\"{}\"", stroke.tool.alpha());
+    let _ = write!(out, "\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-rule=\"nonzero\"");
+    if alpha < 1. {
+        let _ = write!(out, " fill-opacity=\"{alpha}\"");
     }
     out.push_str("/>");
 }
@@ -779,11 +1029,11 @@ fn smooth(points: &[Point]) -> Vec<Point> {
 
 /// A half circle of `radius` around `centre`, from the side `normal` points to, through the side
 /// it turns to clockwise in screen space, to the opposite side; the end points are left out.
-fn cap(shape: &mut Vec<(f32, f32)>, centre: Point, radius: f32, normal: (f32, f32)) {
+fn cap(shape: &mut Vec<(f32, f32)>, centre: (f32, f32), radius: f32, normal: (f32, f32)) {
     let start = normal.1.atan2(normal.0);
     for step in 1..CAP_SEGMENTS {
         let angle = start - step as f32 / CAP_SEGMENTS as f32 * std::f32::consts::PI;
-        shape.push((centre.x + radius * angle.cos(), centre.y + radius * angle.sin()));
+        shape.push((centre.0 + radius * angle.cos(), centre.1 + radius * angle.sin()));
     }
 }
 
@@ -804,7 +1054,6 @@ fn segment_distance_squared(at: Point, a: Point, b: Point) -> f32 {
     distance_squared(at, closest)
 }
 
-/// A number written briefly: whole numbers without a fraction, others with up to two decimals.
 /// Whether `text` is a blob hash: lowercase hexadecimal SHA-256.
 pub fn is_hash(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -827,6 +1076,7 @@ fn decode(bytes: &[u8]) -> Option<Pixmap> {
     Some(pixmap)
 }
 
+/// A whole number or a fraction with up to two decimal places.
 fn number(value: f32) -> String {
     let text = format!("{value:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -876,6 +1126,138 @@ mod tests {
         assert_eq!(read.strokes().next().unwrap().points.len(), 11);
         assert_eq!(read.body(), body);
         assert!(drawing.fence().starts_with("```drawing\nsize 720 300\n"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn shapes_read_back_in_drag_order_and_need_exactly_two_points() {
+        let body = "size 100 80\nrectangle red 2.5 90,50 10,10\nellipse ink 4 1,2 3,4\nline blue 1 5.25,6 7,8\narrow amber 2 9,10 11,12";
+        let (drawing, unread) = Drawing::read(body);
+        assert!(unread.is_empty());
+        assert_eq!(drawing.body(), body);
+        for (item, kind) in drawing.items.iter().zip(ShapeKind::ALL) {
+            assert!(matches!(item, Item::Shape(shape) if shape.kind == kind));
+            assert_eq!(kind.title().to_lowercase(), kind.name());
+        }
+        let (drawing, unread) = Drawing::read(
+            "line red 2 1,2\narrow red 2 1,2 3,4 5,6\nellipse red 2 1,2,3 4,5\nrectangle red 0 1,2 3,4\n\
+             line blue 2 NaN,2 3,4\nline ink inf 1,2 3,4\nline pink 2 1,2 3,4\nline ink 201 1,2 3,4",
+        );
+        assert_eq!(unread, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(drawing.body(), "size 720 240\nline ink 200 1,2 3,4");
+    }
+
+    #[::core::prelude::v1::test]
+    fn closed_shapes_paint_and_erase_only_at_the_border() {
+        for kind in ["rectangle", "ellipse"] {
+            let mut drawing = Drawing::parse(&format!("size 100 80\n{kind} red 4 90,70 10,10"));
+            let bytes = png(&drawing, 1., Colour::light, None, |_| None).unwrap();
+            let pixels = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(pixels.get_pixel(50, 40).0[3], 0);
+            assert_eq!(pixels.get_pixel(50, 10).0, [0xc2, 0x3b, 0x22, 255]);
+            let svg = svg(&drawing, &[&drawing.items[0]]);
+            assert_eq!(svg.matches("<path").count(), 1);
+            assert_eq!(svg.matches("ZM").count(), 1);
+            assert!(svg.contains("fill-rule=\"nonzero\""));
+            assert_eq!(svg, svg_document(&drawing, Colour::light, None, |_| None));
+            assert_eq!(drawing.items[0].bounds(), (8., 8., 92., 72.));
+            assert_eq!(drawing.item_at(50., 40., 2.), None);
+            assert!(!drawing.erase(point(50., 40.), 2.));
+            assert_eq!(drawing.item_at(50., 6., 1.), None);
+            assert_eq!(drawing.item_at(50., 6., 2.), Some(0));
+            assert!(drawing.erase(point(50., 10.), 0.));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn arrowheads_scale_with_width_and_stop_at_the_tip() {
+        let mut drawing = Drawing::parse("arrow red 4 0,0 100,0\narrow red 8 0,0 100,0\narrow red 8 99,0 100,0");
+        for item in &drawing.items {
+            let (contours, _, _) = item.contours().unwrap();
+            assert!(contours.iter().flatten().any(|&p| p == (100., 0.)));
+            assert!(contours.iter().flatten().all(|&(x, _)| x <= 100.));
+        }
+        let small = drawing.items[0].bounds();
+        let large = drawing.items[1].bounds();
+        assert!(small.3 > 2.);
+        assert_eq!(large.3, 2. * small.3);
+        assert_eq!(drawing.item_at(70., 12., 0.), Some(1));
+        assert!(drawing.erase(point(70., 12.), 0.));
+        assert_eq!(drawing.item_at(70., 12., 0.), None);
+        assert_eq!(drawing.arrange(0, Arrange::Forward), Some(1));
+        let shift = drawing.grow_to_fit(0.);
+        assert_eq!(shift, (-small.0, -small.1));
+        assert_eq!(drawing.items[1].bounds().1, 0.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn handles_keep_their_indexes_when_dragged_across_the_opposite_handle() {
+        for kind in ShapeKind::ALL {
+            let shape = Shape {
+                kind,
+                colour: Colour::Ink,
+                width: 2.,
+                from: (1., 2.),
+                to: (3., 4.),
+            };
+            let handles = shape.handles();
+            match kind {
+                ShapeKind::Line | ShapeKind::Arrow => assert_eq!(handles, [shape.from, shape.to]),
+                _ => assert_eq!(handles, [shape.from, (3., 2.), shape.to, (1., 4.)]),
+            }
+            for (index, &(x, y)) in handles.iter().enumerate() {
+                let opposite = (index + handles.len() / 2) % handles.len();
+                let (ox, oy) = handles[opposite];
+                let past = (2. * ox - x, 2. * oy - y);
+                let dragged = shape.drag_handle(index, past);
+                assert_eq!(dragged.handles()[index], past);
+                assert_eq!(dragged.handles()[opposite], (ox, oy));
+                assert_eq!(dragged.drag_handle(index, (x, y)), shape);
+            }
+            assert_eq!(shape.drag_handle(handles.len(), (0., 0.)), shape);
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn shift_keeps_the_drag_quadrant_and_snaps_the_direction() {
+        for (x, y) in [(1., 1.), (-1., 1.), (-1., -1.), (1., -1.)] {
+            let to = (3. * x, 4. * y);
+            for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse] {
+                assert_eq!(kind.constrain((0., 0.), to), (4. * x, 4. * y));
+            }
+            for kind in [ShapeKind::Line, ShapeKind::Arrow] {
+                let (dx, dy) = kind.constrain((0., 0.), to);
+                assert_eq!(dx * x, dy * y);
+                assert!(dx * x > 0. && (dx.hypot(dy) - 5.).abs() < 1e-5);
+                assert_eq!(kind.constrain((0., 0.), (7. * x, 24. * y)), (0., 25. * y));
+                assert_eq!(kind.constrain((0., 0.), (24. * x, 7. * y)), (25. * x, 0.));
+            }
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn tiny_reversed_and_huge_shapes_have_finite_contours_inside_their_bounds() {
+        for kind in ShapeKind::ALL {
+            for ends in ["5,5 5,5", "10,20 9,1", "10,20 1,19", "3e38,-3e38 -3e38,3e38"] {
+                let mut drawing = Drawing::parse(&format!("{} blue 4 {ends}", kind.name()));
+                let item = &drawing.items[0];
+                let (contours, _, _) = item.contours().unwrap();
+                let (l, t, r, b) = item.bounds();
+                if matches!(kind, ShapeKind::Rectangle | ShapeKind::Ellipse) && !ends.contains('e') {
+                    assert_eq!(contours.len(), 1, "no inverted hole");
+                }
+                assert!(!contours.is_empty());
+                for polygon in contours {
+                    assert!(polygon.len() >= 3);
+                    for (x, y) in polygon {
+                        assert!(x.is_finite() && y.is_finite());
+                        assert!(l <= x && x <= r && t <= y && y <= b);
+                    }
+                }
+                drawing.grow_to_fit(10.);
+                let (moved, _, _) = drawing.items[0].contours().unwrap();
+                assert!(moved.iter().flatten().all(|(x, y)| x.is_finite() && y.is_finite()));
+            }
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -1027,8 +1409,7 @@ mod tests {
         drawing.items.push(Item::Stroke(line(Tool::Highlighter, (10., 100.), (200., 10.))));
         let png = png(&drawing, 2., Colour::light, Some([255, 255, 255]), |_| None).expect("rasterizes");
         assert_eq!(&png[1..4], b"PNG");
-        let strokes: Vec<&Stroke> = drawing.strokes().collect();
-        let svg = svg(&drawing, &strokes);
+        let svg = svg(&drawing, &drawing.items.iter().collect::<Vec<_>>());
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"240\""));
         assert_eq!(svg.matches("<path").count(), 2);
         assert!(svg.contains("fill=\"#2f5fa8\" fill-rule=\"nonzero\" fill-opacity=\"0.35\""));
@@ -1081,10 +1462,14 @@ mod tests {
     #[::core::prelude::v1::test]
     fn exports_paint_in_stacking_order() {
         let hash = "d".repeat(64);
-        let body = format!("size 100 100\npen ink 2 0,0 10,10\npen red 2 0,0 10,10\nimage blob:{hash} 0 0 100 100\npen blue 2 0,0 10,10");
+        let body = format!("size 100 100\npen ink 2 0,0 10,10\nline red 2 0,0 10,10\nimage blob:{hash} 0 0 100 100\npen blue 2 0,0 10,10");
         let drawing = Drawing::parse(&body);
         let layers = drawing.layers();
-        assert!(matches!(&layers[..], [Layer::Strokes(two), Layer::Picture(_), Layer::Strokes(one)] if two.len() == 2 && one.len() == 1));
+        assert!(matches!(&layers[..], [Layer::Ink(two), Layer::Picture(_), Layer::Ink(one)]
+            if matches!(two.as_slice(), [Item::Stroke(_), Item::Shape(_)]) && one.len() == 1));
+        let ink = svg(&drawing, &drawing.items.iter().collect::<Vec<_>>());
+        assert_eq!(ink.matches("<path").count(), 3);
+        assert!(!ink.contains("<image"));
 
         // A Picture Brought Over a Stroke Covers It, and a Stroke Over a Picture Shows.
         let mut red = Vec::new();
