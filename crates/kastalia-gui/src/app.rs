@@ -4903,6 +4903,75 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn typing_in_a_text_box_ends_safely_wherever_it_is_left(cx: &mut TestAppContext) {
+        use crate::drawing::Brush;
+        use kastalia_domain::file_block;
+        use kastalia_ink::{Colour, Drawing, Item, Point, TextBox};
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Notes", &["here", "image"], "", cx);
+        let block = blocks[0];
+        let start = Drawing::parse("size 720 240\npen ink 2 300,100,0.5 340,100,0.5").fence();
+        outliner.update(cx, |this, _| this.workspace.apply(kastalia_domain::edits::EditBlock { block, content: start }).unwrap());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[1], Caret::End, window, cx)));
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        let file = outliner.read_with(cx, |this, _| {
+            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| file_block::file_of(node).map(|_| id)).unwrap())
+        });
+        let drawn = |cx: &mut TestAppContext| -> Drawing {
+            let content = outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()));
+            Drawing::parse(kastalia_domain::markup::fence(&content).unwrap().body)
+        };
+        let texts = |drawing: Drawing| -> Vec<TextBox> {
+            drawing.items.into_iter().filter_map(|item| if let Item::Text(text) = item { Some(text) } else { None }).collect()
+        };
+        let type_at = |x: f32, y: f32, text: &str, cx: &mut TestAppContext| {
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| {
+                    this.stop_typing(window, cx);
+                    this.sketch.as_mut().unwrap().brush = Brush::Text;
+                    assert!(this.type_at(Point { x, y, pressure: 0.5 }, 1, window, cx));
+                })
+            });
+            act(window, cx, |window, cx| window.input(text, cx));
+        };
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.start_sketch(block, window, cx)));
+
+        // A Colour Chosen While Typing Is the Text's, and Choosing a Tool Gives the Keys Back to the Drawing.
+        type_at(40., 60., "a\tb", cx);
+        outliner.update(cx, |this, cx| this.choose_colour(Colour::Green, cx));
+        act(window, cx, |window, cx| window.click("pen", cx));
+        act(window, cx, |window, cx| {
+            outliner.read_with(cx, |this, _| {
+                assert!(this.focus.is_focused(window));
+                assert_eq!(this.sketch.as_ref().unwrap().brush, Brush::Pen);
+            })
+        });
+        let first = texts(drawn(cx)).remove(0);
+        assert_eq!((first.text.as_str(), first.colour), ("a    b", Colour::Green), "a tab is the spaces it shows as");
+
+        // A Box Starts Inside the Canvas, Which Grows Down to Hold the Text.
+        type_at(300., 1., "top", cx);
+        type_at(300., 239., "one\ntwo\nthree", cx);
+        act(window, cx, |window, cx| assert!(outliner.update(cx, |this, cx| this.stop_typing(window, cx))));
+        let drawing = drawn(cx);
+        let [_, top, bottom] = &texts(drawing.clone())[..] else { panic!("three texts are kept") };
+        assert_eq!(top.y, 0.);
+        assert_eq!(bottom.y, 240. - 20. * TextBox::LINE_HEIGHT);
+        assert_eq!(drawing.height, (bottom.y + bottom.height()).ceil());
+
+        // Annotating an Image While Typing Keeps the Text.
+        type_at(500., 60., "kept", cx);
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(file, window, cx)));
+        outliner.read_with(cx, |this, _| assert_eq!(this.sketch.as_ref().map(|sketch| sketch.block), Some(file)));
+        assert_eq!(texts(drawn(cx)).last().unwrap().text, "kept");
+    }
+
+    #[gpui_kit::test]
     fn images_are_annotated_without_changing_the_file(cx: &mut TestAppContext) {
         use kastalia_domain::file_block;
         use kastalia_ink::{Drawing, Point};

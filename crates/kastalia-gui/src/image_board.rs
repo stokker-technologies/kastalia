@@ -144,7 +144,7 @@ impl Outliner {
                 )
             })
             .child(board::separator(palette))
-            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_image, |this, cx| {
+            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_image, |this, _, cx| {
                 this.close_image(cx);
             }));
         Some(board::overlay("image-board", palette, toolbar, surface))

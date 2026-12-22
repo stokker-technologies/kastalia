@@ -400,7 +400,7 @@ impl Outliner {
                 this.edit(block, Caret::End, window, cx);
             })))
             .child(board::separator(palette))
-            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_diagram, |this, cx| {
+            .child(board::view_tools(board.view.get().zoom, palette, cx, Self::zoom_diagram, |this, _, cx| {
                 this.close_diagram(cx);
             }));
         Some(board::overlay("diagram-board", palette, toolbar, surface))

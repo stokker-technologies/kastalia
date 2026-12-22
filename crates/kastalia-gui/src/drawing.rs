@@ -46,7 +46,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 // Third Party Imports
-use gpui_kit::component::input::{self, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{self, InputEvent, Textarea, TextareaState, WrappingIndent};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -111,6 +111,9 @@ const TEXT_SIZES: [(&str, f32); 3] = [("Small", 14.), ("Medium", 20.), ("Large",
 /// The width of a new text box, and the narrowest one a drag of its handle leaves, in text sizes.
 const TEXT_WIDTH: f32 = 14.;
 const TEXT_MIN_WIDTH: f32 = 2.;
+
+/// How far before its right edge a gpui-kit text field wraps, in logical pixels.
+const FIELD_WRAP_MARGIN: f32 = 10.;
 
 /// How close to a stroke a press of the select tool picks it, in logical pixels.
 const STROKE_REACH: f32 = 6.;
@@ -781,6 +784,11 @@ impl Outliner {
     pub(crate) fn choose_colour(&mut self, colour: Colour, cx: &mut Context<Self>) {
         let Some(sketch) = &mut self.sketch else { return };
         sketch.colour = colour;
+        // The Text Being Typed Takes the Colour and Is Stored With It.
+        if let Some(typing) = &mut sketch.typing {
+            typing.text.colour = colour;
+            return cx.notify();
+        }
         let mut drawing = sketch.inked.drawing.clone();
         let current = match sketch.selected.filter(|_| sketch.brush == Brush::Select).and_then(|index| drawing.items.get_mut(index)) {
             Some(Item::Stroke(stroke)) => Some(&mut stroke.colour),
@@ -820,7 +828,12 @@ impl Outliner {
 
     /// The field text boxes are typed in: Enter writes a new line.
     pub(crate) fn text_box_field(window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
-        cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 400))
+        cx.new(|cx| {
+            let mut field = TextareaState::new(window, cx).auto_grow(1, 400);
+            // `TextBox::lines` Does Not Indent the Rest of a Wrapped Line Like Its Start.
+            field.set_wrapping_indent(WrappingIndent::None, window, cx);
+            field
+        })
     }
 
     /// Takes a press at `at` that has to do with text: ends typing, or with the text tool, or on a
@@ -842,16 +855,19 @@ impl Outliner {
             (Brush::Select, Some((index, text))) if clicks == 2 => Typing { index: Some(index), text },
             (Brush::Text, None) => {
                 let size = sketch.text_size * sketch.unit();
-                // Off the Whiteboard, and on an Image, the Canvas Ends: the Box Stays Inside It.
+                // Off the Whiteboard, and on an Image, the Canvas Ends: the Box Starts Inside It.
                 let bounded = sketch.board.is_none() || sketch.image.is_some();
                 let width = if bounded { (size * TEXT_WIDTH).min(drawing.width) } else { size * TEXT_WIDTH };
                 let x = if bounded { at.x.min(drawing.width - width) } else { at.x };
+                // The First Line Is Centred on the Pointer.
+                let line = size * TextBox::LINE_HEIGHT;
+                let y = at.y - line / 2.;
+                let y = if bounded { y.min(drawing.height - line).max(0.) } else { y };
                 let text = TextBox {
                     colour: sketch.colour,
                     size,
                     x,
-                    // The First Line Is Centred on the Pointer.
-                    y: at.y - size * TextBox::LINE_HEIGHT / 2.,
+                    y,
                     width,
                     text: String::new(),
                 };
@@ -859,7 +875,7 @@ impl Outliner {
             }
             _ => return false,
         };
-        let value = typing.text.text.clone();
+        let value = typing.text.text.replace('\t', TextBox::TAB);
         sketch.moving = None;
         sketch.selected = None;
         sketch.typing = Some(typing);
@@ -896,21 +912,28 @@ impl Outliner {
             }
             return true;
         }
-        let changed = text.text != value;
-        text.text = value;
+        if text.text.replace('\t', TextBox::TAB) != value {
+            text.text = value;
+        }
+        // A Drawing in the Page Grows Down to Hold Its Text; the Whiteboard Grows by Itself.
+        if sketch.board.is_none() {
+            drawing.set_height(drawing.height.max((text.y + text.height()).ceil()));
+        }
+        let text = Item::Text(text);
+        let changed = index.is_none_or(|index| drawing.items[index] != text);
         let at = match index {
             Some(index) => {
-                drawing.items[index] = Item::Text(text);
+                drawing.items[index] = text;
                 index
             }
             None => {
-                drawing.items.push(Item::Text(text));
+                drawing.items.push(text);
                 drawing.items.len() - 1
             }
         };
         sketch.selected = Some(at);
         sketch.brush = Brush::Select;
-        if changed || index.is_none() {
+        if changed {
             self.store_sketch(drawing, cx);
         }
         true
@@ -943,15 +966,34 @@ impl Outliner {
                     this.stop_typing(window, cx);
                 }))
                 .child(div().absolute().inset(px(-STROKE_FRAME)).rounded(px(2.)).border_1().border_color(palette.accent))
-                // The Field Pads Its Text, as the Block Editor Does.
-                .child(div().mx(px(-EDITOR_INSET_X)).my(px(-EDITOR_INSET_Y)).child(field)),
+                // The Field Pads Its Text, as the Block Editor Does, and Wraps It Short of Its Own Width.
+                .child(div().ml(px(-EDITOR_INSET_X)).mr(px(-EDITOR_INSET_X - FIELD_WRAP_MARGIN)).my(px(-EDITOR_INSET_Y)).child(field)),
         )
     }
 
-    /// Follows the text box's field: leaving it stores the text.
-    pub(crate) fn on_text_box(&mut self, _: &Entity<TextareaState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if matches!(event, InputEvent::Blur) {
-            self.store_typing(cx);
+    /// Follows the text box's field: leaving it stores the text, and tabs become the spaces a text box
+    /// shows them as.
+    pub(crate) fn on_text_box(&mut self, field: &Entity<TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // The Window Losing the Focus Blurs the Field Too, Which Then Still Holds the Keys.
+            InputEvent::Blur if field.focus_handle(cx).is_focused(window) => {
+                self.stop_typing(window, cx);
+            }
+            InputEvent::Blur => {
+                self.store_typing(cx);
+            }
+            InputEvent::Change => {
+                let value = field.read(cx).value();
+                if value.contains('\t') {
+                    let caret = value[..field.read(cx).selected_range().end].replace('\t', TextBox::TAB).len();
+                    let value = value.replace('\t', TextBox::TAB);
+                    field.update(cx, |field, cx| {
+                        field.set_value(value, window, cx);
+                        field.set_selected_range(caret..caret, cx);
+                    });
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1156,8 +1198,8 @@ impl Outliner {
         let pan = on_board.is_some().then_some(Brush::Hand);
         let brushes = Brush::DRAWING.into_iter().chain(Brush::CHANGING).chain(pan).map(|brush| {
             ToolButton::new(brush.icon(), brush.icon()).tooltip(brush.title()).active(sketch.brush == brush).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.store_typing(cx);
+                move |this, _, window, cx| {
+                    this.stop_typing(window, cx);
                     if let Some(sketch) = &mut this.sketch {
                         sketch.brush = brush;
                     }
@@ -1216,7 +1258,8 @@ impl Outliner {
             None => h_stack().child(
                 ToolButton::new("expand", "maximize-2").tooltip("Expand").on_click(cx.listener(|this, _, _, cx| this.expand_sketch(cx))),
             ),
-            Some(view) => board::view_tools(view.zoom, palette, cx, Self::zoom_board, |this, cx| {
+            Some(view) => board::view_tools(view.zoom, palette, cx, Self::zoom_board, |this, window, cx| {
+                this.stop_typing(window, cx);
                 this.stop_sketch(cx);
             }),
         };
@@ -1399,7 +1442,12 @@ fn paint_text(
 ) {
     let line_height = text.size * TextBox::LINE_HEIGHT;
     let colour = ink(text.colour, annotates, palette);
-    for (index, line) in lines.iter().enumerate().filter(|(_, line)| !line.is_empty()) {
+    // On a Whole Device Pixel, Where the Layout Puts the Field the Text Is Typed In.
+    let pixels = window.scale_factor();
+    let snap = |at: Pixels| px((f32::from(at) * pixels).round() / pixels);
+    let corner = to_window(text.x, text.y);
+    let corner = point(snap(corner.x), snap(corner.y));
+    let shape = |line: SharedString, window: &Window| {
         let run = TextRun {
             len: line.len(),
             font: font(SANS),
@@ -1408,8 +1456,15 @@ fn paint_text(
             underline: None,
             strikethrough: None,
         };
-        let shaped = window.text_system().shape_line(line.clone(), px(text.size * scale), &[run], None);
-        let origin = to_window(text.x, text.y + index as f32 * line_height);
+        window.text_system().shape_line(line, px(text.size * scale), &[run], None)
+    };
+    // The Baseline Lies Half This Far Below the Middle of a Line. A Font That Stands in for a Character
+    // Roboto Lacks Would Move It, So Every Line Keeps That of Roboto Alone, as the Exports Do.
+    let below = |line: &ShapedLine| line.ascent - line.descent;
+    let roboto = below(&shape("x".into(), window));
+    for (index, line) in lines.iter().enumerate().filter(|(_, line)| !line.is_empty()) {
+        let shaped = shape(line.clone(), window);
+        let origin = point(corner.x, corner.y + px(index as f32 * line_height * scale) + (roboto - below(&shaped)) / 2.);
         shaped.paint(origin, px(line_height * scale), TextAlign::Left, None, window, cx).ok();
     }
 }
@@ -1606,7 +1661,13 @@ fn paint(
                         .ok();
                 } else if event.button == MouseButton::Right {
                     // The Click Selects What It Is On, Then Bubbles On to Open Its Menu.
-                    press.update(cx, |this, cx| this.sketch_select_at(at(event.position), cx)).ok();
+                    press
+                        .update(cx, |this, cx| {
+                            // Typing Ends First, or the Menu Would Act on the Text Stored as It Opens.
+                            this.stop_typing(window, cx);
+                            this.sketch_select_at(at(event.position), cx);
+                        })
+                        .ok();
                 }
             });
             let drag = outliner.clone();
@@ -1697,7 +1758,7 @@ mod tests {
         let body = "size 300 100\npen ink 2 1,1 50,50";
         let first = inks.get(body);
         assert!(Rc::ptr_eq(&first, &inks.get(body)));
-        assert_eq!(first.shapes.len(), 1);
+        assert_eq!(first.looks.len(), 1);
         assert_eq!(first.drawing.width, 300.);
     }
 }
