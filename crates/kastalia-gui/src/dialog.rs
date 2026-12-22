@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::dialog::{Dialog, DialogEntrance, DialogId};
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -143,6 +143,16 @@ impl Form {
 
     /// Opens the form as a modal dialog.
     pub fn open(self, window: &mut Window, cx: &mut App) {
+        self.open_with_entrance(DialogEntrance::SlideDown, window, cx);
+    }
+
+    /// Release resources owned by the body on dismissal, without retaining them for an exit animation.
+    #[cfg(feature = "media")]
+    pub fn open_scoped(self, window: &mut Window, cx: &mut App) -> DialogId {
+        self.open_with_entrance(DialogEntrance::None, window, cx)
+    }
+
+    fn open_with_entrance(self, entrance: DialogEntrance, window: &mut Window, cx: &mut App) -> DialogId {
         let Self {
             title,
             width,
@@ -156,6 +166,7 @@ impl Form {
             let enter = (current.clone(), on_confirm.clone());
             let click = on_confirm.clone();
             frame(dialog, &title, width)
+                .entrance(entrance)
                 .child(body(window, cx))
                 .on_ok(move |_, window, cx| {
                     // Enter Confirms Only What the Button Would: Nothing While It Is Disabled or Absent.
@@ -181,7 +192,7 @@ impl Form {
                         click(window, cx);
                     })
                 })))
-        });
+        })
     }
 }
 

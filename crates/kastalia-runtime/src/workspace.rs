@@ -127,17 +127,29 @@ pub struct QueryScope {
     pub rows: usize,
 }
 
+/// Identifies one open workspace without keeping it alive.
+pub struct WorkspaceSession {
+    token: std::sync::Weak<()>,
+    graph: NodeId,
+}
+
+impl WorkspaceSession {
+    /// Reopening even the same database creates a different session.
+    pub fn belongs_to(&self, workspace: &Workspace) -> bool {
+        self.token.ptr_eq(&Arc::downgrade(&workspace.session)) && self.graph == workspace.store.graph_id()
+    }
+}
+
 /// Stage blob writes on a worker for one open graph. No graph changes until commit.
 pub struct FileBatch {
-    session: std::sync::Weak<()>,
-    graph: NodeId,
+    session: WorkspaceSession,
     blobs: Arc<dyn BlobStore>,
     files: BTreeMap<NodeId, Vec<File>>,
 }
 
 impl FileBatch {
     pub fn belongs_to(&self, workspace: &Workspace) -> bool {
-        self.session.ptr_eq(&Arc::downgrade(&workspace.session)) && self.graph == workspace.store.graph_id()
+        self.session.belongs_to(workspace)
     }
 
     pub fn stage(&mut self, parent: NodeId, name: &str, bytes: &[u8]) -> Result<()> {
@@ -174,25 +186,24 @@ impl FileBatch {
 
 /// Read-only access to the live settings registers without borrowing the workspace across an await.
 pub struct PluginSettings {
-    session: std::sync::Weak<()>,
-    graph: NodeId,
+    session: WorkspaceSession,
     state: harmos_runtime::state::ManagedState<crate::application::Kastalia>,
 }
 
 impl PluginSettings {
     /// Reopening even the same database creates a different session.
     pub fn belongs_to(&self, workspace: &Workspace) -> bool {
-        self.session.ptr_eq(&Arc::downgrade(&workspace.session)) && self.graph == workspace.store.graph_id()
+        self.session.belongs_to(workspace)
     }
 
     pub fn graph_id(&self) -> NodeId {
-        self.graph
+        self.session.graph
     }
 
     pub async fn values(&self, keys: &[plugin::SettingKey]) -> Result<Vec<Result<Option<String>, kastalia_domain::Error>>> {
         let snapshot = self
             .state
-            .read(|graph| keys.iter().map(|key| key.read(graph, self.graph).map(|value| value.map(str::to_owned))).collect())
+            .read(|graph| keys.iter().map(|key| key.read(graph, self.session.graph).map(|value| value.map(str::to_owned))).collect())
             .await
             .map_err(Error::history)?;
         Ok(snapshot.value)
@@ -429,10 +440,16 @@ impl Workspace {
         Ok(self.revision)
     }
 
+    pub fn session(&self) -> WorkspaceSession {
+        WorkspaceSession {
+            token: Arc::downgrade(&self.session),
+            graph: self.store.graph_id(),
+        }
+    }
+
     pub fn plugin_settings(&self) -> PluginSettings {
         PluginSettings {
-            session: Arc::downgrade(&self.session),
-            graph: self.store.graph_id(),
+            session: self.session(),
             state: self.runtime.state.state(),
         }
     }
@@ -1109,8 +1126,7 @@ impl Workspace {
 
     pub fn file_batch(&self) -> FileBatch {
         FileBatch {
-            session: Arc::downgrade(&self.session),
-            graph: self.store.graph_id(),
+            session: self.session(),
             blobs: self.blob_store(),
             files: BTreeMap::new(),
         }

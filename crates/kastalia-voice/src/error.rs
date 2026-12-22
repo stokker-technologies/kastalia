@@ -41,6 +41,10 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
 
+    /// The clip exceeds the synchronous recognition limit.
+    #[error("Recordings over a minute need a shorter clip")]
+    RecordingTooLong,
+
     /// The provider rejected the credential.
     #[error("invalid API key: {0}")]
     InvalidKey(String),

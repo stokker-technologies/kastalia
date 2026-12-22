@@ -1,6 +1,7 @@
 # Speech and Translation
 
-`kastalia-voice` provides blocking operations for `/text-to-speech` and `/translate`.
+`kastalia-voice` provides blocking operations for `/text-to-speech`, `/translate`,
+`/speech-to-text` and `/dictate`.
 Run them on a worker thread. The caller selects the text, looks up attachments and
 adds the returned audio file or uses the translation. The crate has no UI or graph access.
 
@@ -11,8 +12,10 @@ includes paragraph breaks. Case matters, so `Sie` and `sie` remain distinct.
 ## In the App
 
 Add a Google Cloud API key under **Settings > Speech and Translation** (the key stays in the
-system keychain) and enable the Cloud Text-to-Speech API and the Cloud Translation API in its
-project. The same page sets the speaking rate for new clips.
+system keychain). Enable the APIs you use in the key's project. Transcribing or dictating
+sends audio to Google and requires the Cloud Speech-to-Text API. Text synthesis uses the
+Cloud Text-to-Speech API and translation uses the Cloud Translation API. The same page
+sets the speaking rate for new clips.
 
 - `/text-to-speech` (also **Graph > Text to Speech…**) speaks the selection, or the block's text
   when nothing is selected. **Add Audio** adds the clip as an audio file block under the block.
@@ -22,6 +25,15 @@ project. The same page sets the speaking rate for new clips.
 - `/translate` (also **Graph > Translate…**) translates as you type. **From** can detect the
   language, the arrow swaps the languages, and the pair is remembered for each graph on this
   device. **Insert** writes the translation at the caret, or in place of the selection.
+- `/speech-to-text` transcribes an audio attachment on the current block or a child. Choose
+  the language spoken and click **Transcribe**.
+- `/dictate` records from the microphone. **Stop** or the one-minute limit starts transcription.
+  Closing the dialog while recording discards the audio. Review or correct the transcript
+  before choosing **Insert**. If the block or editor changed, Kastalia copies the text instead.
+
+Both recognition dialogs use a local list of [Speech-to-Text v1 languages](https://docs.cloud.google.com/speech-to-text/docs/v1/speech-to-text-supported-languages)
+supported by both recognition models. The last choice is saved as `listen_language` under
+`[speech]`, independently of the synthesis language and voice.
 
 ## Providers
 
@@ -42,10 +54,39 @@ The lookup includes provider ID and revision, source (including automatic detect
 normalized text. The least recently used entry goes first.
 
 Google response limits apply while reading, including chunked bodies. The client accepts
-up to 16 MiB for synthesis JSON, 1 MiB for voices, languages or translation, and 64 KiB
+up to 16 MiB for synthesis JSON, 1 MiB for voices, languages, recognition or translation, and 64 KiB
 for errors. Google errors distinguish an invalid key, a disabled API, permission denial,
 invalid requests, quota exhaustion and server failures. Provider messages retain the
 explanation with the API key redacted. Transport failures are reported separately.
+
+## Speech to Text
+
+Enable the Cloud Speech-to-Text API in the Google Cloud project that owns the API key.
+Audio goes to Google only when you run `/speech-to-text` on an attachment or use `/dictate`
+to transcribe microphone input. Playback and local capture send nothing. Dictation records
+first and then transcribes because [streaming recognition requires gRPC](https://docs.cloud.google.com/speech-to-text/docs/v1/transcribe-streaming-audio).
+Dropping a capture discards it. Neither the recording nor its transcript enters the speech cache.
+
+For an attachment, call `kastalia_media::decode_for_speech(path)`. It accepts the same formats
+as the player and stops decoding at 61 seconds so an overlong clip can be rejected locally.
+For dictation, call `Microphone::start(Duration::from_secs(60))` on a worker thread. On macOS
+this can wait for permission. Read `level()` and `elapsed()` for the meter and timer. The
+microphone closes at the deadline even if you call `stop()` later. When `is_finished()`
+returns true, call `stop()` on a worker to collect the recording or the device error. Both paths return a
+`Pcm` with mono 16 kHz samples. Move its `pcm` and `sample_rate` into a `kastalia_voice::Recording`
+with a primary BCP-47 language tag and up to three alternative tags.
+
+`GoogleRecognize` implements `Recognizer`. Its [v1 REST request](https://docs.cloud.google.com/speech-to-text/docs/reference/rest/v1/speech/recognize)
+sends base64-encoded little-endian 16-bit PCM, the sample rate, language hints, model and
+automatic punctuation setting. The file name and surrounding blocks stay local.
+The client enforces [synchronous limits](https://docs.cloud.google.com/speech-to-text/docs/v1/quotas)
+of 60 seconds and 10,000,000 bytes for the complete JSON request before sending it.
+Choose a shorter clip if either limit is exceeded.
+
+Kastalia uses `latest_short` below 15 seconds and `latest_long` from 15 seconds onward.
+The transcript joins the first alternative from each segment. No recognized speech gives
+empty text. Language and confidence come from the first nonempty segment when available.
+Google warns that [these models' confidence values are unreliable](https://docs.cloud.google.com/speech-to-text/docs/v1/latest-models).
 
 ## Reusing Audio
 
@@ -53,7 +94,7 @@ Before requesting audio, call `clip_key(&speech, provider, format)` and look for
 `key.file_name(format)` among existing attachments. Keep that same name for Anki,
 for example `kastalia-<key>.mp3`. Pass the provider by reference. Use a distinct
 `Provider::id` for each service or local model and change `revision` when a model or
-engine update changes its output. Both Google providers use an empty revision.
+engine update changes its output. Google providers use an empty revision.
 
 The key is lowercase SHA-256 hex over compact UTF-8 JSON. Version 2 uses the following
 field order and eight decimal places for the rate. Format values are `mp3`, `ogg_opus`
@@ -93,9 +134,11 @@ call starts fresh.
 
 ## Privacy
 
-Both Google providers use the user's API key in the `X-Goog-Api-Key` header over HTTPS.
-Only the text acted on leaves the device with the requested language and voice settings.
-Listing voices or languages sends no document text. Cache hits make no provider request.
+All Google providers use the user's API key in the `X-Goog-Api-Key` header over HTTPS.
+Synthesis and translation send only the text acted on and the requested language and voice settings.
+Transcribing or dictating sends the selected audio to Google for recognition. Closing the
+dialog cannot retract audio already submitted. Listing voices or languages sends no document text.
+Cache hits make no provider request.
 The device cache holds playable audio under hashed names. Translations stay in memory.
 Neither cache stores the API key.
 

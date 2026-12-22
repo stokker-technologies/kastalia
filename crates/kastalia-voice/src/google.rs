@@ -7,7 +7,7 @@
  * ***
  */
 
-//! Google Cloud Text-to-Speech v1 and Cloud Translation Basic v2.
+//! Google Cloud Text-to-Speech and Speech-to-Text v1, and Cloud Translation Basic v2.
 
 /* === Modules === */
 
@@ -32,8 +32,8 @@ use serde_json::{Value, json};
 
 // Local Imports
 use crate::{
-    Audio, AudioFormat, Error, Language, Passage, Provider, ProviderKind, Result, Speech, Synthesizer, Translation, Translator, Voice,
-    normalize,
+    Audio, AudioFormat, Error, Language, Passage, Provider, ProviderKind, Recognizer, Recording, Result, Speech, Synthesizer, Transcript,
+    Translation, Translator, Voice, normalize,
 };
 
 /* === Constants === */
@@ -44,6 +44,9 @@ const SYNTHESIS_LIMIT: u64 = 16 * 1024 * 1024;
 const JSON_LIMIT: u64 = 1024 * 1024;
 const ERROR_LIMIT: u64 = 64 * 1024;
 const TRANSLATION_REQUEST_LIMIT: usize = 100_000;
+// Synchronous inline requests: https://docs.cloud.google.com/speech-to-text/docs/v1/quotas
+const RECOGNITION_REQUEST_LIMIT: usize = 10_000_000;
+const RECOGNITION_SECONDS: usize = 60;
 
 /* === Macros === */
 
@@ -54,6 +57,30 @@ const TRANSLATION_REQUEST_LIMIT: usize = 100_000;
 /// Google Cloud Text-to-Speech v1 using the caller's API key.
 #[derive(Debug)]
 pub struct GoogleSpeech(Google);
+
+/// Google Cloud Speech-to-Text v1 using the caller's API key.
+#[derive(Debug)]
+pub struct GoogleRecognize(Google);
+
+#[derive(Deserialize)]
+struct Recognition {
+    #[serde(default)]
+    results: Vec<Segment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Segment {
+    language_code: Option<String>,
+    #[serde(default)]
+    alternatives: Vec<Hypothesis>,
+}
+
+#[derive(Deserialize)]
+struct Hypothesis {
+    transcript: String,
+    confidence: Option<f32>,
+}
 
 /// Google Cloud Translation Basic v2 using the caller's API key.
 #[derive(Debug)]
@@ -242,6 +269,84 @@ impl Synthesizer for GoogleSpeech {
             return Err(Error::InvalidAudio);
         }
         Ok(Audio { bytes, format: AudioFormat::Mp3 })
+    }
+}
+
+impl GoogleRecognize {
+    /// Connect to Google's synchronous recognition endpoint.
+    pub fn new(api_key: impl AsRef<str>) -> Result<Self> {
+        Self::with_base_url(api_key, "https://speech.googleapis.com")
+    }
+
+    /// Use a trusted service origin, allowing plain HTTP on loopback for tests.
+    pub fn with_base_url(api_key: impl AsRef<str>, base: &str) -> Result<Self> {
+        Google::new(api_key.as_ref(), base, "google-recognize", "Google Cloud Speech-to-Text").map(Self)
+    }
+}
+
+impl Recognizer for GoogleRecognize {
+    fn provider(&self) -> &Provider {
+        &self.0.provider
+    }
+
+    fn recognize(&self, recording: &Recording) -> Result<Transcript> {
+        let rate = recording.sample_rate;
+        if !(8000..=48000).contains(&rate) {
+            return Err(Error::Invalid("sample rate must be between 8000 and 48000 Hz"));
+        }
+        if recording.pcm.is_empty() {
+            return Err(Error::Invalid("recording is empty"));
+        }
+        if recording.pcm.len() > RECOGNITION_SECONDS * rate as usize {
+            return Err(Error::RecordingTooLong);
+        }
+        if recording.alternatives.len() > 3 {
+            return Err(Error::Invalid("at most three alternative languages are supported"));
+        }
+        if recording.language.trim().is_empty() || recording.alternatives.iter().any(|tag| tag.trim().is_empty()) {
+            return Err(Error::Invalid("language code is empty"));
+        }
+
+        // The 15-second split is our policy. See https://docs.cloud.google.com/speech-to-text/docs/reference/rest/v1/RecognitionConfig
+        let model = if recording.pcm.len() < 15 * rate as usize { "latest_short" } else { "latest_long" };
+        let bytes: Vec<_> = recording.pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        let body = json!({
+            "config": {
+                "encoding": "LINEAR16",
+                "sampleRateHertz": rate,
+                "languageCode": recording.language,
+                "alternativeLanguageCodes": recording.alternatives,
+                "enableAutomaticPunctuation": true,
+                "model": model,
+            },
+            "audio": {"content": STANDARD.encode(bytes)},
+        })
+        .to_string();
+        if body.len() > RECOGNITION_REQUEST_LIMIT {
+            return Err(Error::Invalid("recognition request exceeds 10 MB including JSON and base64 audio"));
+        }
+        let request = self.0.post("/v1/speech:recognize").header("Content-Type", "application/json").body(body);
+        let response: Recognition = self.0.send(request, JSON_LIMIT)?;
+        let mut transcript = Transcript {
+            text: String::new(),
+            confidence: None,
+            language: None,
+        };
+        for segment in response.results {
+            let Some(best) = segment.alternatives.first() else { continue };
+            let text = best.transcript.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if transcript.text.is_empty() {
+                transcript.language = segment.language_code;
+                transcript.confidence = best.confidence.filter(|score| *score > 0.);
+            } else {
+                transcript.text.push(' ');
+            }
+            transcript.text.push_str(text);
+        }
+        Ok(transcript)
     }
 }
 

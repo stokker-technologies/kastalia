@@ -168,6 +168,10 @@ pub struct Speech {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 
+    /// The language last selected in Speech to Text or Dictate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_language: Option<String>,
+
     /// The voice chosen for each language, by its provider's name for it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub voices: BTreeMap<String, String>,
@@ -437,6 +441,7 @@ impl Default for Speech {
         Self {
             rate: 1.,
             language: None,
+            listen_language: None,
             voices: BTreeMap::new(),
         }
     }

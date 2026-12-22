@@ -337,6 +337,14 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         "binariesDir": str(release.resolve()),
         "binaries": [{"path": binary, "main": True}, *({"path": name, "main": False} for name in tools(os_name(target)))],
     })
+    if os_name(target) == "macos":
+        # cargo-packager merges these keys into Info.plist before signing with the hardened runtime.
+        macos = Path("assets/macos").resolve()
+        config["macos"] = {
+            **config.get("macos", {}),
+            "info-plist-path": str(macos / "Info.plist"),
+            "entitlements": str(macos / "Entitlements.plist"),
+        }
     # macOS signing and notarization run only when the identity is set; cargo-packager reads the
     # certificate and notarization credentials (APPLE_*) from the environment itself.
     identity = os.environ.get("APPLE_SIGNING_IDENTITY")

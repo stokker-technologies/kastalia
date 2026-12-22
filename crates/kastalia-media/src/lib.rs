@@ -7,20 +7,24 @@
  * ***
  */
 
-// Incremental local audio decoding and playback.
+// Incremental local audio decoding, playback and microphone capture.
 
 /* === Modules === */
 
 mod bundled;
+mod microphone;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
+mod pcm;
 mod player;
 mod stretch;
 
 /* === Re-Exports === */
 
+pub use microphone::{Capture, Microphone};
+pub use pcm::{Pcm, decode_for_speech};
 pub use player::{Clock, Event, Player, SPEEDS};
 
 /* === Imports === */
@@ -87,6 +91,16 @@ pub enum Error {
     NoDevice,
     #[error("The output device failed.")]
     Device,
+    #[error("There is no input device.")]
+    NoInputDevice,
+    #[error("Microphone access was denied. Allow Kastalia to use the microphone in system settings.")]
+    MicrophonePermissionDenied,
+    #[error("The microphone configuration is unsupported.")]
+    UnsupportedInputConfig,
+    #[error("The input device failed.")]
+    InputDevice,
+    #[error("The recording duration is invalid or too large.")]
+    InvalidCaptureDuration,
 }
 
 #[derive(Clone, Copy)]
