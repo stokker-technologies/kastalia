@@ -184,6 +184,12 @@ pub struct Outliner {
     /// only when it differs from this, so a change an agent or peer made meanwhile is not
     /// overwritten by text nobody typed.
     editing_from: String,
+
+    /// Whether the edited block was shown in a right sidebar that has closed since.
+    edit_hidden: bool,
+    /// Whether the last frame showed the PDF or book reader, and whether it has closed since.
+    pane_shown: bool,
+    pane_closed: bool,
     /// The edited block's text when its edit began, kept across autosaves, so Undo stays inside the
     /// editor for everything typed in this edit, as it did before typing was saved while it went on.
     editing_start: String,
@@ -467,6 +473,10 @@ impl Outliner {
         let keymap = cx.try_global::<crate::keymap::Problems>().and_then(|problems| problems.0.first().cloned());
         let status = status.or_else(|| keymap.map(|problem| SharedString::from(format!("Keybindings: {problem}"))));
         let focus = cx.focus_handle();
+        // Closing the Pane That Held the Focus Returns It Here, So Shortcuts Keep Working Without a Click.
+        if !is_reader {
+            subscriptions.push(cx.on_focus_lost(window, Self::take_lost_focus));
+        }
         // A Built-In Page's Outliner Lives Inside the Main Window, Which Alone Decides When It Closes.
         if !is_reader {
             window.on_window_should_close(cx, {
@@ -522,6 +532,9 @@ impl Outliner {
             link_hover: None,
             forward: Vec::new(),
             editing_from: String::new(),
+            edit_hidden: false,
+            pane_shown: false,
+            pane_closed: false,
             editing_start: String::new(),
             autosave: None,
             unsaved_warned: false,
@@ -965,6 +978,9 @@ impl Outliner {
     /// Opens the right sidebar on `panel`, as View > Panels and the sidebar's tabs ask.
     pub(crate) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let changed = self.settings.panel != panel;
+        if changed {
+            self.leave_aside(None);
+        }
         self.settings.panel = panel;
         self.settings.right_sidebar = true;
         self.save_settings();
@@ -975,9 +991,38 @@ impl Outliner {
     }
 
     pub(crate) fn toggle_right(&mut self, cx: &mut Context<Self>) {
+        self.leave_aside(None);
         self.settings.right_sidebar = !self.settings.right_sidebar;
         self.save_settings();
         cx.notify();
+    }
+
+    /// Notes that the right sidebar stops showing `page`, or all of its pages, so a block edited there
+    /// is saved and left once it is gone from the window.
+    pub(crate) fn leave_aside(&mut self, page: Option<NodeId>) {
+        let edited = self.editing.and_then(|block| self.workspace.read(|graph| graph.page_of(block)));
+        self.edit_hidden = edited.is_some_and(|edited| {
+            self.shown_page() != Some(edited) && self.right.contains(&edited) && page.is_none_or(|page| page == edited)
+        });
+    }
+
+    /// Takes the focus when what held it closed, such as the PDF or book reader. An edited block that is
+    /// only scrolled out of view keeps it, so typing goes on where it was.
+    fn take_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lock.locked {
+            return;
+        }
+        if std::mem::take(&mut self.edit_hidden) {
+            cx.defer_in(window, |this, window, cx| {
+                if this.commit_text(window, cx) {
+                    this.stop_editing();
+                }
+                window.focus(&this.focus, cx);
+                cx.notify();
+            });
+        } else if self.pane_closed || window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /* --- Events --- */
@@ -1573,6 +1618,7 @@ impl Outliner {
     /// Leaves the edited block without committing, dropping its preview.
     pub(crate) fn stop_editing(&mut self) {
         self.editing = None;
+        self.edit_hidden = false;
         self.editing_from.clear();
         self.editing_start.clear();
         self.autosave = None;
@@ -2170,6 +2216,9 @@ impl Render for Outliner {
         if self.reader {
             return self.render_reader(cx);
         }
+        // The Focus Is Settled Once This Frame Is Drawn, so a Pane Closed in an Earlier One No Longer Counts.
+        let pane = self.pdf.view.is_some() || self.pdf.epub.is_some();
+        self.pane_closed = std::mem::replace(&mut self.pane_shown, pane) && !pane;
         // While the Reader Has Focus, Block Selection and Vim Keys Stay With the Outline.
         let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx))
             || self.reading_epub(window, cx);
@@ -2769,6 +2818,51 @@ pub(crate) mod tests {
             let status = this.status.clone().unwrap_or_default();
             assert!(status.starts_with("Cannot save the graph list"), "{status}");
         });
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_side_pane_returns_the_focus_to_the_outline(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let (page, aside, block) = outliner.update(cx, |this, _| {
+            let (page, aside) = (this.workspace.page("Reading").unwrap(), this.workspace.page("Aside").unwrap());
+            let block = this.workspace.read(|graph| graph.node(aside).unwrap().children[0]);
+            (page, aside, block)
+        });
+        let file = |name: &str| kastalia_domain::File {
+            name: name.into(),
+            hash: name.into(),
+            ..Default::default()
+        };
+        for (name, close) in [("paper.pdf", "pdf-close"), ("book.epub", "epub-close")] {
+            act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+            act(window, cx, |window, cx| {
+                outliner.update(cx, |this, cx| match name {
+                    "paper.pdf" => drop(this.open_pdf(page, file(name), window, cx)),
+                    _ => drop(this.open_epub(page, file(name), window, cx)),
+                })
+            });
+            act(window, cx, |window, cx| window.click(close, cx));
+            outliner.read_with(cx, |this, _| assert!(this.pdf.view.is_none() && this.pdf.epub.is_none(), "{name} closes"));
+            act(window, cx, |window, cx| window.press("alt-1", cx));
+            outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Journals, "shortcuts work after closing {name}"));
+        }
+
+        // A Block Edited in the Right Sidebar Is Saved and Left When a Shortcut Closes the Sidebar.
+        act(window, cx, |window, cx| {
+            outliner.update(cx, |this, cx| {
+                this.open(page, window, cx);
+                this.open_aside(aside, cx);
+                this.edit(block, Caret::End, window, cx);
+            })
+        });
+        cx.simulate_input(window.into(), "Kept");
+        act(window, cx, |window, cx| window.press(&secondary("alt-b"), cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None);
+            assert_eq!(this.workspace.read(|graph| graph.node(block).unwrap().content.clone()), "Kept");
+        });
+        act(window, cx, |window, cx| window.press("alt-1", cx));
+        outliner.read_with(cx, |this, _| assert_eq!(this.route, Route::Journals));
     }
 
     #[gpui_kit::test]

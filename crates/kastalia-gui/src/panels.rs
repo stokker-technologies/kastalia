@@ -158,6 +158,7 @@ impl Outliner {
                     .page()
                     .on_title(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
                     .action(ToolButton::new("close", "x").on_click(cx.listener(move |this, _, _, cx| {
+                        this.leave_aside(Some(page));
                         this.right.retain(|open| *open != page);
                         cx.notify();
                     })))
