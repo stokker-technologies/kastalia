@@ -27,11 +27,28 @@ fn main() -> ExitCode {
         return code;
     }
     let Some(app) = app() else { return report("the Kastalia app is not installed beside this command") };
+    #[cfg(windows)]
+    keep_streams();
     let started =
         Command::new(&app).args(std::env::args_os().skip(1)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     match started {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => report(&format!("cannot start {}: {error}", app.display())),
+    }
+}
+
+/// Keeps this program's standard streams out of the app. Windows hands every inheritable handle to a new
+/// process, even one given null streams, so a script reading this output would wait until the app closes.
+#[cfg(windows)]
+fn keep_streams() {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        #[allow(unsafe_code)]
+        // SAFETY: The call only clears a flag on this process's own handle, and fails on a missing one.
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
     }
 }
 
