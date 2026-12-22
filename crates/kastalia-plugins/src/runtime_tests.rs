@@ -219,7 +219,7 @@ async fn open_missing_snapshot(root: &Path, workspace: &Workspace) -> Manager {
         "here".into(),
         workspace.plugin_settings(),
         kastalia_engine::Host::channel().0,
-        true,
+        unrestricted(true),
         std::sync::Arc::new(kastalia_registry::Session::default()),
         std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
     )
@@ -302,7 +302,7 @@ fn incompatible_releases() {
             "here".into(),
             workspace.plugin_settings(),
             kastalia_engine::Host::channel().0,
-            true,
+            unrestricted(true),
             std::sync::Arc::new(kastalia_registry::Session::default()),
             std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
         )
@@ -335,10 +335,15 @@ fn disabled_development() {
     let workspace = Workspace::open_in_memory().unwrap();
     let root = temp();
     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-        let (manager, _) =
-            Manager::open(root.path().into(), "here".into(), workspace.plugin_settings(), kastalia_engine::Host::channel().0, false)
-                .await
-                .unwrap();
+        let (manager, _) = Manager::open(
+            root.path().into(),
+            "here".into(),
+            workspace.plugin_settings(),
+            kastalia_engine::Host::channel().0,
+            unrestricted(false),
+        )
+        .await
+        .unwrap();
         assert!(matches!(manager.install_local(root.path().into()).await, Err(Error::Denied(_))));
         assert!(manager.uninstall("../escape").await.is_err());
         manager.close().await.unwrap();
@@ -599,7 +604,7 @@ fn local_secrets() {
                 "here".into(),
                 ws.plugin_settings(),
                 kastalia_engine::Host::channel().0,
-                false,
+                unrestricted(false),
                 session.clone(),
                 std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
             )
@@ -661,7 +666,9 @@ fn real_anki_bridge() {
     let message = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
         let evaluator = Arc::new(PlainText::default());
         let (manager, mut notices) =
-            Manager::open_with_evaluator(root.path().into(), "local".into(), settings, queue, true, evaluator.clone()).await.unwrap();
+            Manager::open_with_evaluator(root.path().into(), "local".into(), settings, queue, unrestricted(true), evaluator.clone())
+                .await
+                .unwrap();
 
         // Fail closed before network I/O even if a future guest tries to write or sync.
         let posts = Arc::new(Mutex::new(Vec::new()));
@@ -754,7 +761,7 @@ fn real_guest_lifecycle() {
             "here".into(),
             settings.lock().unwrap().plugin_settings(),
             queue.clone(),
-            true,
+            unrestricted(true),
             std::sync::Arc::new(kastalia_registry::Session::default()),
             std::sync::Arc::new(crate::runtime::UnavailableEvaluator),
         )
@@ -876,4 +883,50 @@ fn real_guest_lifecycle() {
     });
     drop(queue);
     thread.join().unwrap();
+}
+
+fn unrestricted(developer_mode: bool) -> crate::runtime::Policy {
+    crate::runtime::Policy {
+        developer_mode,
+        install: true,
+        allows: Box::new(|_, _, _| true),
+    }
+}
+
+#[test]
+fn policy_blocks_an_installed_release_without_revoking_it() {
+    let root = temp();
+    let workspace = Workspace::open_in_memory().unwrap();
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let manager = open_missing_snapshot(root.path(), &workspace).await;
+        let original = manager.list().await.remove(0);
+        manager.close().await.unwrap();
+        let digest = original.current.digest.clone();
+        let policy = crate::runtime::Policy {
+            developer_mode: true,
+            install: false,
+            allows: Box::new(move |id, publisher, hash| !(id == ID && publisher.is_none() && hash == digest)),
+        };
+        let (manager, _) =
+            Manager::open(root.path().into(), "here".into(), workspace.plugin_settings(), kastalia_engine::Host::channel().0, policy)
+                .await
+                .unwrap();
+        let blocked = manager.list().await.remove(0);
+        assert!(blocked.blocked && !blocked.enabled && blocked.approved());
+        assert_eq!(blocked.device_key, original.device_key);
+        let source = temp();
+        fs::write(source.path().join("plugin.toml"), SOURCE).unwrap();
+        fs::write(source.path().join("test.wasm"), b"module").unwrap();
+        assert!(matches!(manager.install_bundled(source.path().into()).await, Err(Error::Denied("blocked by your organization"))));
+        assert!(manager.running().await.is_empty());
+        assert!(manager.take_diagnostics().await.is_empty(), "no attempt to start the missing component");
+        assert!(matches!(manager.enable(ID).await, Err(Error::Denied(_))));
+        assert!(matches!(manager.reload(ID).await, Err(Error::Denied(_))));
+        assert!(matches!(manager.install_local(root.path().into()).await, Err(Error::Denied(_))));
+        manager.close().await.unwrap();
+        let registry = Registry::open(root.path(), "here", &workspace.store().graph_id().to_string()).unwrap();
+        let saved = registry.get(ID).unwrap();
+        assert!(saved.enabled && saved.approved());
+        assert!(!registry.packages().join(ID).exists());
+    });
 }

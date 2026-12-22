@@ -92,11 +92,29 @@ pub(crate) struct Services {
     pub check_post: Option<Box<PostCheck>>,
 }
 
+/// Additional restrictions on the normal approval and developer mode checks.
+pub struct Policy {
+    pub developer_mode: bool,
+    pub install: bool,
+    pub allows: Box<PackageMatcher>,
+}
+
+/// Package id, publisher pinned to this release (if any), and its SHA-256.
+pub type PackageMatcher = dyn Fn(&str, Option<&str>, &str) -> bool + Send + Sync;
+
+impl Policy {
+    fn blocked(&self, plugin: &Plugin) -> bool {
+        let release = &plugin.current;
+        let publisher = plugin.grant.as_ref().filter(|grant| grant.digest == release.digest).and_then(|grant| grant.publisher.as_deref());
+        !(self.allows)(&release.manifest.id, publisher, &release.digest)
+    }
+}
+
 struct State {
     services: Arc<Services>,
     secrets: Arc<dyn Secrets>,
     registry: Registry,
-    developer_mode: bool,
+    policy: Policy,
     hosts: BTreeMap<String, Host>,
     notices: mpsc::Sender<Notice>,
     diagnostics: Vec<Diagnostic>,
@@ -227,29 +245,20 @@ impl Manager {
     /// Pass the app data directory, local registration identity and the workspace’s live settings handle.
     /// Developer mode must be explicitly enabled for unsigned installs and execution.
     pub async fn open(
-        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, developer_mode: bool,
+        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, policy: Policy,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
-        Self::open_with_evaluator(data, registration, graph, queue, developer_mode, Arc::new(UnavailableEvaluator)).await
+        Self::open_with_evaluator(data, registration, graph, queue, policy, Arc::new(UnavailableEvaluator)).await
     }
 
     pub async fn open_with_evaluator(
-        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, developer_mode: bool,
+        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, policy: Policy,
         evaluator: Arc<dyn AnkiEvaluator>,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
-        Self::open_with_secrets(
-            data,
-            registration,
-            graph,
-            queue,
-            developer_mode,
-            Arc::new(kastalia_registry::Keychain::default()),
-            evaluator,
-        )
-        .await
+        Self::open_with_secrets(data, registration, graph, queue, policy, Arc::new(kastalia_registry::Keychain::default()), evaluator).await
     }
 
     pub(crate) async fn open_with_secrets(
-        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, developer_mode: bool,
+        data: PathBuf, registration: String, graph: PluginSettings, queue: kastalia_engine::Host, policy: Policy,
         secrets: Arc<dyn Secrets>, evaluator: Arc<dyn AnkiEvaluator>,
     ) -> Result<(Self, mpsc::Receiver<Notice>)> {
         let executor = Executor(Some(Builder::new_multi_thread().worker_threads(2).thread_name("kastalia-plugins").enable_all().build()?));
@@ -268,7 +277,7 @@ impl Manager {
                         check_post: None,
                     }),
                     secrets,
-                    developer_mode,
+                    policy,
                     hosts: BTreeMap::new(),
                     notices,
                     diagnostics: Vec::new(),
@@ -283,7 +292,7 @@ impl Manager {
                             });
                         }
                     }
-                    if developer_mode && plugin.enabled {
+                    if state.policy.developer_mode && plugin.enabled && !state.policy.blocked(plugin) {
                         match Host::start(&state.registry.packages(), plugin, state.services.clone(), state.notices.clone()).await {
                             Ok(host) => {
                                 state.hosts.insert(id.clone(), host);
@@ -334,7 +343,20 @@ impl Manager {
     }
 
     pub async fn list(&self) -> Vec<Plugin> {
-        self.state.lock().await.registry.plugins.values().cloned().collect()
+        let state = self.state.lock().await;
+        state
+            .registry
+            .plugins
+            .values()
+            .cloned()
+            .map(|mut plugin| {
+                plugin.blocked = state.policy.blocked(&plugin);
+                if plugin.blocked {
+                    plugin.enabled = false;
+                }
+                plugin
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -361,8 +383,17 @@ impl Manager {
     /// Snapshot an unsigned development package. Show a warning before calling this.
     /// Installing an update leaves the last approved release running until approval.
     pub async fn install_local(&self, path: PathBuf) -> Result<Plugin> {
+        self.install(path, false).await
+    }
+
+    /// The pack may supply a missing package, but cannot replace a user's release or approve one.
+    pub async fn install_bundled(&self, path: PathBuf) -> Result<Plugin> {
+        self.install(path, true).await
+    }
+
+    async fn install(&self, path: PathBuf, bundled: bool) -> Result<Plugin> {
         let state = self.state.clone();
-        self.executor.get().spawn(async move { state.lock().await.install(path).await }).await?
+        self.executor.get().spawn(async move { state.lock().await.install(path, bundled).await }).await?
     }
 
     /// Approve exactly the snapshot reviewed. New installations still need enable().
@@ -489,22 +520,31 @@ impl Drop for Executor {
 
 impl State {
     fn require_developer(&self) -> Result<()> {
-        if !self.developer_mode {
+        if !self.policy.developer_mode {
             return Err(Error::Denied("unsigned plugins require developer mode"));
         }
         Ok(())
     }
 
-    async fn install(&mut self, path: PathBuf) -> Result<Plugin> {
+    async fn install(&mut self, path: PathBuf, bundled: bool) -> Result<Plugin> {
+        if !bundled && !self.policy.install {
+            return Err(Error::Denied("plugin installation is disabled by your organization"));
+        }
         self.require_developer()?;
         let package = Package::read(&path)?;
         let manifest = &package.manifest;
         let id = &manifest.id;
+        let release = Release::new(&package);
+        if !(self.policy.allows)(id, None, &release.digest) {
+            return Err(Error::Denied("blocked by your organization"));
+        }
+        if bundled && let Some(existing) = self.registry.plugins.get(id) {
+            return Ok(existing.clone());
+        }
         if self.registry.plugins.iter().any(|(other, plugin)| (other == id) != (plugin.current.manifest.guest == manifest.guest)) {
             return Err(Error::Invalid("package and guest mapping conflict"));
         }
         host::inspect(&package).await?;
-        let release = Release::new(&package);
         let plugin = if let Some(existing) = self.registry.plugins.get(id) {
             let mut plugin = existing.clone();
             plugin.pending = (plugin.current.digest != release.digest).then_some(release);
@@ -529,6 +569,9 @@ impl State {
             Change::Reload => {}
         }
         self.require_developer()?;
+        if self.policy.blocked(&plugin) {
+            return Err(Error::Denied("blocked by your organization"));
+        }
         if plugin.current.incompatible.is_some() {
             return Err(Error::Denied("incompatible plugin release"));
         }

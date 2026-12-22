@@ -2054,9 +2054,9 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
         .description("How fast new clips speak. Clips already added keep their speed.")
         .keywords(["speed", "voice", "audio"])
     };
-    let group = SettingGroup::new().item(key.item()).item(rate.item());
+    let group = SettingGroup::new().item(key.item()).item(rate.managed("speech.rate").item());
     #[cfg(feature = "whisper")]
-    let group = group.item(recognizer_row(entity).item());
+    let group = group.item(recognizer_row(entity).managed("speech.recognizer").item());
     #[cfg(all(feature = "media", not(feature = "whisper")))]
     let group = if entity.read(cx).settings.speech.recognizer.as_deref().unwrap_or(GOOGLE) != GOOGLE {
         let owner = entity.downgrade();
@@ -2079,12 +2079,13 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
                     .into_any_element()
             })
             .description("This build supports Google only. Google receives your audio.")
+            .managed("speech.recognizer")
             .item(),
         )
     } else {
         group
     };
-    let group = group.item(translator_row(entity).item());
+    let group = group.item(translator_row(entity).managed("speech.translator").item());
     #[cfg(feature = "translate-local")]
     let group = if entity.read(cx).settings.speech.translator.as_deref() == Some(LOCAL) {
         group.item(translation_models_row(entity).item())

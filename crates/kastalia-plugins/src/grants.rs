@@ -47,6 +47,10 @@ pub struct Plugin {
     pub grant: Option<Grant>,
     pub device_key: String,
     pub enabled: bool,
+
+    /// Effective organization restriction, reported by the manager and never persisted.
+    #[serde(skip)]
+    pub blocked: bool,
 }
 
 pub(crate) struct Registry {
@@ -91,6 +95,7 @@ impl Plugin {
             grant: None,
             device_key: format!("{:032x}", u128::from_be_bytes(bytes)),
             enabled: false,
+            blocked: false,
         })
     }
 

@@ -203,7 +203,7 @@ impl Outliner {
         }
         let Some(source) = self.update_source() else {
             self.updates.set(Phase::Failed {
-                error: format!("Updates are turned off by {SWITCH}."),
+                error: "Updates are turned off on this computer.".into(),
                 release: None,
             });
             cx.notify();
@@ -265,6 +265,9 @@ impl Outliner {
     }
 
     pub(crate) fn toggle_automatic_updates(&mut self, cx: &mut Context<Self>) {
+        if crate::policy::get().locked("updates.automatic").is_some() {
+            return;
+        }
         self.settings.updates.automatic = Some(!self.settings.updates.automatic());
         self.save_settings();
         cx.notify();
@@ -437,7 +440,7 @@ pub(crate) fn install_pending() -> bool {
 
 /// Whether this machine turned updates off, or this build has no update feed.
 pub(crate) fn turned_off() -> bool {
-    switched_off() || no_feed()
+    crate::policy::get().updates_off() || switched_off() || no_feed()
 }
 
 /// Whether `KASTALIA_UPDATES` turned updates off for this machine.
@@ -448,12 +451,17 @@ fn switched_off() -> bool {
 /// Whether the organization pack says this build has no feed and none is named where it runs.
 fn no_feed() -> bool {
     let named = std::env::var(FEED_VARIABLE).is_ok_and(|value| !value.trim().is_empty());
-    !named && crate::pack::update_policy().feed.as_deref().is_some_and(|feed| feed.trim() == crate::pack::NO_FEED)
+    crate::policy::get().feed().is_none()
+        && !named
+        && crate::pack::update_policy().feed.as_deref().is_some_and(|feed| feed.trim() == crate::pack::NO_FEED)
 }
 
-/// The feed to ask: `KASTALIA_UPDATE_FEED`, the setting, the organization pack's, the feed this
+/// The feed to ask: machine policy, `KASTALIA_UPDATE_FEED`, the setting, the organization pack's, the feed this
 /// build was made for, or the project's own.
 pub(crate) fn feed(updates: &settings::Updates) -> String {
+    if let Some(feed) = crate::policy::get().feed() {
+        return feed.to_owned();
+    }
     std::env::var(FEED_VARIABLE)
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -470,6 +478,14 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     let page = crate::settings_dialog::page("Updates");
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     if turned_off() {
+        if crate::policy::get().updates_off() {
+            let off = Row::text("Update Automatically").description("Updates are off.").managed("updates.automatic");
+            let mut group = SettingGroup::new().item(Row::text(version).item()).item(off.item());
+            if crate::policy::get().feed().is_some() {
+                group = group.item(Row::text("Update Feed").managed("updates.feed").item());
+            }
+            return page.group(group);
+        }
         let by = match switched_off() {
             true => format!("Updates are turned off on this computer by {SWITCH}."),
             false => "This build has no update feed; whoever installed it delivers new versions.".to_owned(),
@@ -535,12 +551,14 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     })
     .description(source)
     .keywords(["feed", "url", FEED_VARIABLE]);
-    page.group(SettingGroup::new().item(check.item()).item(automatic.item())).group(
-        SettingGroup::new()
-            .title("Advanced")
-            .description(format!("Set feed under [updates] in settings.toml, or {FEED_VARIABLE}, to use another feed."))
-            .item(feed.item()),
-    )
+    let advanced = SettingGroup::new().title("Advanced");
+    let advanced = if crate::policy::get().feed().is_some() {
+        advanced
+    } else {
+        advanced.description(format!("Set feed under [updates] in settings.toml, or {FEED_VARIABLE}, to use another feed."))
+    };
+    page.group(SettingGroup::new().item(check.item()).item(automatic.managed("updates.automatic").item()))
+        .group(advanced.item(feed.managed("updates.feed").item()))
 }
 
 /* === Private Functions === */

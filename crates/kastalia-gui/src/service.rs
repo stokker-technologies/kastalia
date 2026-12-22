@@ -102,7 +102,7 @@ impl Outliner {
 
     fn attach_service(&self, host: &Host) -> Option<Attached> {
         // GPUI's Test Scheduler Refuses Wakes From the Server's Threads, So Tests Run Unserved.
-        if cfg!(test) || std::env::var_os(DISABLE).is_some() {
+        if cfg!(test) || !crate::policy::get().pairing() || std::env::var_os(DISABLE).is_some() {
             return None;
         }
         let database = self.workspace.path()?;
@@ -129,6 +129,9 @@ impl Outliner {
     fn admit(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
         if job.is_plugin() || job.access() == Access::Read {
             return self.run_job(job, cx);
+        }
+        if !crate::policy::get().pairing() {
+            return job.decline();
         }
         match self.agents.admit(job.principal()) {
             Admit::Run => self.run_job(job, cx),
@@ -260,7 +263,7 @@ impl Outliner {
     /// Runs or declines the held calls of `principal`, remembers an approval, and asks about the
     /// next waiting agent.
     pub(crate) fn answer_approval(&mut self, principal: &str, allow: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match allow {
+        match allow && crate::policy::get().pairing() {
             true => {
                 for job in self.agents.allow(principal) {
                     self.run_job(job, cx);
@@ -289,6 +292,10 @@ impl Outliner {
     /// Pairs `principal` with the app's server and keeps its new token to show, replacing the
     /// token it had.
     pub(crate) fn pair_agent(&mut self, principal: &str, cx: &mut Context<Self>) {
+        if !crate::policy::get().pairing() {
+            self.status = Some("Your organization has disabled agent pairing.".into());
+            return cx.notify();
+        }
         let paired = embedded(&self.data_dir, &self.library())
             .and_then(|embedded| embedded.server.pair_agent(principal, false).map_err(|error| error.to_string()));
         match paired {

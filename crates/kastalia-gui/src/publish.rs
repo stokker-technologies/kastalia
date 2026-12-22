@@ -110,6 +110,10 @@ impl Outliner {
     fn publish_graph(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = self.registry.get(name).cloned() else { return };
         let Some((url, account)) = self.server.publish_to.clone() else { return };
+        if let Err(error) = crate::policy::get().server(&url) {
+            self.server.error = Some(error);
+            return cx.notify();
+        }
         if graph.remotes.iter().any(|r| r.url == url && r.account == account) {
             self.server.error = Some("This graph already syncs with that account.".into());
             return cx.notify();

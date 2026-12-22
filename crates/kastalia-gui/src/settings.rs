@@ -399,6 +399,12 @@ impl Settings {
     /// that exists but does not parse, such as one with a typo from a hand edit, is first copied aside
     /// as `settings.toml.broken`, so the next save cannot overwrite the only copy of it.
     pub fn load(path: &Path) -> Self {
+        let mut settings = Self::load_personal(path);
+        crate::policy::get().apply(&mut settings);
+        settings
+    }
+
+    pub(crate) fn load_personal(path: &Path) -> Self {
         let aside = path.with_extension("toml.broken");
         let parsed = match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str::<Self>(&text).map_err(|error| error.to_string()),
@@ -437,7 +443,7 @@ impl Settings {
     /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
     /// disk mid-write leaves the previous settings whole.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let text = toml::to_string_pretty(&crate::policy::get().personal(self, path)).map_err(std::io::Error::other)?;
         write_atomic(path, &text)
     }
 

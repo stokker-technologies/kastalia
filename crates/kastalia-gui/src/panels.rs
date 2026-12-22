@@ -323,6 +323,10 @@ impl Outliner {
                 )
         });
         let paired_rows: Vec<_> = paired_rows.collect();
+        if !crate::policy::get().pairing() {
+            return Card::new("pairing", "Pair an Agent")
+                .child(v_stack().gap_2().child(text("Your organization has disabled agent pairing.")).children(paired_rows));
+        }
         Card::new("pairing", "Pair an Agent").child(
             v_stack()
                 .gap_2()

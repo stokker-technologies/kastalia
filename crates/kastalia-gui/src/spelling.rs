@@ -320,8 +320,8 @@ pub fn settings_page(entity: &Entity<Outliner>) -> SettingPage {
         .keywords(["custom words", "word list", "ignore"])
     };
     page("Spelling")
-        .group(SettingGroup::new().item(check.item()).item(languages.item()))
-        .group(SettingGroup::new().title("Corrections").item(autocorrect.item()).item(personal.item()))
+        .group(SettingGroup::new().item(check.managed("spelling.enabled").item()).item(languages.managed("spelling.languages").item()))
+        .group(SettingGroup::new().title("Corrections").item(autocorrect.managed("spelling.autocorrect").item()).item(personal.item()))
 }
 
 /* === Private Functions === */
