@@ -6,7 +6,7 @@
 #
 # ***
 
-"""Serves a fresh graph with kastalia-serve for each test."""
+"""Serves a fresh graph with `kastalia serve` for each test."""
 
 # === Imports === #
 
@@ -25,20 +25,20 @@ import kastalia
 # === Constants === #
 
 ROOT = Path(__file__).resolve().parents[3]
-BINARY = "kastalia-serve.exe" if sys.platform == "win32" else "kastalia-serve"
+BINARY = "kastalia-cli.exe" if sys.platform == "win32" else "kastalia-cli"
 
 # === Fixtures === #
 
 
 @pytest.fixture
 def served(tmp_path: Path) -> Iterator[Path]:
-    """A new graph folder served by kastalia-serve until the test ends."""
-    binary = Path(os.environ.get("KASTALIA_SERVE", ROOT / "target" / "debug" / BINARY))
+    """A new graph folder served by `kastalia serve` until the test ends."""
+    binary = Path(os.environ.get("KASTALIA_CLI", ROOT / "target" / "debug" / BINARY))
     if not binary.is_file():
-        pytest.fail(f"{binary} is missing; run `cargo build -p kastalia-server --bin kastalia-serve` first")
+        pytest.fail(f"{binary} is missing; run `cargo build -p kastalia-cli` first")
     folder = tmp_path / "graph"
     process = subprocess.Popen(
-        [str(binary), str(folder), "--create"],
+        [str(binary), "serve", str(folder), "--create"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -48,7 +48,7 @@ def served(tmp_path: Path) -> Iterator[Path]:
     try:
         # The Server Prints Its Address Once It Serves and Has Written the Endpoint File.
         if not process.stdout.readline():
-            pytest.fail(f"kastalia-serve exited with {process.wait()} before serving")
+            pytest.fail(f"kastalia serve exited with {process.wait()} before serving")
         yield folder
     finally:
         # Closing Standard Input Stops the Server Cleanly on Every Platform.

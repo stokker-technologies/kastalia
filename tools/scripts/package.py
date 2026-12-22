@@ -34,6 +34,7 @@ import sys
 import tarfile
 import tomllib
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -50,9 +51,41 @@ from pathlib import Path
 
 CRATE = "kastalia-gui"
 CRATE_DIR = Path("crates") / CRATE
-# Command-line tools shipped beside the app, by crate and binary: the headless graph service and the
-# MCP server for agents.
-TOOLS = [("kastalia-server", "kastalia-serve"), ("kastalia-mcp", "kastalia-mcp")]
+# Programs shipped beside the app, by crate and binary: the old names of `kastalia serve` and
+# `kastalia mcp`, which pass their arguments on so agents set up before keep working.
+TOOLS = [("kastalia-cli", "kastalia-serve"), ("kastalia-cli", "kastalia-mcp")]
+# The command line Windows installs as bin/kastalia.exe, because the app's own executable has no
+# console there. Elsewhere the app is the command line too.
+CONSOLE = "kastalia-cli"
+CONSOLE_PATH = "bin/kastalia.exe"
+# The Windows setup's sections that put `bin` on the person's PATH and take it off. The first runs
+# before the files are installed, so it brings its own copy, which NSIS stores only once.
+NSIS_PATH = r"""
+Section CommandLine
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\kastalia.exe" "@CONSOLE@"
+  nsExec::Exec '"$PLUGINSDIR\kastalia.exe" path add "$INSTDIR\bin"'
+  Pop $0
+SectionEnd
+
+Section "un.CommandLine"
+  nsExec::Exec '"$INSTDIR\bin\kastalia.exe" path remove "$INSTDIR\bin"'
+  Pop $0
+SectionEnd
+"""
+# The same for the MSI, which installs for everyone and so changes the machine's PATH.
+WIX_PATH = """<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="CommandLinePath" Guid="@GUID@" Win64="yes">
+        <RegistryValue Root="HKLM" Key="Software\\Kastalia\\@GUID@" Name="CommandLine" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="CommandLinePath" Name="PATH" Value="[INSTALLDIR]bin" Action="set" Part="last" Permanent="no" System="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
+"""
 # Programs only Windows ships beside the app: the helper that swaps a staged update into the install
 # folder once the app has exited (docs/updates.md).
 WINDOWS_TOOLS = [("kastalia-update-helper", "kastalia-update-helper")]
@@ -285,7 +318,7 @@ def build(target: str, release: Path, binary: str, pack: Pack) -> None:
     targets = MAC_TARGETS if target == UNIVERSAL else [target]
     if shutil.which("rustup"):
         run(["rustup", "target", "add", *targets])
-    packages = [arg for crate, _ in [(CRATE, binary), *tool_crates(os_name(target))] for arg in ("-p", crate)]
+    packages = [arg for crate in dict.fromkeys([CRATE, *(crate for crate, _ in tool_crates(os_name(target)))]) for arg in ("-p", crate)]
     for triple in targets:
         run(["cargo", "build", "--locked", "--release", *packages, "--target", triple], pack.build_environment())
     if target == UNIVERSAL:
@@ -329,6 +362,16 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         {**item, "src": str(STAGED.resolve()) if item.get("target") == PACK_FOLDER else absolute(item["src"])} if isinstance(item, dict) else absolute(item)
         for item in config.get("resources", [])
     ]
+    if os_name(target) == "windows":
+        # The MSI names an installed file after its source, whatever its target says, so the source has the final name.
+        named = WORK / CONSOLE_PATH
+        named.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(release / f"{CONSOLE}.exe", named)
+        console = str(named.resolve())
+        config["resources"].append({"src": console, "target": CONSOLE_PATH})
+        config["nsis"] = {**config.get("nsis", {}), "preinstall-section": NSIS_PATH.replace("@CONSOLE@", console)}
+        guid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config['identifier']}/{config['product-name']}/path")).upper()
+        config["wix"] = {**config.get("wix", {}), "fragments": [WIX_PATH.replace("@GUID@", guid)], "component-refs": ["CommandLinePath"]}
     images = {key: str(pack.file(path)) for key, path in pack.installer_images().items()}
     if images:
         config["nsis"] = {**config.get("nsis", {}), **images}
@@ -426,6 +469,7 @@ def portable(release: Path, binary: str, stem: str, system: str) -> None:
         with zipfile.ZipFile(PACKAGE / f"{stem}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
             for name in [binary, *tools(system)]:
                 archive.write(release / f"{name}.exe", f"{stem}/{name}.exe")
+            archive.write(release / f"{CONSOLE}.exe", f"{stem}/{CONSOLE_PATH}")
             for path in sorted(NOTICES.iterdir()):
                 archive.write(path, f"{stem}/notices/{path.name}")
             for folder, name in [(STAGED, PACK_FOLDER), (WELCOME, "welcome"), (WHATS_NEW, "whats-new")]:

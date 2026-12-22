@@ -649,7 +649,7 @@ pub fn locate() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(VARIABLE) {
         return Some(PathBuf::from(path));
     }
-    let exe = std::env::current_exe().ok()?;
+    let exe = kastalia_cli::executable().ok()?;
     let candidates = exe.parent().map(candidates).unwrap_or_default();
     let development = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(FOLDER));
     candidates.into_iter().chain(development).find(|path| path.join(MANIFEST).is_file())

@@ -1,17 +1,17 @@
 # MCP Server
 
-`kastalia-mcp` gives AI agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
+`kastalia mcp` gives AI agents a graph through the [Model Context Protocol](https://modelcontextprotocol.io).
 It is a client of the [graph service](sdk.md), like the SDKs, so it reaches the graph the app has
-open, or one `kastalia-serve` serves, and never opens SQLite itself.
+open, or one `kastalia serve` serves, and never opens SQLite itself.
 
 The app serves MCP itself: the server it embeds answers streamable HTTP at `/mcp` on the same
 loopback listener as the graph service, so there is one server and nothing extra to start. The
-`kastalia-mcp` command stays for agents that only start commands, and for graphs `kastalia-serve`
+`kastalia mcp` command stays for agents that only start commands, and for graphs `kastalia serve`
 serves.
 
 ```
  agent ──MCP over HTTP, agent token──▶ app's server /mcp ──▶ graph service ──▶ open workspace
- agent ──MCP over stdio──▶ kastalia-mcp ──gRPC, endpoint file──▶ graph service ──▶ workspace
+ agent ──MCP over stdio──▶ kastalia mcp ──gRPC, endpoint file──▶ graph service ──▶ workspace
 ```
 
 ## The App's Endpoint
@@ -36,21 +36,20 @@ graph; `kastalia-server` mounts it with `Server::pair_agent`, `unpair_agent`, `p
 
 ## Running It
 
-The installers ship `kastalia-mcp` and `kastalia-serve` beside the app: in the app bundle on macOS,
-the install folder on Windows, and `/usr/bin` in the Linux packages; the portable archives carry
-them at the top level.
+`kastalia mcp` is a command of the `kastalia` program; [Command Line](cli.md#where-it-is) says where
+each installer puts it.
 
 ```sh
-kastalia-mcp --graph ~/.local/share/kastalia/graphs/default            # stdio
-kastalia-mcp --graph <folder> --http 127.0.0.1:8766                     # streamable HTTP at /mcp
-kastalia-mcp --url http://127.0.0.1:50211 --token <token> --read-only   # a service elsewhere
+kastalia mcp                                                            # the default graph, on stdio
+kastalia mcp notes --http 127.0.0.1:8766                                # streamable HTTP at /mcp
+kastalia mcp --url http://127.0.0.1:50211 --token <token> --read-only   # a service elsewhere
 ```
 
 A client configuration for stdio is the command and its arguments, for example in a
 `.mcp.json` or the agent's settings:
 
 ```json
-{ "mcpServers": { "notes": { "command": "kastalia-mcp", "args": ["--graph", "/path/to/graph"] } } }
+{ "mcpServers": { "notes": { "command": "kastalia", "args": ["mcp", "notes"] } } }
 ```
 
 ### Pairing From the App
@@ -60,11 +59,11 @@ for Claude Code (`agent:claude-code`) or Token for Another Agent (`agent:assista
 and shows, once, a `claude mcp add --transport http` command and an `mcpServers` block with
 `"type": "http"`, the URL and an `Authorization` header, for Cursor and other agents that take a
 URL. Paired Agents lists the agents with tokens, each with Unpair. For Claude Desktop and other
-agents that only start commands, the panel also shows an `mcpServers` block that starts the
-`kastalia-mcp` installed beside the app for the open graph's folder, so the agent needs nothing on
+agents that only start commands, the panel also shows an `mcpServers` block that starts
+`kastalia mcp`, by the program's full path, for the open graph's folder, so the agent needs nothing on
 its `PATH`. The steps stay in the panel until an agent edits, then fold behind Pair Another Agent.
 
-`--graph` finds the service from `graph.db.endpoint` (see [SDKs](sdk.md#discovery-and-authentication)).
+A graph is named as [everywhere on the command line](cli.md#naming-a-graph), and its service found from `graph.db.endpoint` (see [SDKs](sdk.md#discovery-and-authentication)).
 `--principal` names the agent (`agent:mcp` by default, such as `agent:claude`), `--read-only`
 offers only the reading tools, and `--http-token` makes the HTTP transport require
 `Authorization: Bearer <token>`. HTTP listens on loopback, checks the `Host` header against
@@ -85,7 +84,7 @@ graph (`agents` in the app's `settings.toml`); Don't Allow, or closing the dialo
 calls with `PERMISSION_DENIED` and refuses the agent's later writes until the app restarts. Reads
 never ask. Stop Allowing in the Agent Edits panel forgets an approval. The engine marks each call as a read
 or a write (`Access`), and the graph's owner decides (`Job::run` or `Job::decline`), so
-`kastalia-serve`, which the person starts on purpose, runs every call.
+`kastalia serve`, which the person starts on purpose, runs every call.
 
 ### Presence and Agent Edits
 
@@ -107,7 +106,7 @@ A scope is what a principal may do on one graph:
 | `read` | Every reading tool and resource |
 | `write` | `read`, plus creating, editing, moving and deleting blocks and pages, properties, favorites, undo and redo of its own edits |
 
-`kastalia-mcp` sets the scope per process (`--read-only` gives `read`) and serves one graph, so a
+`kastalia mcp` sets the scope per process (`--read-only` gives `read`) and serves one graph, so a
 scope is per graph by construction. On the app's endpoint the scope belongs to the agent's token
 (`Server::pair_agent(principal, read_only)`), and the per-graph approval decides its writes. [Plugin grants](plugins.md#grants) are device-local and independent of agent approval.
 

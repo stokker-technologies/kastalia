@@ -14,7 +14,7 @@
 
 The showcase graph's source is the outline folder `assets/showcase`. Seeding copies it with every
 date moved so its newest journal is today, then imports the copy into a fresh graph with the app's
-own `--import-outline` flag. Everything lives under `target/showcase`, with its own config and data
+own `import` command. Everything lives under `target/showcase`, with its own config and data
 folders, so the graphs and settings of an installed Kastalia are never touched.
 
     python tools/scripts/showcase.py seed [--reset]
@@ -69,7 +69,7 @@ DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?: (Mon|Tue|Wed|Thu|Fri|Sat|Sun))?")
 JOURNAL = re.compile(r"^(\d{4})_(\d{2})_(\d{2})\.md$")
 
 
-# The agent that edits the journal in the `agents` scene, through `kastalia-mcp`.
+# The agent that edits the journal in the `agents` scene, through `kastalia mcp`.
 AGENT = "agent:claude-code"
 AGENT_BLOCKS = [
     {
@@ -93,7 +93,7 @@ class Scene:
     """One screenshot: its file name and the driver lines that bring the view up.
 
     Besides driver commands, a step can be `@agent`, which has the agent append to today's journal
-    through `kastalia-mcp`, or `@pdf`, which presses Export in the open Export Pages dialog and
+    through `kastalia mcp`, or `@pdf`, which presses Export in the open Export Pages dialog and
     renders the PDF's first page as `pdf-page.png`. Clicks at coordinates are window-local logical
     pixels for the window size in `SIZE` and the showcase content as written.
     """
@@ -345,7 +345,7 @@ class Profile:
         with tempfile.TemporaryDirectory() as scratch:
             source = prepare(Path(scratch))
             subprocess.run(
-                [str(executable), "--import-outline", str(self.graph), str(source)],
+                [str(executable), "import", str(source), str(self.graph), "--from", "outline", "--create"],
                 env=self.environment(),
                 check=True,
             )
@@ -375,7 +375,6 @@ def dev(arguments: argparse.Namespace) -> None:
 
 def screenshots(arguments: argparse.Namespace) -> None:
     executable = build(["driver"])
-    mcp = build([], "kastalia-mcp", "kastalia-mcp")
     scenes = [scene for scene in SCENES if not arguments.only or scene.name in arguments.only.split(",")]
     if not scenes:
         sys.exit(f"showcase: no scene named {arguments.only}; scenes: {', '.join(scene.name for scene in SCENES)}")
@@ -389,7 +388,7 @@ def screenshots(arguments: argparse.Namespace) -> None:
             shutil.rmtree(profile.folder, ignore_errors=True)
             profile.settings(THEMES[theme], agents=(AGENT,))
             profile.seed(executable, reset=True)
-            photograph(executable, mcp, profile, scenes, theme, output)
+            photograph(executable, profile, scenes, theme, output)
 
 
 # === Driving the App === #
@@ -434,12 +433,12 @@ class Driver:
             self.process.kill()
 
 
-def photograph(executable: Path, mcp: Path, profile: Profile, scenes: list[Scene], theme: str, output: Path) -> None:
+def photograph(executable: Path, profile: Profile, scenes: list[Scene], theme: str, output: Path) -> None:
     driver = Driver(executable, profile)
 
     def run(scene: Scene, step: str) -> None:
         if step == "@agent":
-            agent(mcp, profile)
+            agent(executable, profile)
         elif step == "@pdf":
             export_pdf(driver, profile, output)
         else:
@@ -472,11 +471,11 @@ def shown(path: Path) -> Path:
     return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
-def agent(mcp: Path, profile: Profile) -> None:
-    """Has `AGENT` append `AGENT_BLOCKS` to today's journal through `kastalia-mcp`, which reaches
+def agent(executable: Path, profile: Profile) -> None:
+    """Has `AGENT` append `AGENT_BLOCKS` to today's journal through `kastalia mcp`, which reaches
     the running app's graph service, as an agent would."""
     process = subprocess.Popen(
-        [str(mcp), "--graph", str(profile.graph.parent), "--principal", AGENT],
+        [str(executable), "mcp", str(profile.graph.parent), "--principal", AGENT],
         env=profile.environment(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

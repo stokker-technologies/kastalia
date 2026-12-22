@@ -89,7 +89,7 @@ impl Builtin {
         if let Some(path) = std::env::var_os(self.variable()) {
             return Some(PathBuf::from(path));
         }
-        let exe = std::env::current_exe().ok()?;
+        let exe = kastalia_cli::executable().ok()?;
         let candidates = exe.parent().map(|bin| candidates(bin, self.folder())).unwrap_or_default();
         let development = cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets").join(self.folder()));
         candidates.into_iter().chain(development).find(|path| path.join("pages").is_dir())

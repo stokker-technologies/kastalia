@@ -16,6 +16,9 @@ use std::io::{Read as _, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
+// Third Party Imports
+use clap::{Args, Parser, Subcommand};
+
 // Local Imports
 use kastalia_crypto::backup::BackupSecret;
 use kastalia_server::{Config, Server, backup};
@@ -23,46 +26,128 @@ use kastalia_storage::control::{CodeKind, Control};
 
 /* === Constants === */
 
-const USAGE: &str = "usage: kastalia-server [serve]
-       kastalia-server invite [--name <name>] [--operator]
-       kastalia-server pair <account id>
-       kastalia-server accounts
-       kastalia-server health
-       kastalia-server backup-key
-       kastalia-server backup
-       kastalia-server backups
-       kastalia-server restore [<archive>]
+const SETTINGS: &str = "Settings come from the environment, or from config.toml in the data folder:
+  KASTALIA_DATA               The data folder [default: ./data]
+  KASTALIA_ADDRESS            Where to listen [default: 0.0.0.0:$PORT, or 0.0.0.0:8080]
+  KASTALIA_SERVER_NAME        The name devices show
+  KASTALIA_OWNER_CODE         A one-time code of your own that creates the owner, or signs back in as
+                              the owner and signs out their other devices
+  KASTALIA_ADMINS             Account ids that operate the server, separated by commas
+  KASTALIA_BACKUP_RECIPIENTS  Public backup keys, separated by commas; turns backups on
+  KASTALIA_BACKUP_TARGET      A folder or s3://bucket/prefix [default: $KASTALIA_DATA/backups]
+  KASTALIA_BACKUP_INTERVAL    [default: 24h]
+  KASTALIA_BACKUP_KEEP        Daily, weekly and monthly backups to keep [default: 7,4,12]
+  KASTALIA_BACKUP_SECRET      Opens backups to restore them; with it set and an empty data folder,
+                              serve restores the newest backup first
 
-serve     Runs the server (the default).
-invite    Prints a one-time code that creates an account; works for 7 days.
-pair      Prints a one-time code that signs a device in to an account; works for 10 minutes.
-accounts  Lists the accounts.
-health    Exits 0 when the server on KASTALIA_ADDRESS answers its health check.
-backup-key  Prints a new backup secret and its public recipient. Keep the secret offline.
-backup    Takes a backup now.
-backups   Lists the backups in the target, newest first.
-restore   Restores the newest backup (or the one named) into an empty data folder; needs
-          KASTALIA_BACKUP_SECRET.
+docs/server.md explains each one.";
 
-Settings come from the environment: KASTALIA_DATA (default ./data), KASTALIA_ADDRESS (default
-0.0.0.0:$PORT or 0.0.0.0:8080), KASTALIA_SERVER_NAME, KASTALIA_OWNER_CODE (a one-time code of
-your own that creates the owner, or signs back in as the owner and signs out their other devices)
-and KASTALIA_ADMINS (account ids that operate the server, separated by commas). config.toml in the
-data folder holds the same settings as address, server_name, owner_code and admins.
+/* === Structs === */
 
-Backups turn on with KASTALIA_BACKUP_RECIPIENTS (kastalia-backup-public- keys, separated by
-commas). KASTALIA_BACKUP_TARGET is a folder or s3://bucket/prefix (default $KASTALIA_DATA/backups;
-S3 credentials, region and endpoint come from the AWS_* variables), KASTALIA_BACKUP_INTERVAL
-(default 24h) and KASTALIA_BACKUP_KEEP daily,weekly,monthly (default 7,4,12). config.toml takes
-them in a [backup] table as target, interval, keep and recipients. With KASTALIA_BACKUP_SECRET set
-and no server in the data folder, serve restores the newest backup first.";
+/// Hosts Kastalia graphs for accounts, and manages those accounts and their backups.
+#[derive(Debug, Parser)]
+#[command(name = "kastalia-server", bin_name = "kastalia-server", version, after_help = SETTINGS)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+/* === Enums === */
+
+/// The names from before `account` and `backup` had commands of their own still work, unlisted.
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum Command {
+    /// Run the server; the default
+    Serve,
+
+    /// Exit with 0 when the server on this machine is healthy
+    Health,
+
+    /// List, invite and sign in accounts
+    #[command(subcommand)]
+    Account(Account),
+
+    /// Take, list and restore backups
+    Backup {
+        #[command(subcommand)]
+        command: Option<Backup>,
+    },
+
+    #[command(hide = true)]
+    Accounts,
+
+    #[command(hide = true)]
+    Invite(Invite),
+
+    #[command(hide = true)]
+    Pair(Pair),
+
+    #[command(hide = true)]
+    BackupKey,
+
+    #[command(hide = true)]
+    Backups,
+
+    #[command(hide = true)]
+    Restore(Restore),
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum Account {
+    /// List the accounts: id, name and role
+    List,
+
+    /// Print a one-time code that creates an account; it works for 7 days
+    Invite(Invite),
+
+    /// Print a one-time code that signs a device in to an account; it works for 10 minutes
+    Pair(Pair),
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum Backup {
+    /// Take a backup now; the default
+    Create,
+
+    /// List the backups in the target, newest first
+    List,
+
+    /// Restore a backup into an empty data folder; needs KASTALIA_BACKUP_SECRET
+    Restore(Restore),
+
+    /// Print a new backup secret, to keep offline, and its public key
+    Key,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+struct Invite {
+    /// The new account's name
+    #[arg(long, default_value = "", hide_default_value = true)]
+    name: String,
+
+    /// Let the account operate the server
+    #[arg(long)]
+    operator: bool,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+struct Pair {
+    /// The account's id, as `account list` shows it
+    account: String,
+}
+
+#[derive(Args, Debug, PartialEq, Eq)]
+struct Restore {
+    /// The backup's name, as `backup list` shows it; the newest when left out
+    archive: Option<String>,
+}
 
 /* === Private Functions === */
 
 fn main() -> ExitCode {
+    let command = Cli::parse().command.unwrap_or(Command::Serve);
     tracing_subscriber::fmt().with_writer(std::io::stderr).with_target(false).init();
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    match run(&arguments) {
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("kastalia-server: {message}");
@@ -71,23 +156,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(arguments: &[String]) -> Result<(), String> {
+fn run(command: Command) -> Result<(), String> {
     let config = Config::from_env()?;
-    match arguments.first().map(String::as_str) {
-        None | Some("serve") => serve(config),
-        Some("invite") => {
-            let name = flag(arguments, "--name").unwrap_or_default();
-            let operator = arguments.iter().any(|argument| argument == "--operator");
-            print_code(&config, CodeKind::Invite, None, &name, operator, Duration::from_secs(7 * 24 * 60 * 60))
-        }
-        Some("pair") => {
-            let account = arguments.get(1).ok_or("pair needs an account id; see `kastalia-server accounts`")?;
-            let control = control(&config)?;
-            let found = control.account(account).map_err(|error| error.to_string())?;
-            found.filter(|account| !account.disabled).ok_or_else(|| format!("no enabled account {account}"))?;
-            print_code(&config, CodeKind::Pairing, Some(account), "", false, Duration::from_secs(10 * 60))
-        }
-        Some("accounts") => {
+    match command {
+        Command::Serve => serve(config),
+        Command::Health => health(&config),
+        Command::Account(Account::List) | Command::Accounts => {
             for account in control(&config)?.accounts().map_err(|error| error.to_string())? {
                 let role = if account.operator { "operator" } else { "member" };
                 let state = if account.disabled { " (disabled)" } else { "" };
@@ -95,31 +169,36 @@ fn run(arguments: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some("health") => health(&config),
-        Some("backup-key") => {
-            let secret = BackupSecret::generate().map_err(|error| error.to_string())?;
-            println!("Secret (keep offline; restores need it):\n{}\n", secret.encode());
-            println!("Recipient (set as KASTALIA_BACKUP_RECIPIENTS):\n{}", secret.recipient().encode());
-            Ok(())
+        Command::Account(Account::Invite(invite)) | Command::Invite(invite) => {
+            print_code(&config, CodeKind::Invite, None, &invite.name, invite.operator, Duration::from_secs(7 * 24 * 60 * 60))
         }
-        Some("backup") => {
+        Command::Account(Account::Pair(Pair { account })) | Command::Pair(Pair { account }) => {
+            let found = control(&config)?.account(&account).map_err(|error| error.to_string())?;
+            found.filter(|account| !account.disabled).ok_or_else(|| format!("no enabled account {account}"))?;
+            print_code(&config, CodeKind::Pairing, Some(&account), "", false, Duration::from_secs(10 * 60))
+        }
+        Command::Backup { command: None | Some(Backup::Create) } => {
             let settings = backup_settings(&config)?;
             let report = backup::run(settings, &config.data, &config.library).map_err(|error| error.to_string())?;
             println!("{} ({} graphs, {} new files)", report.archive, report.graphs, report.blobs_uploaded);
             Ok(())
         }
-        Some("backups") => {
+        Command::Backup { command: Some(Backup::List) } | Command::Backups => {
             for archive in backup::list(&backup_settings(&config)?.target).map_err(|error| error.to_string())? {
                 println!("{}", archive.name);
             }
             Ok(())
         }
-        Some("restore") => restore(&config, arguments.get(1).map(String::as_str)).map(drop),
-        Some("-h" | "--help" | "help") => {
-            println!("{USAGE}");
+        Command::Backup {
+            command: Some(Backup::Restore(Restore { archive })),
+        }
+        | Command::Restore(Restore { archive }) => restore(&config, archive.as_deref()).map(drop),
+        Command::Backup { command: Some(Backup::Key) } | Command::BackupKey => {
+            let secret = BackupSecret::generate().map_err(|error| error.to_string())?;
+            println!("Secret (keep offline; restores need it):\n{}\n", secret.encode());
+            println!("Recipient (set as KASTALIA_BACKUP_RECIPIENTS):\n{}", secret.recipient().encode());
             Ok(())
         }
-        Some(other) => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
 }
 
@@ -209,10 +288,6 @@ fn print_code(config: &Config, kind: CodeKind, account: Option<&str>, name: &str
     Ok(())
 }
 
-fn flag(arguments: &[String], name: &str) -> Option<String> {
-    arguments.iter().position(|argument| argument == name).and_then(|index| arguments.get(index + 1)).cloned()
-}
-
 /// Asks the local server's health endpoint, with no HTTP client: the image has no shell or curl.
 fn health(config: &Config) -> Result<(), String> {
     let mut address = config.address;
@@ -228,5 +303,34 @@ fn health(config: &Config) -> Result<(), String> {
     match answer.starts_with("HTTP/1.0 200") || answer.starts_with("HTTP/1.1 200") {
         true => Ok(()),
         false => Err(format!("unhealthy: {}", answer.lines().next().unwrap_or("no answer"))),
+    }
+}
+
+/* === Tests === */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn parse(line: &str) -> Option<Command> {
+        Cli::try_parse_from(std::iter::once("kastalia-server").chain(line.split_whitespace())).unwrap().command
+    }
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn earlier_names_still_run() {
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("serve"), Some(Command::Serve));
+        assert_eq!(parse("accounts"), Some(Command::Accounts));
+        assert_eq!(parse("invite --name Ana --operator"), Some(Command::Invite(Invite { name: "Ana".into(), operator: true })));
+        assert_eq!(parse("pair a1"), Some(Command::Pair(Pair { account: "a1".into() })));
+        assert_eq!(parse("backup"), Some(Command::Backup { command: None }));
+        assert_eq!(parse("restore b1"), Some(Command::Restore(Restore { archive: Some("b1".into()) })));
+        assert_eq!(parse("account invite"), Some(Command::Account(Account::Invite(Invite { name: String::new(), operator: false }))));
     }
 }

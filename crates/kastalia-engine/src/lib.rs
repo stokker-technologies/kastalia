@@ -13,7 +13,7 @@
 //!
 //! The graph stays where it lives. In the desktop app it is the app's open workspace, and the
 //! service's calls run on the app's thread through a [`Host`] queue, so an SDK edit is an ordinary
-//! edit in the app, undoable on its own and shown at once. Headless, `kastalia-serve` owns the graph
+//! edit in the app, undoable on its own and shown at once. Headless, `kastalia serve` owns the graph
 //! on a thread of its own.
 
 /* === Modules === */

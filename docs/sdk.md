@@ -9,7 +9,7 @@ language can generate a client from the proto files.
 ```
  Python SDK ─┐                       ┌─ desktop app (GUI thread owns the Workspace)
  Rust SDK  ──┼─ gRPC, loopback ──▶ GraphServer ──▶ host queue ──┤
- grpcurl   ──┘   bearer token                    └─ kastalia-serve (a thread owns the Workspace)
+ grpcurl   ──┘   bearer token                    └─ kastalia serve (a thread owns the Workspace)
 ```
 
 ## Engine and Service
@@ -25,13 +25,13 @@ itself: each call becomes a job on a `Host` queue, and whoever owns the workspac
 - **The app** hosts the service for the graph it has open (`kastalia-gui`'s `service` module). Its
   GUI loop runs each job on its own workspace, then redraws, so an SDK edit shows at once. Switching
   graphs stops the old service and starts a new one. `KASTALIA_NO_SERVICE=1` turns it off.
-- **`kastalia-serve <graph>`** hosts it without the app, on a thread that owns the workspace. Flags:
+- **`kastalia serve <graph>`** hosts it without the app, on a thread that owns the workspace. Flags:
   `--create`, `--read-only`, `--address`, `--token`, `--no-endpoint-file`. It prints the URL and
   stops on Ctrl+C.
 
 Only one process writes a graph: opening it for writing takes `graph.db.lock` (an OS file lock,
 released when the process ends), and a second writer gets `Locked`. So while the app has a graph
-open, a script reaches it through the app's service rather than a second `kastalia-serve`.
+open, a script reaches it through the app's service rather than a second `kastalia serve`.
 `--read-only` opens the database read-only beside a writer and refreshes when SQLite's
 `data_version` moves; it refuses databases that need a migration.
 
@@ -147,7 +147,7 @@ wrap the gRPC codes.
 ## Departures From Dokime
 
 - The service is hosted by the app's own GUI loop, not a separate daemon, because the workspace is
-  single-owner; `kastalia-serve` is the daemon for headless use.
+  single-owner; `kastalia serve` is the daemon for headless use.
 - Discovery is a per-graph endpoint file rather than a fixed port, so several graphs can be served
   at once.
 
@@ -161,7 +161,7 @@ final, so the names live only in `sdk/rust/Cargo.toml`, `sdk/python/pyproject.to
 ## Next Steps
 
 - Plugins calling the service through Harmos operations ([design](plugins.md)); the MCP server is
-  [kastalia-mcp](mcp.md).
+  [`kastalia mcp`](mcp.md).
 - `kastalia-server` serving the API remotely with TLS, OIDC tokens and graph roles.
 - A full-text index for `Search`, which scans every block today (about 30 ms over 20,000 blocks).
 - A settings toggle for the app's service.

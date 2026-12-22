@@ -3,7 +3,7 @@
 // Graph
 //
 // The graph service: reading and editing one open graph from another process. The desktop app
-// serves it for the graph it has open, and `kastalia-serve` serves a graph headless. Every edit is a
+// serves it for the graph it has open, and `kastalia serve` serves a graph headless. Every edit is a
 // graph edit in the workspace's history and change log, attributed to the caller's principal, sent
 // in the `x-kastalia-principal` request header (`agent:sdk` when absent). A local server also
 // requires the `authorization: Bearer <token>` header with the token from its endpoint file.

@@ -30,7 +30,7 @@ Work on a Conventional Commit task branch from `dev`. `mise tasks` lists the ent
 | `mise run dev` | Run it on the showcase graph, rebuilding and restarting when sources change (`--reset` reseeds) |
 | `mise run screenshots` | Photograph the showcase graph in light and dark into `docs/images` |
 | `mise run serve <graph>` | Serve a graph to the SDKs without the app |
-| `mise run sdk:python:test` | Test the Python SDK against `kastalia-serve` |
+| `mise run sdk:python:test` | Test the Python SDK against `kastalia serve` |
 | `mise run package` | Build the installers for this platform into `target/package` |
 
 ### Agent Skills

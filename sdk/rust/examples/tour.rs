@@ -9,7 +9,7 @@
 
 // A tour of the client: builds a small reading list in the graph and reads it back.
 //
-//     kastalia-serve /tmp/tour --create &      # or open the graph in the app
+//     kastalia serve /tmp/tour --create &      # or open the graph in the app
 //     cargo run -p kastalia --example tour -- /tmp/tour
 
 use kastalia::{Client, Outline, Position, Value, properties};

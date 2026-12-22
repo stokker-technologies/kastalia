@@ -10,7 +10,7 @@
 // The graph service that SDKs, agents and the MCP server call, on the server's own listener. Each
 // open graph is attached with a bearer token of its own, written to the endpoint file beside its
 // database, and the token picks the graph a call goes to. `serve_graph` runs a server of its own
-// for one graph, for `kastalia-serve` and tests.
+// for one graph, for `kastalia serve` and tests.
 
 /* === Imports === */
 

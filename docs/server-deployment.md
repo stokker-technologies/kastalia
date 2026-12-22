@@ -357,7 +357,7 @@ The provider must offer what every native app needs, and most do:
 - a **public client** (no secret) with **PKCE**, for the desktop app,
 - **loopback redirect URIs** on any port (`http://127.0.0.1:{port}/callback`, RFC 8252), so the
   app opens the browser and gets the result back,
-- the **device authorization grant** (RFC 8628) for headless clients and `kastalia-mcp --replica`,
+- the **device authorization grant** (RFC 8628) for headless clients and `kastalia mcp --replica`,
   optional but recommended,
 - refresh tokens, so the server can notice a disabled user (below).
 
@@ -396,7 +396,7 @@ graph, and not for E2EE graphs whose keys are lost. So the server backs itself u
   few minutes, so the recovery point is minutes, not a day, without a WAL-shipping tool.
 - **Retention** follows a configurable grandfather-father-son schedule. Backups of E2EE graphs
   are ciphertext and only as useful as the members' keys (or the organization's escrow key).
-- **Restore** is `kastalia-server restore --graph <id> --to <time>` or a whole-deployment restore
+- **Restore** is `kastalia-server backup restore --graph <id> --to <time>` or a whole-deployment restore
   into an empty volume. The nightly workflow restores the latest backup of a seeded test
   deployment into a fresh container and checks that the graphs converge with a client replica.
   A backup that has never been restored does not count.

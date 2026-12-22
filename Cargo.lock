@@ -1734,6 +1734,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -1744,6 +1745,19 @@ checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstyle",
  "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7042,6 +7056,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kastalia-cli"
+version = "0.1.9"
+dependencies = [
+ "clap",
+ "kastalia",
+ "kastalia-engine",
+ "kastalia-import",
+ "kastalia-mcp",
+ "kastalia-registry",
+ "kastalia-runtime",
+ "kastalia-server",
+ "kastalia-typst",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
+ "windows-registry 0.101.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "kastalia-crypto"
 version = "0.1.9"
 dependencies = [
@@ -7150,6 +7185,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "kastalia-bibliography",
+ "kastalia-cli",
  "kastalia-crypto",
  "kastalia-diagram",
  "kastalia-domain",
@@ -7260,7 +7296,6 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -7417,6 +7452,7 @@ name = "kastalia-server"
 version = "0.1.9"
 dependencies = [
  "axum",
+ "clap",
  "flate2",
  "http",
  "kastalia-crypto",

@@ -179,7 +179,7 @@ with kastalia.connect() as graph:
 uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia#subdirectory=sdk/python"
 ```
 
-No app running? `kastalia-serve path/to/graph` serves it headless.
+No app running? `kastalia serve path/to/graph` serves it headless. [Command line →](docs/cli.md)
 [Python SDK →](sdk/python) · [Rust SDK →](sdk/rust)
 
 ## Sync
