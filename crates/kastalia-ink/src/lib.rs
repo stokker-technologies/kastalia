@@ -20,10 +20,13 @@
 //     highlighter amber 14 40.0,60.0,0.50 90.0,62.0,0.50
 //     rectangle red 2.5 10,10 90,50
 //     image blob:9f86d081… 40 30 320 180
+//     text red 16 10,10 200 "The spring"
 //
 // An `image` line places a picture from the graph's blob store, named by the SHA-256 of its bytes,
 // with its left, top, width and height. The `blob:` prefix is the graph's generic way for block text to reference a blob, so garbage
 // collection keeps what a drawing shows.
+//
+// A `text` line places a text box; `text.rs` describes it.
 //
 // The lines after `size` are the drawing's stacking order, bottom first: each item
 // paints over the ones before it. `arrange` moves one up or down that order. Pictures used to be
@@ -39,7 +42,11 @@
 
 /* === Modules === */
 
+mod text;
+
 /* === Re-Exports === */
+
+pub use text::TextBox;
 
 /* === Imports === */
 
@@ -143,6 +150,7 @@ pub enum Item {
     Picture(Picture),
     Stroke(Stroke),
     Shape(Shape),
+    Text(TextBox),
 }
 
 /// A move along a drawing's stacking order, with the keys Inkscape gives it.
@@ -178,7 +186,7 @@ pub enum ShapeKind {
     Arrow,
 }
 
-/// The colours of strokes and shapes, named so they follow the theme.
+/// The colours of strokes, shapes and text, named so they follow the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Colour {
     Ink,
@@ -242,6 +250,7 @@ impl Drawing {
                     }
                 }
                 Some("image") => Picture::parse(words).map(|picture| drawing.items.push(Item::Picture(picture))).is_some(),
+                Some("text") => TextBox::parse(line).map(|text| drawing.items.push(Item::Text(text))).is_some(),
                 Some(name) => Item::parse_ink(name, words).map(|item| drawing.items.push(item)).is_some(),
                 None => true,
             };
@@ -277,6 +286,7 @@ impl Drawing {
                 Item::Picture(picture) => picture.write(&mut body),
                 Item::Stroke(stroke) => stroke.write(&mut body),
                 Item::Shape(shape) => shape.write(&mut body),
+                Item::Text(text) => text.write(&mut body),
             }
         }
         body
@@ -291,7 +301,7 @@ impl Drawing {
     pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
         self.items.iter().filter_map(|item| match item {
             Item::Picture(picture) => Some(picture),
-            Item::Stroke(_) | Item::Shape(_) => None,
+            Item::Stroke(_) | Item::Shape(_) | Item::Text(_) => None,
         })
     }
 
@@ -299,7 +309,7 @@ impl Drawing {
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
         self.items.iter().filter_map(|item| match item {
             Item::Stroke(stroke) => Some(stroke),
-            Item::Picture(_) | Item::Shape(_) => None,
+            Item::Picture(_) | Item::Shape(_) | Item::Text(_) => None,
         })
     }
 
@@ -317,7 +327,7 @@ impl Drawing {
         layers
     }
 
-    /// Removes the strokes and shapes within `radius` of `at` and reports whether any were removed.
+    /// Removes the strokes, shapes and text boxes within `radius` of `at` and reports whether any were removed.
     pub fn erase(&mut self, at: Point, radius: f32) -> bool {
         let before = self.items.len();
         self.items.retain(|item| !item.ink_touches(at, radius));
@@ -325,7 +335,7 @@ impl Drawing {
     }
 
     /// The topmost item at `(x, y)`, as an index into `items`: a picture under the point, or a
-    /// stroke or shape that passes within `reach` of it.
+    /// stroke, shape or text box within `reach` of it.
     pub fn item_at(&self, x: f32, y: f32, reach: f32) -> Option<usize> {
         let at = Point { x, y, pressure: 0.5 };
         self.items.iter().rposition(|item| match item {
@@ -421,6 +431,7 @@ impl Item {
             Self::Picture(_) => None,
             Self::Stroke(stroke) => Some((vec![outline(stroke)], stroke.colour, stroke.tool.alpha())),
             Self::Shape(shape) => Some((shape.contours(), shape.colour, 1.)),
+            Self::Text(text) => Some((text.contours(), text.colour, 1.)),
         }
     }
 
@@ -429,10 +440,11 @@ impl Item {
             Self::Picture(_) => false,
             Self::Stroke(stroke) => stroke.touches(at, radius),
             Self::Shape(shape) => shape.touches(at, radius),
+            Self::Text(text) => text.touches(at, radius),
         }
     }
 
-    /// The left, top, right and bottom of what the item paints.
+    /// The left, top, right and bottom of what the item paints, or of a text box's whole box.
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         match self {
             Self::Picture(picture) => (picture.x, picture.y, picture.x + picture.width, picture.y + picture.height),
@@ -443,6 +455,7 @@ impl Item {
                 .fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(left, top, right, bottom), (x, y)| {
                     (left.min(x), top.min(y), right.max(x), bottom.max(y))
                 }),
+            Self::Text(text) => text.bounds(),
             Self::Stroke(stroke) => {
                 let radius = stroke.max_radius();
                 stroke.points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(left, top, right, bottom), point| {
@@ -465,6 +478,7 @@ impl Item {
                     *y = coordinate(*y as f64 + dy as f64);
                 }
             }
+            Self::Text(text) => text.translate(dx, dy),
             Self::Stroke(stroke) => {
                 for point in &mut stroke.points {
                     point.x += dx;
@@ -800,7 +814,7 @@ impl Colour {
     }
 }
 
-/// A layer to paint in an export, either a picture or a run of strokes and shapes.
+/// A layer to paint in an export, either a picture or a run of strokes, shapes and text.
 #[derive(Debug, PartialEq)]
 pub enum Layer<'a> {
     Picture(&'a Picture),
@@ -880,7 +894,7 @@ pub fn png(
                 let at = transform.pre_translate(placed.x, placed.y).pre_scale(sx, sy);
                 pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, None);
             }
-            Item::Stroke(_) | Item::Shape(_) => {
+            Item::Stroke(_) | Item::Shape(_) | Item::Text(_) => {
                 let (contours, tint, alpha) = item.contours()?;
                 let mut path = PathBuilder::new();
                 for polygon in contours {
@@ -939,7 +953,7 @@ pub fn svg_document(
                     BASE64.encode(bytes),
                 );
             }
-            Item::Stroke(_) | Item::Shape(_) => write_ink(&mut out, item, &colour),
+            Item::Stroke(_) | Item::Shape(_) | Item::Text(_) => write_ink(&mut out, item, &colour),
         }
     }
     out.push_str("</svg>");

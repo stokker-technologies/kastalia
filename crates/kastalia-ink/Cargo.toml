@@ -10,7 +10,7 @@
 
 [package]
 name = "kastalia-ink"
-description = "Handwritten drawings in Kastalia blocks: the stroke format, smooth pressure-aware outlines, erasing, PNG and SVG."
+description = "Handwritten drawings in Kastalia blocks: strokes, shapes and text boxes, their outlines, erasing, PNG and SVG."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,6 +29,13 @@ publish.workspace = true
 base64 = { workspace = true }
 image = { workspace = true }
 tiny-skia = { workspace = true }
+
+# Text Boxes
+fontdb = { workspace = true }
+rustybuzz = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-linebreak = { workspace = true }
+unicode-segmentation = { workspace = true }
 
 # === Build Dependencies === #
 

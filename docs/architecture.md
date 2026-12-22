@@ -17,7 +17,7 @@ Kastalia is twenty-seven crates with dependencies pointing down the list, plus t
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
 | `kastalia-spell` | Spell checking: which words of a block are prose, Hunspell dictionaries read with spellbook (English bundled, others downloaded on request), guesses, autocorrect and the personal word list |
 | `kastalia-math` | Typesetting `$math$` formulas with Typst into cached coverage masks, with the bundled New Computer Modern Math font |
-| `kastalia-ink` | ```` ```drawing ```` blocks and image annotations: the stroke and shape format, pressure-aware outlines, erasing, PNG and SVG |
+| `kastalia-ink` | ```` ```drawing ```` blocks and image annotations: the stroke, shape and text box format, pressure-aware outlines, text layout, erasing, PNG and SVG |
 | `kastalia-export` | Writing a page as a Typst document and exporting it to PDF or PDF/A-2b with bundled fonts |
 | `kastalia-registry` | The graph list and graph folders: names, paths, the default graph, optional remotes with secrets in the system keychain, moving and trashing graphs |
 | `kastalia-runtime` | The `Workspace`, which composes Harmos managed state with the store and the blob store |
@@ -303,9 +303,11 @@ one from its handles, and choosing a colour colours the selected stroke or shape
 
 A text box is a line such as `text red 16 10,10 200 "The spring"`: its colour, text size, top left
 corner, width and text, with escapes that keep it on one line and inside the fence. `TextBox::lines`
-wraps it with the bundled Roboto, so the app, which paints those lines with its own text system, and
-the PNG, SVG and PDF exports, which fill glyph outlines and need no font, break them alike. The text
-tool types in place in a field over the canvas; ending it stores one edit.
+wraps it with the bundled Roboto by the rule of gpui-kit's text fields, so the app, which paints those
+lines with its own text system, and the PNG, SVG and PDF exports, which fill glyph outlines and need
+no font, break them alike. A character Roboto lacks, such as a Greek letter, comes from an installed
+font, so it can look different on another machine. The text tool types in place in a field over the
+canvas; ending it stores one edit.
 
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are
