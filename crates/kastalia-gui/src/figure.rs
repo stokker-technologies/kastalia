@@ -19,8 +19,9 @@
 //
 // A figure, a diagram, a drawing or an image, also sits left, centred or right across its column.
 // The block's `align` property holds that as a Typst alignment (see `kastalia_domain::layout`),
-// centred when it has none, so PDF export places it the same way. The Align tool on its hover
-// toolbar and its editing toolbar sets it; a gallery of images is placed as one, by its first block.
+// by default centred for a diagram or drawing and left for an image, so PDF export places it the
+// same way. The Align tool on its hover toolbar and its editing toolbar sets it; a gallery of images
+// is placed as one, by its first block.
 
 /* === Modules === */
 

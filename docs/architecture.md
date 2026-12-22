@@ -275,7 +275,8 @@ reads and rewrites these entries on the text alone, without running D2 in the ap
 and `kastalia_diagram::starter` holds the syntax guide the code box's Help shows. The code box's
 toolbar never writes into the source: what D2 can say is written in D2, and the bar holds only what
 the code cannot, such as where the figure sits across its column (the block's `align` property, a
-Typst alignment that PDF export applies with `#align(..)`, centred by default).
+Typst alignment that PDF export applies with `#align(..)`; by default diagrams and drawings are
+centred and images are on the left).
 
 ## Drawings
 
