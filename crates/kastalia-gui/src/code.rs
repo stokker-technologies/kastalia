@@ -41,8 +41,9 @@ use kastalia_domain::markup::fence;
 
 /* === Constants === */
 
-/// The fewest lines the box shows; past them it grows with its code.
-const MIN_LINES: usize = 2;
+/// The fewest lines the box shows: one, so a one-line fence such as a file block's is one line
+/// tall; past it the box grows with its code.
+const MIN_LINES: usize = 1;
 
 /// The editor's own vertical padding, in pixels.
 const PADDING: f32 = 16.;
