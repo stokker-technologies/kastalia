@@ -435,11 +435,20 @@ pub(crate) fn install_pending() -> bool {
     }
 }
 
-/// Whether this machine, or the organization pack it was installed with, turned updates off.
+/// Whether this machine turned updates off, or this build has no update feed.
 pub(crate) fn turned_off() -> bool {
-    let machine =
-        std::env::var(SWITCH).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"));
-    machine || crate::pack::update_policy().mode == crate::pack::UpdateMode::Disabled
+    switched_off() || no_feed()
+}
+
+/// Whether `KASTALIA_UPDATES` turned updates off for this machine.
+fn switched_off() -> bool {
+    std::env::var(SWITCH).is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
+}
+
+/// Whether the organization pack says this build has no feed and none is named where it runs.
+fn no_feed() -> bool {
+    let named = std::env::var(FEED_VARIABLE).is_ok_and(|value| !value.trim().is_empty());
+    !named && crate::pack::update_policy().feed.as_deref().is_some_and(|feed| feed.trim() == crate::pack::NO_FEED)
 }
 
 /// The feed to ask: `KASTALIA_UPDATE_FEED`, the setting, the organization pack's, the feed this
@@ -461,11 +470,9 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
     let page = crate::settings_dialog::page("Updates");
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     if turned_off() {
-        let by = match crate::pack::update_policy().mode {
-            crate::pack::UpdateMode::Disabled => {
-                "Updates are turned off for this build; whoever installed it delivers new versions.".to_owned()
-            }
-            _ => format!("Updates are turned off on this computer by {SWITCH}."),
+        let by = match switched_off() {
+            true => format!("Updates are turned off on this computer by {SWITCH}."),
+            false => "This build has no update feed; whoever installed it delivers new versions.".to_owned(),
         };
         let off = Row::text(version).description(by).keywords(["updates"]);
         return page.group(SettingGroup::new().item(off.item()));

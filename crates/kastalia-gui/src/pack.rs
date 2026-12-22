@@ -56,6 +56,10 @@ const EMBEDDED: &[(&str, &[u8])] = &[
     ("logos/contained-on-dark.svg", include_bytes!("../../../assets/organization/logos/contained-on-dark.svg")),
 ];
 
+/// The `feed` of a build that has no update feed of its own, such as one an organization branded
+/// without running a feed: it never checks, because the project's releases would replace it.
+pub const NO_FEED: &str = "none";
+
 /// The largest font file a pack may bring, so a wrong path cannot load a huge file into the text system.
 const FONT_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -92,6 +96,7 @@ struct Inner {
     // The policy the pack read; the running app reads the installed one through `policy`.
     #[cfg_attr(not(test), allow(dead_code))]
     updates: UpdatePolicy,
+    servers: Vec<ServerPreset>,
     problems: Vec<String>,
 }
 
@@ -106,6 +111,26 @@ pub struct Organization {
 
     #[serde(default)]
     pub website: Option<String>,
+}
+
+/// A server the pack suggests in Add Server, such as the organization's own. A preset only fills in
+/// the address; signing in works as for any server.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServerPreset {
+    /// The name Add Server shows.
+    pub name: String,
+
+    /// The server's address, as typed in Add Server.
+    pub url: String,
+
+    /// One sentence under the name.
+    #[serde(default)]
+    pub description: Option<String>,
+
+    /// Whether Add Server opens with this address filled in; the first such preset wins.
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// The font families interface, heading and code text use.
@@ -126,14 +151,15 @@ pub struct Radii {
     pub lg: f32,
 }
 
-/// How this build updates, as the pack sets it.
+/// Where this build's updates come from and how they start, as the pack sets it. The pack sets
+/// defaults only; forbidding updates or locking the choice is the organization policy's job.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatePolicy {
     #[serde(default)]
     pub mode: UpdateMode,
 
-    /// The release feed, when not the project's own.
+    /// The release feed, when not the project's own; [`NO_FEED`] for a build that has none.
     #[serde(default)]
     pub feed: Option<String>,
 }
@@ -150,6 +176,9 @@ struct Manifest {
 
     #[serde(default)]
     updates: Option<UpdatePolicy>,
+
+    #[serde(default)]
+    servers: Vec<ServerPreset>,
 
     // Read by the packaging script only; declared so the app accepts it.
     #[serde(default)]
@@ -256,9 +285,6 @@ pub enum UpdateMode {
 
     /// Checks only when asked.
     Manual,
-
-    /// Never checks or installs updates.
-    Disabled,
 }
 
 /* === Traits === */
@@ -338,6 +364,17 @@ impl Pack {
             base: radius(theme.corner_radii.base, fallback_theme.corner_radii.base),
             lg: radius(theme.corner_radii.lg, fallback_theme.corner_radii.lg),
         };
+        let servers = manifest
+            .servers
+            .into_iter()
+            .filter(|server| {
+                let named = !server.name.trim().is_empty() && !server.url.trim().is_empty();
+                if !named {
+                    problems.push(format!("{}: a server preset needs a name and a url", source.show(MANIFEST)));
+                }
+                named
+            })
+            .collect();
         Self(Arc::new(Inner {
             root: root.map(Path::to_path_buf),
             name: name.into(),
@@ -353,6 +390,7 @@ impl Pack {
             fonts,
             radii,
             updates: manifest.updates.unwrap_or_default(),
+            servers,
             problems,
         }))
     }
@@ -391,6 +429,16 @@ impl Pack {
     /// Corner radii of controls.
     pub fn radii(&self) -> Radii {
         self.0.radii
+    }
+
+    /// The servers Add Server suggests, in the pack's order.
+    pub fn servers(&self) -> &[ServerPreset] {
+        &self.0.servers
+    }
+
+    /// The preset Add Server opens with, if one is marked `default`.
+    pub fn default_server(&self) -> Option<&ServerPreset> {
+        self.0.servers.iter().find(|server| server.default)
     }
 
     /// How this build updates.
@@ -689,6 +737,7 @@ mod tests {
         assert_eq!(pack.radii(), Radii { base: 2., lg: 2. });
         assert_eq!(pack.updates(), &UpdatePolicy { mode: UpdateMode::Automatic, feed: None });
         assert!(pack.icon().is_none(), "the compiled-in icon is baked into the executable instead");
+        assert!(pack.servers().is_empty(), "the default pack suggests no server");
     }
 
     #[::core::prelude::v1::test]
@@ -713,7 +762,9 @@ mod tests {
              [theme]\nlight = \"themes/day.toml\"\ndark = \"themes/missing.toml\"\n\
              [theme.fonts]\nmono = \"Iosevka\"\nfiles = [\"fonts/missing.ttf\", \"fonts/readme.txt\"]\n\
              [theme.corner_radii]\nbase = 6\nlg = 400\n\
-             [updates]\nmode = \"disabled\"\nfeed = \"https://example.com/latest.json\"\n",
+             [updates]\nmode = \"manual\"\nfeed = \"https://example.com/latest.json\"\n\
+             [[servers]]\nname = \"Lab Sync\"\nurl = \"sync.example.com\"\ndescription = \"The lab's graphs.\"\ndefault = true\n\
+             [[servers]]\nname = \"\"\nurl = \"nameless.example.com\"\n",
         )
         .unwrap();
         std::fs::write(path.join("themes/day.toml"), "name = \"Day\"\n[colors]\naccent = \"#ff0000\"\n").unwrap();
@@ -735,10 +786,13 @@ mod tests {
         assert_eq!(pack.families().mono, "Iosevka");
         assert_eq!(pack.families().sans, theme::SANS, "an unnamed family falls back");
         assert_eq!(pack.radii(), Radii { base: 6., lg: 2. }, "an absurd radius falls back");
-        assert_eq!(pack.updates().mode, UpdateMode::Disabled);
+        assert_eq!(pack.updates().mode, UpdateMode::Manual);
         assert_eq!(pack.updates().feed.as_deref(), Some("https://example.com/latest.json"));
         // The broken theme, the missing theme, the missing logo, the missing font and the font that is not one.
-        assert_eq!(pack.problems().len(), 5, "{:?}", pack.problems());
+        assert_eq!(pack.servers().len(), 1, "a preset without a name is dropped");
+        assert_eq!(pack.default_server().map(|server| server.url.as_str()), Some("sync.example.com"));
+        // ... and the nameless server preset.
+        assert_eq!(pack.problems().len(), 6, "{:?}", pack.problems());
     }
 
     #[::core::prelude::v1::test]

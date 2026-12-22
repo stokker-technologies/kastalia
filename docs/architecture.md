@@ -665,7 +665,8 @@ default one names Kastalia and the project.
 | `[theme] light`, `dark` | The themes the System choice follows, also what `base` names in theme files |
 | `[theme.fonts] sans`, `serif`, `mono`, `files` | Families for interface and block text, headings and names, and code; `files` registers the pack's faces. Roboto, Roboto Slab and Roboto Mono are built in |
 | `[theme.corner_radii] base`, `lg` | Control and card radii in pixels, 0 to 24 |
-| `[updates] mode`, `feed` | `automatic`, `manual` or `disabled`, and the release feed (see [Updates](updates.md)) |
+| `[updates] mode`, `feed` | Defaults: `automatic` or `manual`, and the release feed or `"none"` (see [Updates](updates.md)) |
+| `[[servers]] name`, `url`, `description`, `default` | Servers Add Server suggests; a click fills in the address, and `default` opens the dialog with it. Signing in still takes a code or another device's approval |
 | `[installer] header_image`, `sidebar_image` | BMP images for the Windows setup's header (150 x 57) and Welcome and Finish pages (164 x 314) |
 
 `pack::locate` takes `KASTALIA_ORGANIZATION`, else the first folder with an `organization.toml`
@@ -691,10 +692,16 @@ links), copies it to `target/organization/pack` and makes the app icons from its
 `tools/scripts/icons.py`. The build then takes the pack's label as the product name of every
 installer and of the Windows executable's version resource, its organization as the publisher and
 company, its icons everywhere the default ones go, and its installer images in the Windows setup.
-A branded pack that does not set `[updates] mode` ships with `mode = "disabled"`, because the
-project's releases would replace the organization's build with the default one; an organization
-that runs its own feed sets `mode` and `feed`, and signs its releases with its own key through
+A branded pack that names no `[updates] feed` ships with `feed = "none"`, no update feed at all,
+because the project's releases would replace the organization's build with the default one; an
+organization that runs its own feed names it, and signs its releases with its own key through
 `KASTALIA_UPDATE_KEY` at build time.
+
+The pack only ships things and sets defaults; it enforces nothing. What an organization enforces
+(plugin allowlists, allowed servers, locked settings) is the organization policy's job, an
+administrator-only file described in [Organization Policy](policy.md). Settings hold the person's
+choices within that policy. Policy wins, then the person's settings, then the pack, then the
+built-in defaults.
 
 Installers own the installed pack, so reinstalling or updating restores the shipped files; themes
 meant to survive updates belong in the settings folder's `themes`.

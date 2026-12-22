@@ -133,8 +133,9 @@ From strongest to weakest:
 `KASTALIA_UPDATES=off` turns updates off for a machine, for managed installs: no automatic checks,
 and the Settings section says why. The organization pack's `[updates] mode` sets the build's
 default: `automatic` and `manual` decide whether `automatic` starts on or off for people who have
-not chosen, and `disabled` turns updates off like `KASTALIA_UPDATES=off`, for builds an
-organization delivers itself.
+not chosen. Its `feed = "none"` marks a build with no update feed, such as one an organization
+branded without running a feed; it never checks unless `KASTALIA_UPDATE_FEED` names one. Only an
+[organization policy](policy.md) can forbid updates or lock the choice.
 
 ```toml
 [updates]

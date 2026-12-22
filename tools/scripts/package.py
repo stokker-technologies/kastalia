@@ -18,8 +18,8 @@ whats-new/ beside the app. Outputs land in target/package as <name>-<version>-<o
 The organization pack is assets/organization unless --organization names another. Another pack
 brands the build: its label names the app, the installers and the Windows executable, its
 organization is the publisher, its artwork becomes every app icon and its installer images
-decorate the Windows setup. A pack that does not set `[updates] mode` ships with updates
-disabled, so the project's releases never replace the organization's build.
+decorate the Windows setup. A pack that names no `[updates] feed` ships with `feed = "none"`, no
+update feed at all, so the project's releases never replace the organization's build.
 """
 
 # === Imports === #
@@ -124,9 +124,6 @@ class Pack:
         for key, image in pack.installer_images().items():
             if pack.file(image).read_bytes()[:2] != b"BM":
                 raise SystemExit(f"error: installer.{key} must be a BMP image: {image}")
-        updates = manifest.get("updates", {})
-        if branded and "updates" in manifest and "mode" not in updates:
-            raise SystemExit(f"error: {path} sets [updates] without a mode; set mode to automatic, manual or disabled")
         return pack
 
     @property
@@ -163,15 +160,21 @@ class Pack:
         return path
 
     def stage(self) -> None:
-        """Copy the pack to where the installers take it from. A branded pack that does not set an
-        update mode gets updates disabled."""
+        """Copy the pack to where the installers take it from. A branded pack that names no update
+        feed gets `feed = "none"`."""
         shutil.rmtree(BRANDING, ignore_errors=True)
         shutil.copytree(self.root, STAGED)
-        if self.branded and "updates" not in self.manifest:
+        updates = self.manifest.get("updates", {})
+        if self.branded and not updates.get("feed"):
             manifest = STAGED / "organization.toml"
             text = manifest.read_text(encoding="utf-8").rstrip("\n")
-            note = "# Added by `mise run package`: this build does not take the project's own releases."
-            manifest.write_text(f'{text}\n\n{note}\n[updates]\nmode = "disabled"\n', encoding="utf-8")
+            note = "# Added by `mise run package`: this build has no update feed, so the project's releases never replace it."
+            if "updates" in self.manifest:
+                # Inside the Existing Table: TOML Allows a Table Only Once.
+                text = text.replace("[updates]", f'[updates]\n{note}\nfeed = "none"', 1)
+                manifest.write_text(text + "\n", encoding="utf-8")
+            else:
+                manifest.write_text(f'{text}\n\n{note}\n[updates]\nfeed = "none"\n', encoding="utf-8")
         if self.branded:
             icons = BRANDING / "icons"
             run(["uv", "run", "--script", "tools/scripts/icons.py", "--source", str(self.file(self.artwork)), "--output", str(icons)])

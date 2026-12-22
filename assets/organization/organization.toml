@@ -62,13 +62,23 @@ mono = "Roboto Mono"
 base = 2
 lg = 2
 
-# How this build updates. `automatic` checks and stages releases in the background, `manual` only
-# checks when asked, and `disabled` never checks, for builds an IT department deploys. A person's
-# own setting wins over `automatic` and `manual`; nothing turns `disabled` back on. `feed` names the
-# release feed when it is not the project's own; `KASTALIA_UPDATE_FEED` and Settings win over it.
+# Where this build's updates come from and how they start. These are defaults: a person's own
+# setting wins, and only an organization policy can forbid updates or lock the choice. `mode`
+# `automatic` checks and stages releases in the background, `manual` checks only when asked. `feed`
+# names the release feed when it is not the project's own, or `"none"` for a build without one;
+# `KASTALIA_UPDATE_FEED` and Settings win over it.
 [updates]
 mode = "automatic"
 # feed = "https://updates.example.com/kastalia/latest.json"
+
+# Servers Add Server suggests, such as the organization's own sync server. A preset only fills in
+# the address; people still sign in with a code or another device's approval. `default = true`
+# opens Add Server with that address filled in.
+# [[servers]]
+# name = "Example Sync"
+# url = "sync.example.com"
+# description = "Your team's graphs, synced and backed up."
+# default = true
 
 # Installer artwork, Windows setup only: BMP images for the page header (150 x 57 px) and the
 # Welcome and Finish pages (164 x 314 px).
