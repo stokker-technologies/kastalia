@@ -4744,4 +4744,74 @@ pub(crate) mod tests {
             })
         });
     }
+
+    #[gpui_kit::test]
+    fn images_are_annotated_without_changing_the_file(cx: &mut TestAppContext) {
+        use kastalia_domain::file_block;
+        use kastalia_ink::{Drawing, Point};
+        let (window, outliner) = open(cx);
+        let (page, blocks) = outline_page(&outliner, "Pictures", &["above"], "", cx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(400, 40, image::Rgba([255, 255, 255, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let picture = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.open(page, window, cx)));
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.edit(blocks[0], Caret::End, window, cx)));
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
+        act(window, cx, |window, cx| window.press(&secondary("v"), cx));
+        let (block, file) = outliner.read_with(cx, |this, _| {
+            this.workspace
+                .read(|graph| graph.visible_nodes().find_map(|(&id, node)| Some((id, file_block::file_of(node)?.clone()))).unwrap())
+        });
+        let content = |cx: &mut TestAppContext| {
+            outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
+        };
+        let plain = content(cx);
+        let drawn = |cx: &mut TestAppContext| file_block::annotations(&content(cx)).and_then(|body| Drawing::overlay(&body));
+
+        // Annotate Opens the Image on the Board, and Opening Alone Changes Nothing.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, window, cx)));
+        assert_eq!(content(cx), plain);
+        let at = |x: f32, y: f32| Point { x, y, pressure: 0.5 };
+        outliner.update(cx, |this, cx| {
+            assert!(this.sketch.as_ref().is_some_and(|sketch| sketch.board.is_some()));
+            this.sketch_press(at(20., 20.), cx);
+            this.sketch_drag(at(120., 30.), px(0.), cx);
+            this.sketch_release(cx);
+        });
+        let annotations = drawn(cx).expect("the stroke is stored on the file block");
+        assert_eq!((annotations.width, annotations.height), (400., 40.), "the canvas is the image, however small");
+        assert_eq!(annotations.items.len(), 1);
+        outliner.read_with(cx, |this, _| {
+            assert!(this.workspace.blobs().has(&file.hash).unwrap());
+            assert_eq!(this.workspace.read(|graph| file_block::file_of(graph.node(block).unwrap()).cloned()), Some(file.clone()));
+            assert!(this.annotations(block).is_some());
+        });
+
+        // A Caption Keeps Them, an Image on the Clipboard Is Not Placed Among Them, and Escape Closes the Board.
+        outliner.update(cx, |this, cx| {
+            this.describe_file(block, "valley.png", "The valley", cx);
+            assert!(!this.paste_picture(cx));
+        });
+        assert_eq!(drawn(cx), Some(annotations.clone()));
+        act(window, cx, |window, cx| window.press("escape", cx));
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_none(), "annotations have no place but the board"));
+
+        // Removing Them Leaves the Image and Its Caption, and Undo Brings Them Back.
+        outliner.update(cx, |this, cx| this.remove_annotations(block, cx));
+        assert_eq!(content(cx), file_block::fence_with(&file.hash, "The valley"));
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(drawn(cx), Some(annotations));
+
+        // Undo While Annotating Takes Back a Stroke and Keeps the Board Open.
+        act(window, cx, |window, cx| outliner.update(cx, |this, cx| this.annotate_image(block, window, cx)));
+        outliner.update(cx, |this, cx| {
+            this.sketch_press(at(200., 10.), cx);
+            this.sketch_drag(at(300., 30.), px(0.), cx);
+            this.sketch_release(cx);
+        });
+        assert_eq!(drawn(cx).unwrap().items.len(), 2);
+        act(window, cx, |window, cx| window.dispatch_action(Box::new(super::UndoEdit), cx));
+        assert_eq!(drawn(cx).unwrap().items.len(), 1);
+        outliner.read_with(cx, |this, _| assert!(this.sketch.is_some()));
+    }
 }

@@ -41,6 +41,8 @@ use gpui_kit::*;
 // Local Imports
 use crate::app::{Outliner, key};
 use crate::components::{HoverTools, INDENT, Masonry, TEXT_OFFSET, Tile, ToolButton, h_stack, icon, indent_guides, v_stack};
+use crate::drawing::paint_annotations;
+use crate::figure::figure_menu;
 use crate::problem::{Fix, Problem};
 use crate::theme::{mono_family, ui, zoom};
 use kastalia_domain::layout::Align;
@@ -100,6 +102,16 @@ enum Holder {
 /* === Traits === */
 
 /* === Implementations === */
+
+impl Holder {
+    /// The file block, when one holds the file.
+    fn block(self) -> Option<NodeId> {
+        match self {
+            Self::Block(block) => Some(block),
+            Self::Row(_) => None,
+        }
+    }
+}
 
 impl Attachments {
     /// Where the masonry led by `block` and shown in the embed `host` keeps its laid-out width.
@@ -281,6 +293,7 @@ impl Outliner {
         let (opened, menu) = (file.clone(), file.clone());
         let outliner = cx.entity().downgrade();
         let editable = !self.reader;
+        let annotated = holder.block().is_some_and(|block| self.annotations(block).is_some());
         let video = matches!(holder, Holder::Block(_)) && crate::media::video(file);
         let duration = video.then(|| self.media.read(cx).duration_label(file)).flatten();
         h_stack()
@@ -343,7 +356,7 @@ impl Outliner {
                     _ => this.open_file(&opened, cx),
                 }
             }))
-            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu, editable))
+            .context_menu(move |popup, _, _| file_menu(popup, &outliner, holder, &menu, editable, annotated))
     }
 
     /// One file as a tile: an image above its name, any other file as its name alone. An image's
@@ -355,7 +368,10 @@ impl Outliner {
         let path = self.workspace.blobs().local_path(&file.hash).ok();
         let image = shows_as_image(&file);
         let id = file.id;
-        let selected = matches!(holder, Holder::Block(block) if self.selected_now.contains(&block));
+        let block = holder.block();
+        let selected = block.is_some_and(|block| self.selected_now.contains(&block));
+        let inked = block.filter(|_| image).and_then(|block| self.annotations(block));
+        let annotated = inked.is_some();
         let (copied, image_menu) = (file.clone(), file.clone());
         let image_outliner = cx.entity().downgrade();
         let editable = !self.reader;
@@ -376,15 +392,30 @@ impl Outliner {
             }
         };
         let align_tool = placed.filter(|_| editable).map(|block| self.figure_align_button(block, cx));
+        // Download Saves the Original File; an Annotated Image Also Exports as It Shows.
+        let export = match block.filter(|_| annotated) {
+            Some(block) => self.image_export_button(block, file.clone(), cx),
+            None => {
+                let downloaded = file.clone();
+                ToolButton::new("download", "download")
+                    .tooltip("Download")
+                    .on_click(cx.listener(move |this, _, _, cx| this.download_file(&downloaded, cx)))
+                    .into_any_element()
+            }
+        };
+        let annotate = block.filter(|_| !self.read_only()).map(|block| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                cx.stop_propagation();
+                this.annotate_image(block, window, cx);
+            })
+        });
         let picture = path.filter(|_| image && pixels.is_some()).map(|path| {
-            let (expanded, downloaded) = (copied.clone(), copied.clone());
-            let copy =
-                cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| this.copy_file(&copied, cx));
-            let expand = cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
-                this.expand_image(expanded.clone(), window, cx)
+            let expanded = copied.clone();
+            let copy = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.copy_image(block, &copied, cx);
             });
-            let download = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                this.download_file(&downloaded, cx)
+            let expand = cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+                this.expand_image(block, expanded.clone(), window, cx)
             });
             move |column: f32| {
                 let (width, height) = fitted(column);
@@ -397,25 +428,29 @@ impl Outliner {
                         HoverTools::new(
                             SharedString::from(format!("image-tools-{id}")),
                             // An Image With an Id Keeps Its Frame Between Renders, So an Animated GIF Plays.
-                            img(path)
-                                .id(SharedString::from(format!("picture-{id}")))
+                            div()
+                                .relative()
                                 .w(px(width))
                                 .h(px(height))
-                                .object_fit(ObjectFit::Contain),
+                                .child(
+                                    img(path)
+                                        .id(SharedString::from(format!("picture-{id}")))
+                                        .w(px(width))
+                                        .h(px(height))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .children(inked.map(|inked| paint_annotations(inked, palette))),
                         )
                         .copy("Copy Image", copy)
                         .expand("Expand", expand)
-                        .export(ToolButton::new("download", "download").tooltip("Download").on_click(download))
-                        .when_some(align_tool, |tools, align| tools.align(align)),
+                        .export(export)
+                        .when_some(align_tool, |tools, align| tools.align(align))
+                        .when_some(annotate, |tools, annotate| tools.annotate(annotate)),
                     )
-                    .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu, editable))
+                    .context_menu(move |popup, _, _| file_menu(popup, &image_outliner, holder, &image_menu, editable, annotated))
             }
         });
         let shows_picture = picture.is_some();
-        let block = match holder {
-            Holder::Block(block) => Some(block),
-            Holder::Row(_) => None,
-        };
         let described = block.and_then(|block| {
             self.workspace.read(|graph| graph.node(block).and_then(|node| file_block::caption(&node.content).map(str::to_owned)))
         });
@@ -458,6 +493,27 @@ impl Outliner {
                 .into_any_element()
         };
         Tile::sized(tile, move |column| if shows_picture { fitted(column).1 + caption + caption_line } else { caption + caption_line })
+    }
+
+    /// The Export tool of the annotated image `file` in `block`: the original file, or the image as
+    /// it shows in each format a figure exports to.
+    fn image_export_button(&self, block: NodeId, file: File, cx: &mut Context<Self>) -> AnyElement {
+        let outliner = cx.entity().downgrade();
+        crate::components::menu_tool(
+            "export-image",
+            "download",
+            "Export",
+            move |menu, _, _| {
+                let (original, file) = (outliner.clone(), file.clone());
+                let menu = menu
+                    .item(PopupMenuItem::new("Download Original").on_click(move |_, _, cx| {
+                        original.update(cx, |this, cx| this.download_file(&file, cx)).ok();
+                    }))
+                    .separator();
+                figure_menu(menu, block, outliner.clone())
+            },
+            cx,
+        )
     }
 
     /// Removes a shown file: deletes its file block, or detaches a file row from its block.
@@ -550,23 +606,34 @@ fn shows_as_image(file: &File) -> bool {
     file.media_type().starts_with("image/") && file.media_type() != "image/svg+xml"
 }
 
-/// A file's right-click menu: Expand for images, then Open, Download, Copy Image for images, for a
+/// A file's right-click menu: Expand and, in a file block, Annotate for images, then Open, Download, Copy Image for images, for a
 /// file block Edit Name and Caption, Indent and Outdent, and Delete, which deletes a file block or
 /// detaches a file row.
-fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File, editable: bool) -> PopupMenu {
+///
+/// An `annotated` image also offers its exports and Remove Annotations.
+fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, file: &File, editable: bool, annotated: bool) -> PopupMenu {
     let (open, download, copy, delete) = (outliner.clone(), outliner.clone(), outliner.clone(), outliner.clone());
     let (to_open, to_download, to_copy, id) = (file.clone(), file.clone(), file.clone(), file.id);
     let (expand, to_expand) = (outliner.clone(), file.clone());
-    let block = match holder {
-        Holder::Block(block) => Some(block),
-        Holder::Row(_) => None,
-    };
+    let block = holder.block();
     popup
         .when(shows_as_image(file), |popup| {
             popup
                 .item(PopupMenuItem::new("Expand").on_click(move |_, window, cx| {
-                    expand.update(cx, |this, cx| this.expand_image(to_expand.clone(), window, cx)).ok();
+                    expand.update(cx, |this, cx| this.expand_image(block, to_expand.clone(), window, cx)).ok();
                 }))
+                .when_some(block.filter(|_| editable), |popup, block| {
+                    let (annotate, clear) = (outliner.clone(), outliner.clone());
+                    popup
+                        .item(PopupMenuItem::new("Annotate").on_click(move |_, window, cx| {
+                            annotate.update(cx, |this, cx| this.annotate_image(block, window, cx)).ok();
+                        }))
+                        .when(annotated, |popup| {
+                            popup.item(PopupMenuItem::new("Remove Annotations").on_click(move |_, _, cx| {
+                                clear.update(cx, |this, cx| this.remove_annotations(block, cx)).ok();
+                            }))
+                        })
+                })
                 .separator()
         })
         .when_some(block.filter(|_| crate::pdf_view::readable(file)), |popup, block| {
@@ -580,14 +647,15 @@ fn file_menu(popup: PopupMenu, outliner: &WeakEntity<Outliner>, holder: Holder, 
         .item(PopupMenuItem::new(if crate::pdf_view::readable(file) { "Open Externally" } else { "Open" }).on_click(move |_, _, cx| {
             open.update(cx, |this, cx| this.open_file(&to_open, cx)).ok();
         }))
-        .item(PopupMenuItem::new("Download").on_click(move |_, _, cx| {
+        .item(PopupMenuItem::new(if annotated { "Download Original" } else { "Download" }).on_click(move |_, _, cx| {
             download.update(cx, |this, cx| this.download_file(&to_download, cx)).ok();
         }))
         .when(crate::clipboard::is_image(file.media_type()), |popup| {
             popup.item(PopupMenuItem::new("Copy Image").on_click(move |_, _, cx| {
-                copy.update(cx, |this, cx| this.copy_file(&to_copy, cx)).ok();
+                copy.update(cx, |this, cx| this.copy_image(block, &to_copy, cx)).ok();
             }))
         })
+        .when_some(block.filter(|_| annotated), |popup, block| figure_menu(popup.separator(), block, outliner.clone()))
         .when_some(block.filter(|_| editable), |popup, block| {
             let (details, indent, outdent) = (outliner.clone(), outliner.clone(), outliner.clone());
             popup

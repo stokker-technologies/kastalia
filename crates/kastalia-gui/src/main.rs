@@ -27,6 +27,7 @@ pub(crate) use product;
 
 mod add_graph;
 mod agents;
+mod annotate;
 mod app;
 mod backups;
 mod blockref;

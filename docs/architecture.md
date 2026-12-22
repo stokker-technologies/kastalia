@@ -305,6 +305,17 @@ the same on a diagram's and an image's full-screen board (`board`, `image_board`
 lives in a cell the canvas paints from, so panning and zooming repaint without rendering the page
 again. Escape closes the board, then the drawing.
 
+The same tools annotate an image (`annotate`): Annotate, on an image's hover tools, right-click menu
+and full-screen board, opens it on the board with the pen, highlighter, eraser and select tool. The
+image's bytes are never changed. What is drawn is written into the file block's text after its
+`source` and `caption` lines (`file_block::annotations`), as a `size` line with the image's size in
+pixels and the same item lines a drawing has, so a stroke is one `EditBlock` and sits in the same
+place at every size the image is shown. The canvas is the image: it does not grow, and points stay
+inside it. Colours are the fixed light ones in every theme, since the image does not follow the
+theme. The annotations are painted over the image in galleries, on its board and in PDF export; Copy
+Image and Export give the annotated image (`Drawing::over`), Open, Download and the Markdown export
+the original file.
+
 Pictures go on drawings with the secondary key and V (the clipboard's image) or Insert Image. The
 bytes go to the blob store first, and the drawing gains an `image blob:<hash> x y w h` line in the
 same edit as any stroke, so undo takes a picture back and sync carries it as text. The lines of a
@@ -552,7 +563,8 @@ unchanged.
 | `share` | The Share dialog and `Sharing`, the client's view of a server's members and links; `Offline` stands in until the server exists |
 | `clipboard` | Copies text, and images as PNG (with a bitmap on Windows for chat and office apps); `HoverTools` in `components` puts a Copy button on images and later on diagrams, code and math |
 | `graphs` | The Graphs view: registered graphs, opening and removing them, and their remotes |
-| `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download and the view tools |
+| `image_board` | An image file over the whole window in full screen, on the board diagrams and drawings use: Copy Image, Open, Download, Annotate and the view tools |
+| `annotate` | Annotating images: opening an image with the drawing tools, storing what is drawn on its file block, removing it, and copying the annotated image |
 | `dialog` | Modal dialogs and the About dialog |
 | `registry` | Loading the graph list and registering existing graphs on first start |
 | `service` | Hosting the graph service for the open graph, running its calls on the GUI's workspace and asking before a new agent's first write |

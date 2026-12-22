@@ -7,7 +7,7 @@
  * ***
  */
 
-// Saving one drawing or diagram block as a PNG, SVG or PDF file. The commands sit in the block's
+// Saving one drawing, diagram or annotated image block as a PNG, SVG or PDF file. The commands sit in the block's
 // right-click menu, in the Export menu of its toolbar (open drawing, whiteboard, diagram in full
 // screen) and in the command palette's Block commands, never in the menu bar; the palette's act on
 // the diagram in full screen, the open drawing, or the drawing or diagram block being edited or selected.
@@ -44,10 +44,11 @@ use crate::fenced::D2;
 use crate::system;
 use crate::theme::Palette;
 use kastalia_domain::NodeId;
+use kastalia_domain::file_block;
 use kastalia_domain::layout::{self, Align};
 use kastalia_domain::markup::fence;
 use kastalia_export::{Exporter, Standard};
-use kastalia_ink::Drawing;
+use kastalia_ink::{Colour, Drawing};
 
 /* === Constants === */
 
@@ -79,6 +80,9 @@ enum Figure {
 
     /// A drawing and the bytes of its pictures by hash.
     Drawing(Drawing, HashMap<String, Vec<u8>>),
+
+    /// An annotated image: its annotations over it, and its bytes by hash.
+    Image(Drawing, HashMap<String, Vec<u8>>),
 }
 
 /* === Traits === */
@@ -111,6 +115,7 @@ impl Figure {
         match self {
             Self::Diagram(_) => "diagram",
             Self::Drawing(..) => "drawing",
+            Self::Image(..) => "image",
         }
     }
 
@@ -133,6 +138,15 @@ impl Figure {
                 }
                 kastalia_ink::svg_document(drawing, colour, background, picture)
             }
+            // An Image Saves at Its Own Size, and Its Annotations in Colours No Theme Changes.
+            Self::Image(drawing, pictures) => {
+                let picture = |hash: &str| pictures.get(hash).cloned();
+                if format == FigureFormat::Png {
+                    return kastalia_ink::png(drawing, 1., Colour::light, None, picture)
+                        .ok_or_else(|| "The image could not be drawn.".to_owned());
+                }
+                kastalia_ink::svg_document(drawing, Colour::light, None, picture)
+            }
         };
         match format {
             FigureFormat::Svg => Ok(svg.into_bytes()),
@@ -148,7 +162,7 @@ impl Outliner {
         match self.figure_target() {
             Some(block) => self.export_figure(block, format, window, cx),
             None => {
-                self.inform("Select a drawing or diagram block to export it.");
+                self.inform("Select a drawing, diagram or annotated image to export it.");
                 cx.notify();
             }
         }
@@ -203,16 +217,26 @@ impl Outliner {
         if language == D2 {
             return Some(Figure::Diagram(self.diagrams.ready(&body)?.svg));
         }
-        let drawing = Drawing::parse(&body);
         let blobs = self.workspace.blobs();
+        if language == file_block::LANGUAGE {
+            let hash = self.workspace.read(|graph| graph.node(block).and_then(file_block::file_of).map(|file| file.hash.clone()))?;
+            let bytes = blobs.get(&hash).ok()?;
+            return Some(Figure::Image(Drawing::overlay(&body)?.over(&hash), HashMap::from([(hash, bytes)])));
+        }
+        let drawing = Drawing::parse(&body);
         let pictures = drawing.pictures().filter_map(|picture| Some((picture.hash.clone(), blobs.get(&picture.hash).ok()?))).collect();
         Some(Figure::Drawing(drawing, pictures))
     }
 
-    /// The language and body of `block` when it is a drawing or a diagram.
+    /// The language and body of `block` when it is a drawing or a diagram, or the annotations of an
+    /// annotated image.
     fn figure_body(&self, block: NodeId) -> Option<(String, String)> {
         self.workspace.read(|graph| {
-            let fence = fence(&graph.node(block)?.content)?;
+            let content = &graph.node(block)?.content;
+            if let Some(annotations) = file_block::annotations(content) {
+                return Some((file_block::LANGUAGE.to_owned(), annotations));
+            }
+            let fence = fence(content)?;
             [D2, kastalia_ink::LANGUAGE].contains(&fence.language).then(|| (fence.language.to_owned(), fence.body.to_owned()))
         })
     }
@@ -336,7 +360,11 @@ fn align_icon(align: Align) -> &'static str {
 
 /// The file a figure of the page titled `title` is offered as, such as `Stations Diagram.png`.
 fn file_name(title: &str, noun: &str, format: FigureFormat) -> String {
-    let what = if noun == "diagram" { "Diagram" } else { "Drawing" };
+    let what = match noun {
+        "diagram" => "Diagram",
+        "image" => "Image",
+        _ => "Drawing",
+    };
     let stem = crate::export::file_stem(title);
     format!("{stem} {what}.{}", format.extension())
 }
