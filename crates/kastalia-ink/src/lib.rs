@@ -50,6 +50,7 @@ use std::fmt::Write as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use image::ImageDecoder as _;
+use image::metadata::Orientation;
 use tiny_skia::{FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 
 // Local Imports
@@ -945,7 +946,34 @@ pub fn svg_document(
     out
 }
 
+/// A picture's width and height in pixels as it is shown, turned by its EXIF orientation, read
+/// without decoding its pixels.
+pub fn picture_size(bytes: impl std::io::BufRead + std::io::Seek) -> Option<(u32, u32)> {
+    let mut decoder = image::ImageReader::new(bytes).with_guessed_format().ok()?.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    let sideways = matches!(
+        orientation(&mut decoder),
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+    );
+    Some(if sideways { (height, width) } else { (width, height) })
+}
+
+/// A picture decoded as it is shown, turned by its EXIF orientation.
+pub fn decode_picture(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
+    image::Limits::default().reserve(decoder.total_bytes()).ok()?;
+    let orientation = orientation(&mut decoder);
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    Some(image)
+}
+
 /* === Private Functions === */
+
+/// How a picture asks to be turned; one that does not say, or not readably, stays as it is.
+fn orientation(decoder: &mut impl image::ImageDecoder) -> Orientation {
+    decoder.orientation().unwrap_or(Orientation::NoTransforms)
+}
 
 /// Keeps a translated or constrained coordinate finite even at the limits of the stored range.
 fn coordinate(value: f64) -> f32 {
@@ -993,9 +1021,15 @@ fn write_ink(out: &mut String, item: &Item, colour: impl Fn(Colour) -> [u8; 3]) 
 }
 
 /// A picture's media type and bytes as an SVG viewer reads them: PNG, JPEG and GIF as they are,
-/// anything else that decodes turned into PNG.
+/// anything else that decodes written as PNG, and so is a picture its EXIF data turns, which not
+/// every viewer does.
 fn embeddable(bytes: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
-    if bytes.starts_with(b"\x89PNG") {
+    let decoder =
+        image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok().and_then(|reader| reader.into_decoder().ok());
+    let turned = decoder.is_some_and(|mut decoder| orientation(&mut decoder) != Orientation::NoTransforms);
+    if turned {
+        Some(("image/png", decode(&bytes)?.encode_png().ok()?))
+    } else if bytes.starts_with(b"\x89PNG") {
         Some(("image/png", bytes))
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         Some(("image/jpeg", bytes))
@@ -1061,12 +1095,7 @@ pub fn is_hash(text: &str) -> bool {
 
 /// Pictures in any format the app reads, as a premultiplied pixmap.
 fn decode(bytes: &[u8]) -> Option<Pixmap> {
-    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
-    image::Limits::default().reserve(decoder.total_bytes()).ok()?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
-    let image = image.into_rgba8();
+    let image = decode_picture(bytes)?.into_rgba8();
     let (width, height) = image.dimensions();
     let mut pixmap = Pixmap::new(width, height)?;
     for (pixel, target) in image.pixels().zip(pixmap.pixels_mut()) {
@@ -1318,6 +1347,9 @@ mod tests {
         assert_eq!((image.width(), image.height()), (8, 16));
         assert!(image.pixels().first().unwrap().red() < 10);
         assert!(image.pixels().last().unwrap().red() > 245);
+        assert_eq!(picture_size(std::io::Cursor::new(&bytes)), Some((8, 16)));
+        let (kind, embedded) = embeddable(bytes).unwrap();
+        assert_eq!((kind, picture_size(std::io::Cursor::new(&embedded))), ("image/png", Some((8, 16))));
     }
 
     #[::core::prelude::v1::test]

@@ -1347,13 +1347,13 @@ fn extent(inked: &Inked, annotates: bool) -> (f32, f32, f32, f32) {
 
 /// A picture's size in pixels, read from its header without decoding it.
 fn picture_size(bytes: &[u8]) -> Option<(f32, f32)> {
-    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    let (width, height) = kastalia_ink::picture_size(std::io::Cursor::new(bytes))?;
     (width > 0 && height > 0).then_some((width as f32, height as f32))
 }
 
 /// A picture decoded for painting, no larger than `PICTURE_SIDE` on its longest side.
 fn decode_picture(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut decoded = image::load_from_memory(bytes).ok()?;
+    let mut decoded = kastalia_ink::decode_picture(bytes)?;
     if decoded.width().max(decoded.height()) > PICTURE_SIDE {
         decoded = decoded.resize(PICTURE_SIDE, PICTURE_SIDE, image::imageops::FilterType::Triangle);
     }

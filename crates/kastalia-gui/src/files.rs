@@ -126,10 +126,7 @@ impl Attachments {
             return *size;
         }
         // Blobs Are Stored Without an Extension, So the Format Is Read From the Header.
-        let size = image::ImageReader::open(path)
-            .and_then(|reader| reader.with_guessed_format())
-            .ok()
-            .and_then(|reader| reader.into_dimensions().ok());
+        let size = std::fs::File::open(path).ok().and_then(|file| kastalia_ink::picture_size(std::io::BufReader::new(file)));
         self.sizes.borrow_mut().insert(hash.to_owned(), size);
         size
     }
