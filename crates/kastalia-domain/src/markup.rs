@@ -1421,6 +1421,18 @@ pub fn label_refs(text: &str) -> Vec<(String, Range<usize>)> {
         .collect()
 }
 
+/// Writes literal text as markup, escaping the same markers the parser accepts.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ESCAPABLE.contains(&ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// The text a reader sees: markers removed, references shown by their label.
 pub fn plain(text: &str) -> String {
     parse(text).into_iter().map(|inline| inline.text).collect()

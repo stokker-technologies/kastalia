@@ -52,6 +52,10 @@ pub enum Error {
     #[error("node {0} is not a block")]
     NotABlock(NodeId),
 
+    /// The block has no readable highlight anchor, colour or source.
+    #[error("block {0} is not a highlight")]
+    NotAHighlight(NodeId),
+
     #[error("{0:?} cannot be a label, or another block carries it: a label is letters, digits, '-', '_', '.' and ':', with a letter")]
     InvalidLabel(String),
 
