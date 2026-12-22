@@ -1,6 +1,6 @@
 # Architecture
 
-Kastalia is twenty-four crates with dependencies pointing down the list, plus the client and plugin SDKs in `sdk/`.
+Kastalia is twenty-six crates with dependencies pointing down the list, plus the client and plugin SDKs in `sdk/`.
 
 | Crate | Owns |
 | --- | --- |
@@ -10,6 +10,7 @@ Kastalia is twenty-four crates with dependencies pointing down the list, plus th
 | `kastalia-storage` | The SQLite schema, its migrations and the `Store` that mirrors the graph |
 | `kastalia-blobs` | Content-addressed stores for attached files' bytes: a local folder, or an S3 bucket behind the `s3` feature |
 | `kastalia-media` | Local audio decoding, mixing, resampling and device output |
+| `kastalia-pdf` | PDF document workers, window rendering, bookmarks, positioned text, selection and search |
 | `kastalia-voice` | [Speech synthesis and translation](voice.md), Google Cloud providers, the device clip cache and in-memory translations |
 | `kastalia-bibliography` | Hayagriva YAML, BibLaTeX import, source drafts, CSL citations, Typst citation selection and three-way merging by key |
 | `kastalia-typst` | Typst project paths, portable file policy, bounded overlays, fingerprints, editor launch and directory watches |
