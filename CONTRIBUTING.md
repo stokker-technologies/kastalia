@@ -4,8 +4,16 @@
 
 Install [mise](https://mise.jdx.dev) and run `mise install` in the repository root.
 It installs the pinned Rust toolchain, `cargo-nextest` and `cargo-llvm-cov`.
-On Windows, building GPUI needs the Visual Studio C++ build tools, and on Linux its system
-libraries (the `apt-get` line in the README's Quick Start).
+Run it again after pulling, since the pinned tools change. Building GPUI needs the Visual Studio C++
+build tools on Windows, Xcode on macOS and its system libraries on Linux, on Debian or Ubuntu:
+
+```sh
+sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+  libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libasound2-dev libssl-dev
+```
+
+`mise run dev` runs the app on the [showcase graph](assets/showcase) with settings of its own, and
+restarts it when a source file changes; `--reset` rebuilds that graph. `mise run run` opens your own.
 
 ## Development Workflow
 

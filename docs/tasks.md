@@ -123,12 +123,19 @@ go through `notify-rust`: D-Bus on Linux, Notification Center on macOS and toast
 
 `ListTasks` lists task blocks, optionally only some statuses, with their properties, and
 `SetTaskStatus` applies the rules above for the caller's principal, so an agent's clock is its own
-and only its undo takes it back. Clock values travel as `PropertyValue.clock`. The Rust SDK has
-`Client::tasks` and `Client::set_task_status` and reads entries as `Value::Clock`; the Python SDK
-has `Graph.tasks`, `Graph.set_task_status` and the `Clock` dataclass. MCP offers `list_tasks`
-(open tasks unless statuses are given, with priority, dates, logged seconds and the log) and
-`set_task_status`. These take the four built-in statuses and move a task to the graph's first status
-of that kind; naming a graph's own statuses over the API is a later protocol change.
+and only its undo takes it back. Both take the four built-in statuses, which stand for every status
+of the graph that counts as them, or the graph's own by name (`states` and `state`); naming one the
+graph lacks is refused. Clock values travel as `PropertyValue.clock`.
+
+Text written through the service follows the typing rule in In the App: `TODO Buy milk` makes a task
+with the text `Buy milk`. Unlike typing in a block that already is a task, writing `DONE Buy milk`
+over one moves it to that status. A block created with a `status` property keeps its text.
+
+The Rust SDK has `Client::tasks` and `Client::set_task_status`, with `tasks_in_states` and
+`set_task_state` for the graph's own statuses, and reads entries as `Value::Clock`. In Python,
+`graph.tasks("todo")` lists tasks, `block.status = "doing"` moves one and `block.clocks` is its time
+log. MCP offers `list_tasks` (open tasks unless statuses are given, with priority, dates, logged
+seconds and the log) and `set_task_status`, with the built-in statuses.
 
 ## Integrations
 

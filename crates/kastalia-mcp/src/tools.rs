@@ -47,6 +47,7 @@ journal pages. Block text is plain Typst markup: *strong*, _emph_, `raw`, $math$
 @label quotes another block by the readable label in its `label` property (@label[text] shows text instead), and \
 #embed(<label>) or #embed(\"Page\") as a whole block embeds it; give a block a label with set_property first if it \
 has none (a bare ((block-id)) also still quotes a block). \
+Text that starts with TODO, DOING, DONE or CANCELED and a space makes the block a task with that status. \
 Find things with search, then read them with get_page or get_journal; results carry ids, which the editing \
 tools take. Edits appear in the person's app at once and undo only your own changes; prefer one create_page or \
 append_blocks call with a nested outline over many insert_block calls.";

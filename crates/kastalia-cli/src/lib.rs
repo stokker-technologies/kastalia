@@ -44,7 +44,7 @@ use clap::{Args, Parser, Subcommand};
 /* === Constants === */
 
 const GRAPHS: &str = "GRAPH is a graph's name in the app, its folder, or its graph.db. Left out, it is the default graph.
-Write ./name for a folder that shares its name with a graph or a command.";
+Write ./name for a folder that shares its name with a command.";
 
 /* === Structs === */
 

@@ -78,10 +78,16 @@ service GraphService {
   rpc CreatePage(CreatePageRequest) returns (CreatePageResponse);
   // Returns the page with a title, creating it when missing.
   rpc EnsurePage(EnsurePageRequest) returns (EnsurePageResponse);
+  // Renames a page and rewrites every reference to it, as one edit.
+  rpc RenamePage(RenamePageRequest) returns (RenamePageResponse);
+  // Deletes a page with its outline.
+  rpc DeletePage(DeletePageRequest) returns (DeletePageResponse);
   // Returns a day's journal page, creating it when missing.
   rpc EnsureJournal(EnsureJournalRequest) returns (EnsureJournalResponse);
   // Appends an outline to the end of a page, as one edit.
   rpc AppendOutline(AppendOutlineRequest) returns (AppendOutlineResponse);
+  // Inserts an outline anywhere: under a page or a block, at a position, as one edit.
+  rpc InsertOutline(InsertOutlineRequest) returns (InsertOutlineResponse);
   // Inserts a block.
   rpc InsertBlock(InsertBlockRequest) returns (InsertBlockResponse);
   // Replaces a block's text.
@@ -319,8 +325,10 @@ message ListTaggedResponse {
 
 // Which tasks to list.
 message ListTasksRequest {
-  // Only tasks with one of these statuses; empty lists every task.
+  // Only tasks that count as one of these statuses; without statuses and states, every task.
   repeated TaskStatus statuses = 1;
+  // Also tasks in these statuses of the graph's own, by name, such as `waiting`.
+  repeated string states = 2;
 }
 
 // Tasks in page and outline order. Each block's `status`, `priority`,
@@ -440,6 +448,26 @@ message EnsurePageResponse {
   string page = 1;
 }
 
+// A page's new title.
+message RenamePageRequest {
+  // The page's id.
+  string page = 1;
+  // The new title; no other page may have it.
+  string title = 2;
+}
+
+// The page was renamed.
+message RenamePageResponse {}
+
+// A page to delete.
+message DeletePageRequest {
+  // The page's id.
+  string page = 1;
+}
+
+// The page was deleted; undo brings it back.
+message DeletePageResponse {}
+
 // A journal day to find or create.
 message EnsureJournalRequest {
   // The day; unset means today on the serving machine.
@@ -466,13 +494,29 @@ message AppendOutlineResponse {
   repeated string blocks = 1;
 }
 
+// An outline to insert.
+message InsertOutlineRequest {
+  // The page or block to insert under.
+  string parent = 1;
+  // Where among the parent's children; unset means last.
+  Position position = 2;
+  // The blocks to insert, with their children.
+  repeated OutlineBlock blocks = 3;
+}
+
+// The inserted blocks.
+message InsertOutlineResponse {
+  // The ids of the top-level blocks.
+  repeated string blocks = 1;
+}
+
 // A block to insert.
 message InsertBlockRequest {
   // The page or block to insert under.
   string parent = 1;
   // Where among the parent's children; unset means last.
   Position position = 2;
-  // The block's text.
+  // The block's text; a leading task marker such as `TODO ` sets the block's status instead.
   string content = 3;
 }
 
@@ -486,7 +530,7 @@ message InsertBlockResponse {
 message SetContentRequest {
   // The block's id.
   string block = 1;
-  // The new text.
+  // The new text; a leading task marker such as `DONE ` moves the block to that status instead.
   string content = 2;
   // When set, also folds or unfolds the block, in the same edit and undo step as the text.
   optional bool collapsed = 3;
@@ -534,6 +578,8 @@ message SetTaskStatusRequest {
   string block = 1;
   // The status; unspecified makes the block a plain block again, keeping its time log.
   TaskStatus status = 2;
+  // One of the graph's own statuses by name, such as `waiting`; used instead of `status` when set.
+  optional string state = 3;
 }
 
 // The status was set; entering Doing started a time log entry for the caller,
@@ -644,6 +690,8 @@ message GraphInfo {
   bool read_only = 3;
   // The principal the server attributes this caller's edits to.
   string principal = 4;
+  // The sequence number of the newest change; 0 for an empty log.
+  int64 last_change = 5;
 }
 
 // A page without its blocks.
@@ -830,7 +878,8 @@ message Change {
 
 // One block of an outline to create.
 message OutlineBlock {
-  // The text in Kastalia markup.
+  // The text in Kastalia markup. A leading task marker such as `TODO ` or `WAITING ` sets the block's
+  // status and leaves the text, unless the properties give a status.
   string content = 1;
   // Whether its children start hidden.
   bool collapsed = 2;

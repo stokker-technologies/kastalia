@@ -15,9 +15,9 @@ kastalia graphs                            # list the graphs the app knows
 
 ## Naming a Graph
 
-Wherever a command takes a graph, give its name in the app, its folder, or its `graph.db`. Names win
-over paths, so write `./serve` for a folder that shares its name with a graph or a command. Left out,
-it is the default graph; only `import` always needs one.
+Wherever a command takes a graph, give its name in the app, its folder, or its `graph.db`. A graph at
+that path wins over one with that name, and a folder named like a command is written `./serve`. Left
+out, it is the default graph; only `import` always needs one.
 
 A graph that does not exist is an error, so a mistyped command never leaves an empty graph behind.
 `--create` makes one.

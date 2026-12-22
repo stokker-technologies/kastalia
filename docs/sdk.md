@@ -69,7 +69,7 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Tasks | `ListTasks` (optionally by status), `SetTaskStatus` (starts or stops the caller's time log entry; see [tasks](tasks.md)) |
 | Files | `ReadFile` (bytes by hash) |
 | Changes | `ListChanges(after)`, `WatchChanges(after)` (server stream of change batches) |
-| Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `EnsureJournal`, `AppendOutline`, `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `SetDescription`, `SetTags`, `AttachFile`, `DetachFile` |
+| Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `RenamePage` (rewrites references), `DeletePage`, `EnsureJournal`, `AppendOutline`, `InsertOutline` (a nested outline under a page or block, at a position), `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `SetDescription`, `SetTags`, `AttachFile`, `DetachFile` |
 | History | `Undo`, `Redo` |
 
 Every `PageInfo`, `Block` and `BlockInfo` carries a `Metadata` message in the shape Harmos and
@@ -78,12 +78,17 @@ dokime use: `identifier`, `label` and `description` (pages only), `tags`, `attri
 `QueryBlocks` take a `NodeQuery`: tags the node must all carry, attribute conditions (a key, and
 optionally a value), created and updated bounds, a `QuerySort` (label, created, updated or an
 attribute), `descending` and `limit`. The Rust SDK sends `NodeQuery` as is; the Python SDK takes
-keyword arguments (`graph.query_pages(tags=["book"], attributes={"rating": None}, sort="rating")`).
+keyword arguments (`graph.pages(tags="book", properties={"rating": None}, sort="rating")`).
+
+Text written through `CreatePage`, `AppendOutline`, `InsertOutline`, `InsertBlock` and `SetContent`
+follows the app's typing rule for tasks: a leading marker such as `TODO `, or one of the graph's own
+statuses in capitals such as `WAITING `, becomes the block's status in the same edit and leaves the
+text. An outline block whose properties give a `status` keeps its text as it is.
 
 `RunQuery` takes the same text a query block holds, with an optional `today` for relative dates and
 a row `limit` (1000 when 0); a query that does not read fails with `INVALID_ARGUMENT`, naming each
 problem's line and column. The Rust SDK's `Client::query(text)` and the Python SDK's
-`graph.query(text)` return the response (`graph.query("table title, rating\nfrom #book\nsort rating desc")`).
+`graph.query(text)` run it (`graph.query("table title, rating from #book sort rating desc")`).
 
 Positions are `first`, `last`, an index, or `before`/`after` a sibling. Property values reuse the
 storage format's `kastalia.model.v1.PropertyValue` (text, number, checkbox, date, node, clock). Errors map
@@ -112,16 +117,32 @@ network.
 ## Python SDK
 
 ```python
-with kastalia.connect("graphs/default", principal="agent:notes") as graph:
-    page = graph.create_page("Reading List", [Outline("Books", ["The Odyssey"])])
-    for batch in graph.watch():
-        ...
+with kastalia.connect(principal="agent:notes") as graph:
+    page = graph.create_page("Reading List", Outline("Books", "TODO The Odyssey"))
+    page.properties["due"] = datetime.date(2026, 12, 24)
+    for change in graph.watch():
+        print(change.actor, change.action, graph.get(change))
 ```
+
+`connect` takes a graph's name in the app (read from `graphs.toml`), its folder, or nothing for the
+one graph the app has open, and calls `GetGraph` so a missing server fails there. The API is
+objects rather than the service's messages, which stay internal:
+
+- `Graph` finds and creates: `page`, `journal`, `get`, `pages`, `blocks`, `tasks`, `search`, `query`,
+  `create_page`, `changes`, `watch`, `undo`.
+- `Page` and `Block` read as attributes and edit by assignment and methods, one call and one undo
+  step each: `block.status = "doing"`, `page.properties["due"] = date`, `page.append(...)`,
+  `block.move(...)`. `properties` is a mutable mapping of Python values.
+- `Outline(text, *children)` is a block to write; a plain string is one without children.
+
+A page or block keeps the last message read about it. Its own edits and this client's undo and redo
+drop that message, so the next look reads again; children lists are dropped after any edit by the
+client. `refresh()` picks up other writers' edits. A page reads its whole outline in one `GetTree`.
 
 Pure Python on `grpcio` and `protobuf`, synchronous, Python 3.11 or later, with the generated
 stubs and type hints checked in (`tools/generate.py`, checked by `mise run sdk:python:check`). Its
-tests start `kastalia serve` on a fresh graph. Typed errors (`NotFoundError`, `RefusedError`,
-`DeniedError` and so on) wrap the gRPC codes.
+tests serve a fresh graph. Typed errors (`NotFoundError`, `RefusedError`, `DeniedError` and so on)
+wrap the gRPC codes.
 
 ## Departures From Dokime
 

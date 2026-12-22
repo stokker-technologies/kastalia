@@ -210,7 +210,7 @@ usage = """
 flag "--only <scenes>" help="Comma-Separated Scenes, Such as journals,project"
 flag "--themes <themes>" default="light,dark" help="Comma-Separated Themes: light, dark"
 """
-run = "python tools/scripts/showcase.py screenshots --themes {{usage.themes}}{% if usage.only %} --only {{usage.only}}{% endif %}"
+run = "uv run --script tools/scripts/showcase.py screenshots --themes {{usage.themes}}{% if usage.only %} --only {{usage.only}}{% endif %}"
 
 [tasks.housekeeping]
 hide = true

@@ -46,12 +46,13 @@ impl Target {
             let default = registry.default.as_deref().and_then(|name| registry.get(name)).or_else(|| registry.graphs.first());
             return default.cloned().map(Self::from).ok_or_else(|| "there is no default graph yet; name a graph".to_owned());
         };
-        if let Some(graph) = given.to_str().and_then(|name| registry.get(name)) {
-            return Ok(graph.clone().into());
-        }
         let is_database = given.is_file() || (!given.is_dir() && given.extension().is_some_and(|extension| extension == "db"));
         let path = if is_database { given.to_owned() } else { given.join(DATABASE) };
         if !path.is_file() {
+            // A Graph at the Path Wins Over a Name, as in the Python SDK.
+            if let Some(graph) = given.to_str().and_then(|name| registry.get(name)) {
+                return Ok(graph.clone().into());
+            }
             if !create {
                 return Err(format!(
                     "no graph is named {0} and none is at that path; `kastalia graphs` lists the names, and --create makes a new graph",
