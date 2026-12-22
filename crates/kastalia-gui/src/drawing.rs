@@ -1390,19 +1390,7 @@ pub(crate) fn paint_annotations_at(
     let to_window = |x: f32, y: f32| point(origin.x + px(x * scale), origin.y + px(y * scale));
     let image = Bounds::from_corners(origin, to_window(inked.drawing.width, inked.drawing.height));
     for (item, look) in inked.drawing.items.iter().zip(&inked.looks) {
-        match (item, look) {
-            (Item::Text(text), Look::Lines(lines)) => {
-                on_grounds(window, bounds, Some(image), text.colour, palette, |window, annotates| {
-                    paint_text(window, text, lines, scale, annotates, palette, to_window, cx);
-                });
-            }
-            (_, Look::Filled(shape)) => {
-                on_grounds(window, bounds, Some(image), shape.1, palette, |window, annotates| {
-                    paint_shape(window, shape, annotates, palette, to_window);
-                });
-            }
-            _ => {}
-        }
+        paint_ink(window, item, look, bounds, Some(image), scale, palette, to_window, cx);
     }
 }
 
@@ -1413,20 +1401,49 @@ fn over_image(drawing: &Drawing, x: f32, y: f32) -> bool {
     (0. ..=drawing.width).contains(&x) && (0. ..=drawing.height).contains(&y)
 }
 
+/// Paints the stroke, shape or text box `item` as its `look` within `bounds`, its canvas points placed
+/// by `to_window` at `scale`, over the `image` it annotates, if any. Pictures are left out.
+#[allow(clippy::too_many_arguments)]
+fn paint_ink(
+    window: &mut Window, item: &Item, look: &Look, bounds: Bounds<Pixels>, image: Option<Bounds<Pixels>>, scale: f32, palette: &Palette,
+    to_window: impl Fn(f32, f32) -> Point<Pixels> + std::marker::Copy, cx: &mut App,
+) {
+    let (left, top, right, bottom) = item.bounds();
+    let reach = Bounds::from_corners(to_window(left, top), to_window(right, bottom));
+    match (item, look) {
+        (Item::Text(text), Look::Lines(lines)) => {
+            // A Glyph Can Hang Over the Side of Its Box, but Not by Its Own Size.
+            let reach = reach.dilate(px(text.size * scale));
+            on_grounds(window, bounds, image, reach, text.colour, palette, |window, annotates| {
+                paint_text(window, text, lines, scale, annotates, palette, to_window, cx);
+            });
+        }
+        (_, Look::Filled(shape)) => {
+            on_grounds(window, bounds, image, reach.dilate(px(1.)), shape.1, palette, |window, annotates| {
+                paint_shape(window, shape, annotates, palette, to_window);
+            });
+        }
+        _ => {}
+    }
+}
+
 /// Calls `paint` for an item of the given `colour`, with whether to paint it as an annotation: false
 /// on a drawing, which covers no `image`, and true on one. Black ink would vanish beside the image on
-/// a dark ground, so there it is painted in two parts, each within its own part of `bounds`: fixed on
-/// the image and in the theme's ink around it. The other colours read on both.
+/// a dark ground, so there it is painted in parts, each within its own part of `bounds`: fixed on the
+/// image and in the theme's ink around it. The parts the item does not `reach` are left out, so most
+/// items are painted once. The other colours read on both.
 fn on_grounds(
-    window: &mut Window, bounds: Bounds<Pixels>, image: Option<Bounds<Pixels>>, colour: Colour, palette: &Palette,
+    window: &mut Window, bounds: Bounds<Pixels>, image: Option<Bounds<Pixels>>, reach: Bounds<Pixels>, colour: Colour, palette: &Palette,
     mut paint: impl FnMut(&mut Window, bool),
 ) {
     let Some(image) = image else { return paint(window, false) };
     if colour != Colour::Ink || !palette.dark {
         return paint(window, true);
     }
-    window.with_content_mask(Some(ContentMask { bounds: image }), |window| paint(window, true));
-    for bounds in around(bounds, image) {
+    if image.intersects(&reach) {
+        window.with_content_mask(Some(ContentMask { bounds: image }), |window| paint(window, true));
+    }
+    for bounds in around(bounds, image).filter(|part| part.intersects(&reach)) {
         window.with_content_mask(Some(ContentMask { bounds }), |window| paint(window, false));
     }
 }
@@ -1538,7 +1555,7 @@ fn handles(item: &Item) -> Vec<(f32, f32)> {
 
 /// Gives the open drawing's canvas a right-click menu for the item the click selects: the four
 /// stacking moves and Delete. With nothing under the pointer there is no menu.
-fn arrange_menu(canvas: Stateful<Div>, outliner: WeakEntity<Outliner>) -> impl IntoElement {
+fn arrange_menu(canvas: impl ContextMenuExt + IntoElement + 'static, outliner: WeakEntity<Outliner>) -> impl IntoElement {
     canvas.context_menu(move |popup, _, cx| {
         let selected =
             outliner.upgrade().is_some_and(|outliner| outliner.read(cx).sketch.as_ref().is_some_and(|sketch| sketch.selected.is_some()));
@@ -1644,21 +1661,11 @@ fn paint(
                             }
                             None => window.paint_quad(fill(rect(picture), palette.plate)),
                         },
-                        (Item::Text(text), Look::Lines(lines)) => {
-                            on_grounds(window, bounds, annotated, text.colour, &palette, |window, annotates| {
-                                paint_text(window, text, lines, scale, annotates, &palette, to_window, cx);
-                            });
-                        }
-                        (_, Look::Filled(shape)) => {
-                            on_grounds(window, bounds, annotated, shape.1, &palette, |window, annotates| {
-                                paint_shape(window, shape, annotates, &palette, to_window);
-                            });
-                        }
-                        _ => {}
+                        _ => paint_ink(window, item, look, bounds, annotated, scale, &palette, to_window, cx),
                     }
                 }
                 for shape in &current {
-                    on_grounds(window, bounds, annotated, shape.1, &palette, |window, annotates| {
+                    on_grounds(window, bounds, annotated, bounds, shape.1, &palette, |window, annotates| {
                         paint_shape(window, shape, annotates, &palette, to_window);
                     });
                 }
