@@ -8,7 +8,7 @@
 
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pillow>=11"]
+# dependencies = ["pillow>=11", "pypdfium2>=5"]
 # ///
 """Seeds the showcase graph, runs the dev app on it and photographs it for the README.
 
@@ -76,13 +76,13 @@ AGENT_BLOCKS = [
         "content": "Weekly station report, drafted from the telemetry",
         "children": [
             {
-                "content": "All six stations reported 99.2 % of their frames; station 4 is down to #highlight[30 %] panel output."
-            },
-            {"content": "The 40 s gust period at station 3 holds across the week."},
-            {
                 "content": "Swap the panel at station 4 before the next storm",
                 "properties": {"status": "todo", "priority": "high"},
             },
+            {
+                "content": "All six stations reported 99.2 % of their frames; station 4 is down to #highlight[30 %] panel output."
+            },
+            {"content": "The 40 s gust period at station 3 holds across the week."},
         ],
     }
 ]
@@ -117,21 +117,26 @@ def page(title: str) -> tuple[str, ...]:
     return ("key escape", "key secondary-k", "wait 400", f"type {title}", "wait 600", "key enter", "wait 1000")
 
 
+# A drawing board at the window's size instead of the screen's, its content fitted.
+BOARD = ("wait 1500", f"resize {SIZE[0]} {SIZE[1]}", "wait 800", "click id:fit", "wait 500")
+
 SCENES = (
-    Scene("journals", ("key escape", "key alt-1"), crop=(485, 85, 1215, 575)),
+    Scene("journals", ("key escape", "key alt-1"), crop=(335, 95, 1340, 827)),
     Scene("project", page("Parnassus Stations")),
-    Scene("math", page("Fourier Transform"), crop=(485, 320, 1215, 885)),
-    Scene("formatting", page("Formatting")),
+    Scene("math", page("Fourier Transform"), crop=(335, 220, 1340, 815)),
+    Scene("formatting", page("Formatting"), crop=(335, 220, 1340, 815)),
+    Scene("callouts", page("Field Guide"), crop=(335, 240, 1340, 570)),
     Scene("drawing", page("Delphi Trip")),
-    # The drawing block sits at the middle of the Delphi Trip page; clicking it opens its tools.
+    # The drawing block sits at the middle of the Delphi Trip page; clicking it opens its tools. A board
+    # fills the screen, so it goes back to the window's size to look the same on every display.
     Scene(
         "whiteboard",
-        (*page("Delphi Trip"), "click 860 400", "wait 800", "click id:expand", "wait 800", "click id:zoom-in"),
+        (*page("Delphi Trip"), "click 860 400", "wait 800", "click id:expand", *BOARD),
         ("key escape", "key escape"),
-        crop=(250, 0, 1190, 660),
+        crop=(0, 0, 1440, 770),
     ),
     # Clicking the D2 diagram on the project page edits it: its source above, the drawing below.
-    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",), crop=(515, 446, 1210, 891)),
+    Scene("d2", (*page("Parnassus Stations"), "click 880 520"), ("key escape",), crop=(385, 360, 1330, 855)),
     Scene(
         "export",
         (
@@ -144,42 +149,102 @@ SCENES = (
             "wait 800",
             "type Parnassus",
             "wait 400",
-            "click label:PDF/A-2b",
+            "click label:PDF",
         ),
         ("@pdf",),
-        crop=(503, 91, 943, 616),
+        crop=(500, 90, 940, 621),
     ),
     Scene("telemetry", page("Telemetry")),
     # A table query and a list query, then the table query edited: its source above, live results below.
-    Scene("queries", page("Open Work")),
+    Scene("queries", page("Open Work"), crop=(335, 95, 1340, 854)),
     Scene(
         "query-editing",
-        (*page("Open Work"), "click 700 280", "wait 800"),
+        (*page("Open Work"), "move 700 280", "wait 400", "click id:edit-source nth=0", "wait 800"),
         ("key escape",),
-        crop=(515, 262, 1215, 748),
+        crop=(335, 190, 1340, 691),
     ),
-    Scene("tag", page("book")),
-    Scene("tasks", ("key escape", "key alt-6")),
+    Scene("tag", page("book"), crop=(335, 95, 1340, 435)),
+    Scene("tasks", ("key escape", "key alt-6"), crop=(335, 95, 1340, 726)),
     Scene("pages", ("key escape", "key alt-2")),
-    Scene("graph", ("key escape", "key alt-5"), crop=(410, 190, 1290, 780)),
+    Scene("graph", ("key escape", "key alt-5"), crop=(410, 190, 1282, 825)),
+    # From here on the scenes change the graph. The image's Annotate button shows under the pointer.
+    Scene(
+        "annotate",
+        (
+            *page("Station Map"),
+            "move 860 400",
+            "wait 400",
+            "click 851 303",
+            *BOARD,
+            "click id:circle",
+            "drag 955 285 to 1090 382",
+            "click id:move-up-right",
+            "drag 800 178 to 958 290",
+            "click id:text-size",
+            "wait 300",
+            "click label:Large",
+            "click id:type",
+            "click 600 135",
+            "wait 400",
+            "type Swap this panel",
+            "click id:mouse-pointer-2",
+            "click 300 860",
+        ),
+        ("key escape", "key escape"),
+        crop=(287, 0, 1386, 590),
+    ),
+    # The panel opens first: with it closed, the first edit shows a notice.
     Scene(
         "agents",
-        ("key escape", "key alt-1", "@agent", "wait 800", "key secondary-alt-b"),
+        ("key escape", "key alt-1", "key secondary-alt-b", "wait 500", "@agent"),
         ("key secondary-alt-b",),
-        crop=(290, 62, 1440, 692),
+        crop=(270, 25, 1440, 640),
     ),
     Scene(
         "server",
         ("key escape", "key alt-1", "wait 500", "key secondary-,", "wait 800", "click label:Server"),
         ("key escape",),
-        crop=(291, 91, 1151, 715),
+        crop=(510, 150, 1130, 640),
     ),
-    # The query language's one-line form in All Pages and the Tasks view; last, as the lines stay filled.
+    # The query language's one-line form in All Pages and the Tasks view; after the others, as the lines stay filled.
     Scene(
         "pages-filter",
         ("key escape", "key alt-2", "wait 500", "click 840 181", "type #book rating: sort rating desc", "wait 800"),
     ),
     Scene("tasks-filter", ("key escape", "key alt-6", "wait 500", "click 840 216", "type priority: high", "wait 800")),
+    # Two highlights in the PDF: each is a selection, then a color from the menu at its end. Go to Note opens
+    # the page they were filed on, where a block goes under the second. Last, as the
+    # PDF stays open.
+    Scene(
+        "reader",
+        (
+            *page("Rime on Anemometers"),
+            "click 640 329",
+            "wait 2000",
+            "drag 883 277 to 1198 277 steps=20",
+            "wait 600",
+            "click 1213 305",
+            "wait 600",
+            "drag 926 833 to 1150 833 steps=20",
+            "wait 600",
+            "click 1188 861",
+            "wait 800",
+            "click 1000 833",
+            "wait 600",
+            "click 1158 861",
+            "wait 1200",
+            "key enter",
+            "wait 300",
+            "key enter",
+            "wait 300",
+            "key tab",
+            "type Flag it in the importer: calm here, 8 m/s next door.",
+            "wait 300",
+            "key escape",
+            "wait 300",
+            "key escape",
+        ),
+    ),
 )
 
 # === Seeding === #
@@ -327,12 +392,6 @@ def screenshots(arguments: argparse.Namespace) -> None:
             photograph(executable, mcp, profile, scenes, theme, output)
 
 
-def version() -> str:
-    """The workspace version, which the What's New window counts as already seen."""
-    found = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)
-    return found.group(1) if found else ""
-
-
 # === Driving the App === #
 
 
@@ -395,6 +454,9 @@ def photograph(executable: Path, mcp: Path, profile: Profile, scenes: list[Scene
                 run(scene, step)
             # Diagrams, math and Typst snippets render in the background.
             driver.send("wait 2500")
+            # The Pointer Rests on Nothing, So No Tooltip or Hover Shows.
+            driver.send(f"move {SIZE[0] - 1} {SIZE[1] - 1}")
+            driver.send("wait 400")
             path = output / f"{scene.name}-{theme}.png"
             capture(driver, path)
             if scene.crop:
@@ -481,8 +543,9 @@ def export_pdf(driver: Driver, profile: Profile, output: Path) -> None:
     elif shutil.which("mutool"):
         subprocess.run(["mutool", "draw", "-r", "110", "-o", str(image), str(pdf), "1"], check=True)
     else:
-        print(f"showcase: install poppler (pdftoppm) or MuPDF (mutool) to render {pdf}", file=sys.stderr)
-        return
+        import pypdfium2
+
+        pypdfium2.PdfDocument(pdf)[0].render(scale=110 / 72).to_pil().save(image, optimize=True)
     print(f"showcase: wrote {shown(image)}")
 
 
