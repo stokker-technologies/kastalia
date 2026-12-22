@@ -64,6 +64,9 @@ use kastalia_voice::{
 /// Where the Google Cloud API key is kept in the keychain.
 const KEY: &str = "google-cloud-api-key";
 
+/// The recognizer setting for Google.
+const GOOGLE: &str = "google";
+
 /// The most cards Fill Missing Audio speaks in one go.
 const FILL_LIMIT: usize = 200;
 
@@ -140,6 +143,15 @@ struct VoiceTarget {
     content: String,
     editor: String,
     range: Range<usize>,
+}
+
+/// A model download in progress.
+#[cfg(feature = "whisper")]
+struct Download {
+    id: String,
+    done: Arc<std::sync::atomic::AtomicU64>,
+    total: u64,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What Speech to Text and Dictate listen to.
@@ -243,6 +255,18 @@ pub struct VoiceForm {
 
     /// Counts requests, so only the answer to the latest one is shown.
     generation: u64,
+
+    /// The local recognizer chosen in Settings, made once per model so its worker stays warm.
+    #[cfg(feature = "whisper")]
+    local: Option<(String, Arc<dyn Recognizer>)>,
+
+    /// The model being downloaded: its id, bytes done and total, and the switch that cancels it.
+    #[cfg(feature = "whisper")]
+    download: Option<Download>,
+
+    /// Why the last model download failed.
+    #[cfg(feature = "whisper")]
+    download_error: Option<String>,
 
     #[cfg(feature = "media")]
     listening: Listening,
@@ -445,6 +469,12 @@ impl VoiceForm {
             translated: String::new(),
             key: None,
             generation: 0,
+            #[cfg(feature = "whisper")]
+            local: None,
+            #[cfg(feature = "whisper")]
+            download: None,
+            #[cfg(feature = "whisper")]
+            download_error: None,
             #[cfg(feature = "media")]
             listening: Listening::default(),
         };
@@ -535,11 +565,51 @@ impl Outliner {
             cx.notify();
             return true;
         }
+        if mode == Mode::Listen && self.local_recognizer().is_some() {
+            return false;
+        }
         if self.voice_services().is_none() {
             self.open_api_key(window, cx);
             return true;
         }
         false
+    }
+
+    /// The recognizer Speech to Text and Dictate use: the local model chosen in Settings once it is
+    /// downloaded, or Google with the saved key.
+    #[cfg_attr(not(feature = "media"), allow(dead_code))]
+    fn recognizer(&mut self) -> Option<Arc<dyn Recognizer>> {
+        if let Some(local) = self.local_recognizer() {
+            return Some(local);
+        }
+        let chosen = self.settings.speech.recognizer.as_deref();
+        if chosen.is_some_and(|id| id != GOOGLE) {
+            return None;
+        }
+        self.voice_services().map(|services| services.recognizer)
+    }
+
+    #[cfg(feature = "whisper")]
+    fn local_recognizer(&mut self) -> Option<Arc<dyn Recognizer>> {
+        let chosen = self.settings.speech.recognizer.clone()?;
+        let id = chosen.strip_prefix("whisper-")?;
+        if let Some((model, recognizer)) = &self.voice.local
+            && *model == chosen
+        {
+            return Some(recognizer.clone());
+        }
+        let models = local_models();
+        if !models.installed(id) {
+            return None;
+        }
+        let recognizer: Arc<dyn Recognizer> = Arc::new(kastalia_voice::WhisperRecognizer::new(&models, id).ok()?);
+        self.voice.local = Some((chosen, recognizer.clone()));
+        Some(recognizer)
+    }
+
+    #[cfg(not(feature = "whisper"))]
+    fn local_recognizer(&mut self) -> Option<Arc<dyn Recognizer>> {
+        None
     }
 
     /// The text a dialog starts with, and where its result goes: the selection, or for speech the
@@ -1055,6 +1125,72 @@ impl Outliner {
         Some(services)
     }
 
+    /// Downloads a local speech model on a worker, showing its progress in Settings.
+    #[cfg(feature = "whisper")]
+    fn download_model(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.voice.download.is_some() {
+            return;
+        }
+        let Some(model) = kastalia_voice::LOCAL_MODELS.iter().find(|model| model.id == id) else { return };
+        let done = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.voice.download = Some(Download {
+            id: id.to_owned(),
+            done: done.clone(),
+            total: model.bytes(),
+            cancel: cancel.clone(),
+        });
+        self.voice.download_error = None;
+        cx.notify();
+        let progress = done.clone();
+        let task = cx.background_spawn(async move {
+            local_models().download(id, |bytes, _| progress.store(bytes, std::sync::atomic::Ordering::Relaxed), &cancel)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.voice.download = None;
+                this.voice.local = None;
+                if let Err(error) = result {
+                    this.voice.download_error = Some(match error {
+                        Error::Cancelled => "Download cancelled.".to_owned(),
+                        Error::Network(_) => "The model cannot be downloaded. Check the connection and try again.".to_owned(),
+                        other => format!("The model could not be downloaded: {other}"),
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        // Redraws the Progress Until the Download Ends.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let going = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.voice.download.is_some()
+                    })
+                    .unwrap_or(false);
+                if !going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes a downloaded local speech model.
+    #[cfg(feature = "whisper")]
+    fn remove_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.voice.local = None;
+        if let Err(error) = local_models().remove(id) {
+            self.voice.download_error = Some(format!("The model could not be removed: {error}"));
+        }
+        cx.notify();
+    }
+
     /// The saved key, read from the keychain the first time only.
     pub(crate) fn saved_key(&mut self) -> Option<String> {
         if self.voice.key.is_none() {
@@ -1371,8 +1507,12 @@ impl Outliner {
         &mut self, source: impl FnOnce() -> Result<kastalia_media::Pcm, String> + Send + 'static, window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(services), Some(language)) = (self.voice_services(), VoiceForm::chosen(&self.voice.language, cx)) else {
+        let Some(language) = VoiceForm::chosen(&self.voice.language, cx) else {
             self.voice.error = Some("Choose the language spoken first.".to_owned());
+            return cx.notify();
+        };
+        let Some(recognizer) = self.recognizer() else {
+            self.voice.error = Some("Download the speech model in Settings > Speech and Translation, or choose Google there.".to_owned());
             return cx.notify();
         };
         let Some(id) = self.voice.listening.dialog else { return };
@@ -1393,7 +1533,7 @@ impl Outliner {
                 language,
                 alternatives: Vec::new(),
             };
-            services.recognizer.recognize(&recording).map_err(|error| explain(&error, Mode::Listen))
+            recognizer.recognize(&recording).map_err(|error| explain(&error, Mode::Listen))
         });
         cx.spawn_in(window, async move |this, cx| {
             let heard = heard.await;
@@ -1550,10 +1690,93 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &mut App) -> SettingP
         .description("How fast new clips speak. Clips already added keep their speed.")
         .keywords(["speed", "voice", "audio"])
     };
-    page("Speech and Translation").group(SettingGroup::new().item(key.item()).item(rate.item()))
+    let group = SettingGroup::new().item(key.item()).item(rate.item());
+    #[cfg(feature = "whisper")]
+    let group = group.item(recognizer_row(entity).item());
+    page("Speech and Translation").group(group)
 }
 
 /* === Private Functions === */
+
+/// Where local speech models are kept on this device.
+#[cfg(feature = "whisper")]
+fn local_models() -> kastalia_voice::Models {
+    kastalia_voice::Models::new(crate::settings::cache_dir().join("models"))
+}
+
+/// The Speech to Text row: Google or a local Whisper model, with its download.
+#[cfg(feature = "whisper")]
+fn recognizer_row(entity: &Entity<Outliner>) -> Row {
+    let outliner = entity.downgrade();
+    Row::new("Speech to Text", move |_, cx| {
+        let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
+        let this = entity.read(cx);
+        let current = this.settings.speech.recognizer.clone().unwrap_or_else(|| GOOGLE.to_owned());
+        let mut options = vec![(GOOGLE.to_owned(), "Google".to_owned())];
+        options.extend(
+            kastalia_voice::LOCAL_MODELS.iter().map(|model| (format!("whisper-{}", model.id), format!("{} · On This Device", model.name))),
+        );
+        let choices = options
+            .into_iter()
+            .map(|(id, name)| {
+                let outliner = entity.downgrade();
+                let chosen = id == current;
+                let pick: Pick = Rc::new(move |_, cx| {
+                    let id = id.clone();
+                    outliner
+                        .update(cx, |this, cx| {
+                            this.settings.speech.recognizer = (id != GOOGLE).then_some(id);
+                            this.voice.download_error = None;
+                            this.save_settings();
+                            cx.notify();
+                        })
+                        .ok();
+                });
+                (name, chosen, pick)
+            })
+            .collect();
+        let palette = this.palette;
+        let model = current.strip_prefix("whisper-").and_then(|id| kastalia_voice::LOCAL_MODELS.iter().find(|model| model.id == id));
+        let action = model.map(|model| {
+            let size = format!("{} MB", model.bytes().div_ceil(1_000_000));
+            let row = h_stack().gap_2().items_center();
+            if let Some(download) = this.voice.download.as_ref().filter(|download| download.id == model.id) {
+                let done = download.done.load(std::sync::atomic::Ordering::Relaxed);
+                let percent = (done * 100).checked_div(download.total).unwrap_or(0);
+                let cancel = download.cancel.clone();
+                return row
+                    .child(div().text_size(ui(12.)).text_color(palette.muted).child(format!("Downloading {percent}%")))
+                    .child(Button::new("voice-model-cancel").label("Cancel").small().ghost().on_click(move |_, _, _| {
+                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }))
+                    .into_any_element();
+            }
+            let id = model.id;
+            let outliner = entity.downgrade();
+            if local_models().installed(id) {
+                return row
+                    .child(div().text_size(ui(12.)).text_color(palette.muted).child(format!("Downloaded, {size}")))
+                    .child(Button::new("voice-model-remove").label("Remove").small().ghost().on_click(move |_, _, cx| {
+                        outliner.update(cx, |this, cx| this.remove_model(id, cx)).ok();
+                    }))
+                    .into_any_element();
+            }
+            row.when_some(this.voice.download_error.clone(), |row, error| {
+                row.child(div().text_size(ui(12.)).text_color(palette.danger).child(error))
+            })
+            .child(Button::new("voice-model-download").label(format!("Download {size}")).small().outline().on_click(move |_, _, cx| {
+                outliner.update(cx, |this, cx| this.download_model(id, cx)).ok();
+            }))
+            .into_any_element()
+        });
+        h_stack().gap_2().items_center().children(action).child(dropdown("voice-recognizer", choices)).into_any_element()
+    })
+    .description(
+        "Google transcribes with your key and receives the audio. A Whisper model runs on this device, so nothing leaves it; \
+         it is downloaded once and checked before use.",
+    )
+    .keywords(["speech to text", "dictate", "transcribe", "whisper", "local", "offline", "model"])
+}
 
 #[cfg(feature = "media")]
 fn with_audio_path<T>(
