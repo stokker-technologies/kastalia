@@ -17,14 +17,19 @@ text on this device and needs no API key.
 
 Under **Translation Models**, choose **Download** beside German, Russian, Chinese,
 Italian, French or Spanish. Kastalia downloads the two directions between English and
-that language one at a time. **Cancel** stops the current download. A completed direction
+that language one at a time. **Cancel** stops the sequence. A completed direction
 remains usable, and **Download** resumes with the missing direction. **Remove** deletes
-both directions. Speech and translation share one download at a time.
+the installed directions, even if only one finished. Speech and translation share one download at a time.
 
 In `settings.toml`, `[speech]` stores `translator = "local"` or `translator = "google"`.
 An omitted setting defaults to Google. If Kastalia cannot read the file, it asks you
 to choose each provider again. A saved key alone cannot re-enable Google after recovery.
 An unavailable local model never switches translation to Google.
+
+Settings writes run in order in the background. A failed save displays a warning
+and can leave the previous provider on disk. Before sending text to Google, Translate
+asks you to confirm **Use Google** once per launch, and again after a provider change
+or failed save. Closing Translate cancels pending submissions from that dialog.
 
 For Google services, add a Google Cloud API key on the same page (the key stays in the
 system keychain). Enable the APIs you use in the key's project. Google recognition
@@ -218,7 +223,10 @@ and `opus-mt-en-ru`. Pivoting takes two inference steps and can introduce additi
 errors. The translation cache key includes the provider’s pinned model revisions.
 
 Each step accepts up to 5,000 Unicode characters after normalization. The worker splits
-sentences and divides overlong sentences into token windows, then decodes greedily.
+sentences into windows of at most half the model context to allow for expansion.
+Greedy decoding excludes padding and language selectors and looks up output pieces
+in the shared `vocab.json`. If the decoder repeats a phrase in a loop or runs out of
+space, the worker bisects that window and retries up to three levels deep.
 Chinese output uses the [Simplified Mandarin target token](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh).
 Each direction uses a separate worker with a two-minute deadline per step and a three-minute
 idle lifetime. A timeout discards the worker. Long texts can exceed the deadline on slower CPUs.

@@ -436,13 +436,9 @@ impl Settings {
 
     /// Writes the settings through a temporary file renamed over the old one, so a crash or a full
     /// disk mid-write leaves the previous settings whole.
-    pub fn save(&self, path: &Path) {
-        let result = toml::to_string_pretty(self)
-            .map_err(|error| error.to_string())
-            .and_then(|text| write_atomic(path, &text).map_err(|error| error.to_string()));
-        if let Err(error) = result {
-            tracing::warn!(%error, path = %path.display(), "cannot save settings");
-        }
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        write_atomic(path, &text)
     }
 
     /// Records a visit to `title` in `graph`'s recent pages.
@@ -626,7 +622,7 @@ mod tests {
                 remember_positions: false
             }
         );
-        settings.save(&path);
+        settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         std::fs::write(&path, "[playback]\nvolume = nan\nspeed = -1").unwrap();
         assert_eq!(Settings::load(&path).playback, Playback { speed: 0.5, ..Playback::default() });
@@ -672,7 +668,7 @@ mod tests {
             theme: Choice::Named("Dark".into()),
             ..Settings::default()
         };
-        settings.save(&path);
+        settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         assert!(!path.with_extension(format!("{}.tmp", std::process::id())).exists());
 
@@ -681,17 +677,17 @@ mod tests {
         assert_eq!(recovered.speech.recognizer.as_deref(), Some("unselected"));
         assert_eq!(recovered.speech.translator.as_deref(), Some("unselected"));
         recovered.visit("graph", "page");
-        recovered.save(&path);
+        recovered.save(&path).unwrap();
         assert_eq!(Settings::load(&path), recovered);
-        Settings::default().save(&path);
+        Settings::default().save(&path).unwrap();
         assert_eq!(Settings::load(&path).speech.recognizer.as_deref(), Some("unselected"));
         assert_eq!(Settings::load(&path).speech.translator.as_deref(), Some("unselected"));
         recovered.speech.recognizer = Some("google".into());
-        recovered.save(&path);
+        recovered.save(&path).unwrap();
         assert_eq!(Settings::load(&path), recovered);
         for provider in ["local", "google"] {
             recovered.speech.translator = Some(provider.into());
-            recovered.save(&path);
+            recovered.save(&path).unwrap();
             assert_eq!(Settings::load(&path), recovered);
         }
         assert_eq!(std::fs::read_to_string(root.path().join("settings.toml.broken")).unwrap(), "theme = [unclosed");

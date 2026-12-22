@@ -101,6 +101,9 @@ gpui_kit::actions!(
 
 /* === Type Aliases === */
 
+/// A snapshot per save, followed by a stop signal on quit.
+type SettingsWriter = tokio::sync::mpsc::UnboundedSender<Option<(PathBuf, Settings)>>;
+
 /* === Structs === */
 
 pub struct Outliner {
@@ -143,6 +146,8 @@ pub struct Outliner {
     // Where settings and themes live; `None` keeps them in memory only.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) settings: Settings,
+    settings_writer: Option<SettingsWriter>,
+    pub(crate) settings_error: Option<SharedString>,
     /// The Settings dialog's page and search, kept while the app runs so it reopens where it was left.
     pub(crate) settings_state: Entity<gpui_kit::component::setting::SettingsState>,
     pub(crate) themes: Vec<Named>,
@@ -494,6 +499,8 @@ impl Outliner {
             export,
             config_dir,
             settings,
+            settings_writer: (!is_reader).then(|| Self::settings_writer(cx)),
+            settings_error: None,
             settings_state,
             themes,
             palette: Palette::light(),
@@ -880,12 +887,62 @@ impl Outliner {
         cx.notify();
     }
 
-    pub(crate) fn save_settings(&self) {
-        let Some(dir) = &self.config_dir else { return };
-        if let Err(error) = std::fs::create_dir_all(dir) {
-            tracing::warn!(%error, "cannot create the config directory");
+    /// The main outliner owns settings. Drain its snapshots in order, including on quit.
+    fn settings_writer(cx: &mut Context<Self>) -> SettingsWriter {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Option<(PathBuf, Settings)>>();
+        let worker = cx.spawn(async move |this, cx| {
+            while let Some(Some((dir, settings))) = receiver.recv().await {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        std::fs::create_dir_all(&dir)?;
+                        settings.save(&dir.join("settings.toml"))
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if let Err(error) = result {
+                        this.settings_failed(error);
+                        cx.notify();
+                    } else if let Some(previous) = this.settings_error.take() {
+                        if this.notice.as_ref() == Some(&previous) {
+                            this.notice = None;
+                        }
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        });
+        let stop = sender.clone();
+        let mut worker = Some(worker);
+        App::on_app_quit(cx, move |_| {
+            let worker = worker.take();
+            let stop = stop.clone();
+            async move {
+                // Queue the stop after all synchronous quit callbacks have run.
+                let _ = stop.send(None);
+                if let Some(worker) = worker {
+                    worker.await;
+                }
+            }
+        })
+        .detach();
+        sender
+    }
+
+    fn settings_failed(&mut self, error: impl std::fmt::Display) {
+        tracing::warn!(%error, "cannot save settings");
+        let message = SharedString::from(format!("Settings could not be saved. Changes may be lost after restart. {error}"));
+        self.notice = Some(message.clone());
+        self.settings_error = Some(message);
+        self.voice.settings_save_failed();
+    }
+
+    pub(crate) fn save_settings(&mut self) {
+        let (Some(dir), Some(writer)) = (&self.config_dir, &self.settings_writer) else { return };
+        if writer.send(Some((dir.clone(), self.settings.clone()))).is_err() {
+            self.settings_failed("The settings writer stopped.");
         }
-        self.settings.save(&dir.join("settings.toml"));
     }
 
     pub(crate) fn toggle_hidden(&mut self, entry: &str, cx: &mut Context<Self>) {

@@ -45,49 +45,97 @@ struct Normalizer {
 }
 
 pub(super) struct Tokenizers {
-    pub source: Tokenizer,
-    pub target: Tokenizer,
+    source: Tokenizer,
+    source_ids: Vec<u32>,
+    target: Vec<String>,
+    forbidden: Vec<usize>,
     pub prefix: Option<u32>,
 }
 
 impl Tokenizers {
-    pub fn load(path: &Path, size: usize) -> Result<Self> {
-        let vocab: HashMap<String, usize> = serde_json::from_slice(&fs::read(path.join("vocab.json"))?)?;
-        if vocab.len() != size || vocab.values().any(|&id| id >= size) {
+    pub fn load(path: &Path, size: usize, pad: u32) -> Result<Self> {
+        let vocab = serde_json::from_slice(&fs::read(path.join("vocab.json"))?)?;
+        Self::build(&fs::read(path.join("source.spm"))?, vocab, size, pad)
+    }
+
+    fn build(bytes: &[u8], vocab: HashMap<String, usize>, size: usize, pad: u32) -> Result<Self> {
+        if vocab.len() != size || pad as usize >= size {
             return Err("incompatible Marian vocabulary".into());
         }
-        let source = build(&fs::read(path.join("source.spm"))?, &vocab)?;
-        let target = build(&fs::read(path.join("target.spm"))?, &vocab)?;
+        let (source, source_ids) = build_source(bytes, &vocab)?;
         // Only en-zh is multilingual on the target side and needs a language token.
         let prefix = vocab.get(">>cmn_Hans<<").map(|&id| id as u32);
-        Ok(Self { source, target, prefix })
+        // Decoder indices address the entire shared vocabulary, including pieces
+        // absent from target.spm. Language selectors belong only on the encoder.
+        let mut target = vec![String::new(); size];
+        let mut forbidden = vec![pad as usize];
+        for (piece, id) in vocab {
+            if id >= size || piece.is_empty() || !target[id].is_empty() {
+                return Err("incompatible Marian vocabulary".into());
+            }
+            if piece == "<pad>" || piece == "<s>" || (piece.starts_with(">>") && piece.ends_with("<<")) {
+                forbidden.push(id);
+            }
+            target[id] = piece;
+        }
+        Ok(Self {
+            source,
+            source_ids,
+            target,
+            forbidden,
+            prefix,
+        })
+    }
+
+    pub fn encode(&self, text: &str) -> Result<Vec<u32>> {
+        let encoding = self.source.encode(text, false)?;
+        Ok(encoding.get_ids().iter().map(|&id| self.source_ids[id as usize]).collect())
+    }
+
+    pub fn next(&self, mut scores: Vec<f32>) -> Result<u32> {
+        if scores.len() != self.target.len() {
+            return Err("incompatible Marian decoder vocabulary".into());
+        }
+        for &id in &self.forbidden {
+            scores[id] = f32::NEG_INFINITY;
+        }
+        scores
+            .into_iter()
+            .enumerate()
+            .filter(|(_, score)| score.is_finite())
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id as u32)
+            .ok_or_else(|| "no valid Marian output token".into())
+    }
+
+    pub fn decode(&self, ids: &[u32]) -> Result<String> {
+        let mut text = String::new();
+        for &id in ids {
+            text.push_str(self.target.get(id as usize).ok_or("invalid Marian output token")?);
+        }
+        Ok(text.replace('▁', " ").trim().to_owned())
     }
 }
 
-fn build(bytes: &[u8], vocab: &HashMap<String, usize>) -> Result<Tokenizer> {
+fn build_source(bytes: &[u8], vocab: &HashMap<String, usize>) -> Result<(Tokenizer, Vec<u32>)> {
     let model = SentencePiece::decode(bytes)?;
-    if model.pieces.is_empty() {
-        return Err("empty SentencePiece model".into());
-    }
-    // A model covers only its side of the vocabulary. Leave gaps for pieces from
-    // the other side so that the token IDs are the model's embedding indices.
-    let mut pieces = vec![("<unused>".to_owned(), -100.0); vocab.len()];
+    let mut pieces = Vec::new();
+    let mut ids = Vec::new();
     for piece in model.pieces {
         if let Some(&id) = vocab.get(&piece.text) {
-            pieces[id] = (piece.text, f64::from(piece.score));
+            ids.push(id as u32);
+            pieces.push((piece.text, f64::from(piece.score)));
         }
     }
-    let unknown = *vocab.get("<unk>").ok_or("missing Marian unknown token")?;
+    let unknown = pieces.iter().position(|(piece, _)| piece == "<unk>").ok_or("missing Marian unknown token")?;
     let mut tokenizer = Tokenizer::new(Unigram::from(pieces, Some(unknown), false)?);
     if let Some(spec) = model.normalizer
         && !spec.chars.is_empty()
     {
         tokenizer.with_normalizer(Some(Precompiled::from(&spec.chars)?))?;
     }
-    let spaces = Metaspace::new('▁', PrependScheme::Always, true);
-    tokenizer.with_pre_tokenizer(Some(spaces.clone()));
-    tokenizer.with_decoder(Some(spaces));
-    Ok(tokenizer)
+    tokenizer.with_pre_tokenizer(Some(Metaspace::new('▁', PrependScheme::Always, true)));
+    Ok((tokenizer, ids))
 }
 
 #[cfg(test)]
@@ -100,10 +148,19 @@ mod tests {
             pieces: ["<unk>", "▁café", "▁au", "▁lait"].into_iter().map(|text| Piece { text: text.into(), score: -1. }).collect(),
             normalizer: None,
         };
-        let vocab = ["</s>", "<unk>", "▁lait", "▁au", "▁café"].into_iter().enumerate().map(|(i, s)| (s.into(), i)).collect();
-        let tokenizer = build(&model.encode_to_vec(), &vocab).unwrap();
-        let ids = tokenizer.encode("café au lait", false).unwrap();
-        assert_eq!(ids.get_ids(), [4, 3, 2]);
-        assert_eq!(tokenizer.decode(ids.get_ids(), false).unwrap(), "café au lait");
+        let vocab = ["</s>", "<unk>", "▁lait", "▁au", "▁café", "▁Berlin", ">>cmn_Hans<<", "<pad>"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| (s.into(), i))
+            .collect();
+        let tokens = Tokenizers::build(&model.encode_to_vec(), vocab, 8, 7).unwrap();
+        let ids = tokens.encode("café au lait").unwrap();
+        assert_eq!(ids, [4, 3, 2]);
+        assert_eq!(tokens.decode(&ids).unwrap(), "café au lait");
+        assert_eq!(tokens.decode(&[4, 5]).unwrap(), "café Berlin");
+        assert!(tokens.decode(&[8]).is_err());
+        assert_eq!(tokens.next(vec![0., 0., 0., 0., 0., 1., 2., 3.]).unwrap(), 5);
+        assert_eq!(tokens.next(vec![1., 0., 0., 0., 0., 0., 2., 3.]).unwrap(), 0);
+        assert!(tokens.next(vec![f32::NEG_INFINITY; 8]).is_err());
     }
 }
