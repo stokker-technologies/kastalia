@@ -29,6 +29,6 @@ tags:: project
 	- $ T_d = (b dot gamma(T, "RH")) / (a - gamma(T, "RH")), quad gamma(T, "RH") = ln("RH" / 100) + (a T) / (b + T) $
 	- Below the dew point the sensor housing fogs up, so readings within #highlight[0.5 °C] of it are flagged.
 - == Checks
-	+ The sequence number must grow by one; gaps are counted, not filled.
-	+ A pressure outside 50–110 kPa marks the frame as damaged.
-	+ The battery voltage drives the heater rule in ((6a2f8c10-7d4e-4b1a-9c3e-0a1b2c3d4e03)).
+	- + The sequence number must grow by one; gaps are counted, not filled.
+	- + A pressure outside 50–110 kPa marks the frame as damaged.
+	- + The battery voltage drives the heater rule in ((6a2f8c10-7d4e-4b1a-9c3e-0a1b2c3d4e03)).

@@ -13,5 +13,7 @@ it reads and diffs as plain text.
   with repeaters such as `.+1w`, and `:LOGBOOK:` drawers of `CLOCK:` lines.
 - Journal files are named by day. The dates are written as if today were 2026-12-17; seeding moves
   every date in the folder by the same number of days, so the newest journal is always today.
+- `assets/` holds the pages' files: a station map and a PDF, both drawn for this graph. `sources/` holds
+  what draws them; the command that rebuilds each is at the top of its source.
 
 `python tools/scripts/showcase.py seed --reset` rebuilds the graph from this folder.

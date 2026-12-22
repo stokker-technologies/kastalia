@@ -20,6 +20,6 @@ rating:: 4
 	  rule -> load: switch
 	  ```
 - == Leverage Points
-	+ Numbers and parameters are the weakest lever, though they get the most attention.
-	+ Feedback loops and their delays are stronger.
-	+ The goals of the system, and the mindset behind them, are the strongest.
+	- + Numbers and parameters are the weakest lever, though they get the most attention.
+	- + Feedback loops and their delays are stronger.
+	- + The goals of the system, and the mindset behind them, are the strongest.

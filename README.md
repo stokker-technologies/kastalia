@@ -85,11 +85,40 @@ Ask your notes. The answer stays live, and you edit right in it. [Query language
 
 ## Whiteboard
 
-Sketch in any page, then expand it to an infinite canvas. Annotate images with the same pen.
+Sketch in any page, then expand it to an infinite canvas.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/whiteboard-dark.png">
   <img src="docs/images/whiteboard-light.png" alt="A hand-drawn mountain sketch on the full-window whiteboard">
+</picture>
+
+## Annotate
+
+Draw on any image, or around it. The original file stays as it was.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/annotate-dark.png">
+  <img src="docs/images/annotate-light.png" alt="A contour map with an arrow, a circle and the label Swap this panel">
+</picture>
+
+## Callouts and Columns
+
+```typst
+#warning(title: "Station 4")[Swap the panel before the next storm.]
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/callouts-dark.png">
+  <img src="docs/images/callouts-light.png" alt="Two callout panels above a two-column layout">
+</picture>
+
+## Read
+
+PDF and EPUB beside your outline. Every highlight becomes a block.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/reader-dark.png">
+  <img src="docs/images/reader-light.png" alt="A PDF open beside the outline, with two highlights kept as blocks">
 </picture>
 
 ## Print
@@ -101,7 +130,7 @@ Pages in, typeset PDF out. Archival PDF/A-2b too, with [your own Typst template]
 <td width="50%">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/export-dark.png">
-  <img src="docs/images/export-light.png" alt="The Export Pages dialog with PDF/A-2b chosen">
+  <img src="docs/images/export-light.png" alt="The Export Pages dialog with a project and its three subpages chosen">
 </picture>
 </td>
 <td width="50%">
@@ -172,7 +201,6 @@ docker logs kastalia  # prints your setup code
 ## And
 
 - **Tasks** with priorities, deadlines, repeats and a running clock. [→](docs/tasks.md)
-- **PDF and EPUB readers** beside your outline; highlights become notes.
 - **Voice**: dictate and translate on your device. [→](docs/voice.md)
 - **Anki** cards written in your notes. [→](plugins/anki/README.md)
 - **Plugins** in sandboxed WebAssembly. [→](docs/plugins.md)
