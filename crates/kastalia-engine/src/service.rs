@@ -377,6 +377,24 @@ impl GraphService for GraphServer {
         .await
     }
 
+    async fn rename_page(&self, request: Request<pb::RenamePageRequest>) -> CallResult<pb::RenamePageResponse> {
+        let pb::RenamePageRequest { page, title } = request.get_ref().clone();
+        self.edit(&request, move |graph| {
+            graph.rename_page(convert::id(&page)?, &title)?;
+            Ok(pb::RenamePageResponse {})
+        })
+        .await
+    }
+
+    async fn delete_page(&self, request: Request<pb::DeletePageRequest>) -> CallResult<pb::DeletePageResponse> {
+        let page = request.get_ref().page.clone();
+        self.edit(&request, move |graph| {
+            graph.delete_page(convert::id(&page)?)?;
+            Ok(pb::DeletePageResponse {})
+        })
+        .await
+    }
+
     async fn ensure_journal(&self, request: Request<pb::EnsureJournalRequest>) -> CallResult<pb::EnsureJournalResponse> {
         let date = request.get_ref().date;
         self.edit(&request, move |graph| {

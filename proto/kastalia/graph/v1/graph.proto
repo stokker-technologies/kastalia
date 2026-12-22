@@ -78,6 +78,10 @@ service GraphService {
   rpc CreatePage(CreatePageRequest) returns (CreatePageResponse);
   // Returns the page with a title, creating it when missing.
   rpc EnsurePage(EnsurePageRequest) returns (EnsurePageResponse);
+  // Renames a page and rewrites every reference to it, as one edit.
+  rpc RenamePage(RenamePageRequest) returns (RenamePageResponse);
+  // Deletes a page with its outline.
+  rpc DeletePage(DeletePageRequest) returns (DeletePageResponse);
   // Returns a day's journal page, creating it when missing.
   rpc EnsureJournal(EnsureJournalRequest) returns (EnsureJournalResponse);
   // Appends an outline to the end of a page, as one edit.
@@ -443,6 +447,26 @@ message EnsurePageResponse {
   // The page's id.
   string page = 1;
 }
+
+// A page's new title.
+message RenamePageRequest {
+  // The page's id.
+  string page = 1;
+  // The new title; no other page may have it.
+  string title = 2;
+}
+
+// The page was renamed.
+message RenamePageResponse {}
+
+// A page to delete.
+message DeletePageRequest {
+  // The page's id.
+  string page = 1;
+}
+
+// The page was deleted; undo brings it back.
+message DeletePageResponse {}
 
 // A journal day to find or create.
 message EnsureJournalRequest {

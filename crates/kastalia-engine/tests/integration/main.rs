@@ -308,6 +308,20 @@ fn an_outline_goes_anywhere_in_order() {
 }
 
 #[test]
+fn renaming_a_page_rewrites_its_references() {
+    let mut graph = Graph::in_memory().unwrap();
+    let homer = graph.create_page("Homer", &[]).unwrap();
+    let notes = graph.create_page("Notes", &[Outline::new("Read [[Homer]]")]).unwrap();
+    graph.rename_page(homer, "Homer the Poet").unwrap();
+    assert_eq!(graph.children(notes).unwrap()[0].content, "Read [[Homer the Poet]]");
+    assert!(matches!(graph.rename_page(homer, "notes"), Err(Error::Refused(_))), "the title is taken");
+    graph.delete_page(homer).unwrap();
+    assert!(graph.page_by_id(homer).is_none());
+    assert!(graph.undo().unwrap());
+    assert_eq!(graph.page_by_id(homer).unwrap().title, "Homer the Poet");
+}
+
+#[test]
 fn metadata_sorts_and_filters_pages() {
     use kastalia_engine::model::{Condition, Query, Sort};
 

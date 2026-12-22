@@ -34,7 +34,7 @@ use crate::plugin as pb;
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::{
-    DeleteBlock, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
+    DeleteBlock, DeletePage, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
     SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, namespace, plugin, task};
@@ -600,6 +600,22 @@ impl<'w> Graph<'w> {
         Ok(workspace.page_as(principal, title)?)
     }
 
+    /// Renames `page` to `title` and rewrites every reference to it and to the pages under it, in one
+    /// edit. Fails when another page has the title, and for a journal page.
+    pub fn rename_page(&mut self, page: NodeId, title: &str) -> Result<()> {
+        self.require_page(page)?;
+        let (workspace, principal) = self.writer()?;
+        workspace.rename_page_as(principal, page, title)?;
+        Ok(())
+    }
+
+    /// Deletes a page with its outline. References to it on other pages stay as text; undo brings the
+    /// page back.
+    pub fn delete_page(&mut self, page: NodeId) -> Result<()> {
+        self.require_page(page)?;
+        self.commit(DeletePage { page })
+    }
+
     /// The journal page of `date`, created when missing. Its id is derived from the graph and the
     /// day, as the app derives it, so both create the same page.
     pub fn journal(&mut self, date: Date) -> Result<NodeId> {
@@ -615,9 +631,7 @@ impl<'w> Graph<'w> {
     /// Appends `blocks` with their children to the end of `page`, in one edit. Returns the ids of
     /// the top-level blocks.
     pub fn append_outline(&mut self, page: NodeId, blocks: &[Outline]) -> Result<Vec<NodeId>> {
-        if self.page_by_id(page).is_none() {
-            return Err(Error::Missing { kind: "page", id: page });
-        }
+        self.require_page(page)?;
         self.insert_outline(page, Position::Last, blocks)
     }
 
@@ -817,9 +831,7 @@ impl<'w> Graph<'w> {
 
     /// Sets a page's description, or removes it when `description` is blank.
     pub fn set_description(&mut self, page: NodeId, description: &str) -> Result<()> {
-        if self.page_by_id(page).is_none() {
-            return Err(Error::Missing { kind: "page", id: page });
-        }
+        self.require_page(page)?;
         self.commit(metadata::set_description(page, description))
     }
 
@@ -836,9 +848,7 @@ impl<'w> Graph<'w> {
 
     /// Pins a page to the sidebar's Favorites, or unpins it.
     pub fn set_favorite(&mut self, page: NodeId, favorite: bool) -> Result<()> {
-        if self.page_by_id(page).is_none() {
-            return Err(Error::Missing { kind: "page", id: page });
-        }
+        self.require_page(page)?;
         match favorite {
             true => self.set_property(page, FAVORITE, true),
             false => self.remove_property(page, FAVORITE),
@@ -948,6 +958,14 @@ impl<'w> Graph<'w> {
     fn commit(&mut self, edit: impl Into<kastalia_domain::Edit>) -> Result<()> {
         let (workspace, principal) = self.writer()?;
         Ok(workspace.apply_as(principal, edit)?)
+    }
+
+    fn require_page(&self, page: NodeId) -> Result<()> {
+        let found = self.view(|graph| graph.node(page).is_some_and(|node| node.kind == Kind::Page && !graph.is_project(page)));
+        match found {
+            true => Ok(()),
+            false => Err(Error::Missing { kind: "page", id: page }),
+        }
     }
 
     fn require_block(&self, block: NodeId) -> Result<()> {

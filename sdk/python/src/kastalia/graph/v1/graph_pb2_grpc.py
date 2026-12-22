@@ -157,6 +157,16 @@ class GraphServiceStub:
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsurePageRequest.SerializeToString,
                 response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsurePageResponse.FromString,
                 _registered_method=True)
+        self.RenamePage = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/RenamePage',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RenamePageRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RenamePageResponse.FromString,
+                _registered_method=True)
+        self.DeletePage = channel.unary_unary(
+                '/kastalia.graph.v1.GraphService/DeletePage',
+                request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.DeletePageRequest.SerializeToString,
+                response_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.DeletePageResponse.FromString,
+                _registered_method=True)
         self.EnsureJournal = channel.unary_unary(
                 '/kastalia.graph.v1.GraphService/EnsureJournal',
                 request_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsureJournalRequest.SerializeToString,
@@ -418,6 +428,20 @@ class GraphServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def RenamePage(self, request, context):
+        """Renames a page and rewrites every reference to it, as one edit.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def DeletePage(self, request, context):
+        """Deletes a page with its outline.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def EnsureJournal(self, request, context):
         """Returns a day's journal page, creating it when missing.
         """
@@ -659,6 +683,16 @@ def add_GraphServiceServicer_to_server(servicer, server):
                     servicer.EnsurePage,
                     request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsurePageRequest.FromString,
                     response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsurePageResponse.SerializeToString,
+            ),
+            'RenamePage': grpc.unary_unary_rpc_method_handler(
+                    servicer.RenamePage,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RenamePageRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.RenamePageResponse.SerializeToString,
+            ),
+            'DeletePage': grpc.unary_unary_rpc_method_handler(
+                    servicer.DeletePage,
+                    request_deserializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.DeletePageRequest.FromString,
+                    response_serializer=kastalia_dot_graph_dot_v1_dot_graph__pb2.DeletePageResponse.SerializeToString,
             ),
             'EnsureJournal': grpc.unary_unary_rpc_method_handler(
                     servicer.EnsureJournal,
@@ -1397,6 +1431,60 @@ class GraphService:
             '/kastalia.graph.v1.GraphService/EnsurePage',
             kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsurePageRequest.SerializeToString,
             kastalia_dot_graph_dot_v1_dot_graph__pb2.EnsurePageResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def RenamePage(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/RenamePage',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.RenamePageRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.RenamePageResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def DeletePage(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/kastalia.graph.v1.GraphService/DeletePage',
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.DeletePageRequest.SerializeToString,
+            kastalia_dot_graph_dot_v1_dot_graph__pb2.DeletePageResponse.FromString,
             options,
             channel_credentials,
             insecure,

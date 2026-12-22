@@ -373,6 +373,22 @@ impl Client {
         Ok(self.service.ensure_journal(pb::EnsureJournalRequest { date: None }).await?.into_inner().page)
     }
 
+    /// Renames a page and rewrites every reference to it, in one edit.
+    pub async fn rename_page(&mut self, page: &str, title: &str) -> Result<()> {
+        let request = pb::RenamePageRequest {
+            page: page.to_owned(),
+            title: title.to_owned(),
+        };
+        self.service.rename_page(request).await?;
+        Ok(())
+    }
+
+    /// Deletes a page with its outline; undo brings it back.
+    pub async fn delete_page(&mut self, page: &str) -> Result<()> {
+        self.service.delete_page(pb::DeletePageRequest { page: page.to_owned() }).await?;
+        Ok(())
+    }
+
     /// Appends `blocks` with their children to the end of `page`, in one edit. Returns the ids of
     /// the top-level blocks.
     pub async fn append_outline(&mut self, page: &str, blocks: &[Outline]) -> Result<Vec<String>> {

@@ -405,6 +405,28 @@ class EnsurePageResponse(_message.Message):
     page: str
     def __init__(self, page: _Optional[str] = ...) -> None: ...
 
+class RenamePageRequest(_message.Message):
+    __slots__ = ("page", "title")
+    PAGE_FIELD_NUMBER: _ClassVar[int]
+    TITLE_FIELD_NUMBER: _ClassVar[int]
+    page: str
+    title: str
+    def __init__(self, page: _Optional[str] = ..., title: _Optional[str] = ...) -> None: ...
+
+class RenamePageResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class DeletePageRequest(_message.Message):
+    __slots__ = ("page",)
+    PAGE_FIELD_NUMBER: _ClassVar[int]
+    page: str
+    def __init__(self, page: _Optional[str] = ...) -> None: ...
+
+class DeletePageResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
 class EnsureJournalRequest(_message.Message):
     __slots__ = ("date",)
     DATE_FIELD_NUMBER: _ClassVar[int]
