@@ -278,7 +278,7 @@ Typst alignment that PDF export applies with `#align(..)`, centred by default).
 ## Drawings
 
 `kastalia-ink` reads and writes ```` ```drawing ```` blocks. A drawing stays block text: a `size`
-line with the canvas size in logical pixels, then one line per stroke with its tool (`pen` or
+line with the canvas size in logical pixels, then one line per item. A stroke has its tool (`pen` or
 `highlighter`), a colour name (`ink`, `red`, `blue`, `green`, `amber`), its width and its points as
 `x,y,pressure`. Colours are names so drawings follow the theme; exports use the light colours.
 `outline` turns a stroke into one filled shape (points eased toward their neighbours, offset by a
@@ -291,7 +291,13 @@ hover Copy button (a PNG at twice the canvas size on the page background) and a 
 eraser, five colours, Undo and Done above it and a grip below that changes its height. Each
 finished stroke, erase gesture or resize is one `EditBlock`, so undo takes back one stroke and the
 op log and SQLite see one change per stroke; while the pointer moves only the stroke in progress
-grows. The eraser removes whole strokes.
+grows. The eraser removes whole strokes and shapes.
+
+A shape is a line such as `arrow red 2.5 10,10 90,50`: `rectangle`, `ellipse`, `line` or `arrow`, its
+colour, its width and the two points it was dragged between. `Item::contours` gives the polygons
+that fill it, as `outline` does for a stroke, so shapes take the same path to the screen, PNG, SVG
+and PDF. Shift while drawing keeps a shape even (`ShapeKind::constrain`); the select tool resizes
+one from its handles, and choosing a colour colours the selected stroke or shape.
 
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are
