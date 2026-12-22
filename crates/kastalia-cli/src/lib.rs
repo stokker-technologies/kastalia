@@ -20,6 +20,8 @@ mod forward;
 mod graphs;
 mod import;
 mod mcp;
+#[cfg(windows)]
+mod path;
 mod serve;
 mod target;
 
@@ -82,6 +84,10 @@ enum Command {
 
     /// List the graphs the app knows
     Graphs,
+
+    /// Put this command on your PATH, or take it off
+    #[cfg(windows)]
+    Path(path::Arguments),
 }
 
 /* === Public Functions === */
@@ -104,6 +110,8 @@ pub fn dispatch() -> Result<Option<Target>, ExitCode> {
         Command::Mcp(arguments) => mcp::run(arguments),
         Command::Import(arguments) => import::run(arguments),
         Command::Graphs => graphs::run(),
+        #[cfg(windows)]
+        Command::Path(arguments) => path::run(arguments),
     };
     Err(match result {
         Ok(()) => ExitCode::SUCCESS,

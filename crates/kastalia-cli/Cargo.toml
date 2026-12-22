@@ -56,6 +56,10 @@ clap = { workspace = true }
 # Async
 tokio = { workspace = true, features = ["net", "signal"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 # === Dev Dependencies === #
 
 [dev-dependencies]

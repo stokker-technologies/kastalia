@@ -47,7 +47,9 @@ Results go to standard output, and logs and errors to standard error. The exit c
 | AppImage | The AppImage itself, such as `./kastalia-0.1.10-linux-x86_64.AppImage mcp notes` |
 
 On Windows the app's own `kastalia.exe` has no console, so `bin\kastalia.exe` is the command line and
-starts the app when it opens a graph. Add `bin` to the `PATH`, not the install folder.
+starts the app when it opens a graph. The setup puts `bin` on your `PATH` and the MSI on the machine's, and
+uninstalling takes it off again. For a portable copy, or an install that updated itself from a version
+without it, run `bin\kastalia.exe path add` once; `path remove` undoes it.
 
 `kastalia-serve` and `kastalia-mcp`, the programs from before these commands, still pass their
 arguments on to `kastalia serve` and `kastalia mcp`, so agents set up earlier keep working. They will

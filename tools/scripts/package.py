@@ -34,6 +34,7 @@ import sys
 import tarfile
 import tomllib
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -57,6 +58,34 @@ TOOLS = [("kastalia-cli", "kastalia-serve"), ("kastalia-cli", "kastalia-mcp")]
 # console there. Elsewhere the app is the command line too.
 CONSOLE = "kastalia-cli"
 CONSOLE_PATH = "bin/kastalia.exe"
+# The Windows setup's sections that put `bin` on the person's PATH and take it off. The first runs
+# before the files are installed, so it brings its own copy, which NSIS stores only once.
+NSIS_PATH = r"""
+Section CommandLine
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\kastalia.exe" "@CONSOLE@"
+  nsExec::Exec '"$PLUGINSDIR\kastalia.exe" path add "$INSTDIR\bin"'
+  Pop $0
+SectionEnd
+
+Section "un.CommandLine"
+  nsExec::Exec '"$INSTDIR\bin\kastalia.exe" path remove "$INSTDIR\bin"'
+  Pop $0
+SectionEnd
+"""
+# The same for the MSI, which installs for everyone and so changes the machine's PATH.
+WIX_PATH = """<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="CommandLinePath" Guid="@GUID@" Win64="yes">
+        <RegistryValue Root="HKLM" Key="Software\\Kastalia\\@GUID@" Name="CommandLine" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="CommandLinePath" Name="PATH" Value="[INSTALLDIR]bin" Action="set" Part="last" Permanent="no" System="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
+"""
 # Programs only Windows ships beside the app: the helper that swaps a staged update into the install
 # folder once the app has exited (docs/updates.md).
 WINDOWS_TOOLS = [("kastalia-update-helper", "kastalia-update-helper")]
@@ -334,7 +363,11 @@ def packager_config(crate: dict, binary: str, version: str, target: str, release
         for item in config.get("resources", [])
     ]
     if os_name(target) == "windows":
-        config["resources"].append({"src": str((release / f"{CONSOLE}.exe").resolve()), "target": CONSOLE_PATH})
+        console = str((release / f"{CONSOLE}.exe").resolve())
+        config["resources"].append({"src": console, "target": CONSOLE_PATH})
+        config["nsis"] = {**config.get("nsis", {}), "preinstall-section": NSIS_PATH.replace("@CONSOLE@", console)}
+        guid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{config['identifier']}/{config['product-name']}/path")).upper()
+        config["wix"] = {**config.get("wix", {}), "fragments": [WIX_PATH.replace("@GUID@", guid)], "component-refs": ["CommandLinePath"]}
     images = {key: str(pack.file(path)) for key, path in pack.installer_images().items()}
     if images:
         config["nsis"] = {**config.get("nsis", {}), **images}
