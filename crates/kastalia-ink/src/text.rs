@@ -219,6 +219,12 @@ impl TextBox {
         (self.x, self.y, self.x + self.used_width(), self.y + self.height())
     }
 
+    /// The left, top, right and bottom of the lines in the box, which can be narrower than it.
+    pub(crate) fn filled(&self) -> (f32, f32, f32, f32) {
+        let (left, top, right, bottom) = self.bounds();
+        (left, top, right.min(left + self.layout().widths.0 * self.used_size()), bottom)
+    }
+
     /// Whether `at` is in the box or within `radius` of it.
     pub(crate) fn touches(&self, at: Point, radius: f32) -> bool {
         let (left, top, right, bottom) = self.bounds();

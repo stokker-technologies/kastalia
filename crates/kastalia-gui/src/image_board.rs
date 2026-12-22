@@ -9,9 +9,9 @@
 
 // An image file shown over the whole window, on the same board as a diagram in full screen and a
 // drawing's whiteboard (see `board`): the wheel zooms around the pointer, the middle or left button
-// pans, Fit shows all of it and Escape or the shrink button closes it. Its toolbar has the image's
+// pans, Fit fills the board with it and Escape or the shrink button closes it. Its toolbar has the image's
 // own tools, Copy Image, Open, Download and Annotate, before the view tools. What is drawn on the
-// image (see `annotate`) shows over it.
+// image (see `annotate`) shows over it and around it.
 
 /* === Modules === */
 
@@ -90,8 +90,9 @@ impl Outliner {
     /// Zooms the image in full screen by `factor` around its middle, or fits it with `None`.
     pub(crate) fn zoom_image(&mut self, factor: Option<f32>, cx: &mut Context<Self>) {
         let Some(board) = &self.image_board else { return };
+        let inked = board.block.and_then(|block| self.annotations(block));
         let mut view = board.view.get();
-        view.step(factor, (0., 0., board.size.0, board.size.1));
+        view.step(factor, extent(inked.as_deref(), board.size));
         board.view.set(view);
         cx.notify();
     }
@@ -155,6 +156,11 @@ impl Outliner {
 
 /* === Private Functions === */
 
+/// The canvas rectangle Fit shows: the image, `size` pixels large, with what is drawn around it.
+fn extent(inked: Option<&Inked>, size: (f32, f32)) -> (f32, f32, f32, f32) {
+    inked.map_or((0., 0., size.0, size.1), |inked| inked.drawing.frame())
+}
+
 /// Paints `image`, `size` pixels large, and the annotations `inked` over it on a board's dot grid at `view`. The left or middle button
 /// pans and the wheel zooms around the pointer, as on every board.
 fn paint_image(
@@ -165,7 +171,7 @@ fn paint_image(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, cx| {
             let mut shown = view.get();
-            if shown.follow((bounds.size.width.as_f32(), bounds.size.height.as_f32()), (0., 0., size.0, size.1)) {
+            if shown.follow((bounds.size.width.as_f32(), bounds.size.height.as_f32()), extent(inked.as_deref(), size)) {
                 // The Toolbar Shows the Zoom the Fit Chose.
                 let outliner = outliner.clone();
                 cx.defer(move |cx| {
@@ -181,9 +187,7 @@ fn paint_image(
                 let rect = Bounds::new(corner, gpui_kit::size(px(size.0 * zoom), px(size.1 * zoom)));
                 window.paint_image(bounds, rect, Corners::default(), image.clone(), 0, false).ok();
                 if let Some(inked) = &inked {
-                    window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
-                        paint_annotations_at(window, inked, corner, zoom, &palette, cx);
-                    });
+                    paint_annotations_at(window, inked, bounds, corner, zoom, &palette, cx);
                 }
             });
             board::pointer_pans(window, &hitbox, &view, true);

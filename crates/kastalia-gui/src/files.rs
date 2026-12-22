@@ -373,17 +373,24 @@ impl Outliner {
         let image_outliner = cx.entity().downgrade();
         let editable = !self.reader;
         let name = self.file_name(holder, &file, path.is_some(), cx);
-        // An Image Fills Its Column Without Growing Past Its Own Width or a Screen's Height.
+        // What Is Shown, in Parts of the Image's Size: the Image, and the Space Around It Where Notes Are.
+        let shown = inked.as_ref().map_or((0., 0., 1., 1.), |inked| {
+            let (width, height) = (inked.drawing.width, inked.drawing.height);
+            let (left, top, right, bottom) = inked.drawing.frame();
+            (left / width, top / height, right / width, bottom / height)
+        });
+        let (across, down) = (shown.2 - shown.0, shown.3 - shown.1);
+        // It Fills the Column Without Growing Past Its Own Width or a Screen's Height.
         let pixels = path.as_ref().filter(|_| image).and_then(|path| self.attachments.image_size(&file.hash, path));
         let fitted = move |column: f32| -> (f32, f32) {
             match pixels {
                 Some((width, height)) => {
-                    let (width, height) = (width.max(1) as f32, height.max(1) as f32);
-                    let shown = column.min(width * scale);
-                    let tall = shown * height / width;
+                    let (width, height) = (width.max(1) as f32 * across, height.max(1) as f32 * down);
+                    let wide = column.min(width * scale);
+                    let tall = wide * height / width;
                     // A Tall Image Is Narrowed With Its Height, So It Keeps Its Shape.
                     let most = IMAGE_MAX_HEIGHT * scale;
-                    if tall > most { (most * width / height, most) } else { (shown, tall) }
+                    if tall > most { (most * width / height, most) } else { (wide, tall) }
                 }
                 None => (column, column * 0.75),
             }
@@ -432,8 +439,11 @@ impl Outliner {
                                 .child(
                                     img(path)
                                         .id(SharedString::from(format!("picture-{id}")))
-                                        .w(px(width))
-                                        .h(px(height))
+                                        .absolute()
+                                        .left(px(-shown.0 * width / across))
+                                        .top(px(-shown.1 * height / down))
+                                        .w(px(width / across))
+                                        .h(px(height / down))
                                         .object_fit(ObjectFit::Contain)
                                         .test_support(),
                                 )

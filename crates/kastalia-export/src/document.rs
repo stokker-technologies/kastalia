@@ -580,18 +580,25 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                 let start = out.source.len();
                 // Written Out at the Call, Not in a Helper, So a Failure Points Here and Its Fallback Applies.
                 let path = format!("\"/files/{}\"", file.hash);
-                // Typst Crops an Image Taller Than the Page, So It Is Made Narrower Until It Fits.
-                let image = format!(
-                    "{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8, \
-                     size.height * (natural.width / natural.height))) }}"
-                );
-                if !out.images.contains(&file.hash) {
-                    out.images.push(file.hash.clone());
-                }
                 let overlay = source
                     .filter(|source| *source == file)
                     .and_then(|_| file_block::annotations(&node.content))
                     .and_then(|body| kastalia_ink::Drawing::overlay(&body));
+                // Notes Beside the Image Share the Room It Has, So It Is Made Smaller by as Much as They Take.
+                let (left, top, right, bottom) = overlay.as_ref().map_or((0., 0., 0., 0.), kastalia_ink::Drawing::frame);
+                let share = |image: f32, frame: f32| if image == frame { String::new() } else { format!(" * {}", image / frame) };
+                let (across, down) = overlay
+                    .as_ref()
+                    .map(|drawing| (share(drawing.width, right - left), share(drawing.height, bottom - top)))
+                    .unwrap_or_default();
+                // Typst Crops an Image Taller Than the Page, So It Is Made Narrower Until It Fits.
+                let image = format!(
+                    "{{ let natural = measure(image({path})); image({path}, width: calc.min(natural.width, size.width * 0.8{across}, \
+                     size.height{down} * (natural.width / natural.height))) }}"
+                );
+                if !out.images.contains(&file.hash) {
+                    out.images.push(file.hash.clone());
+                }
                 let _ = write!(out.source, "#layout(size => block(above: 0.6em, below: 0.6em, align({align}, ");
                 if let Some(drawing) = overlay {
                     // Measure the Sized Image, Keeping Its DPI and the Column's Limits.
@@ -599,10 +606,16 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                         out.source,
                         "{{ let photo = {image}; let area = measure(photo, width: size.width, height: size.height); \
                          let sx = area.width / {}; let sy = area.height / {}; \
-                         block(width: area.width, height: area.height, inset: 0pt, breakable: false, clip: true, {{ place(top + left, dx: 0pt, dy: 0pt, photo); ",
-                        drawing.width, drawing.height
+                         block(width: {} * sx, height: {} * sy, inset: 0pt, breakable: false, clip: true, \
+                         {{ place(top + left, dx: {} * sx, dy: {} * sy, photo); ",
+                        drawing.width,
+                        drawing.height,
+                        right - left,
+                        bottom - top,
+                        0. - left,
+                        0. - top
                     );
-                    layers(&drawing, true, out);
+                    layers(&drawing.framed(), true, out);
                     out.source.push_str("}) }");
                 } else {
                     out.source.push_str(&image);

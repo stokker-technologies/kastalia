@@ -22,7 +22,8 @@
 //
 // The same tools annotate an image (see `annotate`): the sketch then carries the image it draws over,
 // which is always on the board, keeps its own size and is never part of what the tools select, erase
-// or store. Its colours are the fixed ones exports use, since the image does not follow the theme.
+// or store. Its colours are the fixed ones exports use, since the image does not follow the theme;
+// beside the image, on the app's own ground, black ink follows the theme so it can be read.
 //
 // The text tool puts a text box where it is clicked and types into it in place, in a field over the
 // canvas with the box's font, size and wrapping. Escape or a click elsewhere ends it, as one edit;
@@ -118,9 +119,6 @@ const FIELD_WRAP_MARGIN: f32 = 10.;
 /// How close to a stroke a press of the select tool picks it, in logical pixels.
 const STROKE_REACH: f32 = 6.;
 
-/// The longest side of an image on which the tools draw at their own size, in pixels.
-const IMAGE_REFERENCE: f32 = 1000.;
-
 /// What starts the cache key of an image's annotations.
 const ANNOTATIONS: &str = "annotations\n";
 
@@ -171,7 +169,7 @@ struct Pictures {
     /// The text box being typed in, which its field shows instead.
     hidden: Option<usize>,
 
-    /// Whether the drawing annotates an image, so it keeps to the image's bounds and fixed colours.
+    /// Whether the drawing annotates an image, so it keeps the image's size and fixed colours.
     annotates: bool,
 
     /// The annotated image, painted under everything; none where it is already on screen.
@@ -288,14 +286,6 @@ impl Look {
     }
 }
 
-impl Backdrop {
-    /// How many image pixels a tool's logical pixel covers, so a pen line shows about as wide on a
-    /// large photo as on a small screenshot.
-    fn unit(&self) -> f32 {
-        (self.size.0.max(self.size.1) / IMAGE_REFERENCE).max(1.)
-    }
-}
-
 impl Sketch {
     /// `drawing` of `block` opened with `brush` and `colour`, over `image` when it annotates one.
     pub(crate) fn new(block: NodeId, drawing: Drawing, brush: Brush, colour: Colour, image: Option<Backdrop>) -> Self {
@@ -319,10 +309,10 @@ impl Sketch {
 
     /// How many canvas pixels a tool's logical pixel covers.
     fn unit(&self) -> f32 {
-        self.image.as_ref().map_or(1., Backdrop::unit)
+        if self.image.is_some() { self.inked.drawing.unit() } else { 1. }
     }
 
-    /// The canvas rectangle Fit shows: all of an annotated image, else what is drawn.
+    /// The canvas rectangle Fit shows: an annotated image with the notes beside it, else what is drawn.
     fn extent(&self) -> (f32, f32, f32, f32) {
         extent(&self.inked, self.image.is_some())
     }
@@ -855,8 +845,8 @@ impl Outliner {
             (Brush::Select, Some((index, text))) if clicks == 2 => Typing { index: Some(index), text },
             (Brush::Text, None) => {
                 let size = sketch.text_size * sketch.unit();
-                // Off the Whiteboard, and on an Image, the Canvas Ends: the Box Starts Inside It.
-                let bounded = sketch.board.is_none() || sketch.image.is_some();
+                // Off the Whiteboard the Canvas Ends: the Box Starts Inside It.
+                let bounded = sketch.board.is_none();
                 let width = if bounded { (size * TEXT_WIDTH).min(drawing.width) } else { size * TEXT_WIDTH };
                 let x = if bounded { at.x.min(drawing.width - width) } else { at.x };
                 // The First Line Is Centred on the Pointer.
@@ -951,6 +941,11 @@ impl Outliner {
             ..text.clone()
         };
         let spare = (typed.steady_width(1. / scale.max(0.01)) - text.width) * scale;
+        // The Field Has One Colour, So Black Text Across the Edge of an Image Is Typed on Paper, Which
+        // Shows It on Both Sides of the Edge.
+        let place = Item::Text(typed).bounds();
+        let (on_image, beside) = if sketch.image.is_some() { grounds(&sketch.inked.drawing, place) } else { (false, false) };
+        let paper = on_image && beside && palette.dark && text.colour == Colour::Ink;
         let field = Textarea::new(&self.text_box)
             .appearance(false)
             .p_0()
@@ -958,7 +953,7 @@ impl Outliner {
             .font_features(kerned())
             .text_size(px(size))
             .line_height(px(size * TextBox::LINE_HEIGHT))
-            .text_color(ink(text.colour, sketch.image.is_some(), &palette));
+            .text_color(ink(text.colour, on_image, &palette));
         Some(
             div()
                 .id("text-box-field")
@@ -972,7 +967,15 @@ impl Outliner {
                 .on_action(cx.listener(|this, _: &input::Escape, window, cx| {
                     this.stop_typing(window, cx);
                 }))
-                .child(div().absolute().inset(px(-STROKE_FRAME)).rounded(px(2.)).border_1().border_color(palette.accent))
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(-STROKE_FRAME))
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(palette.accent)
+                        .when(paper, |frame| frame.bg(white())),
+                )
                 // The Field Pads Its Text, as the Block Editor Does, and Wraps It Short of Its Own Width.
                 .child(
                     div().ml(px(-EDITOR_INSET_X)).mr(px(-EDITOR_INSET_X - FIELD_WRAP_MARGIN - spare)).my(px(-EDITOR_INSET_Y)).child(field),
@@ -1185,7 +1188,7 @@ impl Outliner {
         let palette = self.palette;
         let current = sketch.pending.iter().filter_map(Item::contours).collect();
         let hand = sketch.brush == Brush::Hand;
-        let surface = div().id("whiteboard-surface").relative().flex_1().overflow_hidden().child(paint(
+        let surface = div().id("whiteboard-surface").test_support().relative().flex_1().overflow_hidden().child(paint(
             self.pictures(&sketch.inked.drawing, Some(sketch)),
             sketch.inked.clone(),
             Some(cx.entity().downgrade()),
@@ -1386,26 +1389,96 @@ pub fn colour_of(colour: Colour, palette: &Palette) -> Hsla {
     hsla(hue / 360., saturation, if palette.dark { dark } else { light }, 1.)
 }
 
-/// Annotations painted over the image they annotate, which fills the same box.
+/// Annotations painted over the image they annotate, in a box that shows their `Drawing::frame`.
 pub(crate) fn paint_annotations(inked: Rc<Inked>, palette: Palette) -> impl IntoElement {
     let pictures = Pictures { annotates: true, ..Pictures::default() };
     paint(Rc::new(pictures), inked, None, Vec::new(), palette, None, None)
 }
 
-/// Paints the outlined items of `inked` on `window`, a canvas point `p` at `origin + p * scale`, in
-/// the fixed colours of annotations.
-pub(crate) fn paint_annotations_at(window: &mut Window, inked: &Inked, origin: Point<Pixels>, scale: f32, palette: &Palette, cx: &mut App) {
+/// Paints the outlined items of `inked` within `bounds` of `window`, a canvas point `p` at
+/// `origin + p * scale`, in the colours of annotations.
+pub(crate) fn paint_annotations_at(
+    window: &mut Window, inked: &Inked, bounds: Bounds<Pixels>, origin: Point<Pixels>, scale: f32, palette: &Palette, cx: &mut App,
+) {
     let to_window = |x: f32, y: f32| point(origin.x + px(x * scale), origin.y + px(y * scale));
+    let image = Bounds::from_corners(origin, to_window(inked.drawing.width, inked.drawing.height));
     for (item, look) in inked.drawing.items.iter().zip(&inked.looks) {
-        match (item, look) {
-            (Item::Text(text), Look::Lines(lines)) => paint_text(window, text, lines, scale, true, palette, to_window, cx),
-            (_, Look::Filled(shape)) => paint_shape(window, shape, true, palette, to_window),
-            _ => {}
-        }
+        paint_ink(window, item, look, bounds, Some(image), scale, palette, to_window, cx);
     }
 }
 
 /* === Private Functions === */
+
+/// Whether the canvas rectangle (left, top, right, bottom) lies on the image `drawing` annotates, and
+/// whether it lies beside it; both when it crosses the image's edge.
+fn grounds(drawing: &Drawing, (left, top, right, bottom): (f32, f32, f32, f32)) -> (bool, bool) {
+    let on = right > 0. && bottom > 0. && left < drawing.width && top < drawing.height;
+    let within = left >= 0. && top >= 0. && right <= drawing.width && bottom <= drawing.height;
+    (on, !within)
+}
+
+/// Paints the stroke, shape or text box `item` as its `look` within `bounds`, its canvas points placed
+/// by `to_window` at `scale`, over the `image` it annotates, if any. Pictures are left out.
+#[allow(clippy::too_many_arguments)]
+fn paint_ink(
+    window: &mut Window, item: &Item, look: &Look, bounds: Bounds<Pixels>, image: Option<Bounds<Pixels>>, scale: f32, palette: &Palette,
+    to_window: impl Fn(f32, f32) -> Point<Pixels> + std::marker::Copy, cx: &mut App,
+) {
+    let (left, top, right, bottom) = item.bounds();
+    let reach = Bounds::from_corners(to_window(left, top), to_window(right, bottom));
+    match (item, look) {
+        (Item::Text(text), Look::Lines(lines)) => {
+            // A Glyph Can Hang Over the Side of Its Box, but Not by Its Own Size.
+            let reach = reach.dilate(px(text.size * scale));
+            on_grounds(window, bounds, image, reach, text.colour, palette, |window, annotates| {
+                paint_text(window, text, lines, scale, annotates, palette, to_window, cx);
+            });
+        }
+        (_, Look::Filled(shape)) => {
+            on_grounds(window, bounds, image, reach.dilate(px(1.)), shape.1, palette, |window, annotates| {
+                paint_shape(window, shape, annotates, palette, to_window);
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Calls `paint` for an item of the given `colour`, with whether to paint it as an annotation: false
+/// on a drawing, which covers no `image`, and true on one. Black ink would vanish beside the image on
+/// a dark ground, so there it is painted in parts, each within its own part of `bounds`: fixed on the
+/// image and in the theme's ink around it. The parts the item does not `reach` are left out, so most
+/// items are painted once. The other colours read on both.
+fn on_grounds(
+    window: &mut Window, bounds: Bounds<Pixels>, image: Option<Bounds<Pixels>>, reach: Bounds<Pixels>, colour: Colour, palette: &Palette,
+    mut paint: impl FnMut(&mut Window, bool),
+) {
+    let Some(image) = image else { return paint(window, false) };
+    if colour != Colour::Ink || !palette.dark {
+        return paint(window, true);
+    }
+    if image.intersects(&reach) {
+        window.with_content_mask(Some(ContentMask { bounds: image }), |window| paint(window, true));
+    }
+    for bounds in around(bounds, image).filter(|part| part.intersects(&reach)) {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| paint(window, false));
+    }
+}
+
+/// The parts of `bounds` that `inner` leaves free: above it, below it, left and right of it.
+fn around(bounds: Bounds<Pixels>, inner: Bounds<Pixels>) -> impl Iterator<Item = Bounds<Pixels>> {
+    let (from, to) = (bounds.origin, bounds.bottom_right());
+    let (left, right) = (inner.left().clamp(from.x, to.x), inner.right().clamp(from.x, to.x));
+    let (top, bottom) = (inner.top().clamp(from.y, to.y), inner.bottom().clamp(from.y, to.y));
+    [
+        (from, point(to.x, top)),
+        (point(from.x, bottom), to),
+        (point(from.x, top), point(left, bottom)),
+        (point(right, top), point(to.x, bottom)),
+    ]
+    .into_iter()
+    .map(|(from, to)| Bounds::from_corners(from, to))
+    .filter(|part| part.size.width > px(0.) && part.size.height > px(0.))
+}
 
 /// The colour `colour` paints: the theme's, or the fixed one on an image, which looks the same in
 /// every theme.
@@ -1498,7 +1571,7 @@ fn handles(item: &Item) -> Vec<(f32, f32)> {
 
 /// Gives the open drawing's canvas a right-click menu for the item the click selects: the four
 /// stacking moves and Delete. With nothing under the pointer there is no menu.
-fn arrange_menu(canvas: Stateful<Div>, outliner: WeakEntity<Outliner>) -> impl IntoElement {
+fn arrange_menu(canvas: impl ContextMenuExt + IntoElement + 'static, outliner: WeakEntity<Outliner>) -> impl IntoElement {
     canvas.context_menu(move |popup, _, cx| {
         let selected =
             outliner.upgrade().is_some_and(|outliner| outliner.read(cx).sketch.as_ref().is_some_and(|sketch| sketch.selected.is_some()));
@@ -1540,7 +1613,8 @@ fn frame(drawing: &Drawing, cx: &App) -> Div {
 ///
 /// On a whiteboard (`board`, with whether the hand is chosen) the canvas follows the board's view
 /// over a dot grid that fills the board, so all of it is drawable; the canvas grows on release to
-/// hold what was drawn. The middle
+/// hold what was drawn. Annotations are drawn on the image and around it, and shown elsewhere in a
+/// box that holds both. The middle
 /// button, or the left one with the hand, pans; the wheel zooms around the pointer, and pans with Shift or the secondary key.
 fn paint(
     pictures: Rc<Pictures>, inked: Rc<Inked>, outliner: Option<WeakEntity<Outliner>>, current: Vec<Contours>, palette: Palette,
@@ -1566,6 +1640,12 @@ fn paint(
                     view.set(shown);
                     (shown.offset, shown.zoom)
                 }
+                // In the Page a Box Holds the Image and the Notes Beside It.
+                None if pictures.annotates => {
+                    let (left, top, right, _) = inked.drawing.frame();
+                    let scale = bounds.size.width.as_f32() / (right - left).max(1.);
+                    ((-left * scale, -top * scale), scale)
+                }
                 None => ((0., 0.), bounds.size.width.as_f32() / width.max(1.)),
             };
             if let Some(out) = &scale_out {
@@ -1580,9 +1660,9 @@ fn paint(
                 let rect = |picture: &Picture| {
                     Bounds::from_corners(to_window(picture.x, picture.y), to_window(picture.x + picture.width, picture.y + picture.height))
                 };
-                let annotates = pictures.annotates;
+                let whole = Bounds::from_corners(to_window(0., 0.), to_window(width, height));
+                let annotated = pictures.annotates.then_some(whole);
                 if let Some(image) = pictures.backdrop.clone() {
-                    let whole = Bounds::from_corners(to_window(0., 0.), to_window(width, height));
                     window.paint_image(bounds, whole, Corners::default(), image, 0, false).ok();
                 }
                 // Items Paint Bottom First, So Each Covers the Ones Below It.
@@ -1597,15 +1677,13 @@ fn paint(
                             }
                             None => window.paint_quad(fill(rect(picture), palette.plate)),
                         },
-                        (Item::Text(text), Look::Lines(lines)) => {
-                            paint_text(window, text, lines, scale, annotates, &palette, to_window, cx);
-                        }
-                        (_, Look::Filled(shape)) => paint_shape(window, shape, annotates, &palette, to_window),
-                        _ => {}
+                        _ => paint_ink(window, item, look, bounds, annotated, scale, &palette, to_window, cx),
                     }
                 }
                 for shape in &current {
-                    paint_shape(window, shape, annotates, &palette, to_window);
+                    on_grounds(window, bounds, annotated, bounds, shape.1, &palette, |window, annotates| {
+                        paint_shape(window, shape, annotates, &palette, to_window);
+                    });
                 }
                 if let Some(item) = pictures.selected.filter(|_| pictures.hidden.is_none()).and_then(|index| inked.drawing.items.get(index))
                 {
@@ -1636,9 +1714,9 @@ fn paint(
                 _ => CursorStyle::Crosshair,
             };
             window.set_cursor_style(cursor, &hitbox);
-            // Window Positions Become Canvas Pixels, Kept Inside the Canvas Unless on a Whiteboard,
-            // Which Grows; an Image Does Not.
-            let on_board = board.is_some() && !pictures.annotates;
+            // Window Positions Become Canvas Pixels, Kept Inside the Canvas Unless on a Board, Where a
+            // Drawing Grows and an Image Has Room Around It.
+            let on_board = board.is_some();
             let at = move |position: Point<Pixels>| {
                 let (x, y) = ((position.x - origin.x).as_f32() - offset.0, (position.y - origin.y).as_f32() - offset.1);
                 let (x, y) = (x / scale, y / scale);
@@ -1717,10 +1795,10 @@ fn paint(
 }
 
 /// The left, top, right and bottom of the strokes and pictures of `inked`, or of its canvas when it
-/// has none or `annotates` an image, which fills it.
+/// has none; the image and the notes beside it when `inked` `annotates` one.
 fn extent(inked: &Inked, annotates: bool) -> (f32, f32, f32, f32) {
     if annotates {
-        return (0., 0., inked.drawing.width, inked.drawing.height);
+        return inked.drawing.frame();
     }
     let mut points = inked.drawing.items.iter().map(Item::bounds).flat_map(|(left, top, right, bottom)| [(left, top), (right, bottom)]);
     let Some((x, y)) = points.next() else { return (0., 0., inked.drawing.width, inked.drawing.height) };
@@ -1766,6 +1844,19 @@ mod tests {
         assert_eq!(colour_of(Colour::Ink, &dark), dark.ink);
         assert!(colour_of(Colour::Blue, &dark).l > colour_of(Colour::Blue, &light).l);
         assert_eq!(rgb(hsla(0., 0., 1., 1.)), [255, 255, 255]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_box_lies_on_the_image_beside_it_or_across_its_edge() {
+        let drawing = Drawing {
+            width: 400.,
+            height: 300.,
+            items: Vec::new(),
+        };
+        assert_eq!(grounds(&drawing, (10., 10., 100., 40.)), (true, false));
+        assert_eq!(grounds(&drawing, (420., 10., 500., 40.)), (false, true));
+        assert_eq!(grounds(&drawing, (350., 10., 450., 40.)), (true, true));
+        assert_eq!(grounds(&drawing, (-50., 10., 450., 40.)), (true, true));
     }
 
     #[::core::prelude::v1::test]

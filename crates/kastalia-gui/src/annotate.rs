@@ -13,6 +13,7 @@
 // blob it names (see `kastalia_domain::file_block`), so each stroke is one `EditBlock` that undo
 // takes back and sync carries, and removing the annotations leaves the image as it was. Annotations
 // are measured in the image's own pixels, so they sit in the same place at every size it is shown.
+// Notes may lie beside the image: what shows then grows to hold them (see `Drawing::frame`).
 //
 // Annotate opens the image on the board with the tools. Everywhere the image shows, its annotations
 // are painted over it; Copy Image and Export give the annotated image, Open and Download the
@@ -133,8 +134,8 @@ impl Outliner {
                 return cx.notify();
             }
         };
-        let drawing = inked.drawing.over(&file.hash);
-        let drawn = cx.background_spawn(async move { kastalia_ink::png(&drawing, 1., Colour::light, None, |_| Some(bytes.clone())) });
+        let (drawing, paper) = (inked.drawing.over(&file.hash), inked.drawing.paper());
+        let drawn = cx.background_spawn(async move { kastalia_ink::png(&drawing, 1., Colour::light, paper, |_| Some(bytes.clone())) });
         let name = file.name.clone();
         cx.spawn(async move |this, cx| {
             let drawn = drawn.await;

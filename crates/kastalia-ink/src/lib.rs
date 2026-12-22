@@ -84,6 +84,18 @@ pub const HIGHLIGHTER_ALPHA: f32 = 0.35;
 /// How far each point moves toward the next while smoothing, from 0 (no move) to 1.
 const SMOOTHING: f32 = 0.5;
 
+/// The longest side of an image on which the tools draw at their own size, in pixels.
+const IMAGE_REFERENCE: f32 = 1000.;
+
+/// How far annotations may reach past their image before the space around it shows, and the space
+/// left beyond them then, in a tool's logical pixels. A thick line along the edge hangs over by half
+/// its width, which is less.
+const FRAME_SLACK: f32 = 8.;
+const FRAME_MARGIN: f32 = 16.;
+
+/// How far from its image an annotation can still be shown, in pixels.
+const FRAME_REACH: f32 = 100_000.;
+
 /// How many segments draw each round end of a stroke.
 const CAP_SEGMENTS: usize = 8;
 
@@ -261,15 +273,57 @@ impl Drawing {
         (drawing, unread, sized)
     }
 
-    /// A copy of this drawing with the picture named by `hash` filling the canvas beneath it.
-    pub fn over(&self, hash: &str) -> Self {
+    /// How many pixels of an annotated image a tool's logical pixel covers, so a pen line shows about
+    /// as wide on a large photo as on a small screenshot.
+    pub fn unit(&self) -> f32 {
+        (self.width.max(self.height) / IMAGE_REFERENCE).max(1.)
+    }
+
+    /// The left, top, right and bottom of what an annotated image shows: the image, and the space
+    /// around it where notes lie beside it, in whole pixels of the image.
+    pub fn frame(&self) -> (f32, f32, f32, f32) {
+        let (slack, margin) = (FRAME_SLACK * self.unit(), FRAME_MARGIN * self.unit());
+        // How Far the Frame Lies Past a Side That Items Reach `past` It.
+        let room = |past: f32| if past > slack { (past + margin).ceil().min(FRAME_REACH) } else { 0. };
+        // A Short Text in a Wide Box Takes the Room of the Text.
+        let shown = self.items.iter().map(|item| if let Item::Text(text) = item { text.filled() } else { item.bounds() });
+        let (left, top, right, bottom) = shown.fold((0_f32, 0_f32, 0_f32, 0_f32), |(left, top, right, bottom), (l, t, r, b)| {
+            (left.max(-l), top.max(-t), right.max(r - self.width), bottom.max(b - self.height))
+        });
+        (0. - room(left), 0. - room(top), self.width + room(right), self.height + room(bottom))
+    }
+
+    /// What exports paint behind an annotated image: white paper once notes lie beside it, since ink
+    /// needs a light ground, and nothing otherwise.
+    pub fn paper(&self) -> Option<[u8; 3]> {
+        (self.frame() != (0., 0., self.width, self.height)).then_some([0xff; 3])
+    }
+
+    /// A copy of these annotations on a canvas as large as their `frame`, moved so that it starts at
+    /// the frame's corner.
+    pub fn framed(&self) -> Self {
+        let (left, top, right, bottom) = self.frame();
         let mut drawing = self.clone();
+        if (left, top) != (0., 0.) {
+            for item in &mut drawing.items {
+                item.translate(-left, -top);
+            }
+        }
+        (drawing.width, drawing.height) = (right - left, bottom - top);
+        drawing
+    }
+
+    /// These annotations with their image, the picture named by `hash`, beneath them. The canvas is
+    /// the image's size, or larger where notes lie beside it.
+    pub fn over(&self, hash: &str) -> Self {
+        let (left, top, ..) = self.frame();
+        let mut drawing = self.framed();
         drawing.items.insert(
             0,
             Item::Picture(Picture {
                 hash: hash.to_owned(),
-                x: 0.,
-                y: 0.,
+                x: 0. - left,
+                y: 0. - top,
                 width: self.width,
                 height: self.height,
             }),
@@ -1358,6 +1412,44 @@ mod tests {
         assert_eq!(picture.hash, base);
         assert_eq!((picture.x, picture.y, picture.width, picture.height), (0., 0., 4000., 3000.));
         assert_eq!(Drawing::overlay(&over.body()).unwrap(), over);
+    }
+
+    #[::core::prelude::v1::test]
+    fn notes_beside_an_image_widen_what_it_shows() {
+        let hash = "a".repeat(64);
+        // A Line Along the Edge Hangs Over a Little, Which Changes Nothing.
+        let edge = Drawing::overlay("size 400 300\nhighlighter amber 14 0,0 400,0 400,300").unwrap();
+        assert_eq!((edge.frame(), edge.paper()), ((0., 0., 400., 300.), None));
+        assert_eq!(edge.over(&hash).items[1..], edge.items);
+
+        // Notes Past the Left and the Bottom Edge Make Room on Those Sides Only.
+        let drawing = Drawing::overlay("size 400 300\nrectangle red 2 -99,50 -20,90\narrow ink 2 100,100 100,349").unwrap();
+        let (left, top, right, bottom) = drawing.frame();
+        assert_eq!((left, top, right), (-116., 0., 400.));
+        assert!((365.0..=380.).contains(&bottom), "{bottom}");
+        assert_eq!(Drawing::overlay(&drawing.body()).unwrap(), drawing, "places outside the image are kept");
+        let over = drawing.over(&hash);
+        assert_eq!((over.width, over.height), (516., bottom));
+        let picture = over.pictures().next().unwrap();
+        assert_eq!((picture.x, picture.y, picture.width, picture.height), (116., 0., 400., 300.));
+        assert!(over.items[1..].iter().map(Item::bounds).all(|(l, t, r, b)| l >= 0. && t >= 0. && r <= over.width && b <= over.height));
+
+        // A Short Text on the Image Makes No Room for the Rest of Its Box, and One Beside It Only for Itself.
+        let text = |x: f32| Drawing::overlay(&format!("size 400 300\ntext ink 16 {x},100 240 \"Hi\"")).unwrap();
+        assert_eq!(text(370.).frame(), (0., 0., 400., 300.));
+        let (_, _, right, _) = text(420.).frame();
+        assert!((440.0..=460.).contains(&right), "{right}");
+
+        // An Export Has the Room and Its White Paper.
+        let bytes = png(&over, 1., Colour::light, drawing.paper(), |_| None).unwrap();
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (516, bottom as u32));
+        assert_eq!(image.get_pixel(3, 3).0, [255; 4]);
+        assert_eq!(image.get_pixel(17, 70).0, [0xc2, 0x3b, 0x22, 255]);
+
+        // A Place No Image Reaches Stays Within What Can Be Shown.
+        let far = Drawing::overlay("size 400 300\npen red 2 -1e38,1e38").unwrap();
+        assert_eq!(far.frame(), (-FRAME_REACH, 0., 400., 300. + FRAME_REACH));
     }
 
     #[::core::prelude::v1::test]

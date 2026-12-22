@@ -82,8 +82,8 @@ enum Figure {
     /// A drawing and the bytes of its pictures by hash.
     Drawing(Drawing, HashMap<String, Vec<u8>>),
 
-    /// An annotated image: its annotations over it, and its bytes by hash.
-    Image(Drawing, HashMap<String, Vec<u8>>),
+    /// An annotated image: its annotations over it, its bytes by hash, and the paper behind them.
+    Image(Drawing, HashMap<String, Vec<u8>>, Option<[u8; 3]>),
 }
 
 /* === Traits === */
@@ -140,13 +140,13 @@ impl Figure {
                 kastalia_ink::svg_document(drawing, colour, background, picture)
             }
             // An Image Saves at Its Own Size, and Its Annotations in Colours No Theme Changes.
-            Self::Image(drawing, pictures) => {
+            Self::Image(drawing, pictures, paper) => {
                 let picture = |hash: &str| pictures.get(hash).cloned();
                 if format == FigureFormat::Png {
-                    return kastalia_ink::png(drawing, 1., Colour::light, None, picture)
+                    return kastalia_ink::png(drawing, 1., Colour::light, *paper, picture)
                         .ok_or_else(|| "The image could not be drawn.".to_owned());
                 }
-                kastalia_ink::svg_document(drawing, Colour::light, None, picture)
+                kastalia_ink::svg_document(drawing, Colour::light, *paper, picture)
             }
         };
         match format {
@@ -222,7 +222,8 @@ impl Outliner {
         if language == file_block::LANGUAGE {
             let hash = self.workspace.read(|graph| graph.node(block).and_then(file_block::file_of).map(|file| file.hash.clone()))?;
             let bytes = blobs.get(&hash).ok()?;
-            return Some(Figure::Image(Drawing::overlay(&body)?.over(&hash), HashMap::from([(hash, bytes)])));
+            let annotations = Drawing::overlay(&body)?;
+            return Some(Figure::Image(annotations.over(&hash), HashMap::from([(hash, bytes)]), annotations.paper()));
         }
         let drawing = Drawing::parse(&body);
         let pictures = drawing.pictures().filter_map(|picture| Some((picture.hash.clone(), blobs.get(&picture.hash).ok()?))).collect();
