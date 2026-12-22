@@ -434,9 +434,18 @@ impl Outliner {
                                         .id(SharedString::from(format!("picture-{id}")))
                                         .w(px(width))
                                         .h(px(height))
-                                        .object_fit(ObjectFit::Contain),
+                                        .object_fit(ObjectFit::Contain)
+                                        .test_support(),
                                 )
-                                .children(inked.map(|inked| paint_annotations(inked, palette))),
+                                // Placed Over the Picture; Left Alone, It Would Come After It in the Box.
+                                .children(inked.map(|inked| {
+                                    div()
+                                        .id(SharedString::from(format!("annotations-{id}")))
+                                        .test_support()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(paint_annotations(inked, palette))
+                                })),
                         )
                         .copy("Copy Image", copy)
                         .expand("Expand", expand)

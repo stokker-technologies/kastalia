@@ -1176,7 +1176,14 @@ impl Outliner {
                 .rounded_full()
                 .cursor_pointer()
                 .when(chosen, |swatch| swatch.border_2().border_color(palette.accent))
-                .child(div().size(px(14.)).rounded_full().bg(ink(colour, annotates, &palette)))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(ink(colour, annotates, &palette))
+                        // An Image's Ink Stays Dark, Which a Dark Toolbar Would Hide.
+                        .when(annotates && palette.dark && colour == Colour::Ink, |dot| dot.border_1().border_color(palette.muted)),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_colour(colour, cx)))
         });
         // The Tools Are Made Before the View Tools, Which Borrow the Context Mutably.
