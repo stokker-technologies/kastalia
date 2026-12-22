@@ -7,7 +7,7 @@
  * ***
  */
 
-//! Process supervision and the child-only whisper.cpp entry point.
+//! Process supervision and the child-only Candle entry point.
 
 /* === Modules === */
 
@@ -24,12 +24,12 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 // Third Party Imports
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, get_lang_id, get_lang_str};
 
 // Local Imports
 use super::WORKER_FLAG;
+use super::inference::Context;
 use super::protocol::{self, Header, Recognition, Reply};
-use crate::{Error, Result, Segment};
+use crate::{Error, Result};
 
 /* === Constants === */
 
@@ -52,7 +52,7 @@ pub(super) struct Worker {
 
 #[derive(Default)]
 struct Engine {
-    loaded: Option<(PathBuf, WhisperContext)>,
+    loaded: Option<(PathBuf, Context)>,
 }
 
 /* === Enums === */
@@ -132,49 +132,15 @@ impl Worker {
 
 impl Engine {
     fn transcribe(&mut self, header: Header, samples: &[f32]) -> Reply {
-        if let Some(language) = &header.language
-            && (language.contains('\0') || get_lang_id(language).is_none())
-        {
-            return Err("unsupported Whisper language".into());
-        }
-        let context = match &self.loaded {
+        let context = match &mut self.loaded {
             Some((path, context)) if *path == header.path => context,
             Some(_) => return Err("worker model changed".into()),
             None => {
-                let context =
-                    WhisperContext::new_with_params(&header.path, Default::default()).map_err(|e| format!("cannot load model: {e}"))?;
-                &self.loaded.insert((header.path, context)).1
+                let context = Context::load(&header.path).map_err(|e| format!("cannot load model: {e}"))?;
+                &mut self.loaded.insert((header.path, context)).1
             }
         };
-
-        // Share only weights. Decoder state and prompts belong to a single recording.
-        let mut state = context.create_state().map_err(|e| e.to_string())?;
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(header.language.as_deref());
-        params.set_translate(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_print_special(false);
-        state.full(params, samples).map_err(|e| e.to_string())?;
-        let language = header.language.or_else(|| get_lang_str(state.full_lang_id_from_state()).map(str::to_owned));
-        let mut text = String::new();
-        let mut segments = Vec::new();
-        for segment in state.as_iter() {
-            let words = segment.to_str_lossy().map_err(|e| e.to_string())?;
-            // Leading spaces encode word boundaries. Some languages have none.
-            text.push_str(&words);
-            segments.push(Segment {
-                text: words.trim().to_owned(),
-                start_ms: milliseconds(segment.start_timestamp()),
-                end_ms: milliseconds(segment.end_timestamp()),
-            });
-        }
-        Ok(Recognition {
-            text: text.trim().to_owned(),
-            segments,
-            language,
-        })
+        context.transcribe(samples, header.language.as_deref()).map_err(|e| e.to_string())
     }
 }
 
@@ -198,10 +164,6 @@ fn serve_with(mut input: impl Read, mut output: impl Write, mut transcribe: impl
     Ok(())
 }
 
-fn milliseconds(centiseconds: i64) -> u64 {
-    (centiseconds.max(0) as u64).saturating_mul(10)
-}
-
 fn failed(error: io::Error) -> Error {
     Error::Worker(error.to_string())
 }
@@ -211,6 +173,7 @@ fn failed(error: io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Segment;
 
     const CHILD: &str = "KASTALIA_WHISPER_TEST_CHILD";
 
@@ -223,7 +186,7 @@ mod tests {
         let mut output = io::stdout().lock();
         output.write_all(&[0]).unwrap();
         output.flush().unwrap();
-        if std::env::var(CHILD).as_deref() == Ok("native") {
+        if std::env::var(CHILD).as_deref() == Ok("candle") {
             drop(output);
             std::process::exit(i32::from(serve() != ExitCode::SUCCESS));
         }
@@ -241,8 +204,8 @@ mod tests {
             Ok(Recognition {
                 segments: vec![Segment {
                     text: text.clone(),
-                    start_ms: milliseconds(2),
-                    end_ms: milliseconds(18),
+                    start_ms: 20,
+                    end_ms: 180,
                 }],
                 text,
                 language: header.language,
@@ -253,7 +216,7 @@ mod tests {
 
     fn header(language: &str) -> Header {
         Header {
-            path: "test.bin".into(),
+            path: "test-model".into(),
             language: Some(language.into()),
         }
     }
@@ -261,7 +224,7 @@ mod tests {
     fn start(mode: &str) -> Worker {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "whisper::worker::tests::child", "--nocapture"]).env(CHILD, mode);
-        let mut worker = Worker::start(command, Path::new("test.bin"), Duration::from_secs(10)).unwrap();
+        let mut worker = Worker::start(command, Path::new("test-model"), Duration::from_secs(10)).unwrap();
         let mut marker = [1];
         while marker[0] != 0 {
             worker.output.read_exact(&mut marker).unwrap();
@@ -270,15 +233,32 @@ mod tests {
     }
 
     #[test]
-    fn native_worker_reports_a_missing_model() {
+    fn candle_worker_reports_a_missing_model() {
         let dir = tempfile::tempdir().unwrap();
-        let mut worker = start("native");
+        let mut worker = start("candle");
         let request = Header {
-            path: dir.path().join("missing.bin"),
+            path: dir.path().join("missing"),
             language: Some("fr".into()),
         };
         let error = worker.exchange(&request, &[0]).unwrap().unwrap_err();
         assert!(error.contains("cannot load model"), "{error}");
+    }
+
+    #[test]
+    #[ignore = "requires KASTALIA_WHISPER_MODEL pointing to an existing multilingual model directory"]
+    fn transcribes_fixture_wav() {
+        let path = std::env::var_os("KASTALIA_WHISPER_MODEL").expect("set KASTALIA_WHISPER_MODEL");
+        // Canonical 44-byte PCM header, 16 kHz mono. Synthetic "Hello, this is a test."
+        let wav = include_bytes!("../../tests/fixtures/hello.wav");
+        assert_eq!(&wav[36..40], b"data");
+        let pcm: Vec<_> = wav[44..].as_chunks::<2>().0.iter().map(|bytes| i16::from_le_bytes(*bytes)).collect();
+        let mut worker = start("candle");
+        worker.timer.send(TIMEOUT).unwrap();
+        let reply = worker.exchange(&Header { path: path.into(), language: None }, &pcm).unwrap().unwrap();
+        assert_eq!(reply.language.as_deref(), Some("en"));
+        assert!(reply.text.to_lowercase().contains("test"), "{}", reply.text);
+        assert!(!reply.segments.is_empty());
+        assert!(reply.segments.iter().all(|s| s.start_ms < s.end_ms && s.end_ms <= pcm.len() as u64 / 16));
     }
 
     #[test]

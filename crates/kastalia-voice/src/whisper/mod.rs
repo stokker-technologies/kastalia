@@ -12,6 +12,8 @@
 
 /* === Modules === */
 
+mod inference;
+mod mel;
 mod protocol;
 mod worker;
 
@@ -70,7 +72,7 @@ impl WhisperRecognizer {
             provider: Provider {
                 id: format!("whisper-{id}"),
                 name: model.name.into(),
-                revision: model.sha256.into(),
+                revision: format!("candle-{}", model.revision),
                 kind: ProviderKind::Local,
             },
         })
@@ -96,15 +98,12 @@ impl Recognizer for WhisperRecognizer {
         if recording.pcm.len() > MAX_SAMPLES {
             return Err(Error::Invalid("Whisper recordings cannot exceed 10 minutes"));
         }
-        let id = LOCAL_MODELS[self.index].id;
-        let header = Header {
-            path: self.models.path(id)?,
-            language: language(&recording.language)?,
-        };
+        let language = language(&recording.language)?;
         let mut slot = WORKERS[self.index].lock().map_err(|_| Error::Worker("worker lock poisoned".into()))?;
-        if !self.models.installed(id) {
-            return Err(Error::Model(format!("{id} is missing or incomplete")));
-        }
+        let header = Header {
+            path: self.models.installed_path(&LOCAL_MODELS[self.index])?,
+            language,
+        };
         let result = Worker::request(&mut slot, header, &recording.pcm)?;
         Ok(DetailedTranscript {
             transcript: Transcript {
@@ -134,8 +133,10 @@ fn language(tag: &str) -> Result<Option<String>> {
     Ok(match primary.as_str() {
         "und" => None,
         "nb" => Some("no".into()),
+        "fil" => Some("tl".into()),
         "jv" => Some("jw".into()),
-        "cmn" => Some("zh".into()),
+        "cmn" | "yue" => Some("zh".into()),
+        "in" => Some("id".into()),
         "iw" => Some("he".into()),
         _ => Some(primary),
     })
@@ -149,7 +150,16 @@ mod tests {
 
     #[test]
     fn language_hints() {
-        for (tag, code) in [("DE-CH", "de"), ("zh-Hant-TW", "zh"), ("nb-NO", "no"), ("jv-ID", "jw")] {
+        for (tag, code) in [
+            ("DE-CH", "de"),
+            ("zh-Hant-TW", "zh"),
+            ("nb-NO", "no"),
+            ("jv-ID", "jw"),
+            ("fil-PH", "tl"),
+            ("cmn-Hans-CN", "zh"),
+            ("iw-IL", "he"),
+            ("in-ID", "id"),
+        ] {
             assert_eq!(language(tag).unwrap().as_deref(), Some(code));
         }
         for tag in ["", "auto", "und"] {

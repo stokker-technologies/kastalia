@@ -90,49 +90,62 @@ Google warns that [these models' confidence values are unreliable](https://docs.
 
 ## Local Models
 
-Local recognition requires a build with the `whisper` feature. Whisper runs on this
-device and keeps audio and transcripts local.
-Only an explicit model download contacts [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp/tree/main).
-Kastalia checks the byte count and SHA-256 before installing the file in `<cache>/models`.
-Cancelling or failing a download leaves any previous copy in place.
+The default desktop build includes multilingual Whisper. Recognition runs on the CPU
+in a separate process. Audio and transcripts stay on this device. Only an explicit
+download contacts Hugging Face.
 
-| Multilingual model | Download size | File |
+| Multilingual model | Total download | Pinned Hugging Face metadata |
 | --- | ---: | --- |
-| Whisper Base (`base`) | 147,951,465 bytes (141 MiB) | `ggml-base.bin` |
-| Whisper Small (`small`) | 487,601,967 bytes (465 MiB) | `ggml-small.bin` |
+| Whisper Base (`base`) | 292,886,385 bytes (279 MiB) | [openai/whisper-base](https://huggingface.co/api/models/openai/whisper-base/tree/e37978b90ca9030d5170a5c07aadb050351a65bb) |
+| Whisper Small (`small`) | 969,477,513 bytes (925 MiB) | [openai/whisper-small](https://huggingface.co/api/models/openai/whisper-small/tree/973afd24965f72e36ca33b3055d56a652f456b4d) |
 
-`LOCAL_MODELS` lists both models. Pass `cache.join("models")` to `Models::new`.
-Use `installed` to check presence and size, `download` to install with progress and
-cancellation, and `remove` to reclaim the space. Recognition never downloads weights.
+Each directory contains `config.json`, `tokenizer.json` and `model.safetensors`.
+The linked trees supply the byte counts and the weights' LFS SHA-256. For the two
+Git-tracked JSON files, the catalog uses SHA-256 computed from the pinned bytes
+after checking their Git blob IDs against the tree. The crate embeds the 80-bin
+[mel filters from Candle](https://github.com/huggingface/candle/blob/59f8e903ca80a32ea7f8514b39748fc979e69e82/candle-examples/examples/whisper/melfilters.bytes)
+(64,320 bytes, MIT or Apache-2.0). The previous GGML files cannot be reused.
+You can delete `ggml-base.bin` and `ggml-small.bin` from the models cache manually.
+
+`LOCAL_MODELS` lists the models. Each `LocalModel` exposes its pinned `revision`,
+a `files` slice of `ModelFile` entries and a combined `bytes()` count.
+Pass `cache.join("models")` to `Models::new`. Use `installed` to check all file sizes
+and `download` to install with cumulative byte progress and cancellation. Kastalia
+verifies each file's length and SHA-256 before atomically switching the `current`
+pointer under `<cache>/models/<id>`. A cancelled or failed download leaves the previous
+copy in place. Resolve the active directory with `path` after installation. Use
+`remove` to reclaim the space.
 
 `WhisperRecognizer::new(&models, "base")` accepts up to ten minutes of mono 16 kHz
-signed 16-bit PCM per request. Existing attachment and dictation limits still apply
-to their respective inputs. Use a primary BCP-47 tag or `auto` for language detection.
-Whisper ignores alternative hints. `Recognizer::recognize_with_segments` returns
-the transcript and optional segments with start and end times in milliseconds.
-Google returns no timings.
+signed 16-bit PCM per request. Existing attachment and dictation limits still apply.
+Use a primary BCP-47 tag, or `auto` to detect the language from the first speech
+window. Whisper ignores alternative hints. It transcribes in the spoken language
+using greedy decoding in 30-second windows. `Recognizer::recognize_with_segments`
+returns the transcript and segments with start and end times in milliseconds
+relative to the recording. Google returns no timings.
 
 One child process per model keeps the weights in memory for three minutes after use.
 Each recording starts with fresh decoder state. Kastalia stops a request after two
-minutes and starts a new worker on the next request.
+minutes and starts a new worker on the next request. Long clips can exceed this
+deadline on slower CPUs.
 
 ### Building with Whisper
 
-The default GUI build includes playback, microphone capture, the model catalog and
-the downloader. It skips Whisper and requires no libclang. To enable local recognition,
-run the following from the repository root.
+Run `mise run build` as usual. The GUI's default `whisper` feature enables
+`kastalia-voice/whisper`. Local recognition adds no toolchain requirements.
+[Candle](https://docs.rs/crate/candle-transformers/0.11.1/features) uses CPU operations
+and Apple's Accelerate framework on macOS. Tokenization uses the Rust regex backend.
+No LLVM, libclang or GPU SDK is needed for Whisper. A GUI build with
+`--no-default-features` omits both Whisper and media support.
+
+To exercise the ignored transcription test, set `KASTALIA_WHISPER_MODEL` to an
+existing model directory containing the three files above, then run
 
 ```sh
-mise exec -- cargo build --locked -p kastalia-gui --features whisper
+mise exec -- cargo test --release -p kastalia-voice --features whisper transcribes_fixture_wav -- --ignored
 ```
 
-The CPU build of [`whisper-rs`](https://docs.rs/crate/whisper-rs/0.16.0/source/BUILDING.md)
-requires CMake, a C/C++ toolchain and libclang for bindgen. Use MSVC with the Windows
-SDK on Windows, Xcode Command Line Tools with Accelerate on macOS, or GCC or Clang
-with development headers on Linux. If bindgen cannot find libclang, set `LIBCLANG_PATH`
-to the directory containing the shared library. Leave `WHISPER_DONT_GENERATE_BINDINGS`
-unset because the bindings bundled with `whisper-rs-sys` 0.15.0 fail C type layout
-checks on Windows with MSVC.
+The test sends a synthetic English WAV through the worker. Tests never download a model.
 
 ## Reusing Audio
 

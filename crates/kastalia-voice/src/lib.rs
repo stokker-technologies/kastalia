@@ -25,7 +25,7 @@ pub mod whisper;
 pub use cache::{Clip, ClipKey, Speaker, Translations, clip_key};
 pub use error::{Error, Result};
 pub use google::{GoogleRecognize, GoogleSpeech, GoogleTranslate};
-pub use models::{LOCAL_MODELS, LocalModel, Models};
+pub use models::{LOCAL_MODELS, LocalModel, ModelFile, Models};
 #[cfg(feature = "whisper")]
 pub use whisper::WhisperRecognizer;
 

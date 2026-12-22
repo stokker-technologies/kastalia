@@ -157,7 +157,12 @@ symphonia = { version = "0.6.1", default-features = false, features = ["flac", "
 symphonia-adapter-libopus = { version = "0.3.0" }
 cpal = { version = "0.18.2", default-features = false }
 rubato = { version = "5.1.1", default-features = false }
-whisper-rs = { version = "0.16.0", default-features = false }
+candle-core = { version = "0.11.1", default-features = false }
+candle-nn = { version = "0.11.1", default-features = false }
+candle-transformers = { version = "0.11.1", default-features = false }
+rustfft = { version = "6.4.1" }
+# Match Candle's pure-Rust regex backend, without Oniguruma or C++ suffix arrays.
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 
 # Concurrency
 rtrb = { version = "0.3.6" }
@@ -257,6 +262,25 @@ debug = "line-tables-only"
 # Dependencies Build Unoptimized: a Cold Build Takes a Third of the Time, at the Cost of a Slower Debug App.
 [profile.dev.package."*"]
 debug = false
+
+# Keep CPU inference usable within the worker timeout in debug builds.
+[profile.dev.package.candle-core]
+opt-level = 3
+
+[profile.dev.package.candle-nn]
+opt-level = 3
+
+[profile.dev.package.candle-transformers]
+opt-level = 3
+
+[profile.dev.package.gemm-common]
+opt-level = 3
+
+[profile.dev.package.gemm-f32]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
 
 # === Patches === #
 

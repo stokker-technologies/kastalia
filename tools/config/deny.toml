@@ -47,9 +47,6 @@ exceptions = [
   { allow = ["Unlicense"], crate = "async_io_stream" },
   { allow = ["Unlicense"], crate = "pharos" },
   { allow = ["Unlicense"], crate = "ws_stream_wasm" },
-  # Rust bindings for the MIT-licensed whisper.cpp engine.
-  { allow = ["Unlicense"], crate = "whisper-rs" },
-  { allow = ["Unlicense"], crate = "whisper-rs-sys" },
 ]
 
 # === Bans === #
