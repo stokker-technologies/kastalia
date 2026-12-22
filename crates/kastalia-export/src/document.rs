@@ -37,7 +37,9 @@ use typst::syntax::{LinkedNode, SyntaxKind, ast};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::highlight::BOOKKEEPING;
 use kastalia_domain::markup::{self, Embed, Inline, InlineKind, Layout, LayoutKind, PrefixKind, ReferenceKind, fence, prefix};
-use kastalia_domain::{Graph, NodeId, PropertyKind, file_block};
+use kastalia_domain::metadata::{self, DESCRIPTION};
+use kastalia_domain::task::{Task, Workflow};
+use kastalia_domain::{Graph, NodeId, PropertyKind, file_block, layout};
 
 /* === Constants === */
 
@@ -45,7 +47,7 @@ use kastalia_domain::{Graph, NodeId, PropertyKind, file_block};
 const PREAMBLE: &str = "#import \"/kastalia.typ\": *\n";
 
 /// Page properties that are app bookkeeping, not content, so exports leave them out.
-const HIDDEN: [&str; 3] = [FAVORITE, kastalia_domain::namespace::PARENT, kastalia_domain::layout::EXPORT_TEMPLATE];
+const HIDDEN: [&str; 2] = [FAVORITE, kastalia_domain::namespace::PARENT];
 
 /// The language of fences that hold D2 diagrams.
 pub const DIAGRAM: &str = "d2";
@@ -315,9 +317,10 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
         "#show: template.with(title: {}, properties: {})
 ",
         string(first_title),
-        properties(first)
+        properties(graph, first)
     );
     let labels = kastalia_domain::label::labels(graph);
+    let workflow = graph.workflow();
     for (index, (node, depth, title)) in pages.iter().enumerate() {
         if index > 0 {
             let _ = writeln!(
@@ -325,12 +328,14 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
                 "#section(title: {}, properties: {}, depth: {depth})
 ",
                 string(title),
-                properties(node)
+                properties(graph, node)
             );
         }
+        tags(node, &mut out.source);
         let mut writer = Writer {
             graph,
             labels: &labels,
+            workflow: &workflow,
             diagrams,
             snippets,
             embedding: Vec::new(),
@@ -341,22 +346,66 @@ pub fn write_pages(graph: &Graph, pages: &[(NodeId, usize)], diagrams: &Diagrams
     Some(out)
 }
 
-/// A page's properties as a Typst array of (name, value) string pairs, checkboxes as Yes or No.
-fn properties(node: &kastalia_domain::Node) -> String {
-    let mut out = String::from("(");
-    for (name, property) in node.visible_properties() {
-        if HIDDEN.contains(&name.as_str()) || BOOKKEEPING.contains(&name.as_str()) {
+/// A page's properties as a Typst array of (name, value) string pairs, as the app shows them:
+/// checkboxes as Yes or No, a page by its title and the members of a multi-valued property together
+/// under its name. Tags are written apart, by [`tags`].
+fn properties(graph: &Graph, node: &kastalia_domain::Node) -> String {
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    for (key, property) in node.visible_properties() {
+        let shown = key == DESCRIPTION || !metadata::is_reserved(key);
+        if !shown || layout::is_setting(key) || HIDDEN.contains(&key.as_str()) || BOOKKEEPING.contains(&key.as_str()) {
             continue;
         }
         let value = match property.kind {
-            PropertyKind::Checkbox if property.value == "true" => "Yes",
-            PropertyKind::Checkbox => "No",
-            _ => property.value.as_str(),
+            PropertyKind::Checkbox if property.value == "true" => "Yes".to_owned(),
+            PropertyKind::Checkbox => "No".to_owned(),
+            PropertyKind::Node => NodeId::parse(property.value.trim())
+                .filter(|id| graph.node(*id).is_some())
+                .map_or_else(|| property.value.clone(), |id| graph.display_title(id)),
+            _ => property.value.clone(),
         };
-        let _ = write!(out, "({}, {}), ", string(name), string(value));
+        let name = key.split_once('/').map_or(key.as_str(), |(name, _)| name);
+        match rows.last_mut().filter(|(last, _)| *last == name) {
+            Some((_, values)) => {
+                values.push_str(", ");
+                values.push_str(&value);
+            }
+            None => rows.push((name, value)),
+        }
+    }
+    let mut out = String::from("(");
+    for (name, value) in rows {
+        let _ = write!(out, "({}, {}), ", string(name), string(&value));
     }
     out.push(')');
     out
+}
+
+/// A page's tags as a line of `tag` calls above its text, kept on the text's sheet.
+fn tags(node: &kastalia_domain::Node, out: &mut String) {
+    let tags = metadata::tags(node);
+    if tags.is_empty() {
+        return;
+    }
+    let calls: Vec<String> = tags.iter().map(|tag| format!("#tag({})", string(&format!("#{tag}")))).collect();
+    let _ = writeln!(out, "#block(below: 1.4em, sticky: true)[{}]\n", calls.join(" #h(0.4em) "));
+}
+
+/// Opens the `task-line` helper around a block's text, which the caller writes and closes with a
+/// bracket. Every argument is given, so a template's own `task-line` always gets the same ones.
+fn task_line(task: &Task) -> String {
+    let optional = |text: Option<&str>| text.map_or_else(|| "none".to_owned(), string);
+    format!(
+        "#task-line(status: {}, label: {}, priority: {}, scheduled: {}, deadline: {}, repeat: {}, completed: {})[",
+        string(task.status.as_str()),
+        // The Mark Alone Says a Built-In Status.
+        optional(Some(task.label.as_str()).filter(|label| *label != task.status.label())),
+        optional(task.priority.map(|priority| priority.label())),
+        optional(task.scheduled.as_deref()),
+        optional(task.deadline.as_deref()),
+        optional(task.repeat.map(|repeat| repeat.label()).as_deref()),
+        optional(task.completed.as_deref()),
+    )
 }
 
 /// Every D2 source of `pages`, in order without repeats.
@@ -439,6 +488,9 @@ struct Writer<'a> {
 
     /// Every label of the graph with the block it names.
     labels: &'a HashMap<String, NodeId>,
+
+    /// The graph's task statuses.
+    workflow: &'a Workflow,
     diagrams: &'a Diagrams,
     snippets: &'a Snippets,
 
@@ -497,21 +549,32 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
     let empty = node.content.trim().is_empty() || file_block::is_file_block(&node.content);
     // An Empty Block Is a Spacer in the App; on Paper the Paragraph Spacing Already Separates Blocks.
     if !empty || !node.files.is_empty() {
+        let fenced = fence(&node.content);
+        let heading = prefix(&node.content).filter(|_| fenced.is_none()).and_then(|prefix| match prefix.kind {
+            PrefixKind::Heading(level) => Some(level),
+            PrefixKind::Numbered => None,
+        });
+        // A Heading Stays on the Sheet of the Text Under It, Also From Inside a Nested Block.
+        let sticky = heading.is_some() && depth > 0;
+        if sticky {
+            out.source.push_str("#[#set block(sticky: true)\n");
+        }
         if depth > 0 {
             let _ = writeln!(out.source, "#nested({depth})[");
         }
+        let task = Task::of_in(node, writer.workflow);
+        // Code, a Figure or a File Has No Text for the Mark to Sit Before, So Its Task Line Goes Above It.
+        if let Some(task) = task.as_ref().filter(|_| empty || fenced.is_some()) {
+            let _ = writeln!(out.source, "{}]\n", task_line(task));
+        }
         if !empty {
-            match fence(&node.content) {
+            match fenced {
                 Some(fence) if fence.language == kastalia_ink::LANGUAGE => drawing(fence.body, align, out),
                 Some(fence) => match diagrams.get(fence.body).filter(|_| fence.language == DIAGRAM) {
                     Some(diagram) => self::diagram(diagram, fence.body, align, out),
                     None => out.source.push_str(&code(fence.language, fence.body)),
                 },
                 None => {
-                    let heading = prefix(&node.content).and_then(|prefix| match prefix.kind {
-                        PrefixKind::Heading(level) => Some(level),
-                        PrefixKind::Numbered => None,
-                    });
                     // A Callout Prints as the Helper Call It Is Written As, Around Its Body Written as Text.
                     let callout = markup::callout(&node.content);
                     if let Some(callout) = &callout {
@@ -520,6 +583,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                     }
                     if let Some(level) = heading {
                         let _ = write!(out.source, "#heading(level: {level}, outlined: false)[");
+                    }
+                    if let Some(task) = &task {
+                        out.source.push_str(&task_line(task));
                     }
                     if number > 0 {
                         let _ = write!(out.source, "#{}", string(&format!("{number}. ")));
@@ -562,6 +628,9 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
                             _ => {}
                         }
                         self::inline(&inline, snippets, out);
+                    }
+                    if task.is_some() {
+                        out.source.push(']');
                     }
                     if heading.is_some() {
                         out.source.push(']');
@@ -630,7 +699,7 @@ fn block(writer: &mut Writer, id: NodeId, depth: usize, number: usize) {
             }
         }
         if depth > 0 {
-            out.source.push_str("]\n\n");
+            out.source.push_str(if sticky { "]]\n\n" } else { "]\n\n" });
         }
     }
     let children = node.children.clone();
@@ -963,7 +1032,92 @@ mod tests {
                 value: "Letter".into(),
             },
         );
-        assert!(!properties(&node).contains("Letter"));
+        assert!(!properties(&Graph::default(), &node).contains("Letter"));
+    }
+
+    #[test]
+    fn page_properties_and_tags_print_as_the_app_shows_them() {
+        let mut graph = Graph::default();
+        let (page, friend) = (NodeId::generate(), NodeId::generate());
+        graph.nodes.insert(friend, kastalia_domain::Node::page("Mira", None));
+        let mut node = kastalia_domain::Node::page("Notes", None);
+        for (key, kind, value) in [
+            ("authors/a", PropertyKind::Text, "Ada".to_owned()),
+            ("authors/b", PropertyKind::Text, "Bo".to_owned()),
+            ("contact", PropertyKind::Node, friend.to_string()),
+            ("description", PropertyKind::Text, "Short".to_owned()),
+            ("open", PropertyKind::Checkbox, "true".to_owned()),
+            ("tag", PropertyKind::Checkbox, "true".to_owned()),
+            ("tags/field-work", PropertyKind::Text, "Field Work".to_owned()),
+            ("tags/project", PropertyKind::Text, String::new()),
+        ] {
+            node.properties.insert(key.into(), kastalia_domain::Property { kind, value });
+        }
+        graph.nodes.insert(page, node);
+        let source = write(&graph, page).unwrap().source;
+        assert!(
+            source.contains(r#"properties: (("authors", "Ada, Bo"), ("contact", "Mira"), ("description", "Short"), ("open", "Yes"), ))"#),
+            "{source}"
+        );
+        assert!(source.contains(r##"[#tag("#Field Work") #h(0.4em) #tag("#project")]"##), "{source}");
+        assert!(!source.contains("tags/") && !source.contains("\"tag\""), "{source}");
+    }
+
+    #[test]
+    fn tasks_print_their_state_priority_dates_and_repeat() {
+        use kastalia_domain::{Node, task};
+        let mut graph = Graph::default();
+        let page = NodeId::generate();
+        graph.nodes.insert(page, Node::page("Work", None));
+        graph.nodes.insert(task::STATUSES_PAGE, {
+            let mut statuses = Node::page(task::STATUSES_TITLE, None);
+            let text = |value: &str| kastalia_domain::Property {
+                kind: PropertyKind::Text,
+                value: value.into(),
+            };
+            statuses.properties.insert(task::STATUSES.into(), text("To-Do, Waiting, Doing: active, Done: done, Canceled: canceled"));
+            statuses
+        });
+        let mut add = |content: &str, properties: &[(&str, &str)]| {
+            let id = NodeId::generate();
+            let mut node = Node::block(page, content);
+            for (key, value) in properties {
+                node.properties.insert(
+                    (*key).into(),
+                    kastalia_domain::Property {
+                        kind: PropertyKind::Text,
+                        value: (*value).into(),
+                    },
+                );
+            }
+            graph.nodes.get_mut(&page).unwrap().children.push(id);
+            graph.nodes.insert(id, node);
+        };
+        add("Plain", &[("priority", "high")]);
+        add("Swap *it*", &[("status", "todo"), ("priority", "high"), ("deadline", "2026-12-20")]);
+        add("+ Check", &[("status", "waiting"), ("scheduled", "2026-12-18"), ("repeat", ".+1w")]);
+        add("== Ship", &[("status", "done"), ("completed", "2026-12-14")]);
+        add("```\ncode\n```", &[("status", "doing")]);
+        add("", &[("status", "todo")]);
+        let source = write(&graph, page).unwrap().source;
+        let line = |status: &str, rest: &str| format!("#task-line(status: \"{status}\", {rest})[");
+        assert!(source.contains("\n#\"Plain\"\n"), "a priority alone makes no task: {source}");
+        for expected in [
+            line("todo", r#"label: none, priority: "High", scheduled: none, deadline: "2026-12-20", repeat: none, completed: none"#)
+                + r##"#"Swap "#strong("it")]"##,
+            line(
+                "todo",
+                r#"label: "Waiting", priority: none, scheduled: "2026-12-18", deadline: none, repeat: "Every Week", completed: none"#,
+            ) + r##"#"1. "#"Check"]"##,
+            "#heading(level: 2, outlined: false)[".to_owned()
+                + &line("done", r#"label: none, priority: none, scheduled: none, deadline: none, repeat: none, completed: "2026-12-14""#)
+                + r##"#"Ship"]]"##,
+            line("doing", "label: none, priority: none, scheduled: none, deadline: none, repeat: none, completed: none")
+                + "]\n\n#raw(\"code\", block: true)",
+        ] {
+            assert!(source.contains(&expected), "{expected}\n---\n{source}");
+        }
+        assert_eq!(source.matches("#task-line(").count(), 4, "an empty task prints nothing: {source}");
     }
 
     #[::core::prelude::v1::test]

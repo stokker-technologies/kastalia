@@ -132,18 +132,76 @@
   ))
 }
 
+// The box before a task's text, drawn rather than typed, since the bundled fonts have no check marks:
+// empty for "todo", with a dot for "doing", a check for "done" and a slash for "canceled".
+#let task-mark(status) = {
+  let color = if status == "doing" { link-color } else { muted }
+  let pen = (paint: color, thickness: 0.075em, cap: "round", join: "round")
+  let at(x, y) = (x * 0.76em, y * 0.76em)
+  box(width: 0.76em, height: 0.76em, baseline: 0.03em, {
+    place(rect(width: 100%, height: 100%, radius: 0.14em, stroke: pen, fill: if status == "done" { plate }))
+    if status == "doing" {
+      place(center + horizon, circle(radius: 0.15em, fill: color))
+    } else if status == "done" {
+      place(curve(stroke: (..pen, thickness: 0.1em), curve.move(at(0.24, 0.52)), curve.line(at(0.43, 0.72)), curve.line(at(0.77, 0.3))))
+    } else if status == "canceled" {
+      place(curve(stroke: pen, curve.move(at(0.26, 0.74)), curve.line(at(0.74, 0.26))))
+    }
+  })
+}
+
+// A task: its mark, its text and, at the end of the line, what the app's chips say. `status` is
+// "todo", "doing", "done" or "canceled", which is what a status of the graph's own naming counts as;
+// `label` is that status's name and `none` for the four built-in ones. The rest are strings, or `none`
+// when unset: the priority and the repeat in words, the dates as YYYY-MM-DD.
+#let task-line(
+  status: "todo",
+  label: none,
+  priority: none,
+  scheduled: none,
+  deadline: none,
+  repeat: none,
+  completed: none,
+  body,
+) = {
+  let closed = status in ("done", "canceled")
+  let urgent = priority in ("Urgent", "High")
+  let details = (
+    label,
+    if completed != none [Done #completed],
+    if priority != none { text(fill: if urgent and not closed { callout-colors.danger } else { muted }, priority) },
+    if scheduled != none [Scheduled #scheduled],
+    if deadline != none [Due #deadline],
+    repeat,
+  ).filter(detail => detail != none).map(box)
+  grid(
+    columns: (auto, 1fr),
+    column-gutter: 0.5em,
+    task-mark(status),
+    {
+      if closed { text(fill: muted, body) } else { body }
+      if details.len() > 0 {
+        h(1em)
+        h(1fr)
+        text(size: 0.82em, weight: "regular", fill: muted, details.join([ #sym.dot.c ]))
+      }
+    },
+  )
+}
+
 // A nested block at `depth` (1 for a top-level block's child). Top-level blocks are plain paragraphs.
 #let nested(depth, body) = block(inset: (left: depth * 1.4em), spacing: 1.1em, body)
 
 // A further page in an export of several pages: its title, set smaller the deeper it sits under
 // the exported pages above it (`depth` 0 for a page whose parent is not exported), then its
-// properties. A page at depth 0 starts on a new sheet.
+// properties, which all stay on the sheet of the text after them. A page at depth 0 starts on a new
+// sheet.
 #let section(title: none, properties: (), depth: 0) = {
   if depth == 0 { pagebreak(weak: true) }
   let size = if depth <= 1 { 17pt } else if depth == 2 { 14pt } else { 12pt }
   block(above: 2em, below: 0.9em, sticky: true, text(font: "Roboto Slab", size: size, fill: ink, title))
   if properties.len() > 0 {
-    block(below: 1.2em, grid(
+    block(below: 1.2em, sticky: true, grid(
       columns: 2,
       column-gutter: 1.4em,
       row-gutter: 0.55em,

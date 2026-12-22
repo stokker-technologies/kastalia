@@ -8,6 +8,7 @@
 //   reference(body)                                   a [[page reference]]
 //   tag(body)                                         a #tag
 //   attachment(name, size)                            a non-image file attached to a block
+//   task-mark(status), task-line(status: .., body)    a task's box, and the task with its dates
 //   nested(depth, body)                               a child block, `depth` levels down
 //
 // A template that needs images or fonts can be a folder instead: name the entry `template.typ` and
@@ -39,9 +40,11 @@
   show raw: set text(font: "Roboto Mono", size: 0.92em)
   show math.equation: set text(font: "New Computer Modern Math")
 
-  align(center, text(font: "Roboto Slab", size: 20pt, weight: "bold", title))
+  // Sticky Blocks Stay on the Sheet of the Text After Them.
+  block(width: 100%, sticky: true, align(center, text(font: "Roboto Slab", size: 20pt, weight: "bold", title)))
   if properties.len() > 0 {
-    align(center, text(size: 9pt, fill: muted, properties.map(((name, value)) => [#name: #value]).join([ · ])))
+    let facts = properties.map(((name, value)) => [#name: #value]).join([ · ])
+    block(width: 100%, sticky: true, align(center, text(size: 9pt, fill: muted, facts)))
   }
   v(1.2em)
   body
