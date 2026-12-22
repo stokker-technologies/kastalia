@@ -290,16 +290,17 @@ impl Outliner {
             .child(section("Format"))
             .child(
                 h_stack()
+                    .flex_wrap()
                     .gap_2()
                     .child(format("export-pdf", "PDF", Format::Pdf))
                     .child(format("export-pdf-a", "PDF/A-2b", Format::PdfA))
-                    .child(format("export-markdown", "Markdown", Format::Markdown))
-                    .child(div().text_size(ui(12.)).text_color(palette.faint).child(match chosen_format {
-                        Format::Pdf => "For reading and printing.",
-                        Format::PdfA => "For archiving: fonts embedded, colours fixed.",
-                        Format::Markdown => "For Logseq, Obsidian and other Markdown apps, with attached files.",
-                    })),
+                    .child(format("export-markdown", "Markdown", Format::Markdown)),
             )
+            .child(div().text_size(ui(12.)).text_color(palette.faint).child(match chosen_format {
+                Format::Pdf => "For reading and printing.",
+                Format::PdfA => "For archiving: fonts embedded, colours fixed.",
+                Format::Markdown => "For Logseq, Obsidian and other Markdown apps, with attached files.",
+            }))
             .when_some(self.export.error.clone(), |form, error| {
                 form.child(div().text_size(ui(13.)).text_color(palette.danger).child(error))
             })
