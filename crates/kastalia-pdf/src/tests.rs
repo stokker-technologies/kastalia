@@ -147,6 +147,14 @@ fn ligature_search_and_soft_break() {
 }
 
 #[test]
+fn quotes_join_lines_with_one_space() {
+    let doc = fixture(b"BT /F 12 Tf 30 180 Td (First words  ) Tj 0 -18 Td (  second line) Tj ET", 0);
+    let p = doc.text(0).unwrap();
+    assert!(p.text.contains(" \n"), "the page's own text keeps the spaces around a line break: {:?}", p.text);
+    assert_eq!(p.quote(0..p.glyphs.len()), "First words second line");
+}
+
+#[test]
 fn rotation_moves_text_and_destination_together() {
     let doc = fixture(b"BT /F 12 Tf 30 180 Td (Hello) Tj ET", 90);
     assert_eq!(doc.info().pages[0], PageSize { width: 200., height: 300. });

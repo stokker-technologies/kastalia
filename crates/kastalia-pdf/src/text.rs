@@ -173,14 +173,12 @@ impl PageText {
         Some(spans.first()?.start..spans.last()?.end)
     }
 
-    /// Quotes a selection with line breaks flattened and discretionary hyphens removed.
+    /// Quotes a selection as running text: each line break, with the spaces around it, is one space,
+    /// and discretionary hyphens are removed.
     pub fn quote(&self, glyphs: Range<usize>) -> String {
         let Some(bytes) = self.bytes(glyphs) else { return String::new() };
-        let mut quote = String::new();
-        for (ch, _) in joined(&self.text[bytes]) {
-            quote.push(ch);
-        }
-        quote
+        let text: String = joined(&self.text[bytes]).map(|(ch, _)| ch).collect();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// One merged quad for each selected line run.
