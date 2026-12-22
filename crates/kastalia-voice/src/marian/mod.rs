@@ -45,7 +45,7 @@ impl LocalTranslator {
             provider: Provider {
                 id: "opus-mt".into(),
                 name: "OPUS-MT".into(),
-                revision: format!("candle-marian-2-{revisions}"),
+                revision: format!("candle-marian-3-{revisions}"),
                 kind: ProviderKind::Local,
             },
         }
