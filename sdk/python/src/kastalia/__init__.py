@@ -6,35 +6,22 @@
 #
 # ***
 
-"""Read and edit Kastalia graphs through the graph service.
-
-The desktop app serves the graph it has open, and ``kastalia-serve`` serves one without the app.
-:func:`connect` finds the server from the graph's folder. Edits are made for the client's principal
-(``agent:sdk`` by default): they enter the graph's history and change log under that name, show in
-the app at once, and :meth:`Graph.undo` takes back only them.
+"""Read and edit Kastalia graphs.
 
 >>> import kastalia
->>> with kastalia.connect("graphs/default", principal="agent:notes") as graph:  # doctest: +SKIP
-...     page = graph.create_page("Reading List", [kastalia.Outline("Books", ["The Odyssey"])])
-...     graph.insert_block(page, "Articles #todo")
+>>> with kastalia.connect() as graph:  # doctest: +SKIP
+...     today = graph.journal()
+...     today.append("TODO Return [[The Odyssey]] to the library")
+...     for task in graph.tasks("todo"):
+...         print(task.text)
+
+:func:`connect` opens the graph the app has open. A :class:`Graph` finds and creates pages; a
+:class:`Page` or :class:`Block` reads and edits like an object, and each edit shows in the app at once.
 """
 
 # === Imports === #
 
-from kastalia._client import (
-    DEFAULT_PRINCIPAL,
-    TASK_STATUSES,
-    Clock,
-    Endpoint,
-    Graph,
-    Outline,
-    OutlineItem,
-    PropertyValue,
-    Ref,
-    connect,
-    properties,
-    value,
-)
+from kastalia._connect import connect
 from kastalia._errors import (
     AuthenticationError,
     DeniedError,
@@ -45,30 +32,33 @@ from kastalia._errors import (
     RefusedError,
     UnavailableError,
 )
-from kastalia.graph.v1 import graph_pb2 as proto
+from kastalia._graph import Graph
+from kastalia._nodes import Block, File, Page
+from kastalia._results import Change, Hit, QueryResult, Row
+from kastalia._values import Clock, Outline, PropertyValue, Ref
 
 # === Public Exports === #
 
 __all__ = [
-    "DEFAULT_PRINCIPAL",
-    "TASK_STATUSES",
     "AuthenticationError",
+    "Block",
+    "Change",
     "Clock",
     "DeniedError",
-    "Endpoint",
     "Error",
+    "File",
     "Graph",
+    "Hit",
     "InvalidArgumentError",
     "NotFoundError",
     "NotServedError",
     "Outline",
-    "OutlineItem",
+    "Page",
     "PropertyValue",
+    "QueryResult",
     "Ref",
     "RefusedError",
+    "Row",
     "UnavailableError",
     "connect",
-    "properties",
-    "proto",
-    "value",
 ]

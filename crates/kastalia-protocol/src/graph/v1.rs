@@ -285,9 +285,12 @@ pub struct ListTaggedResponse {
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ListTasksRequest {
-    /// Only tasks with one of these statuses; empty lists every task.
+    /// Only tasks that count as one of these statuses; without statuses and states, every task.
     #[prost(enumeration = "TaskStatus", repeated, tag = "1")]
     pub statuses: ::prost::alloc::vec::Vec<i32>,
+    /// Also tasks in these statuses of the graph's own, by name, such as `waiting`.
+    #[prost(string, repeated, tag = "2")]
+    pub states: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 /// Tasks in page and outline order. Each block's `status`, `priority`,
 /// `scheduled`, `deadline` and `logbook/<entry>` properties describe the task.
@@ -445,6 +448,33 @@ pub struct EnsurePageResponse {
     #[prost(string, tag = "1")]
     pub page: ::prost::alloc::string::String,
 }
+/// A page's new title.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RenamePageRequest {
+    /// The page's id.
+    #[prost(string, tag = "1")]
+    pub page: ::prost::alloc::string::String,
+    /// The new title; no other page may have it.
+    #[prost(string, tag = "2")]
+    pub title: ::prost::alloc::string::String,
+}
+/// The page was renamed.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RenamePageResponse {}
+/// A page to delete.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeletePageRequest {
+    /// The page's id.
+    #[prost(string, tag = "1")]
+    pub page: ::prost::alloc::string::String,
+}
+/// The page was deleted; undo brings it back.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeletePageResponse {}
 /// A journal day to find or create.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -480,6 +510,28 @@ pub struct AppendOutlineResponse {
     #[prost(string, repeated, tag = "1")]
     pub blocks: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
+/// An outline to insert.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct InsertOutlineRequest {
+    /// The page or block to insert under.
+    #[prost(string, tag = "1")]
+    pub parent: ::prost::alloc::string::String,
+    /// Where among the parent's children; unset means last.
+    #[prost(message, optional, tag = "2")]
+    pub position: ::core::option::Option<Position>,
+    /// The blocks to insert, with their children.
+    #[prost(message, repeated, tag = "3")]
+    pub blocks: ::prost::alloc::vec::Vec<OutlineBlock>,
+}
+/// The inserted blocks.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InsertOutlineResponse {
+    /// The ids of the top-level blocks.
+    #[prost(string, repeated, tag = "1")]
+    pub blocks: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
 /// A block to insert.
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -490,7 +542,7 @@ pub struct InsertBlockRequest {
     /// Where among the parent's children; unset means last.
     #[prost(message, optional, tag = "2")]
     pub position: ::core::option::Option<Position>,
-    /// The block's text.
+    /// The block's text; a leading task marker such as `TODO ` sets the block's status instead.
     #[prost(string, tag = "3")]
     pub content: ::prost::alloc::string::String,
 }
@@ -509,7 +561,7 @@ pub struct SetContentRequest {
     /// The block's id.
     #[prost(string, tag = "1")]
     pub block: ::prost::alloc::string::String,
-    /// The new text.
+    /// The new text; a leading task marker such as `DONE ` moves the block to that status instead.
     #[prost(string, tag = "2")]
     pub content: ::prost::alloc::string::String,
     /// When set, also folds or unfolds the block, in the same edit and undo step as the text.
@@ -575,6 +627,9 @@ pub struct SetTaskStatusRequest {
     /// The status; unspecified makes the block a plain block again, keeping its time log.
     #[prost(enumeration = "TaskStatus", tag = "2")]
     pub status: i32,
+    /// One of the graph's own statuses by name, such as `waiting`; used instead of `status` when set.
+    #[prost(string, optional, tag = "3")]
+    pub state: ::core::option::Option<::prost::alloc::string::String>,
 }
 /// The status was set; entering Doing started a time log entry for the caller,
 /// and leaving it stopped the running one.
@@ -722,6 +777,9 @@ pub struct GraphInfo {
     /// The principal the server attributes this caller's edits to.
     #[prost(string, tag = "4")]
     pub principal: ::prost::alloc::string::String,
+    /// The sequence number of the newest change; 0 for an empty log.
+    #[prost(int64, tag = "5")]
+    pub last_change: i64,
 }
 /// A page without its blocks.
 #[allow(clippy::all)]
@@ -999,7 +1057,8 @@ pub struct Change {
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct OutlineBlock {
-    /// The text in Kastalia markup.
+    /// The text in Kastalia markup. A leading task marker such as `TODO ` or `WAITING ` sets the block's
+    /// status and leaves the text, unless the properties give a status.
     #[prost(string, tag = "1")]
     pub content: ::prost::alloc::string::String,
     /// Whether its children start hidden.
@@ -1968,6 +2027,56 @@ pub mod graph_service_client {
                 .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "EnsurePage"));
             self.inner.unary(req, path, codec).await
         }
+        /// Renames a page and rewrites every reference to it, as one edit.
+        pub async fn rename_page(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RenamePageRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RenamePageResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/RenamePage",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "RenamePage"));
+            self.inner.unary(req, path, codec).await
+        }
+        /// Deletes a page with its outline.
+        pub async fn delete_page(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeletePageRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeletePageResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/DeletePage",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "DeletePage"));
+            self.inner.unary(req, path, codec).await
+        }
         /// Returns a day's journal page, creating it when missing.
         pub async fn ensure_journal(
             &mut self,
@@ -2019,6 +2128,33 @@ pub mod graph_service_client {
             req.extensions_mut()
                 .insert(
                     GrpcMethod::new("kastalia.graph.v1.GraphService", "AppendOutline"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Inserts an outline anywhere: under a page or a block, at a position, as one edit.
+        pub async fn insert_outline(
+            &mut self,
+            request: impl tonic::IntoRequest<super::InsertOutlineRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::InsertOutlineResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/InsertOutline",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.graph.v1.GraphService", "InsertOutline"),
                 );
             self.inner.unary(req, path, codec).await
         }
@@ -2584,6 +2720,22 @@ pub mod graph_service_server {
             tonic::Response<super::EnsurePageResponse>,
             tonic::Status,
         >;
+        /// Renames a page and rewrites every reference to it, as one edit.
+        async fn rename_page(
+            &self,
+            request: tonic::Request<super::RenamePageRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RenamePageResponse>,
+            tonic::Status,
+        >;
+        /// Deletes a page with its outline.
+        async fn delete_page(
+            &self,
+            request: tonic::Request<super::DeletePageRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeletePageResponse>,
+            tonic::Status,
+        >;
         /// Returns a day's journal page, creating it when missing.
         async fn ensure_journal(
             &self,
@@ -2598,6 +2750,14 @@ pub mod graph_service_server {
             request: tonic::Request<super::AppendOutlineRequest>,
         ) -> std::result::Result<
             tonic::Response<super::AppendOutlineResponse>,
+            tonic::Status,
+        >;
+        /// Inserts an outline anywhere: under a page or a block, at a position, as one edit.
+        async fn insert_outline(
+            &self,
+            request: tonic::Request<super::InsertOutlineRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::InsertOutlineResponse>,
             tonic::Status,
         >;
         /// Inserts a block.
@@ -3867,6 +4027,96 @@ pub mod graph_service_server {
                     };
                     Box::pin(fut)
                 }
+                "/kastalia.graph.v1.GraphService/RenamePage" => {
+                    #[allow(non_camel_case_types)]
+                    struct RenamePageSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::RenamePageRequest>
+                    for RenamePageSvc<T> {
+                        type Response = super::RenamePageResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RenamePageRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::rename_page(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RenamePageSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/DeletePage" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeletePageSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::DeletePageRequest>
+                    for DeletePageSvc<T> {
+                        type Response = super::DeletePageResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeletePageRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::delete_page(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeletePageSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
                 "/kastalia.graph.v1.GraphService/EnsureJournal" => {
                     #[allow(non_camel_case_types)]
                     struct EnsureJournalSvc<T: GraphService>(pub Arc<T>);
@@ -3942,6 +4192,51 @@ pub mod graph_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = AppendOutlineSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/InsertOutline" => {
+                    #[allow(non_camel_case_types)]
+                    struct InsertOutlineSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::UnaryService<super::InsertOutlineRequest>
+                    for InsertOutlineSvc<T> {
+                        type Response = super::InsertOutlineResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::InsertOutlineRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::insert_outline(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = InsertOutlineSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

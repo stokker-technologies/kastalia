@@ -6,18 +6,15 @@
 #
 # ***
 
-"""Print every change to a graph as it happens, whoever makes it: edit in the app and watch.
+"""Print every change to the graph open in the app as it happens: edit there and watch.
 
-python examples/watch.py <graph folder>
+python examples/watch.py [graph name or folder]
 """
 
 import sys
 
 import kastalia
-from kastalia import proto
 
-folder = sys.argv[1] if len(sys.argv) > 1 else "graphs/default"
-with kastalia.connect(folder, principal="agent:watch") as graph:
-    for batch in graph.watch():
-        for change in batch:
-            print(f"{change.seq:>6} {change.actor:<16} {proto.OpKind.Name(change.op):<20} {change.node}")
+with kastalia.connect(*sys.argv[1:2], principal="agent:watch") as graph:
+    for change in graph.watch():
+        print(f"{change.time:%H:%M:%S} {change.actor:<16} {change.action:<10} {graph.get(change)}")

@@ -135,13 +135,14 @@ Script the graph you have open. Edits appear in the app as they land.
 import kastalia
 from kastalia import Outline
 
-with kastalia.connect("path/to/graph", principal="agent:reader") as graph:
-    graph.create_page("Reading List", [Outline("Books #book", ["The Odyssey", "The Iliad"])])
+with kastalia.connect() as graph:
+    page = graph.create_page("Reading List", Outline("Books #book", "The Odyssey", "TODO The Iliad"))
+    page.properties["rating"] = 5
 
-    for hit in graph.search("odyssey"):
-        print(hit.text)
+    for task in graph.tasks("todo"):
+        print(task.text, "on", task.page.title)
 
-    graph.query("table title, deadline\nwhere status = todo\nsort deadline")
+    graph.query("table title, deadline where status = todo sort deadline")
     graph.undo()  # takes back this script's last edit, never yours
 ```
 

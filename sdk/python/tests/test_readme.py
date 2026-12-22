@@ -6,7 +6,7 @@
 #
 # ***
 
-"""Runs the README's quick start against a served graph, so it stays true."""
+"""Runs the READMEs' Python examples against a served graph, so they stay true."""
 
 # === Imports === #
 
@@ -15,13 +15,17 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 # === Constants === #
 
-README = Path(__file__).resolve().parents[1] / "README.md"
+SDK = Path(__file__).resolve().parents[1]
+READMES = {"sdk": SDK / "README.md", "repository": SDK.parents[1] / "README.md"}
 
 # === Tests === #
 
 
-def test_quick_start_runs(served: Path) -> None:
-    (code,) = re.findall(r"```python\n(.*?)```", README.read_text(encoding="utf-8"), re.DOTALL)
-    exec(code.replace('"path/to/graph"', repr(str(served))), {})
+@pytest.mark.parametrize("readme", READMES.values(), ids=READMES)
+def test_example_runs(served: Path, readme: Path) -> None:
+    (code,) = re.findall(r"```python\n(.*?)```", readme.read_text(encoding="utf-8"), re.DOTALL)
+    exec(code.replace("connect()", f"connect({str(served)!r})"), {})

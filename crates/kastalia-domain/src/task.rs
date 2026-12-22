@@ -26,7 +26,7 @@ use std::fmt;
 // Third Party Imports
 
 // Local Imports
-use crate::edits::{PropertyChange, SetProperties};
+use crate::edits::{Entry, PropertyChange, SetProperties};
 use crate::error::Error;
 use crate::graph::{Graph, Kind, Node, NodeId, Property, PropertyKind};
 
@@ -799,6 +799,34 @@ pub fn set_state(
     }
     changes.extend(moved);
     Ok(SetProperties { node, changes })
+}
+
+/// The properties of a new block that starts out in `state`: its status, with the day it was done for a
+/// done one and a clock running for `principal` under the entry id `entry` for an active one, as
+/// [`set_state`] would leave it.
+pub fn starting_in(state: &State, now: i64, principal: &str, entry: NodeId, today: &str) -> Vec<Entry> {
+    let mut entries = vec![Entry {
+        key: STATUS.to_owned(),
+        value: Property {
+            kind: PropertyKind::Text,
+            value: state.key.clone(),
+        },
+    }];
+    match state.category {
+        Status::Done => entries.push(Entry {
+            key: COMPLETED.to_owned(),
+            value: Property {
+                kind: PropertyKind::Date,
+                value: today.to_owned(),
+            },
+        }),
+        Status::Doing => entries.push(Entry {
+            key: format!("{LOGBOOK}/{entry}"),
+            value: Clock::started(now, principal).to_property(),
+        }),
+        Status::Todo | Status::Canceled => {}
+    }
+    entries
 }
 
 /// The edit that sets a task's repeat, or stops it repeating with `None`.
