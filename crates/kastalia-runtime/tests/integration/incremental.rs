@@ -281,6 +281,9 @@ fn first_highlight_and_book_page_share_one_history_step() {
     let file = workspace.read(|graph| graph.node(source).unwrap().files[0].clone());
     assert_eq!(workspace.file_bytes(&file).unwrap(), bytes);
     let anchor = Anchor {
+        format: highlight::Format::Pdf,
+        start: 0,
+        end: 0,
         hash: file.hash,
         page: 0,
         quads: vec![[2., 3., 8., 3., 8., 6., 2., 6.]],

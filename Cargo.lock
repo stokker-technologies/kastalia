@@ -7082,10 +7082,12 @@ dependencies = [
  "criterion",
  "harmos-runtime",
  "kastalia-domain",
+ "kastalia-epub",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -7107,6 +7109,16 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tonic",
+]
+
+[[package]]
+name = "kastalia-epub"
+version = "0.1.9"
+dependencies = [
+ "flate2",
+ "roxmltree",
+ "unicode-normalization",
+ "zip",
 ]
 
 [[package]]
@@ -7142,6 +7154,7 @@ dependencies = [
  "kastalia-diagram",
  "kastalia-domain",
  "kastalia-engine",
+ "kastalia-epub",
  "kastalia-export",
  "kastalia-import",
  "kastalia-ink",

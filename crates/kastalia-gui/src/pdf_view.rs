@@ -219,8 +219,8 @@ impl PdfView {
         let page_input = cx.new(|cx| InputState::new(window, cx).placeholder("Page"));
         let mut subscriptions = vec![
             cx.subscribe_in(&input, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary, .. } = event {
-                    this.find_next(!secondary, window, cx);
+                if let InputEvent::PressEnter { shift, .. } = event {
+                    this.find_next(!shift, window, cx);
                 }
             }),
             cx.subscribe_in(&page_input, window, |this: &mut Self, input, event: &InputEvent, _, cx| {
@@ -666,12 +666,15 @@ impl PdfView {
         let Some((page, range, text)) = self.selected() else { return };
         let (prefix, suffix) = text.context(range.clone(), CONTEXT);
         let anchor = Anchor {
+            format: highlight::Format::Pdf,
             hash: self.file.hash.clone(),
             page,
             quads: text.quads(range.clone()).into_iter().map(corners).collect(),
             exact: text.quote(range),
             prefix,
             suffix,
+            start: 0,
+            end: 0,
         };
         let (block, name) = (self.block, self.file.name.clone());
         self.outliner.update(cx, |outliner, cx| outliner.add_highlight(block, &name, anchor, color, cx)).ok();
@@ -1424,6 +1427,10 @@ impl Render for PdfView {
 #[derive(Default)]
 pub struct PdfPane {
     pub view: Option<Entity<PdfView>>,
+    /// The open book, when the pane shows one; only one of it and `view` is open at a time.
+    pub epub: Option<Entity<crate::epub_view::EpubView>>,
+    /// Where each book was left this session, by file hash: its chapter and offset.
+    pub epub_places: HashMap<String, (usize, usize)>,
     pub width: Option<f32>,
     pub resizing: Option<(Pixels, f32)>,
     pub places: HashMap<String, (usize, f32)>,
@@ -1439,6 +1446,7 @@ impl Outliner {
             return view;
         }
         self.close_pdf(cx);
+        self.close_epub(cx);
         let bytes = self.workspace.file_bytes(&file).ok();
         let place = self.pdf.places.get(&file.hash).copied();
         let outliner = cx.entity().downgrade();
@@ -1484,10 +1492,21 @@ impl Outliner {
             Some((anchor, source, file))
         });
         let Some((anchor, source, file)) = found else {
-            self.inform("The PDF this highlight marks is no longer in the graph.");
+            self.inform("The file this highlight marks is no longer in the graph.");
             return cx.notify();
         };
         let same = same_file(&anchor.hash, &file.hash);
+        if anchor.format == highlight::Format::Epub {
+            let view = self.open_epub(source, file, window, cx);
+            match same {
+                true => view.update(cx, |view, cx| view.reveal(&anchor, cx)),
+                false => {
+                    self.inform("The book has changed since this highlight was made, so its place is not shown.");
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let view = self.open_pdf(source, file, window, cx);
         match same {
             true => view.update(cx, |view, cx| view.reveal(&anchor, cx)),
@@ -1503,7 +1522,7 @@ impl Outliner {
         let current =
             self.workspace.read(|graph| graph.node(block).and_then(kastalia_domain::file_block::file_of).map(|file| file.hash.clone()));
         if !current.is_some_and(|hash| same_file(&anchor.hash, &hash)) {
-            self.inform("The PDF has changed since it was opened; open it again to highlight it.");
+            self.inform("The file has changed since it was opened; open it again to highlight it.");
             return cx.notify();
         }
         let made = self.workspace.read(|graph| highlight::add(graph, block, name, anchor, color));
@@ -1537,9 +1556,22 @@ impl Outliner {
         self.select(block, window, cx);
     }
 
-    /// The viewer pane beside the main column with the handle that resizes it, when a PDF is open.
+    /// Opens a file block's PDF or book in the reader beside the outline.
+    pub(crate) fn open_reader(&mut self, block: NodeId, file: File, window: &mut Window, cx: &mut Context<Self>) {
+        match crate::epub_view::is_epub(&file) {
+            true => drop(self.open_epub(block, file, window, cx)),
+            false => drop(self.open_pdf(block, file, window, cx)),
+        }
+    }
+
+    /// The reader pane beside the main column with the handle that resizes it, when a PDF or a
+    /// book is open.
     pub(crate) fn render_pdf_pane(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let view = self.pdf.view.clone()?;
+        let view = match (self.pdf.view.clone(), self.pdf.epub.clone()) {
+            (Some(view), _) => view.into_any_element(),
+            (None, Some(view)) => view.into_any_element(),
+            (None, None) => return None,
+        };
         let palette = self.palette;
         let total = window.viewport_size().width.as_f32();
         let width = self.pdf.width.unwrap_or(total * 0.45).clamp(320., (total - 360.).max(320.));
@@ -1583,12 +1615,17 @@ impl Focusable for PdfView {
 
 /* === Public Functions === */
 
-/// Whether `file` opens in the PDF viewer.
 /// Whether a highlight's file hash names the file `hash`; either may carry a `sha256:` prefix.
 fn same_file(anchor: &str, hash: &str) -> bool {
     anchor.trim_start_matches("sha256:") == hash.trim_start_matches("sha256:")
 }
 
+/// Whether `file` opens in the reader beside the outline, as a PDF or a book.
+pub fn readable(file: &File) -> bool {
+    is_pdf(file) || crate::epub_view::is_epub(file)
+}
+
+/// Whether `file` opens in the PDF viewer.
 pub fn is_pdf(file: &File) -> bool {
     file.media_type() == "application/pdf" || file.name.to_ascii_lowercase().ends_with(".pdf")
 }

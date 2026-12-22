@@ -596,6 +596,9 @@ mod tests {
         let library = add(&mut graph, Node::page("Library", None));
         let source = add(&mut graph, Node::block(library, "Private source text"));
         let anchor = Anchor {
+            format: highlight::Format::Pdf,
+            start: 0,
+            end: 0,
             hash: "ab".repeat(32),
             page: 0,
             quads: vec![[0., 0., 20., 0., 20., 10., 0., 10.]],

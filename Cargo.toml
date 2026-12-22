@@ -34,6 +34,7 @@ kastalia-crypto = { path = "crates/kastalia-crypto" }
 kastalia-diagram = { path = "crates/kastalia-diagram" }
 kastalia-domain = { path = "crates/kastalia-domain" }
 kastalia-engine = { path = "crates/kastalia-engine" }
+kastalia-epub = { path = "crates/kastalia-epub" }
 kastalia-export = { path = "crates/kastalia-export" }
 kastalia-import = { path = "crates/kastalia-import" }
 kastalia-ink = { path = "crates/kastalia-ink" }
