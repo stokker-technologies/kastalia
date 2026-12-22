@@ -301,6 +301,12 @@ that fill it, as `outline` does for a stroke, so shapes take the same path to th
 and PDF. Shift while drawing keeps a shape even (`ShapeKind::constrain`); the select tool resizes
 one from its handles, and choosing a colour colours the selected stroke or shape.
 
+A text box is a line such as `text red 16 10,10 200 "The spring"`: its colour, text size, top left
+corner, width and text, with escapes that keep it on one line and inside the fence. `TextBox::lines`
+wraps it with the bundled Roboto, so the app, which paints those lines with its own text system, and
+the PNG, SVG and PDF exports, which fill glyph outlines and need no font, break them alike. The text
+tool types in place in a field over the canvas; ending it stores one edit.
+
 Expand opens the drawing as a whiteboard: the window goes full screen (and back on exit, unless
 it was full screen already) and the whole board is an infinite canvas on a dot grid. The strokes are
 fitted to the board, never magnified, and fitted again when the board changes size until the pointer
