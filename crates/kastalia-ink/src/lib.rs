@@ -285,10 +285,11 @@ impl Drawing {
         let (slack, margin) = (FRAME_SLACK * self.unit(), FRAME_MARGIN * self.unit());
         // How Far the Frame Lies Past a Side That Items Reach `past` It.
         let room = |past: f32| if past > slack { (past + margin).ceil().min(FRAME_REACH) } else { 0. };
-        let (left, top, right, bottom) =
-            self.items.iter().map(Item::bounds).fold((0_f32, 0_f32, 0_f32, 0_f32), |(left, top, right, bottom), (l, t, r, b)| {
-                (left.max(-l), top.max(-t), right.max(r - self.width), bottom.max(b - self.height))
-            });
+        // A Short Text in a Wide Box Takes the Room of the Text.
+        let shown = self.items.iter().map(|item| if let Item::Text(text) = item { text.filled() } else { item.bounds() });
+        let (left, top, right, bottom) = shown.fold((0_f32, 0_f32, 0_f32, 0_f32), |(left, top, right, bottom), (l, t, r, b)| {
+            (left.max(-l), top.max(-t), right.max(r - self.width), bottom.max(b - self.height))
+        });
         (0. - room(left), 0. - room(top), self.width + room(right), self.height + room(bottom))
     }
 
@@ -1432,6 +1433,12 @@ mod tests {
         let picture = over.pictures().next().unwrap();
         assert_eq!((picture.x, picture.y, picture.width, picture.height), (116., 0., 400., 300.));
         assert!(over.items[1..].iter().map(Item::bounds).all(|(l, t, r, b)| l >= 0. && t >= 0. && r <= over.width && b <= over.height));
+
+        // A Short Text on the Image Makes No Room for the Rest of Its Box, and One Beside It Only for Itself.
+        let text = |x: f32| Drawing::overlay(&format!("size 400 300\ntext ink 16 {x},100 240 \"Hi\"")).unwrap();
+        assert_eq!(text(370.).frame(), (0., 0., 400., 300.));
+        let (_, _, right, _) = text(420.).frame();
+        assert!((440.0..=460.).contains(&right), "{right}");
 
         // An Export Has the Room and Its White Paper.
         let bytes = png(&over, 1., Colour::light, drawing.paper(), |_| None).unwrap();
