@@ -34,8 +34,8 @@ use crate::plugin as pb;
 use kastalia_blobs::{BlobStore, Folder};
 use kastalia_domain::graph::FAVORITE;
 use kastalia_domain::{
-    DeleteBlock, DeletePage, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage, Patch, Query,
-    SetCollapsed, SetProperty,
+    DeleteBlock, DeletePage, EditBlock, Entry, Graph as Model, ImportPage, ImportedBlock, Index, InsertBlock, Kind, MoveBlock, NewPage,
+    Patch, Query, SetCollapsed, SetProperty,
 };
 use kastalia_domain::{metadata, namespace, plugin, task};
 use kastalia_runtime::{QueryResults, QueryScope, Workspace, files_folder, journal};
@@ -108,7 +108,9 @@ enum Inner<'w> {
 /* === Implementations === */
 
 impl Moment {
-    fn set_state(&self, graph: &Model, block: NodeId, state: Option<&str>) -> Result<kastalia_domain::SetProperties, kastalia_domain::Error> {
+    fn set_state(
+        &self, graph: &Model, block: NodeId, state: Option<&str>,
+    ) -> Result<kastalia_domain::SetProperties, kastalia_domain::Error> {
         task::set_state(graph, block, state, self.now, &self.principal, NodeId::generate(), &self.today)
     }
 }
@@ -811,8 +813,8 @@ impl<'w> Graph<'w> {
     pub fn set_task_status(&mut self, block: NodeId, status: Option<Status>) -> Result<()> {
         self.require_block(block)?;
         let moment = self.moment();
-        let edit = self
-            .view(|graph| task::set_status(graph, block, status, moment.now, &moment.principal, NodeId::generate(), &moment.today))?;
+        let edit =
+            self.view(|graph| task::set_status(graph, block, status, moment.now, &moment.principal, NodeId::generate(), &moment.today))?;
         self.commit(edit)
     }
 
