@@ -184,6 +184,8 @@ impl Menus {
                 MenuItem::action("Add Bibliography Source…", crate::sources::AddBibliographySource),
                 MenuItem::action("Text to Speech…", crate::voice::TextToSpeech),
                 MenuItem::action("Translate…", crate::voice::Translate),
+                MenuItem::action("Speech to Text…", crate::voice::SpeechToText),
+                MenuItem::action("Dictate…", crate::voice::Dictate),
                 MenuItem::action("Fill Missing Audio", crate::voice::FillMissingAudio),
                 MenuItem::separator(),
                 MenuItem::action("Open Typst Folder", crate::typst_folder::OpenTypstFolder),

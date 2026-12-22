@@ -156,6 +156,12 @@ pub enum Action {
     /// Makes the block a callout panel of this kind around its text, or turns a callout into one.
     Callout(CalloutKind),
 
+    /// Opens Speech to Text for the block's attached audio.
+    Listen,
+
+    /// Opens Dictate to insert what is said into the microphone.
+    Dictate,
+
     /// Inserts the snippet shown when the palette opened.
     Snippet(kastalia_typst::Snippet),
 
@@ -425,6 +431,15 @@ impl Default for Commands {
                     "Add Spoken Audio",
                     Action::Speak,
                 ),
+                command(
+                    "speech-to-text",
+                    "Speech to Text",
+                    Group::Insert,
+                    &["stt", "transcribe", "transcript"],
+                    "Transcribe Attached Audio",
+                    Action::Listen,
+                ),
+                command("dictate", "Dictate", Group::Insert, &["microphone", "voice typing", "speak"], "Type by Speaking", Action::Dictate),
                 command("translate", "Translate", Group::Insert, &["translation", "language"], "Insert a Translation", Action::Translate),
                 command("audio", "Audio", Group::Insert, &["recording", "sound"], "Add a Recording", Action::Attach(FileKind::Audio)),
                 command("video", "Video", Group::Insert, &["movie", "film"], "Add a Video", Action::Attach(FileKind::Video)),
@@ -675,6 +690,8 @@ impl Outliner {
             | Action::AddSource
             | Action::Speak
             | Action::Translate
+            | Action::Listen
+            | Action::Dictate
             | Action::MakeTemplate
             | Action::Template(_)
             | Action::Plugin
@@ -718,6 +735,12 @@ impl Outliner {
         }
         if command.action == Action::Translate {
             self.open_translate(window, cx);
+        }
+        if command.action == Action::Listen {
+            self.open_speech_to_text(window, cx);
+        }
+        if command.action == Action::Dictate {
+            self.open_dictate(window, cx);
         }
         if command.action == Action::MakeTemplate
             && let Some(block) = self.editing

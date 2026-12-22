@@ -48,7 +48,8 @@ use crate::theme::ui;
 use kastalia_domain::{Graph, NodeId};
 use kastalia_runtime::workspace::FileBatch;
 use kastalia_voice::{
-    Clip, Error, GoogleSpeech, GoogleTranslate, Language, Passage, Speaker, Speech, Synthesizer, Translations, Translator, Voice, clip_key,
+    Clip, Error, GoogleRecognize, GoogleSpeech, GoogleTranslate, Language, Passage, Recognizer, Speaker, Speech, Synthesizer, Translations,
+    Translator, Voice, clip_key,
 };
 
 /* === Constants === */
@@ -74,9 +75,13 @@ const DEFAULT_TARGET: &str = "en";
 /// The width of a language or voice menu.
 const SELECT_WIDTH: f32 = 220.;
 
+/// The longest dictation, the most Google transcribes in one request.
+#[cfg(feature = "media")]
+const MAX_DICTATION: Duration = Duration::from_secs(60);
+
 /* === Macros === */
 
-gpui_kit::actions!(kastalia, [TextToSpeech, Translate, FillMissingAudio]);
+gpui_kit::actions!(kastalia, [TextToSpeech, Translate, FillMissingAudio, SpeechToText, Dictate]);
 
 /* === Type Aliases === */
 
@@ -118,6 +123,19 @@ struct Services {
     synthesizer: Arc<dyn Synthesizer>,
     speaker: Arc<Speaker>,
     translator: Arc<Translations>,
+    #[cfg_attr(not(feature = "media"), allow(dead_code))]
+    recognizer: Arc<dyn Recognizer>,
+}
+
+/// What Speech to Text and Dictate listen to.
+#[cfg(feature = "media")]
+#[derive(Default)]
+struct Listening {
+    /// The attached clip, by its name and blob hash; `None` to dictate.
+    clip: Option<(String, String)>,
+
+    /// The microphone, while recording.
+    capture: Option<kastalia_media::Capture>,
 }
 
 /// What both dialogs hold while one is open.
@@ -153,6 +171,9 @@ pub struct VoiceForm {
 
     /// Counts requests, so only the answer to the latest one is shown.
     generation: u64,
+
+    #[cfg(feature = "media")]
+    listening: Listening,
 }
 
 /* === Enums === */
@@ -161,6 +182,8 @@ pub struct VoiceForm {
 enum Mode {
     Speak,
     Translate,
+    #[cfg_attr(not(feature = "media"), allow(dead_code))]
+    Listen,
 }
 
 /* === Traits === */
@@ -342,6 +365,8 @@ impl VoiceForm {
             translated: String::new(),
             key: None,
             generation: 0,
+            #[cfg(feature = "media")]
+            listening: Listening::default(),
         };
         (form, subscriptions)
     }
@@ -357,7 +382,7 @@ impl Outliner {
 
     /// Opens Text to Speech for the selection, or for the block's text when nothing is selected.
     pub(crate) fn open_text_to_speech(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_voice(true, window, cx) {
+        if self.refuse_voice(Mode::Speak, window, cx) {
             return;
         }
         let (text, target) = self.voice_target(true, cx);
@@ -385,7 +410,7 @@ impl Outliner {
 
     /// Opens Translate for the selection, or empty, to insert at the caret.
     pub(crate) fn open_translate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_voice(false, window, cx) {
+        if self.refuse_voice(Mode::Translate, window, cx) {
             return;
         }
         let (text, target) = self.voice_target(false, cx);
@@ -415,12 +440,12 @@ impl Outliner {
 
     /// Refuses, saying why, when the graph is read-only or no key is saved; without a key it opens
     /// the dialog that asks for one.
-    fn refuse_voice(&mut self, speak: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn refuse_voice(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.read_only() {
-            self.inform(if speak {
-                "You can only read this graph, so you cannot add audio to it."
-            } else {
-                "You can only read this graph, so you cannot insert a translation."
+            self.inform(match mode {
+                Mode::Speak => "You can only read this graph, so you cannot add audio to it.",
+                Mode::Translate => "You can only read this graph, so you cannot insert a translation.",
+                Mode::Listen => "You can only read this graph, so you cannot insert a transcript.",
             });
             cx.notify();
             return true;
@@ -479,7 +504,7 @@ impl Outliner {
         let key = services.key.clone();
         let lists = cx.background_spawn(async move {
             match mode {
-                Mode::Speak => (Some(services.synthesizer.voices(None)), services.translator.languages("en").ok().map(Ok)),
+                Mode::Speak | Mode::Listen => (Some(services.synthesizer.voices(None)), services.translator.languages("en").ok().map(Ok)),
                 Mode::Translate => (services.synthesizer.voices(None).ok().map(Ok), Some(services.translator.languages("en"))),
             }
         });
@@ -493,7 +518,7 @@ impl Outliner {
                 this.voice.busy = false;
                 match voices {
                     Some(Ok(voices)) => this.voice.voices = voices,
-                    Some(Err(error)) if this.voice.mode == Mode::Speak => this.voice.error = Some(explain(&error, Mode::Speak)),
+                    Some(Err(error)) if this.voice.mode != Mode::Translate => this.voice.error = Some(explain(&error, Mode::Speak)),
                     _ => {}
                 }
                 match languages {
@@ -691,7 +716,14 @@ impl Outliner {
 
     /// Writes the translation where the dialog was opened from.
     fn insert_translation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(text), Some((block, range, original))) = (self.voice.result.clone(), self.voice.target.clone()) else { return };
+        if let Some(text) = self.voice.result.clone() {
+            self.insert_voice_text(text, "translation", window, cx);
+        }
+    }
+
+    /// Puts `text` where the dialog was opened from, or on the clipboard when that text changed.
+    fn insert_voice_text(&mut self, text: String, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((block, range, original)) = self.voice.target.clone() else { return };
         let exists = self.workspace.read(|graph| graph.node(block).is_some());
         if exists && self.editing != Some(block) {
             self.edit(block, crate::app::Caret::At(range.start), window, cx);
@@ -700,7 +732,7 @@ impl Outliner {
         let unchanged = self.editing == Some(block) && self.editor.read(cx).value().get(range.clone()) == Some(original.as_str());
         if !unchanged {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.inform("The block changed, so the translation was copied instead. Paste it where it belongs.");
+            self.inform(format!("The block changed, so the {what} was copied instead. Paste it where it belongs."));
             return cx.notify();
         }
         self.editor.update(cx, |editor, cx| {
@@ -889,11 +921,13 @@ impl Outliner {
         }
         let synthesizer: Arc<dyn Synthesizer> = Arc::new(GoogleSpeech::new(&key).ok()?);
         let translator: Arc<dyn Translator> = Arc::new(GoogleTranslate::new(&key).ok()?);
+        let recognizer: Arc<dyn Recognizer> = Arc::new(GoogleRecognize::new(&key).ok()?);
         let cache = crate::settings::cache_dir().join("speech");
         let services = Services {
             speaker: Arc::new(Speaker::new(synthesizer.clone(), Some(cache))),
             translator: Arc::new(Translations::new(translator, NonZeroUsize::new(REMEMBERED).expect("not zero"))),
             synthesizer,
+            recognizer,
             key,
         };
         (self.voice.voices, self.voice.languages) = (Vec::new(), Vec::new());
@@ -968,6 +1002,10 @@ impl Outliner {
         };
         let menus = match form.mode {
             Mode::Speak => h_stack().gap_2().child(select(&form.language, "Language")).child(select(&form.voice, "Voice")),
+            #[cfg(feature = "media")]
+            Mode::Listen => h_stack().gap_2().child(select(&form.language, "Language Spoken")).child(self.listen_controls(outliner, cx)),
+            #[cfg(not(feature = "media"))]
+            Mode::Listen => h_stack(),
             Mode::Translate => {
                 let can_swap = VoiceForm::chosen(&form.from, cx).is_some_and(|code| !code.is_empty()) || form.detected.is_some();
                 h_stack()
@@ -1011,7 +1049,8 @@ impl Outliner {
                 )
                 .when_some(detected, |this, detected| this.child(div().text_size(ui(12.)).text_color(palette.muted).child(detected)))
         });
-        let working = (form.mode == Mode::Speak && form.busy).then(|| div().text_size(ui(13.)).text_color(palette.muted).child("Working…"));
+        let working =
+            (form.mode != Mode::Translate && form.busy).then(|| div().text_size(ui(13.)).text_color(palette.muted).child("Working…"));
         v_stack()
             .gap_3()
             .text_size(ui(14.))
@@ -1021,6 +1060,240 @@ impl Outliner {
             .children(working)
             .when_some(form.error.clone(), |this, error| this.child(div().text_size(ui(13.)).text_color(palette.danger).child(error)))
             .into_any_element()
+    }
+}
+
+#[cfg(feature = "media")]
+impl Outliner {
+    /* --- Listening --- */
+
+    /// Opens Speech to Text for the audio attached to the edited block or one of its children.
+    pub(crate) fn open_speech_to_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_voice(Mode::Listen, window, cx) {
+            return;
+        }
+        let Some(block) = self.editing else { return };
+        let clip = self.workspace.read(|graph| {
+            let node = graph.node(block)?;
+            std::iter::once(block)
+                .chain(node.children.iter().copied())
+                .filter_map(|id| graph.node(id))
+                .flat_map(|node| node.files.iter())
+                .find(|file| file.mime.starts_with("audio/"))
+                .map(|file| (file.name.clone(), file.hash.clone()))
+        });
+        let Some(clip) = clip else {
+            self.inform("This block has no audio. Attach a recording to it, or use Dictate.");
+            return cx.notify();
+        };
+        self.open_listen(Some(clip), window, cx);
+    }
+
+    /// Opens Dictate, which records from the microphone and inserts what was said at the caret.
+    pub(crate) fn open_dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_voice(Mode::Listen, window, cx) {
+            return;
+        }
+        self.open_listen(None, window, cx);
+    }
+
+    fn open_listen(&mut self, clip: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        let (_, target) = self.voice_target(false, cx);
+        let title = if clip.is_some() { "Speech to Text" } else { "Dictate" };
+        self.voice.listening = Listening { clip, capture: None };
+        self.prepare_voice(Mode::Listen, String::new(), target, window, cx);
+        let (body, confirm, run) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
+        Form::new(title, move |window, cx| {
+            run.update(cx, |this, cx| this.insert_transcript(window, cx)).ok();
+        })
+        .body(move |_, cx| body.upgrade().map_or_else(|| div().into_any_element(), |this| this.read(cx).render_voice(this.downgrade(), cx)))
+        .confirm(move |cx| {
+            let this = confirm.upgrade()?;
+            let form = &this.read(cx).voice;
+            let ready =
+                !form.busy && form.listening.capture.is_none() && form.target.is_some() && !form.text.read(cx).value().trim().is_empty();
+            Some(Confirm::primary("Insert").enabled(ready))
+        })
+        .open(window, cx);
+    }
+
+    fn insert_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.voice.text.read(cx).value().trim().to_owned();
+        if !text.is_empty() {
+            self.insert_voice_text(text, "transcript", window, cx);
+        }
+    }
+
+    /// Transcribes the attached clip, decoded on a worker.
+    fn transcribe_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, hash)) = self.voice.listening.clip.clone() else { return };
+        let blobs = self.workspace.blob_store();
+        let extension = std::path::Path::new(&name).extension().and_then(|extension| extension.to_str()).unwrap_or("audio").to_owned();
+        self.listen_to(
+            move || {
+                let bytes = blobs.get(&hash).map_err(|error| format!("The recording cannot be read: {error}"))?;
+                let path = std::env::temp_dir().join(format!("kastalia-listen-{}.{extension}", &hash[..hash.len().min(16)]));
+                std::fs::write(&path, &bytes).map_err(|error| format!("The recording cannot be prepared: {error}"))?;
+                let decoded = kastalia_media::decode_for_speech(&path);
+                std::fs::remove_file(&path).ok();
+                decoded.map_err(|error| format!("This recording cannot be read: {error}"))
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Starts recording, or stops and transcribes what was recorded.
+    fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(capture) = self.voice.listening.capture.take() {
+            let recorded = capture.stop().map_err(|error| format!("The recording failed: {error}"));
+            return self.listen_to(move || recorded, window, cx);
+        }
+        match kastalia_media::Microphone::start(MAX_DICTATION) {
+            Ok(capture) => self.voice.listening.capture = Some(capture),
+            Err(error) => {
+                self.voice.error = Some(format!("The microphone cannot be used: {error}"));
+                return cx.notify();
+            }
+        }
+        self.voice.error = None;
+        self.voice.generation += 1;
+        let generation = self.voice.generation;
+        cx.notify();
+        // Redraws the Meter While Recording; a Closed Dialog Drops the Microphone.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let recording = this
+                    .update_in(cx, |this, window, cx| {
+                        if this.voice.generation != generation || this.voice.listening.capture.is_none() {
+                            return false;
+                        }
+                        if this.voice.mode != Mode::Listen || !window.has_active_dialog(cx) {
+                            this.voice.listening.capture = None;
+                            return false;
+                        }
+                        if this.voice.listening.capture.as_ref().is_some_and(|capture| capture.is_finished()) {
+                            this.toggle_recording(window, cx);
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !recording {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Transcribes the audio `source` gives, on a worker, into the dialog's text.
+    fn listen_to(
+        &mut self, source: impl FnOnce() -> Result<kastalia_media::Pcm, String> + Send + 'static, window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(services), Some(language)) = (self.voice_services(), VoiceForm::chosen(&self.voice.language, cx)) else {
+            self.voice.error = Some("Choose the language spoken first.".to_owned());
+            return cx.notify();
+        };
+        (self.voice.busy, self.voice.error) = (true, None);
+        self.voice.generation += 1;
+        let generation = self.voice.generation;
+        cx.notify();
+        let heard = cx.background_spawn(async move {
+            let audio = source()?;
+            let recording = kastalia_voice::Recording {
+                pcm: audio.pcm,
+                sample_rate: audio.sample_rate,
+                language,
+                alternatives: Vec::new(),
+            };
+            services.recognizer.recognize(&recording).map_err(|error| explain(&error, Mode::Listen))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let heard = heard.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.voice.generation != generation || this.voice.mode != Mode::Listen || !window.has_active_dialog(cx) {
+                    return;
+                }
+                this.voice.busy = false;
+                match heard {
+                    Ok(transcript) if transcript.text.trim().is_empty() => {
+                        this.voice.error = Some("No speech was recognized. Check the language spoken and try again.".to_owned());
+                    }
+                    Ok(transcript) => {
+                        let text = transcript.text.trim().to_owned();
+                        this.voice.text.update(cx, |input, cx| input.set_value(text, window, cx));
+                    }
+                    Err(error) => this.voice.error = Some(error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Transcribe for a clip; Record, or Stop with a level meter and the time, for dictation.
+    fn listen_controls(&self, outliner: WeakEntity<Self>, cx: &App) -> AnyElement {
+        let form = &self.voice;
+        let palette = self.palette;
+        let ready = !form.busy && VoiceForm::chosen(&form.language, cx).is_some();
+        match (&form.listening.clip, &form.listening.capture) {
+            (Some((name, _)), _) => Button::new("listen-transcribe")
+                .label("Transcribe")
+                .small()
+                .primary()
+                .tooltip(name.clone())
+                .disabled(!ready)
+                .on_click(move |_, window, cx| {
+                    outliner.update(cx, |this, cx| this.transcribe_clip(window, cx)).ok();
+                })
+                .into_any_element(),
+            (None, Some(capture)) => {
+                let seconds = capture.elapsed().as_secs();
+                let level = capture.level().clamp(0., 1.);
+                h_stack()
+                    .gap_2()
+                    .items_center()
+                    .child(Button::new("listen-stop").label("Stop").small().danger().on_click(move |_, window, cx| {
+                        outliner.update(cx, |this, cx| this.toggle_recording(window, cx)).ok();
+                    }))
+                    .child(
+                        div()
+                            .w(ui(64.))
+                            .h(ui(6.))
+                            .rounded(ui(3.))
+                            .bg(palette.plate)
+                            .child(div().h_full().w(relative(level)).rounded(ui(3.)).bg(palette.danger)),
+                    )
+                    .child(div().text_size(ui(12.)).text_color(palette.muted).child(format!("{}:{:02} / 1:00", seconds / 60, seconds % 60)))
+                    .into_any_element()
+            }
+            (None, None) => Button::new("listen-record")
+                .label("Record")
+                .small()
+                .primary()
+                .disabled(!ready)
+                .on_click(move |_, window, cx| {
+                    outliner.update(cx, |this, cx| this.toggle_recording(window, cx)).ok();
+                })
+                .into_any_element(),
+        }
+    }
+}
+
+#[cfg(not(feature = "media"))]
+impl Outliner {
+    pub(crate) fn open_speech_to_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.inform("This build has no audio support, so it cannot transcribe.");
+        cx.notify();
+    }
+
+    pub(crate) fn open_dictate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_speech_to_text(window, cx);
     }
 }
 
@@ -1147,6 +1420,7 @@ fn explain(error: &Error, mode: Mode) -> String {
     let api = match mode {
         Mode::Speak => "Cloud Text-to-Speech API",
         Mode::Translate => "Cloud Translation API",
+        Mode::Listen => "Cloud Speech-to-Text API",
     };
     match error {
         Error::InvalidKey(_) => "Google did not accept the API key. Change it in Settings > Speech and Translation.".to_owned(),
