@@ -4774,7 +4774,7 @@ pub(crate) mod tests {
             drag(Brush::Shape(kind), (left, 20.), (left + 100., 80.), false, cx);
         }
         let shape = |item: &Item| match item {
-            Item::Shape(shape) => shape.clone(),
+            Item::Shape(shape) => *shape,
             other => panic!("not a shape: {other:?}"),
         };
         let corners = |item: &Item| {
@@ -4819,8 +4819,7 @@ pub(crate) mod tests {
         cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&picture)));
         act(window, cx, |window, cx| window.press(&secondary("v"), cx));
         let (block, file) = outliner.read_with(cx, |this, _| {
-            this.workspace
-                .read(|graph| graph.visible_nodes().find_map(|(&id, node)| Some((id, file_block::file_of(node)?.clone()))).unwrap())
+            this.workspace.read(|graph| graph.nodes.iter().find_map(|(&id, node)| Some((id, file_block::file_of(node)?.clone()))).unwrap())
         });
         let content = |cx: &mut TestAppContext| {
             outliner.read_with(cx, |this, _| this.workspace.read(|graph| graph.node(block).unwrap().content.clone()))
