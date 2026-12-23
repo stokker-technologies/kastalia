@@ -31,6 +31,7 @@ use kastalia_engine::sync::sealed::{open_sign_in, seal_for_sign_in, sign_in_requ
 use kastalia_engine::sync::{Identity, ServerAddress, join_server_with_keys};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
 use kastalia_registry::{Auth, Remote, Saved, Server};
+use kastalia_server::LibraryGraph;
 use kastalia_transport::web::{TUNNEL, Transport, server_transport};
 use std::sync::Arc;
 
@@ -46,6 +47,9 @@ const SHARE_LINK: &str = "kastalia://connect/";
 
 /// How many server graphs are copied here at once.
 const JOINS: usize = 4;
+
+/// What the app's own server is called wherever servers are listed.
+pub(crate) const THIS_DEVICE: &str = "This Device";
 
 /* === Structs === */
 
@@ -229,6 +233,36 @@ impl Outliner {
         self.server.url.update(cx, |input, cx| input.set_value(url, window, cx));
         self.server.code.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// The app's own server as a session, so it is called like any other: signed in as the person
+    /// whose device this is. `None` when the app runs without a server.
+    pub(crate) fn this_device(&self) -> Option<ServerSession> {
+        let embedded = crate::service::embedded_shown(&self.data_dir, &self.library())?;
+        let owner = match embedded.server.local_owner(&self.display_name()) {
+            Ok(owner) => owner,
+            Err(error) => {
+                tracing::warn!(%error, "cannot sign in to this device's server");
+                return None;
+            }
+        };
+        // The List as It Is Now, for the Calls This Session Is For.
+        let graphs = self.registry.graphs.iter();
+        embedded.server.set_library(
+            graphs
+                .map(|graph| LibraryGraph {
+                    name: graph.name.clone(),
+                    database: graph.path.clone(),
+                })
+                .collect(),
+        );
+        Some(ServerSession {
+            url: embedded.url.clone(),
+            token: embedded.token.clone(),
+            account: owner.id,
+            name: owner.name,
+            server: THIS_DEVICE.to_owned(),
+        })
     }
 
     /// The server account signed in on this device as a session, with its token from the keychain.
@@ -1118,8 +1152,12 @@ fn address_hint(typed: &str) -> String {
     }
 }
 
+/// A client for the account service at `url`. The organization's policy decides which servers may
+/// be used; this device's own is always one of them.
 pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Transport>, String> {
-    crate::policy::get().server(url)?;
+    if !crate::service::is_this_device(url) {
+        crate::policy::get().server(url)?;
+    }
     let (transport, origin) = server_transport(&ServerAddress {
         url: url.to_owned(),
         token: token.to_owned(),

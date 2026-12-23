@@ -14,7 +14,7 @@
 //! token, stored hashed and checked on every call. More devices join with a pairing code or by
 //! approving a sign-in code the new device shows. Each account owns its graphs, which are end-to-end
 //! encrypted: the server relays sealed, signed operations it cannot open. Graphs shared from the
-//! app's PC go to the sync service that powers Share from This PC instead.
+//! app's device go to the sync service that powers Share From This Device instead.
 
 /* === Modules === */
 
@@ -32,4 +32,4 @@ mod server;
 
 pub use config::Config;
 pub use graphs::{Attached, GraphOptions, Serving, serve_graph};
-pub use server::{Error, Result, Server, Session, SharedGraph, now};
+pub use server::{Error, LibraryGraph, Result, Server, Session, SharedGraph, now};

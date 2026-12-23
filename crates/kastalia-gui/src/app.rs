@@ -269,7 +269,7 @@ pub struct Outliner {
     /// Agents of the open graph: who may edit, where each last edited, and what it changed.
     pub(crate) agents: crate::agents::Agents,
     pub(crate) plugins: crate::plugins::Plugins,
-    /// Sharing from this PC and following a shared graph's host.
+    /// Sharing from this device and following a shared graph's host.
     pub(crate) peers: crate::peers::Peers,
     /// The one redraw scheduled for when outside edits' flashes and cursors fade.
     pub(crate) outside_redraw: Option<Task<()>>,

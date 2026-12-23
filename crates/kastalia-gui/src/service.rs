@@ -47,7 +47,7 @@ const DISABLE: &str = "KASTALIA_NO_SERVICE";
 /// same between runs. When another program holds it, the system picks a free port instead.
 const PREFERRED_PORT: u16 = 47_630;
 
-/// How long a device signed in to this PC's server may go unused before its token stops working.
+/// How long a device signed in to this device's server may go unused before its token stops working.
 const DEVICE_IDLE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
 /// The app's one server, started on first use and kept for the life of the process.
@@ -69,6 +69,9 @@ pub(crate) struct Hosted {
 pub(crate) struct Embedded {
     pub(crate) server: Server,
     pub(crate) url: String,
+
+    /// What the app's own calls to the server carry, as a device token does on any other server.
+    pub(crate) token: String,
 }
 
 /* === Implementations === */
@@ -371,6 +374,11 @@ pub(crate) fn embedded_shown(data_dir: &Path, library: &Path) -> Option<&'static
     embedded(data_dir, library).ok()
 }
 
+/// Whether `url` is the app's own server, once it runs.
+pub(crate) fn is_this_device(url: &str) -> bool {
+    matches!(EMBEDDED.get(), Some(Ok(embedded)) if embedded.url == url)
+}
+
 /// The app's Tokio runtime, built the first time it is needed.
 pub(crate) fn runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
     if let Some(runtime) = RUNTIME.get() {
@@ -406,11 +414,12 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         })
         .map_err(|error| error.to_string())?;
     let url = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
+    let token = server.sign_in_app();
     let serving = server.clone();
     runtime.spawn(async move {
         if let Err(error) = serving.serve_on(listener, std::future::pending()).await {
             tracing::error!(%error, "the app's server stopped");
         }
     });
-    Ok(Embedded { server, url })
+    Ok(Embedded { server, url, token })
 }

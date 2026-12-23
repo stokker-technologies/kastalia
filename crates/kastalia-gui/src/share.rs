@@ -10,7 +10,7 @@
 // Sharing a graph: who can open it, and the links that let people in.
 //!
 //! Every share goes through a Kastalia server. A graph on a server is shared there; a local graph
-//! is shared from this PC's own embedded server (`crate::peers`). Either way the dialog mints a share
+//! is shared from This Device, the app's own server (`crate::peers`). Either way the dialog mints a share
 //! code and hands out a link, `kastalia://connect/<code>/<server>`, that people open with File >
 //! File > Add Server…, and lists the people who joined.
 
@@ -30,7 +30,7 @@ use kastalia_registry::Auth;
 use crate::app::Outliner;
 use crate::components::{h_stack, icon, label, v_stack};
 use crate::connect::{accounts, share_link, status};
-use crate::service::{embedded, runtime};
+use crate::service::runtime;
 use crate::theme::ui;
 
 /* === Type Aliases === */
@@ -72,15 +72,16 @@ pub struct Person {
     pub role: Role,
 }
 
-/* === Enums === */
+/// The server that shares the open graph, This Device or another, called as `account`.
+struct Target {
+    url: String,
+    token: String,
+    account: String,
+    graph: String,
 
-/// The server that shares the open graph.
-enum Target {
-    /// This PC's own server, in process; the graph is shared from here.
-    Local { owner: String, graph: String },
-
-    /// A server the graph lives on, reached with this device's token as `account`.
-    Remote { url: String, token: String, account: String, graph: String },
+    /// The address share links name, where others reach the server; `None` until This Device's
+    /// tunnel is open.
+    public: Option<String>,
 }
 
 /* === Implementations === */
@@ -126,7 +127,8 @@ impl Outliner {
         if let Some(remote) = remote.filter(|remote| remote.auth == Auth::Token) {
             crate::policy::get().server(&remote.url)?;
             let (url, token) = crate::connect::server_token(self, &remote).ok_or("Sign in to this graph's server again first.")?;
-            return Ok(Some(Target::Remote {
+            return Ok(Some(Target {
+                public: Some(url.clone()),
                 url,
                 token,
                 account: remote.account.clone(),
@@ -136,10 +138,12 @@ impl Outliner {
         if self.peers.hosting.is_none() {
             return Ok(None);
         }
-        let server = &embedded(&self.data_dir, &self.library())?.server;
-        let owner = server.local_owner(&self.display_name()).map_err(|error| error.to_string())?;
-        Ok(Some(Target::Local {
-            owner: owner.id,
+        let session = self.this_device().ok_or("This device's server is not running.")?;
+        Ok(Some(Target {
+            public: self.peers.tunnel_url().map(str::to_owned),
+            url: session.url,
+            token: session.token,
+            account: session.account,
             graph: self.workspace.store().graph_id().to_string(),
         }))
     }
@@ -148,24 +152,7 @@ impl Outliner {
     fn load_people(&mut self, cx: &mut Context<Self>) {
         match self.share_target() {
             Ok(None) => {}
-            Ok(Some(Target::Local { owner, graph })) => {
-                let people = embedded(&self.data_dir, &self.library())
-                    .and_then(|embedded| embedded.server.members(&owner, &graph).map_err(|error| error.to_string()));
-                match people {
-                    Ok(members) => {
-                        self.share.people = members
-                            .into_iter()
-                            .map(|member| Person {
-                                account: member.account,
-                                name: member.name,
-                                role: member.role,
-                            })
-                            .collect();
-                    }
-                    Err(error) => self.share.error = Some(error),
-                }
-            }
-            Ok(Some(Target::Remote { url, token, graph, .. })) => {
+            Ok(Some(Target { url, token, graph, .. })) => {
                 let call = move |mut client: Client| async move {
                     let listed = client.list_members(pb::ListMembersRequest { graph }).await.map_err(status)?.into_inner();
                     Ok(listed.members)
@@ -198,28 +185,20 @@ impl Outliner {
         let uses = self.share.single_use.then_some(1);
         match self.share_target() {
             Ok(None) => {}
-            Ok(Some(Target::Local { owner, graph })) => {
-                let Some(url) = self.peers.tunnel_url().map(str::to_owned) else {
+            Ok(Some(Target { url, token, graph, public, .. })) => {
+                let Some(public) = public else {
                     self.share.error = Some("Still getting online. Try again in a moment.".into());
                     return cx.notify();
                 };
-                if let Err(error) = crate::policy::get().server(&url) {
+                if let Err(error) = crate::policy::get().server(&public) {
                     self.share.error = Some(error);
                     return cx.notify();
                 }
-                let minted = embedded(&self.data_dir, &self.library()).and_then(|embedded| {
-                    embedded.server.share_code(&owner, &graph, role, uses, Some(days), None).map_err(|error| error.to_string())
-                });
-                match minted {
-                    Ok((code, _)) => self.share_link_ready(share_link(&url, &code, None), cx),
-                    Err(error) => self.share.error = Some(error),
-                }
-            }
-            Ok(Some(Target::Remote { url, token, graph, .. })) => {
-                let server = url.clone();
                 // The Link Carries the Graph's Keys, So Whoever Opens It Reads the Graph Without
                 // Waiting for a Member to Come Online.
-                let (secret, sealed_keys) = match self.link_keys() {
+                // This Device Serves Its Own Readable Copy, So There Are No Keys to Hand Out.
+                let keys = if crate::service::is_this_device(&url) { Ok(None) } else { self.link_keys() };
+                let (secret, sealed_keys) = match keys {
                     Ok(Some((secret, sealed))) => (Some(secret), sealed),
                     Ok(None) => (None, Vec::new()),
                     Err(error) => {
@@ -241,7 +220,7 @@ impl Outliner {
                 self.remote_call(
                     (url, token),
                     call,
-                    move |this, code: String, cx| this.share_link_ready(share_link(&server, &code, secret.as_ref()), cx),
+                    move |this, code: String, cx| this.share_link_ready(share_link(&public, &code, secret.as_ref()), cx),
                     cx,
                 );
             }
@@ -315,17 +294,10 @@ impl Outliner {
     fn remove_person(&mut self, account: String, cx: &mut Context<Self>) {
         match self.share_target() {
             Ok(None) => {}
-            Ok(Some(Target::Local { owner, graph })) => {
-                let removed = embedded(&self.data_dir, &self.library())
-                    .and_then(|embedded| embedded.server.remove_member(&owner, &graph, &account).map_err(|error| error.to_string()));
-                match removed {
-                    Ok(()) => self.share.people.retain(|person| person.account != account),
-                    Err(error) => self.share.error = Some(error),
-                }
-            }
-            Ok(Some(Target::Remote { url, token, account: me, graph })) => {
+            Ok(Some(Target { url, token, account: me, graph, .. })) => {
                 let gone = account.clone();
                 let identity = self.stored_identity(&url, &me);
+                let rotates = identity.is_some();
                 let address = (url.clone(), token.clone());
                 let call = move |mut client: Client| async move {
                     client.remove_member(pb::RemoveMemberRequest { graph: graph.clone(), account }).await.map_err(status)?;
@@ -340,7 +312,10 @@ impl Outliner {
                     call,
                     move |this, (), _| {
                         this.share.people.retain(|person| person.account != gone);
-                        this.inform("Removed. They keep what they already synced; new edits use a new key.");
+                        this.inform(match rotates {
+                            true => "Removed. They keep what they already synced; new edits use a new key.",
+                            false => "Removed. They keep what they already synced.",
+                        });
                     },
                     cx,
                 );
@@ -372,7 +347,11 @@ impl Outliner {
         let caption = match &remote {
             Some(remote) => format!("On {} as {}.", remote.url, remote.account),
             None => {
-                format!("Shared from this PC as {}. People sync with it while {} is open here.", self.display_name(), crate::pack::label())
+                format!(
+                    "Shared from this device as {}. People sync with it while {} is open here.",
+                    self.display_name(),
+                    crate::pack::label()
+                )
             }
         };
         let role_button = |id: &'static str, role: Role, selected: bool| {
@@ -492,14 +471,14 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// A local graph nobody shares yet: share it from this PC, or move it to a server.
+    /// A local graph nobody shares yet: share it from this device, or move it to a server.
     fn render_share_intro(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let palette = self.palette;
         v_stack()
             .gap_3()
             .text_size(ui(14.))
             .child(div().child(
-                "Share this graph straight from this PC. People you send a link get their own copy, can work on it offline, and sync with this PC while it is open.",
+                "Share this graph straight from this device. People you send a link get their own copy, can work on it offline, and sync with this device while it is open.",
             ))
             .child(
                 h_stack()
@@ -514,7 +493,7 @@ impl Outliner {
                     )))
                     .child(
                         Button::new("share-host")
-                            .label("Share From This PC")
+                            .label("Share From This Device")
                             .small()
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.share_from_this_pc(window, cx))),

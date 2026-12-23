@@ -8,10 +8,10 @@
  */
 
 // The Server page of Settings: which server it shows, how the server is reached, who and what is
-// on it, and how long it keeps history. The page reads through a [`Source`]: the server built into
-// this app, read in process as the person who owns this PC, or a server this device signed in to,
-// read over its API. Lists can run to hundreds of entries, so they are searched, filtered by kind
-// and drawn as a virtual list: only the rows in view are built.
+// on it, and how long it keeps history. This Device, the server built into the app, comes first in
+// the list and is read over the same API as a server this device signed in to. Lists can run to
+// hundreds of entries, so they are searched, filtered by kind and drawn as a virtual list: only the
+// rows in view are built.
 
 /* === Modules === */
 
@@ -73,18 +73,12 @@ pub(crate) struct Entry {
     pub(crate) admin: Option<Admin>,
 }
 
-/// A server account this device signed in to, read with the account's device token.
-pub(crate) struct Account {
+/// The server the page shows, called with this device's token there.
+struct Source {
     url: String,
     token: String,
     /// This device's encryption keys for the account, to move graphs to new keys after a removal.
     identity: Option<std::sync::Arc<kastalia_engine::sync::Identity>>,
-}
-
-/// The server built into this app, read in process as the account of the person who owns this PC.
-pub(crate) struct ThisPc {
-    server: kastalia_server::Server,
-    owner: String,
 }
 
 /// The Server page's own state, kept by the outliner between frames.
@@ -92,7 +86,7 @@ pub(crate) struct ServerSettings {
     pub(crate) search: Entity<InputState>,
     pub(crate) kind: Kind,
 
-    /// The server shown; none is this PC's when it runs, else the first account signed in.
+    /// The server shown; none is This Device when its server runs, else the first account signed in.
     pub(crate) chosen: Option<Shown>,
 
     /// The list shown, and the server and kind it was loaded for.
@@ -128,7 +122,7 @@ pub(crate) enum Admin {
 /// Which server the page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Shown {
-    ThisPc,
+    ThisDevice,
     /// A signed-in account, by server url and account id.
     Account(String, String),
 }
@@ -144,18 +138,6 @@ enum Listing {
 }
 
 /* === Traits === */
-
-/// Where the Server page reads from: a server this device signed in to, or the built-in one.
-pub(crate) trait Source {
-    /// Every entry of one kind, newest first.
-    fn list(&self, kind: Kind) -> Call<Vec<Entry>>;
-
-    /// Signs a device out, stops sharing with someone, or withdraws an invite.
-    fn revoke(&self, kind: Kind, id: String) -> Call<()>;
-
-    /// Makes someone an admin of the server, or a member again.
-    fn set_admin(&self, id: String, admin: bool) -> Call<()>;
-}
 
 /* === Implementations === */
 
@@ -208,7 +190,8 @@ impl Entry {
     }
 }
 
-impl Source for Account {
+impl Source {
+    /// Every entry of one kind.
     fn list(&self, kind: Kind) -> Call<Vec<Entry>> {
         let (url, token) = (self.url.clone(), self.token.clone());
         Box::pin(async move {
@@ -216,11 +199,19 @@ impl Source for Account {
             let now = now();
             match kind {
                 Kind::Graphs => {
+                    let here = crate::service::is_this_device(&url);
                     let graphs = crate::connect::all_graphs(&mut client).await?;
                     Ok(graphs
                         .into_iter()
                         .map(|graph| Entry {
-                            detail: format!("Created {}", crate::updates::ago(now, ms(graph.created_at))),
+                            detail: match here {
+                                true => "On this device".to_owned(),
+                                false => format!(
+                                    "{} · created {}",
+                                    role_name(Role::parse(&graph.role).unwrap_or(Role::Viewer)),
+                                    crate::updates::ago(now, ms(graph.created_at))
+                                ),
+                            },
                             id: graph.id,
                             title: graph.name,
                             badge: None,
@@ -277,6 +268,7 @@ impl Source for Account {
         })
     }
 
+    /// Signs a device out, stops sharing with someone, or withdraws an invite.
     fn revoke(&self, kind: Kind, id: String) -> Call<()> {
         let (url, token, identity) = (self.url.clone(), self.token.clone(), self.identity.clone());
         Box::pin(async move {
@@ -297,43 +289,13 @@ impl Source for Account {
         })
     }
 
+    /// Makes someone an admin of the server, or a member again.
     fn set_admin(&self, id: String, admin: bool) -> Call<()> {
         let (url, token) = (self.url.clone(), self.token.clone());
         Box::pin(async move {
             let mut client = crate::connect::accounts(&url, &token)?;
             let request = pb::SetOperatorRequest { account: id, operator: admin };
             client.set_operator(request).await.map(drop).map_err(crate::connect::status)
-        })
-    }
-}
-
-impl Source for ThisPc {
-    fn list(&self, kind: Kind) -> Call<Vec<Entry>> {
-        let (server, owner) = (self.server.clone(), self.owner.clone());
-        Box::pin(async move {
-            let listing = tokio::task::spawn_blocking(move || this_pc_entries(&server, &owner, kind));
-            listing.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
-        })
-    }
-
-    fn revoke(&self, kind: Kind, id: String) -> Call<()> {
-        let (server, owner) = (self.server.clone(), self.owner.clone());
-        Box::pin(async move {
-            let revoking = tokio::task::spawn_blocking(move || match kind {
-                Kind::People => server.remove_person(&owner, &id),
-                Kind::Invites => server.revoke_share(&owner, &id),
-                Kind::Devices => server.revoke_device(&owner, &id),
-                Kind::Graphs => Err(kastalia_server::Error::NotFound),
-            });
-            revoking.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
-        })
-    }
-
-    fn set_admin(&self, id: String, admin: bool) -> Call<()> {
-        let (server, owner) = (self.server.clone(), self.owner.clone());
-        Box::pin(async move {
-            let changing = tokio::task::spawn_blocking(move || server.set_operator(&owner, &id, admin));
-            changing.await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())
         })
     }
 }
@@ -353,40 +315,35 @@ impl ServerSettings {
 }
 
 impl Outliner {
-    /// This PC's server, when the app runs one.
-    fn this_pc(&self) -> Option<&'static crate::service::Embedded> {
+    /// The app's own server, when the app runs one.
+    fn embedded(&self) -> Option<&'static crate::service::Embedded> {
         crate::service::embedded_shown(&self.data_dir, &self.library())
     }
 
-    /// The server the Server page shows: the one chosen while it is still there, else this PC's,
-    /// else the first account signed in.
+    /// Every server the page can show: This Device first, then the accounts signed in.
+    fn servers(&self) -> Vec<Shown> {
+        let accounts = self.registry.servers.iter().map(|server| Shown::Account(server.url.clone(), server.account.clone()));
+        self.embedded().map(|_| Shown::ThisDevice).into_iter().chain(accounts).collect()
+    }
+
+    /// The server the page shows: the one chosen while it is still there, else the first.
     fn shown(&self) -> Option<Shown> {
-        let account = |(url, account): (&str, &str)| self.registry.server(url, account).map(|_| Shown::Account(url.into(), account.into()));
-        let chosen = match &self.server_settings.chosen {
-            Some(Shown::ThisPc) => self.this_pc().map(|_| Shown::ThisPc),
-            Some(Shown::Account(url, id)) => account((url, id)),
-            None => None,
-        };
-        chosen
-            .or_else(|| self.this_pc().map(|_| Shown::ThisPc))
-            .or_else(|| self.registry.servers.first().map(|server| Shown::Account(server.url.clone(), server.account.clone())))
+        let servers = self.servers();
+        let chosen = self.server_settings.chosen.as_ref().filter(|chosen| servers.contains(chosen)).cloned();
+        chosen.or_else(|| servers.into_iter().next())
     }
 
     /// Where the Server page reads from, when it shows a server.
-    fn server_source(&self) -> Option<Box<dyn Source>> {
-        match self.shown()? {
-            Shown::ThisPc => {
-                let server = self.this_pc()?.server.clone();
-                let owner = server.local_owner(&self.display_name()).ok()?.id;
-                Some(Box::new(ThisPc { server, owner }))
-            }
-            Shown::Account(url, account) => {
-                let server = self.registry.server(&url, &account)?;
-                let token = self.secrets.get(&server.secret_key())?;
-                let identity = self.stored_identity(&url, &account);
-                Some(Box::new(Account { url, token, identity }))
-            }
-        }
+    fn server_source(&self) -> Option<Source> {
+        let session = match self.shown()? {
+            Shown::ThisDevice => self.this_device()?,
+            Shown::Account(url, account) => self.account_session(&url, &account)?,
+        };
+        Some(Source {
+            identity: self.stored_identity(&session.url, &session.account),
+            url: session.url,
+            token: session.token,
+        })
     }
 
     /// Loads the shown list, unless it is already loaded or loading.
@@ -487,13 +444,16 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         return page.group(SettingGroup::new().item(connect.item())).group(data());
     };
     let label = |shown: &Shown, this: &Outliner| match shown {
-        Shown::ThisPc => "This PC".to_owned(),
+        Shown::ThisDevice => crate::connect::THIS_DEVICE.to_owned(),
         Shown::Account(url, account) => {
             this.registry.server(url, account).map(|server| format!("{} · {}", server.label(), server.name)).unwrap_or_default()
         }
     };
     let description = match &shown {
-        Shown::ThisPc => "The server built into this app. It serves the graphs you share from this PC.".to_owned(),
+        Shown::ThisDevice => {
+            "The server built into this app. Your graphs live here, and scripts, agents and people you share with reach them through it."
+                .to_owned()
+        }
         Shown::Account(url, _) => url.clone(),
     };
     let server = {
@@ -502,13 +462,7 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
         Row::new("Server", move |_, cx| {
             let Some(entity) = outliner.upgrade() else { return div().into_any_element() };
             let this = entity.read(cx);
-            let choices: Vec<(String, Shown)> = this
-                .this_pc()
-                .map(|_| Shown::ThisPc)
-                .into_iter()
-                .chain(this.registry.servers.iter().map(|server| Shown::Account(server.url.clone(), server.account.clone())))
-                .map(|shown| (label(&shown, this), shown))
-                .collect();
+            let choices: Vec<(String, Shown)> = this.servers().into_iter().map(|shown| (label(&shown, this), shown)).collect();
             let current = current.clone();
             let add = add_server_button(outliner.clone());
             let choice =
@@ -532,11 +486,11 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
             h_stack().gap_2().child(choice).child(add).into_any_element()
         })
         .description(description)
-        .keywords(["account", "signed in", "this pc", "add server", "sign in"])
+        .keywords(["account", "signed in", "this device", "this pc", "local host", "add server", "sign in"])
     };
     let page = page.group(SettingGroup::new().item(server.item()));
     let page = match shown {
-        Shown::ThisPc => page.group(access(this)),
+        Shown::ThisDevice => page.group(access(this)),
         Shown::Account(url, account) => {
             let code = this.server.shown.clone().map(|(text, code)| format!("{text} {code}"));
             page.group(account_group(entity, &url, &account, code, this.server.error.clone()))
@@ -550,14 +504,14 @@ pub(crate) fn settings_page(entity: &Entity<Outliner>, cx: &App) -> SettingPage 
 
 /* === Private Functions === */
 
-/// How others reach this PC's server: the local address the app and its agents use, and the
+/// How others reach this device's server: the local address the app and its agents use, and the
 /// tunnel that carries share codes to it from anywhere while a graph is shared.
 fn access(this: &Outliner) -> SettingGroup {
-    let local = this.this_pc().map(|embedded| embedded.url.clone()).unwrap_or_default();
+    let local = this.embedded().map(|embedded| embedded.url.clone()).unwrap_or_default();
     let tunnel = this.peers.tunnel_url().map(str::to_owned);
     let (reach, reach_description) = match &tunnel {
-        Some(_) => ("Anyone With a Share Code", "People who redeem a share code reach this PC from anywhere, through the tunnel."),
-        None => ("This PC Only", "Only apps and agents on this PC. Sharing a graph opens the tunnel for others."),
+        Some(_) => ("Anyone With a Share Code", "People who redeem a share code reach this device from anywhere, through the tunnel."),
+        None => ("This Device Only", "Only apps and agents on this device. Sharing a graph opens the tunnel for others."),
     };
     let value =
         |text: &'static str| move |_: &mut Window, cx: &mut App| div().text_size(ui(13.)).text_color(Palette::get(cx).muted).child(text);
@@ -567,8 +521,8 @@ fn access(this: &Outliner) -> SettingGroup {
         .keywords(["port", "loopback", "sdk", "agents"]);
     let (state, description) = match (&tunnel, this.peers.tunnel_opening()) {
         (Some(url), _) => ("On", url.clone()),
-        (None, true) => ("Opening…", "Finding a relay so others can reach this PC.".to_owned()),
-        (None, false) => ("Off", "Opens while you share a graph from this PC, with no port to open on your router.".to_owned()),
+        (None, true) => ("Opening…", "Finding a relay so others can reach this device.".to_owned()),
+        (None, false) => ("Off", "Opens while you share a graph from this device, with no port to open on your router.".to_owned()),
     };
     let address = tunnel.clone();
     let tunnel_row = Row::new("Tunnel", move |window, cx| {
@@ -580,7 +534,7 @@ fn access(this: &Outliner) -> SettingGroup {
     .keywords(["iroh", "relay", "remote"]);
     SettingGroup::new()
         .title("Access")
-        .description("How people and apps reach this PC's server.")
+        .description("How people and apps reach this device's server.")
         .item(reachable.item())
         .item(local.item())
         .item(tunnel_row.item())
@@ -827,61 +781,6 @@ fn entry_row(entry: &Entry, ix: usize, kind: Kind, arming: Option<&str>, outline
     };
     let row = copy.into_iter().chain(admin).chain(revoke).fold(row, ListRow::trailing);
     row.into_any_element()
-}
-
-/// Every entry of one kind on this PC's server, as `owner` sees it.
-fn this_pc_entries(server: &kastalia_server::Server, owner: &str, kind: Kind) -> kastalia_server::Result<Vec<Entry>> {
-    let now = now();
-    let this_pc_owned = server.is_owner(owner)?;
-    Ok(match kind {
-        Kind::Graphs => server
-            .graphs(owner)?
-            .into_iter()
-            .map(|(graph, role)| Entry {
-                detail: format!("{} · created {}", role_name(role), crate::updates::ago(now, ms(graph.created_at))),
-                id: graph.id,
-                title: graph.name,
-                badge: None,
-                revocable: false,
-                admin: None,
-            })
-            .collect(),
-        Kind::People => server
-            .people(owner)?
-            .into_iter()
-            .map(|person| {
-                let admin = this_pc_owned.then(|| Admin::of(person.operator, server.operator_locked(&person.account)));
-                Entry {
-                    admin,
-                    ..person_entry(now, person.account, person.name, person.role, person.graphs, person.since)
-                }
-            })
-            .collect(),
-        Kind::Devices => server
-            .devices(owner)?
-            .into_iter()
-            .map(|device| Entry {
-                detail: format!(
-                    "Signed in {} · last seen {}",
-                    crate::updates::ago(now, ms(device.created_at)),
-                    crate::updates::ago(now, ms(device.last_used_at))
-                ),
-                id: device.id,
-                title: device.name,
-                badge: None,
-                revocable: true,
-                admin: None,
-            })
-            .collect(),
-        Kind::Invites => server
-            .shares(owner)?
-            .into_iter()
-            .map(|share| {
-                let uses = share.uses_left.map(|left| left.unsigned_abs());
-                invite_entry(now, share.hash, share.graph_name, share.role, uses, share.expires_at)
-            })
-            .collect(),
-    })
 }
 
 /// Someone the owner shares graphs with: their role, on how many graphs, and since when.

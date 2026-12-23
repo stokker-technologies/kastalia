@@ -4,7 +4,7 @@ Status: Phase 1, accounts and sync. [server-deployment.md](server-deployment.md)
 design; this page describes what `kastalia-server` does today and how to run it.
 
 `kastalia-server` hosts graphs for accounts. Desktop apps keep a full replica of each graph and
-sync through the server with the same sync service that powers Share from This PC
+sync through the server with the same sync service that powers Share From This Device
 ([sync.md](sync.md)), here over gRPC and gRPC-Web on one HTTP port, so it works behind proxies
 and edges that drop HTTP/2 trailers.
 
@@ -36,6 +36,18 @@ flag) that owns graphs and signed-in devices.
   the account's devices can revoke another.
 
 Sign-in through an OIDC provider and pushing accounts from another service come in a later phase.
+
+## This Device
+
+The desktop app runs the same server, on loopback and under one local account, and lists it first in
+Settings > Server as **This Device**. It cannot be removed. The app calls it as it calls any other
+server, with a token that lasts until the app quits (`Server::sign_in_app`), so people, devices,
+invites and admins are one implementation. Two things differ:
+
+- Its graphs are the ones on the device (`Server::set_library`), read from their own files. There is
+  no second copy and no sync, and the window edits the same files in process.
+- It is reached from outside only while a graph is shared, through the tunnel. Share links name the
+  tunnel's address.
 
 ## Graphs
 
