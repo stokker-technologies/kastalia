@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use kastalia_crypto::envelope::{Header, signing_message};
 use kastalia_crypto::{DevicePublic, Signature};
 use kastalia_engine::service::MESSAGE_LIMIT as MAX_MESSAGE;
-use kastalia_engine::sync::sealed::{ENCRYPTION_HEADER, SEALED};
+use kastalia_engine::sync::sealed::{ENCRYPTION_HEADER, MEMBERS_HEADER, SEALED};
 use kastalia_engine::sync::{Caller, Gate, HostService, Presence, Role};
 use kastalia_protocol::sync::v1::{self as pb, sync_service_server::SyncService, sync_service_server::SyncServiceServer};
 use kastalia_storage::control::Control;
@@ -43,6 +43,9 @@ use kastalia_domain::NodeId;
 
 /// The most operations one pull or stream message carries.
 const PAGE: usize = 1_000;
+
+/// The longest sealed message about where someone is.
+const MAX_PRESENCE: usize = 1024;
 
 /// The folder of sealed files in a relayed graph's folder.
 pub(crate) const FILES: &str = "sealed";
@@ -85,7 +88,6 @@ struct Shared {
 }
 
 struct Graph {
-    name: RwLock<String>,
     log: Mutex<Relay>,
     files: PathBuf,
 
@@ -115,14 +117,13 @@ impl Relays {
         }
     }
 
-    /// Starts relaying the graph `id` named `name` from `folder`, making its log on first use.
-    pub(crate) fn open(&self, id: &str, name: &str, folder: &Path) -> crate::Result<()> {
+    /// Starts relaying the graph `id` from `folder`, making its log on first use.
+    pub(crate) fn open(&self, id: &str, folder: &Path) -> crate::Result<()> {
         let log = Relay::open(folder.join(relay::FILE), id)?;
         let files = folder.join(FILES);
         std::fs::create_dir_all(&files)?;
         let head = log.head()?;
         let graph = Arc::new(Graph {
-            name: RwLock::new(name.to_owned()),
             log: Mutex::new(log),
             files,
             head: watch::channel(head).0,
@@ -143,9 +144,9 @@ impl Relays {
         Some(Released(Arc::downgrade(&graph)))
     }
 
-    /// Ends the live streams of whoever may no longer open `graph`.
-    pub(crate) fn access_changed(&self, graph: &str) {
-        if let Some(graph) = self.graph(graph) {
+    /// Ends the live streams of whoever may no longer open what they follow.
+    pub(crate) fn access_changed(&self) {
+        for graph in self.shared.graphs.read().expect("graphs lock").values() {
             graph.access.send_modify(|version| *version += 1);
         }
     }
@@ -231,12 +232,15 @@ impl SyncService for Relays {
             role: kastalia_engine::sync::convert::role_to_pb(Some(caller.role)) as i32,
             head,
             host_name: self.shared.host_name.clone(),
-            graph_name: found.name.read().expect("name lock").clone(),
+            // Sealed: Members Have It From the Account Service.
+            graph_name: String::new(),
         });
         let metadata = response.metadata_mut();
         metadata.insert("kastalia-account", caller.account.parse().map_err(internal)?);
         metadata.insert("kastalia-generation", generation.parse().map_err(internal)?);
         metadata.insert(ENCRYPTION_HEADER, SEALED.parse().map_err(internal)?);
+        let mark = self.shared.control.lock().expect("control lock").members_mark(&graph).map_err(internal)?;
+        metadata.insert(MEMBERS_HEADER, mark.parse().map_err(internal)?);
         Ok(response)
     }
 
@@ -303,7 +307,7 @@ impl SyncService for Relays {
 
     async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, Caller { id: me, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, Caller { id: me, account, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let (service, extensions) = (self.clone(), request.extensions().clone());
         let mut access = found.access.subscribe();
         // Someone Removed Between the Check Above and Here Is Caught by a First Check in the Stream.
@@ -372,10 +376,8 @@ impl SyncService for Relays {
             }
             found.announce(Presence {
                 device: me,
-                name,
-                page: String::new(),
-                block: String::new(),
-                online: false,
+                account,
+                ..Presence::default()
             });
         });
         Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))))
@@ -383,14 +385,17 @@ impl SyncService for Relays {
 
     async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, Caller { id: device, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, Caller { id: device, account, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let present = request.into_inner();
+        if !present.page.is_empty() || !present.block.is_empty() || present.sealed.len() > MAX_PRESENCE {
+            return Err(Status::invalid_argument("this graph is end-to-end encrypted: seal where you are"));
+        }
         found.announce(Presence {
             device,
-            name,
-            page: present.page,
-            block: present.block,
+            account,
+            sealed: present.sealed,
             online: true,
+            ..Presence::default()
         });
         Ok(Response::new(pb::PresentResponse {}))
     }
@@ -582,6 +587,8 @@ fn presence_event(presence: Presence) -> pb::SubscribeResponse {
             page: presence.page,
             block: presence.block,
             online: presence.online,
+            account: presence.account,
+            sealed: presence.sealed,
         })),
     }
 }

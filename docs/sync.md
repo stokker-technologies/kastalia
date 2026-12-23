@@ -388,21 +388,21 @@ replica's side is `kastalia-engine::sync::sealed`, the server's `kastalia-server
 shared from this device is served from the app's own plaintext copy over the encrypted tunnel, so
 its peers sync without sealing.
 
-- **Account key.** Random, made at first sign-in, holding an X25519 key that receives graph
-  keys and an Ed25519 key that signs device enrollments and membership changes. Trusted devices
-  keep it in the OS keychain. A new device gets it by approval from a trusted device, which seals
-  it to the new device's one-time X25519 key ([onboarding](onboarding.md)). Servers store one
-  wrapped copy per recovery method: a passkey's PRF output, a recovery password through Argon2id,
-  or the 256-bit secret of a Recovery Kit.
-- **Graph key.** Random, numbered by epoch, sealed to each member account. The first epoch is
-  random below 2^31, so copies of one graph started on servers that never met get keys a
-  bridging device holds side by side; it seals with the highest. Removing a member moves the
-  graph to a new epoch for future writes: the removing device picks one above every epoch held,
-  plus a random step, and seals it only to the members who remain. The removal and the new key are
-  one call, which the server refuses whole when a copy is missing for someone who remains or the
-  epoch is not new. It also deletes the leaver's own copies, ends the share links they redeemed and
-  closes their open streams. Running replicas check for new keys on every check tick and switch to
-  the newest. Prior access cannot be taken back.
+- **Account key.** Random, made on the first device, for one server. It opens graph keys sealed to it
+  (X-Wing: X25519 with ML-KEM-768) and signs enrollments and member lists (Ed25519 with ML-DSA-65;
+  both signatures must hold). Devices keep it in the OS keychain. The server stores one copy, locked
+  with the [Recovery Phrase](onboarding.md#keys). A device also has a key of its own, which signs
+  operations with Ed25519 and receives a new account key.
+- **Member list.** One per graph and server, signed by the owner: a version that only goes up, the
+  fingerprints of every member's account key and phrase key, their roles, the open links and the
+  fingerprint of the graph key. Apps take roles, keys and links from it and never from the server's
+  word, and each remembers the newest version it saw (a pin, sealed to its account), so a server can
+  neither add a member nor replay an old list. When a member's keys changed without their phrase, the
+  owner compares a number with them first.
+- **Graph key.** Random, numbered by epoch, one per graph and server, sealed to every member and open
+  link. Removing someone, a member's new account key and the end of a member's access make a new one, in the
+  same call as the new list. That call also ends the links the person joined with and closes their open
+  streams. The server refuses it whole when a copy is missing. Prior access cannot be taken back.
 - **Envelopes.** [XChaCha20-Poly1305](https://doc.libsodium.org/doc/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction)
   with random nonces, a subkey per kind (operations, snapshots, presence, metadata), and graph,
   id, device, clock, kind and epoch bound as associated data. The device signs the clear header
@@ -412,18 +412,18 @@ its peers sync without sealing.
   deduplicates there and leaks nothing across graphs. A server stores it under a locator, a keyed
   hash of the plaintext hash under the graph key, which members compute and servers cannot link to
   the file; file operations carry the plaintext hash inside their sealed payload.
-- **Invites.** A share link, `kastalia://connect/<code>/<server>#<secret>`, carries a random
-  secret after `#` that the app never sends. The graph's keys at the time are sealed under it and
-  kept with the code; redeeming the code returns them, so a joiner opens the graph without a
-  member online. The server deletes them with the code's last use or once it expires. A viewer seals those keys to its own account so its other devices open the graph
-  too; only editors seal keys to others. Keys added later reach the joiner from any editor.
+- **Share links.** `kastalia://connect/<server>#<secret>` carries a random secret after `#` that the
+  app never sends, with the fingerprint of the owner's key. The secret is a key pair: graph keys are
+  sealed to it, so a newcomer reads the graph while the owner is offline, and it signs the account that
+  joined, so the server cannot put another in its place. The owner's app moves newcomers to the member
+  list when it next connects.
 
 Connections agree their keys with X25519 and ML-KEM-768 together, over HTTPS and through iroh
 tunnels, so traffic recorded today stays closed to a later quantum computer. A proxy in front of a
 server has to support the pair too; with one that does not, the connection falls back to X25519.
 
-Servers still see graph ids and names, members and roles, sizes, counts and timing, presence
-(which node a member is on) and the account names they sign in. Server-side search, agents and
+Servers still see graph ids, which accounts are on which graph, roles, sizes, counts and timing, and
+presence (which node a member is on). Names of graphs, accounts and devices are sealed. Server-side search, agents and
 plaintext web views need a member device instead.
 
 ## Agents and MCP

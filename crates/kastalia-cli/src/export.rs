@@ -40,7 +40,7 @@ pub const ABOUT: &str = "Export a graph's pages as PDF, PDF/A or Markdown
 Exports the whole graph unless --page names pages. Replaces files already at OUTPUT. PDFs use the
 graph's own export template, as in the app.
 
-GRAPH may be on a server this device is signed in to. It is downloaded encrypted, opened here and
+GRAPH may be on a server this device is logged in to. It is downloaded encrypted, opened here and
 kept as a synced copy, unless --delete-copy is given. A graph with a copy here syncs first.";
 
 /// How long a graph may take to catch up with its server before it is exported as it is here. An
@@ -224,7 +224,7 @@ fn here(
     let text = |error: kastalia_engine::Error| error.to_string();
     let database = &source.target.path;
     let destinations = match &source.target.registered {
-        Some(graph) if !source.fresh && !arguments.no_sync => servers.destinations(graph)?,
+        Some(graph) if !source.fresh && !arguments.no_sync => runtime.block_on(servers.destinations(graph))?,
         _ => Vec::new(),
     };
     // Syncing Writes the Graph, and a Fresh Copy Has Its Template Files Written Out. A Graph Another
@@ -241,7 +241,7 @@ fn here(
             for (to, replica) in destinations.iter().zip(&replicas) {
                 let caught_up = match replica {
                     Some(replica) => replica.caught_up(CATCH_UP).await,
-                    None => Err("this device is not signed in to it".to_owned()),
+                    None => Err("this device is not logged in to it".to_owned()),
                 };
                 if let Err(reason) = caught_up {
                     eprintln!("kastalia: exporting the copy on this device, which may be out of date with {}: {reason}", to.name);

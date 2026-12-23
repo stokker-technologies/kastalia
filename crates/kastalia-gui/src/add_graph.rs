@@ -63,7 +63,6 @@ impl Outliner {
         self.add_location = self.library();
         self.add_name.update(cx, |input, cx| input.set_value("", window, cx));
         self.server.error = None;
-        self.server.shown = None;
         let outliner = cx.entity().downgrade();
         let (body, confirm) = (outliner.clone(), outliner.clone());
         crate::dialog::Form::new("Add Graph", move |window, cx| {
@@ -101,8 +100,8 @@ impl Outliner {
             .session
             .as_ref()
             .map(|session| (session.url.clone(), session.account.clone()))
-            .filter(|(url, account)| self.registry.server(url, account).is_some())
-            .or_else(|| self.registry.servers.first().map(|server| (server.url.clone(), server.account.clone())));
+            .filter(|(url, account)| self.registry.server(url, account).is_some_and(|server| !server.logged_out))
+            .or_else(|| self.registry.signed_in().next().map(|server| (server.url.clone(), server.account.clone())));
         match chosen {
             Some((url, account)) => self.choose_account(&url, &account, window, cx),
             None => self.server.session = None,

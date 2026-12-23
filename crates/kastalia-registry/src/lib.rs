@@ -92,6 +92,15 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync_all: bool,
 
+    /// Whether someone logged out here and kept the graphs: nothing syncs until they log in again,
+    /// which needs no code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logged_out: bool,
+
+    /// Ids of the account's devices this one knows of, so it can say when one was added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+
     /// Ids of the account's graphs this device does not sync: removed from this device, still on
     /// the server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -515,12 +524,23 @@ impl Registry {
         self.servers.iter().find(|server| server.url == url && server.account == account)
     }
 
+    /// The server accounts this device syncs with: the ones it is signed in to and not logged out of.
+    pub fn signed_in(&self) -> impl Iterator<Item = &Server> {
+        self.servers.iter().filter(|server| !server.logged_out)
+    }
+
+    /// The server account `url` and `account` name, to change what is known of it.
+    pub fn server_mut(&mut self, url: &str, account: &str) -> Option<&mut Server> {
+        self.servers.iter_mut().find(|server| server.url == url && server.account == account)
+    }
+
     /// Records a sign-in to a server account, keeping the graphs already stopped on this device.
     pub fn sign_in(&mut self, server: Server) {
         match self.servers.iter_mut().find(|known| known.url == server.url && known.account == server.account) {
             Some(known) => {
                 known.name = server.name;
                 known.title = server.title;
+                known.logged_out = false;
             }
             None => self.servers.push(server),
         }

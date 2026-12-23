@@ -1550,7 +1550,10 @@ impl Outliner {
         let key = self.voice.api_key.read(cx).value().trim().to_owned();
         match self.secrets.set(KEY, &key) {
             Ok(kastalia_registry::Saved::Keychain) => self.inform("Saved the key in the system keychain."),
-            Ok(_) => self.inform(format!("Saved the key until {} quits. No keychain is available.", crate::pack::label())),
+            Ok(kastalia_registry::Saved::File) => self.inform("Saved the key in this device's secrets file."),
+            Ok(kastalia_registry::Saved::Session) => {
+                self.inform(format!("Saved the key until {} quits. No keychain is available.", crate::pack::label()))
+            }
             Err(error) => self.status = Some(format!("Cannot save the key: {error}").into()),
         }
         (self.voice.services, self.voice.key) = (None, None);

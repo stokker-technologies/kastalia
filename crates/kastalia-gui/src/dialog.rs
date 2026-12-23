@@ -47,6 +47,9 @@ type Body = dyn Fn(&mut Window, &mut App) -> AnyElement;
 /// Reads what a form's Confirm button is now.
 type ConfirmState = dyn Fn(&App) -> Option<Confirm>;
 
+/// Reads what a form is titled now.
+type Title = dyn Fn(&App) -> SharedString;
+
 /// What a form does when confirmed.
 type Action = dyn Fn(&mut Window, &mut App);
 
@@ -64,11 +67,12 @@ pub struct Confirm {
 /// A dialog that does something: a body, then a footer with Cancel and a Confirm button. Esc, Cancel
 /// and a click outside close it unchanged; Enter and Confirm run the action once Confirm is enabled.
 pub struct Form {
-    title: SharedString,
+    title: Rc<Title>,
     width: f32,
     body: Rc<Body>,
     confirm: Rc<ConfirmState>,
     on_confirm: Rc<Action>,
+    on_dismiss: Rc<Action>,
     keep_open: bool,
     enter_confirms: bool,
 }
@@ -108,15 +112,30 @@ impl Confirm {
 impl Form {
     /// A form titled `title` that runs `on_confirm` when confirmed.
     pub fn new(title: impl Into<SharedString>, on_confirm: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        let title = title.into();
         Self {
-            title: title.into(),
+            title: Rc::new(move |_| title.clone()),
             width: DIALOG_WIDTH,
             body: Rc::new(|_, _| div().into_any_element()),
             confirm: Rc::new(|_| Some(Confirm::primary("OK"))),
             on_confirm: Rc::new(on_confirm),
+            on_dismiss: Rc::new(|_, _| {}),
             keep_open: false,
             enter_confirms: false,
         }
+    }
+
+    /// The title, read again on every redraw, for a form with several steps.
+    pub fn title(mut self, title: impl Fn(&App) -> SharedString + 'static) -> Self {
+        self.title = Rc::new(title);
+        self
+    }
+
+    /// Runs when the form is closed without its action, such as to stop waiting for something. Only
+    /// for a form that is kept open by [`Self::keep_open`].
+    pub fn on_dismiss(mut self, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Rc::new(on_dismiss);
+        self
     }
 
     /// The body, built again whenever the dialog redraws, so it should only read state.
@@ -168,6 +187,7 @@ impl Form {
             body,
             confirm,
             on_confirm,
+            on_dismiss,
             keep_open,
             enter_confirms,
         } = self;
@@ -176,10 +196,12 @@ impl Form {
             let current = confirm(cx);
             let enter = (current.clone(), on_confirm.clone());
             let click = on_confirm.clone();
+            let dismissed = on_dismiss.clone();
             if opening.replace(false) {
                 resting.focus(window, cx);
             }
-            frame(dialog, &title, width)
+            frame(dialog, &title(cx), width)
+                .on_close(move |_, window, cx| dismissed(window, cx))
                 .entrance(entrance)
                 .child(div().when(enter_confirms, |body| body.track_focus(&resting)).child(body(window, cx)))
                 .on_ok(move |_, window, cx| {
@@ -196,16 +218,20 @@ impl Form {
                     window.defer(cx, move |window, cx| on_confirm(window, cx));
                     true
                 })
-                .footer(footer(current.map(|confirm| {
-                    let button = Button::new("dialog-confirm").label(confirm.label).small().disabled(!confirm.enabled).child(hint("Enter"));
-                    let button = if confirm.danger { button.danger() } else { button.primary() };
-                    button.on_click(move |_, window, cx| {
-                        if !keep_open {
-                            window.close_dialog(cx);
-                        }
-                        click(window, cx);
-                    })
-                })))
+                .footer(footer(
+                    on_dismiss.clone(),
+                    current.map(|confirm| {
+                        let button =
+                            Button::new("dialog-confirm").label(confirm.label).small().disabled(!confirm.enabled).child(hint("Enter"));
+                        let button = if confirm.danger { button.danger() } else { button.primary() };
+                        button.on_click(move |_, window, cx| {
+                            if !keep_open {
+                                window.close_dialog(cx);
+                            }
+                            click(window, cx);
+                        })
+                    }),
+                ))
         })
     }
 }
@@ -324,20 +350,17 @@ fn frame(dialog: Dialog, title: &SharedString, width: f32) -> Dialog {
         .keyboard(true)
 }
 
-/// A form's footer: Cancel, then the action when there is one, at the bottom right.
-fn footer(confirm: Option<Button>) -> Div {
+/// A form's footer: Cancel, which also runs `on_dismiss`, then the action when there is one, at the
+/// bottom right.
+fn footer(on_dismiss: Rc<Action>, confirm: Option<Button>) -> Div {
     h_stack()
         .w_full()
         .justify_end()
         .gap_2()
-        .child(
-            Button::new("dialog-cancel")
-                .label("Cancel")
-                .small()
-                .outline()
-                .child(hint("Esc"))
-                .on_click(|_, window, cx| window.close_dialog(cx)),
-        )
+        .child(Button::new("dialog-cancel").label("Cancel").small().outline().child(hint("Esc")).on_click(move |_, window, cx| {
+            on_dismiss(window, cx);
+            window.close_dialog(cx);
+        }))
         .children(confirm)
 }
 

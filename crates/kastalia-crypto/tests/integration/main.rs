@@ -14,5 +14,9 @@
 mod backup;
 mod blob;
 mod envelope;
+mod identity;
 mod keys;
+mod members;
+mod pair;
+mod phrase;
 mod vectors;

@@ -10,32 +10,27 @@ and edges that drop HTTP/2 trailers.
 
 ## Accounts Without Passwords
 
-Kastalia keeps no passwords and sends no email. An account is a thin record (id, name, operator
-flag) that owns graphs and signed-in devices.
+Kastalia keeps no passwords and sends no email. An account's keys are made on the person's device, and
+the server stores public keys, a locked copy of the account key and sealed names: it cannot read what
+an account, a device or a graph is called. [Accounts and Signing In](onboarding.md) describes what
+people see.
 
-- **Setup code.** A server with no operator prints a setup code at start (or uses
-  `KASTALIA_OWNER_CODE`). Redeeming it creates the first account, an operator and the server's
-  owner. It works once, for 24 hours; a restart renews it while there is still no operator.
-- **Getting back in.** With no signed-in device left, set `KASTALIA_OWNER_CODE` to a new value and
-  restart the server. Redeeming that code signs the device in to the owner's account, with its
-  graphs, and signs out the owner's other devices. It also withdraws the owner's pairing codes and
-  every open invite. The code works once, within 24 hours of the first start that sees it, so
-  leaving it set does no harm; removing or changing it withdraws an unused one at the next start.
-- **Admins.** The owner is an operator, and can make others operators in Settings > Server >
-  People. So is every account whose id `KASTALIA_ADMINS` lists, for as long as it is listed; the
-  app shows those as locked. Settings > Server shows your own account id and, under People, the id
-  of everyone you share graphs with, and the server logs the id of every new account. Names do not
-  work in `KASTALIA_ADMINS`, because people choose their own.
-- **Invites.** An operator mints an invite code (in the app, or `kastalia-server account invite --name Ana`).
-  Redeeming it creates a new account. Invites work once, for 7 days.
-- **Another device.** A signed-in device mints a pairing code (10 minutes) that signs another
-  device in to the same account. Or the new device asks to sign in and shows a short code, and a
-  signed-in device approves it (`BeginSignIn`, `ApproveSignIn`, `CompleteSignIn`).
-- **Device tokens.** Each signed-in device gets one opaque token. The server stores only its
-  SHA-256 hash and checks it on every call; a token unused for 90 days stops working, and any of
-  the account's devices can revoke another.
+- **Setup code.** A server without an owner prints a setup code at start (or uses
+  `KASTALIA_OWNER_CODE`). The account made with it owns the server. It works once, for 24 hours; a
+  restart renews it while there is still no owner.
+- **A new owner.** When the owner lost every device and the Recovery Phrase, set `KASTALIA_OWNER_CODE`
+  to a new value and restart. The code makes a new account that owns the server. The old account keeps
+  its graphs, which only its own keys open. The code works once, within 24 hours of the first start that
+  sees it, so leaving it set does no harm.
+- **Admins.** The owner is an operator, and can make others operators in Settings > Server > People. So
+  is every account whose id `KASTALIA_ADMINS` lists, for as long as it is listed; the app shows those as
+  locked. Settings > Server shows your own account id, and the server logs the id of every new account.
+- **Invites.** An operator makes an invite in the app or with `kastalia-server account invite`. It
+  creates one account, within 7 days.
+- **Device tokens.** Each signed-in device gets one opaque token. The server stores only its SHA-256
+  hash and checks it on every call; a token unused for 90 days stops working.
 
-Sign-in through an OIDC provider and pushing accounts from another service come in a later phase.
+Sign-in through an OIDC provider comes in a later phase.
 
 ## This Device
 
@@ -58,10 +53,8 @@ push. Viewers receive changes without uploading. The server numbers each accepte
 checks its device signature and refuses anything unsealed; it cannot check the operations
 themselves, so members' devices do. See [End-to-End Encryption](sync.md#end-to-end-encryption).
 
-The server keeps each account's public keys, wrapped copies of its account key and the graph keys
-sealed to each member. A device registers its account and enrolls its signing key when it first
-syncs. The first device of an owner makes the graph's key, and any device that may edit shares it
-with members who joined since. A member without a key waits until such a device comes online.
+Who may open a graph is a list its owner signs. The server enforces it, and cannot change it: every
+member's app checks the signature and refuses an older list than one it has seen.
 
 A folder from before end-to-end encryption still holds a plaintext `graph.db`. The server no
 longer opens it: the graph starts an empty log under a new generation, and members' devices upload
@@ -106,32 +99,32 @@ over the internet; platforms such as Railway terminate TLS for you.
 | --- | --- | --- |
 | `KASTALIA_DATA` | `/data` in the image, `./data` otherwise | Where the account database, the server key and the graphs live |
 | `KASTALIA_ADDRESS` | `0.0.0.0:$PORT`, or `0.0.0.0:8080` | Where to listen |
-| `KASTALIA_SERVER_NAME` | `Kastalia Server` | The name devices show |
-| `KASTALIA_OWNER_CODE` | none | A one-time code of your own, at least 16 letters and digits, that creates the owner or signs back in as the owner (see above) |
+| `KASTALIA_SERVER_LABEL` | `Kastalia Server` | The name devices show; `KASTALIA_SERVER_NAME` still works |
+| `KASTALIA_SERVER_DESCRIPTION` | none | A sentence devices show under it |
+| `KASTALIA_SERVER_IDENTIFIER` | none | A short stable name of your own, such as `dana-notes` |
+| `KASTALIA_SERVER_URL` | the request's `Host` | The address people reach the server at, which a sign-in with a Recovery Phrase names |
+| `KASTALIA_OWNER_CODE` | none | A one-time code of your own, at least 16 letters and digits, that creates the owner, or a new one (see above) |
 | `KASTALIA_ADMINS` | none | Account ids that operate the server, separated by commas |
 
 Except for the data folder, the same settings can live in `config.toml` in that folder, as
-`address`, `server_name`, `owner_code` and `admins` (a list). An environment variable wins over the
+`address`, `owner_code`, `admins` (a list) and a `[server]` table with `label`, `description`,
+`identifier` and `url`. An environment variable wins over the
 file.
 
-Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v1.AccountService` and
+Routes on the one port: the gRPC and gRPC-Web services `kastalia.server.v2.AccountService` and
 `kastalia.sync.v1.SyncService`, `/healthz`, and `/.well-known/kastalia` (name, version, protocol).
 
-Lists that can run long come in pages: `ListGraphs`, `ListDevices`, `ListPeople` (everyone the
-caller shares graphs with) and `ListShareCodes` (the caller's live share codes) take a `page_size`
-(100 by default, at most 500) and return a `next_page_token` until the last page. `ListPeople` and
-`ListShareCodes` also take a `query` that keeps only matching names. `RemovePerson` and
-`RevokeShareCode` undo them.
+Lists that can run long, such as `ListGraphs`, come in pages: they take a `page_size` (100 by default,
+at most 500) and return a `next_page_token` until the last page.
 
 ### Commands
 
 The program also manages accounts from the same data folder, while the server runs or not. The names
-from before these (`invite`, `accounts`, `pair`, `backup-key`, `backups` and `restore`) still work:
+from before these (`invite`, `accounts`, `backup-key`, `backups` and `restore`) still work:
 
 ```sh
-docker exec kastalia kastalia-server account invite --name Ana      # a code that creates Ana's account
-docker exec kastalia kastalia-server account list                   # ids, names and roles
-docker exec kastalia kastalia-server account pair <account id>      # signs a device in to that account
+docker exec kastalia kastalia-server account invite                 # a code that creates an account
+docker exec kastalia kastalia-server account list                   # ids and roles
 ```
 
 ### Backups
@@ -163,21 +156,17 @@ the newest backup before it opens, which works on hosts without a shell, and
 `kastalia-server backup restore [<archive>]` does it by hand. Every file is checked against the archive's
 manifest before it lands.
 
-## Upgrading to End-to-End Encrypted Sync
+## Upgrading to Server Protocol 2
 
-Every server graph is end-to-end encrypted, and the server stores only sealed operations and
-files. Servers and apps from before this change cannot sync with servers and apps after it, so
-upgrade them together:
+Accounts, graph keys and backup keys are new, and nothing is converted. An older server does not talk to
+this version's app, nor the other way round, and an older `control.db` does not open. To move a server:
 
-1. Take a backup, then upgrade the server first. It moves its control database to version 5.
-2. Open the new app on each device. A device that has a server graph uploads it again, sealed.
-   The server no longer reads the graph data it stored before.
-3. Set up recovery right away in Settings > Security: a recovery password, the 24-word Recovery
-   Kit and Unlock This Device. The same page shows the encryption fingerprint.
-
-Encrypted graphs show a lock. A share link carries the graph key after `#`, so send it privately.
-Removing someone from a graph moves it to a new key, ends the share links they joined with and
-closes their open connections, all at once.
+1. Sync every graph to a device, and check in Graphs that nothing waits to upload.
+2. Back up the server, then start the new version on an empty data folder.
+3. Sign in with its setup code, keep the Recovery Phrase, and publish the graphs again from that
+   device. They keep their ids and their history.
+4. Invite the others, and share the graphs with new links. Old links and invites no longer work.
+5. Make a new backup key with `kastalia-server backup key`. Old backups open only with the old version.
 
 ## Exactly One Process per Volume
 

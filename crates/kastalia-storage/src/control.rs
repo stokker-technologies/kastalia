@@ -9,12 +9,18 @@
 
 // The server's control database: accounts, their devices, one-time codes, sign-ins waiting for
 // approval, the graphs each account owns, and the audit log. It holds no credentials but hashes:
-// device tokens and codes are stored as their SHA-256, which the caller computes. Graph content
-// lives in each graph's own database, never here.
+// device tokens and codes are stored as their SHA-256, which the caller computes. Names and keys
+// are stored as devices sealed them, and graph content lives in each graph's own log, never here.
+//
+// [`sharing`] holds the graphs, their members, links and keys.
 
 /* === Modules === */
 
+mod sharing;
+
 /* === Re-Exports === */
+
+pub use sharing::{Change, Changed, GraphKey, GraphRecord, Joined, Link, ListedGraph, ListedLink, ListedMember, Member, NewLink};
 
 /* === Imports === */
 
@@ -26,32 +32,77 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 // Local Imports
-use crate::Role;
 use crate::error::Result;
 use crate::store::now;
 
 /* === Constants === */
 
-/// The `operator` value of an account the owner made an operator; one that a code made has 1.
-const MADE_OPERATOR: i64 = 2;
+/// The `operator` values of the server's owner and of an operator the owner made.
+const OWNER: i64 = 1;
+const OPERATOR: i64 = 2;
 
 /// The control database's schema version, kept in `user_version`.
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 
-const V1: &str = "
+/// How long the keys an account had stay usable after a change its Recovery Phrase did not sign.
+pub const UNDO_LIFE: i64 = 7 * DAY;
+
+/// How long a deleted account can be brought back without its Recovery Phrase.
+pub const DELETE_AFTER: i64 = 30 * DAY;
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// The whole schema. Version 7 replaced every key and sealed every name, so nothing from before can
+/// be carried over: a server moves an older database aside and starts empty.
+///
+/// Every BLOB is public, signed or sealed by devices. `accounts.number` counts the changes of an
+/// account's keys, and a graph key's `number` is the count of the key it is sealed to, so the
+/// copies from before a change can be handed out again while the change can still be undone.
+const SCHEMA: &str = "
+CREATE TABLE server (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE accounts (
     id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    email TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL CHECK (kind IN ('person', 'machine')),
     operator INTEGER NOT NULL DEFAULT 0,
+    keys BLOB NOT NULL,
+    phrase BLOB,
+    phrase_print BLOB UNIQUE,
+    locked BLOB,
+    profile BLOB NOT NULL,
+    number INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    disabled_at INTEGER
+    disabled_at INTEGER,
+    delete_at INTEGER
+);
+CREATE TABLE replaced (
+    account TEXT PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
+    keys BLOB NOT NULL,
+    phrase BLOB NOT NULL,
+    phrase_print BLOB NOT NULL UNIQUE,
+    locked BLOB NOT NULL,
+    profile BLOB NOT NULL,
+    number INTEGER NOT NULL,
+    until INTEGER NOT NULL
+);
+CREATE TABLE key_changes (
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    signed BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (account, number)
 );
 CREATE TABLE devices (
     id TEXT PRIMARY KEY,
     account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
+    name BLOB NOT NULL,
     token_hash TEXT NOT NULL UNIQUE,
+    signing BLOB NOT NULL UNIQUE,
+    exchange BLOB NOT NULL,
+    enrollment BLOB NOT NULL,
+    sealed_key BLOB,
     created_at INTEGER NOT NULL,
     last_used_at INTEGER NOT NULL,
     revoked_at INTEGER
@@ -59,31 +110,79 @@ CREATE TABLE devices (
 CREATE INDEX devices_account ON devices (account);
 CREATE TABLE codes (
     hash TEXT PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('setup', 'invite', 'pairing')),
-    account TEXT REFERENCES accounts (id) ON DELETE CASCADE,
-    name TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL CHECK (kind IN ('setup', 'invite')),
     operator INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     used_at INTEGER
 );
 CREATE TABLE sign_ins (
-    request_hash TEXT PRIMARY KEY,
-    user_code TEXT NOT NULL UNIQUE,
-    device_name TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
+    request TEXT PRIMARY KEY,
+    locator TEXT NOT NULL UNIQUE,
     expires_at INTEGER NOT NULL,
-    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'approved', 'denied', 'done')),
-    account TEXT REFERENCES accounts (id) ON DELETE CASCADE
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'asked', 'answered', 'granted', 'denied', 'proven')),
+    account TEXT REFERENCES accounts (id) ON DELETE CASCADE,
+    approver TEXT,
+    share BLOB,
+    answer BLOB,
+    sealed_grant BLOB,
+    number INTEGER
 );
 CREATE TABLE graphs (
     id TEXT PRIMARY KEY,
-    owner TEXT NOT NULL REFERENCES accounts (id),
-    name TEXT NOT NULL,
+    owner TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    name BLOB NOT NULL,
     created_at INTEGER NOT NULL,
-    deleted_at INTEGER
+    deleted_at INTEGER,
+    folder TEXT NOT NULL DEFAULT '',
+    list BLOB NOT NULL DEFAULT x'',
+    version INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX graphs_owner ON graphs (owner);
+CREATE TABLE members (
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+    added_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    link TEXT,
+    joined_with BLOB,
+    link_key BLOB,
+    name BLOB,
+    PRIMARY KEY (graph, account)
+);
+CREATE INDEX members_account ON members (account);
+CREATE TABLE links (
+    id TEXT PRIMARY KEY,
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    public BLOB NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    uses_left INTEGER
+);
+CREATE INDEX links_graph ON links (graph);
+CREATE TABLE graph_keys (
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    holder TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    epoch INTEGER NOT NULL,
+    sealed BLOB NOT NULL,
+    PRIMARY KEY (graph, holder, number, epoch)
+);
+CREATE TABLE pins (
+    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
+    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    sealed BLOB NOT NULL,
+    PRIMARY KEY (graph, account, number)
+);
+CREATE TABLE agent_tokens (
+    principal TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
 CREATE TABLE audit (
     seq INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,
@@ -94,126 +193,7 @@ CREATE TABLE audit (
 );
 ";
 
-/// Version 2: where each graph lives, who else may open it, and the codes that share it. A graph's
-/// folder is relative to the graph library, or absolute; empty means the folder named by its id.
-const V2: &str = "
-ALTER TABLE graphs ADD COLUMN folder TEXT NOT NULL DEFAULT '';
-CREATE TABLE members (
-    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
-    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
-    added_at INTEGER NOT NULL,
-    PRIMARY KEY (graph, account)
-);
-CREATE INDEX members_account ON members (account);
-CREATE TABLE shares (
-    hash TEXT PRIMARY KEY,
-    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
-    role TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
-    created_by TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
-    uses_left INTEGER
-);
-";
-
-/// Version 3: agents paired with the app's server over MCP, one bearer token each.
-const V3: &str = "
-CREATE TABLE agent_tokens (
-    principal TEXT PRIMARY KEY,
-    token_hash TEXT NOT NULL UNIQUE,
-    read_only INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
-);
-";
-
-/// Version 4: end-to-end encryption keys. The server keeps only public keys and wrapped secrets:
-/// each account's public keys, its account key wrapped once per recovery method, each graph's keys
-/// wrapped to each member account, each device's signing key with the account's enrollment, and
-/// for a sign-in approved elsewhere the waiting device's request key and the account key the
-/// approving device sealed to it.
-const V4: &str = "
-CREATE TABLE account_public_keys (
-    account TEXT PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
-    exchange BLOB NOT NULL,
-    signing BLOB NOT NULL
-);
-CREATE TABLE account_keys (
-    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    method TEXT NOT NULL,
-    wrapped BLOB NOT NULL,
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY (account, method)
-);
-CREATE TABLE graph_keys (
-    graph TEXT NOT NULL REFERENCES graphs (id) ON DELETE CASCADE,
-    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    epoch INTEGER NOT NULL,
-    wrapped BLOB NOT NULL,
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY (graph, account, epoch)
-);
-CREATE TABLE device_keys (
-    device TEXT PRIMARY KEY REFERENCES devices (id) ON DELETE CASCADE,
-    signing BLOB NOT NULL UNIQUE,
-    enrollment BLOB NOT NULL
-);
-ALTER TABLE sign_ins ADD COLUMN request_key BLOB;
-ALTER TABLE sign_ins ADD COLUMN sealed_key BLOB;
-";
-
-/// Version 5: the graph keys a share link carries, sealed under the secret in the link, which the
-/// server never sees.
-const V5: &str = "
-ALTER TABLE shares ADD COLUMN sealed_keys BLOB;
-";
-
-/// Version 6: which accounts redeemed each share code, so removing someone ends the links that would
-/// let them back in. For members from before, every code that could have been theirs counts. Codes
-/// that are used up go, and with them the graph keys they carried.
-const V6: &str = "
-CREATE TABLE share_uses (
-    share TEXT NOT NULL REFERENCES shares (hash) ON DELETE CASCADE,
-    account TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
-    PRIMARY KEY (share, account)
-);
-DELETE FROM shares WHERE uses_left <= 0;
-INSERT INTO share_uses (share, account)
-    SELECT s.hash, m.account FROM members m JOIN shares s ON s.graph = m.graph
-    WHERE s.uses_left IS NULL OR s.created_at <= m.added_at;
-";
-
 /* === Structs === */
-
-/// What a share code grants: a role on a graph, and the graph keys its link carries, sealed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ShareGrant {
-    pub graph: String,
-    pub role: Role,
-    pub sealed_keys: Option<Vec<u8>>,
-}
-
-/// An account's public keys, which members use to seal graph keys to it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountPublicKeys {
-    pub exchange: Vec<u8>,
-    pub signing: Vec<u8>,
-}
-
-/// A graph key wrapped to one member account for one epoch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WrappedGraphKey {
-    pub account: String,
-    pub epoch: u32,
-    pub wrapped: Vec<u8>,
-}
-
-/// A graph's next key, sealed to everyone who keeps access once someone is removed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Rekey {
-    pub graph: String,
-    pub keys: Vec<WrappedGraphKey>,
-}
 
 /// The server's control database.
 pub struct Control {
@@ -223,15 +203,51 @@ pub struct Control {
     admins: HashSet<String>,
 }
 
-/// A person on the server.
+/// What an account's devices store for it: public keys, the locked account key and a sealed
+/// profile. The server reads none of it but the public keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keys {
+    pub account: Vec<u8>,
+
+    /// The Recovery Phrase's public signing key with its fingerprint, and the account key it
+    /// locks. An account on someone's own device has none.
+    pub phrase: Option<Phrase>,
+    pub profile: Vec<u8>,
+}
+
+/// The server's half of a Recovery Phrase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phrase {
+    pub public: Vec<u8>,
+    pub print: Vec<u8>,
+    pub locked: Vec<u8>,
+}
+
+/// A person or machine on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub id: String,
-    pub name: String,
-    pub email: String,
+    pub machine: bool,
     pub operator: bool,
+    pub keys: Keys,
+
+    /// How many times its keys were changed.
+    pub number: i64,
     pub created_at: i64,
     pub disabled: bool,
+
+    /// When it will be deleted, once its owner asked for that.
+    pub delete_at: Option<i64>,
+}
+
+/// A device that signs in, as it describes itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewDevice {
+    pub id: String,
+    pub name: Vec<u8>,
+    pub signing: Vec<u8>,
+    pub exchange: Vec<u8>,
+    pub enrollment: Vec<u8>,
 }
 
 /// A signed-in device.
@@ -239,7 +255,13 @@ pub struct Account {
 pub struct Device {
     pub id: String,
     pub account: String,
-    pub name: String,
+    pub name: Vec<u8>,
+    pub signing: Vec<u8>,
+    pub exchange: Vec<u8>,
+    pub enrollment: Vec<u8>,
+
+    /// The account key sealed to this device, when it changed since the device signed in.
+    pub sealed_key: Option<Vec<u8>>,
     pub created_at: i64,
     pub last_used_at: i64,
 }
@@ -253,18 +275,49 @@ pub struct AgentToken {
     pub created_at: i64,
 }
 
-/// What a redeemed code grants.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a one-time code grants: an account, and whether it operates the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub kind: CodeKind,
-
-    /// The account a pairing code adds a device to, or a setup code recovers; `None` for codes
-    /// that create one.
-    pub account: Option<String>,
-
-    /// The new account's name, for setup and invite codes.
-    pub name: String,
     pub operator: bool,
+}
+
+/// What a device keeps when its account's key is replaced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceCopy {
+    pub id: String,
+    pub name: Vec<u8>,
+    pub sealed_key: Vec<u8>,
+    pub enrollment: Vec<u8>,
+}
+
+/// A new account key, with everything that was sealed to or signed by the old one made again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reseal {
+    /// The devices that stay signed in; every other one is signed out.
+    pub devices: Vec<DeviceCopy>,
+
+    /// The account's copies of its graph keys.
+    pub graph_keys: Vec<GraphKey>,
+
+    /// What its devices remember about graphs, by graph.
+    pub pins: Vec<(String, Vec<u8>)>,
+}
+
+/// A change of an account's keys, whose signature the caller has checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    pub number: i64,
+    pub signed: Vec<u8>,
+    pub keys: Keys,
+
+    /// Set when the account key itself is new.
+    pub reseal: Option<Reseal>,
+
+    /// Whether the Recovery Phrase that proves the owner signed it, the first of
+    /// [`Control::phrases`]. Otherwise the keys it replaces stay usable for
+    /// [`UNDO_LIFE`], so their owner can take the account back.
+    pub by_phrase: bool,
 }
 
 /// One recorded action, such as a device signing in.
@@ -276,117 +329,53 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
-/// A graph on the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GraphRecord {
-    pub id: String,
-    pub owner: String,
-    pub name: String,
-    pub created_at: i64,
-
-    /// Where the graph's folder is: relative to the graph library, or absolute.
-    pub folder: String,
-}
-
-/// Someone an owner shares graphs with, across all of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Person {
-    pub account: String,
-    pub name: String,
-    pub email: String,
-
-    /// How many of the owner's graphs they can open, and their best role on any.
-    pub graphs: u32,
-    pub role: Role,
-
-    /// When the first of those graphs was shared with them.
-    pub since: i64,
-
-    /// Whether they operate the server.
-    pub operator: bool,
-}
-
-/// A share code that still lets people join: what it shares, how and until when. The code itself
-/// is never stored, only its hash, which names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Share {
-    pub hash: String,
-    pub graph: String,
-    pub graph_name: String,
-    pub role: Role,
-    pub created_at: i64,
-    pub expires_at: i64,
-    pub uses_left: Option<i64>,
-}
-
-/// Someone a graph is shared with, other than its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Member {
-    pub account: String,
-    pub name: String,
-    pub role: Role,
-    pub added_at: i64,
-}
-
 /* === Enums === */
 
 /// What a one-time code is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeKind {
-    /// Creates the first operator, or signs back in to the account it names.
+    /// Creates the account that owns the server.
     Setup,
 
-    /// Creates a new account.
+    /// Creates an account.
     Invite,
-
-    /// Adds a device to an existing account.
-    Pairing,
 }
 
-/// What came of removing someone from an owner's graphs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Removal {
-    Removed {
-        /// The graphs they lost.
-        graphs: Vec<String>,
-
-        /// How many open share codes ended with them, because they had redeemed them.
-        links: usize,
-    },
-
-    /// None of the graphs was shared with them.
-    NotMember,
-
-    /// Nothing changed: a new key was not sealed to exactly the people who remain, or a newer key
-    /// exists already. The caller reads the members and keys again and retries.
-    Stale,
-}
-
-/// Where a sign-in waiting for approval stands.
+/// Where a sign-in stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignIn {
-    Pending,
-    Approved {
-        account: String,
-        device_name: String,
+    /// Nobody typed the code yet, or the answer waits to be checked.
+    Waiting,
 
-        /// The account key the approving device sealed to the waiting device's request key.
-        sealed_key: Option<Vec<u8>>,
+    /// Someone typed the code; the new device answers this share, once.
+    Asked {
+        share: Vec<u8>,
+    },
+
+    /// A device of the account sealed the account key for the new one.
+    Granted {
+        account: String,
+        grant: Vec<u8>,
+    },
+
+    /// The Recovery Phrase was proven, for the keys the account had after `number` changes.
+    Proven {
+        account: String,
+        number: i64,
     },
     Denied,
 
-    /// Expired, completed already, or never started.
+    /// Expired, finished already, or never started.
     Expired,
 }
 
 /* === Implementations === */
 
 impl CodeKind {
-    pub fn as_str(self) -> &'static str {
+    fn as_str(self) -> &'static str {
         match self {
             Self::Setup => "setup",
             Self::Invite => "invite",
-            Self::Pairing => "pairing",
         }
     }
 
@@ -394,44 +383,96 @@ impl CodeKind {
         Some(match text {
             "setup" => Self::Setup,
             "invite" => Self::Invite,
-            "pairing" => Self::Pairing,
             _ => return None,
         })
     }
 }
 
 impl Control {
-    /// Opens or creates the control database at `path`, bringing it to [`VERSION`].
+    /// Opens or creates the control database at `path`. One from before [`VERSION`] is refused:
+    /// see [`Control::version_at`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::migrate(Connection::open(path)?)
+        Self::prepare(Connection::open(path)?)
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::migrate(Connection::open_in_memory()?)
+        Self::prepare(Connection::open_in_memory()?)
     }
 
-    fn migrate(mut connection: Connection) -> Result<Self> {
+    /// The schema version of the database at `path`, or `None` when there is no such file.
+    pub fn version_at(path: &Path) -> Result<Option<i64>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(Connection::open(path)?.pragma_query_value(None, "user_version", |row| row.get(0))?))
+    }
+
+    fn prepare(mut connection: Connection) -> Result<Self> {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         // Sealed Keys That Are Deleted Leave the File Too, Not Just the Table.
         connection.pragma_update(None, "secure_delete", true)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
-        let found: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if found > VERSION {
-            return Err(crate::Error::NeedsMigration { found, supported: VERSION });
-        }
-        for (version, step) in [(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)] {
-            if found < version {
-                let transaction = connection.transaction()?;
-                transaction.execute_batch(step)?;
-                transaction.pragma_update(None, "user_version", version)?;
-                transaction.commit()?;
+        let transaction = connection.transaction()?;
+        let found: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        match found {
+            0 => {
+                transaction.execute_batch(SCHEMA)?;
+                transaction.execute("INSERT INTO server (key, value) VALUES ('id', lower(hex(randomblob(16))))", [])?;
+                transaction.pragma_update(None, "user_version", VERSION)?;
             }
+            VERSION => {}
+            found => return Err(crate::Error::NeedsMigration { found, supported: VERSION }),
         }
+        transaction.commit()?;
         let mut control = Self { connection, admins: HashSet::new() };
         control.drop_expired()?;
         Ok(control)
+    }
+
+    /// Takes over the paired agents of the older database at `path`, whose tokens did not change.
+    pub fn adopt_agents(&mut self, path: &Path) -> Result<()> {
+        let old = Connection::open(path)?;
+        let has_agents: bool =
+            old.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'agent_tokens')", [], |row| row.get(0))?;
+        if !has_agents {
+            return Ok(());
+        }
+        for agent in agents(&old)? {
+            self.connection.execute(
+                "INSERT OR IGNORE INTO agent_tokens (principal, token_hash, read_only, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![agent.principal, agent.token_hash, agent.read_only, agent.created_at],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The server's permanent random id, which a Recovery Phrase's keys are bound to.
+    pub fn server_id(&self) -> Result<String> {
+        Ok(self.connection.query_row("SELECT value FROM server WHERE key = 'id'", [], |row| row.get(0))?)
+    }
+
+    /// Deletes what ran out of time: share links with the graph keys sealed to them, members whose
+    /// access ended, replaced keys that can no longer be brought back, and sign-ins.
+    pub fn drop_expired(&mut self) -> Result<()> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM sign_ins WHERE expires_at <= ?1", [at])?;
+        transaction.execute("DELETE FROM links WHERE expires_at <= ?1", [at])?;
+        transaction.execute("DELETE FROM members WHERE expires_at <= ?1", [at])?;
+        transaction.execute("DELETE FROM replaced WHERE until <= ?1", [at])?;
+        transaction.execute_batch(
+            "DELETE FROM graph_keys WHERE holder NOT IN (SELECT id FROM accounts) AND holder NOT IN (SELECT id FROM links);
+             DELETE FROM graph_keys WHERE EXISTS (
+                 SELECT 1 FROM accounts a WHERE a.id = holder AND a.number <> graph_keys.number
+                   AND NOT EXISTS (SELECT 1 FROM replaced r WHERE r.account = a.id AND r.number <= graph_keys.number));
+             DELETE FROM pins WHERE EXISTS (
+                 SELECT 1 FROM accounts a WHERE a.id = account AND a.number <> pins.number
+                   AND NOT EXISTS (SELECT 1 FROM replaced r WHERE r.account = a.id AND r.number <= pins.number));",
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     // --- Accounts ---
@@ -455,10 +496,9 @@ impl Control {
         self.admins.contains(id)
     }
 
-    /// Records whether an account is an operator; false when there is no such account. One made
-    /// here is stored as [`MADE_OPERATOR`], so it never counts as the owner, however old it is.
+    /// Records whether an account is an operator; false when there is no such account.
     pub fn set_operator(&mut self, id: &str, operator: bool) -> Result<bool> {
-        let operator = if operator { MADE_OPERATOR } else { 0 };
+        let operator = if operator { OPERATOR } else { 0 };
         Ok(self.connection.execute("UPDATE accounts SET operator = ?2 WHERE id = ?1", params![id, operator])? > 0)
     }
 
@@ -468,69 +508,74 @@ impl Control {
         account
     }
 
-    /// The account recovery signs back in to: the first operator on record.
+    /// The account that owns the server: the one its setup code made.
     pub fn owner(&self) -> Result<Option<Account>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts
-                 WHERE operator = 1 ORDER BY created_at, rowid LIMIT 1",
-                [],
-                account,
-            )
-            .optional()?)
+        let sql = format!("{ACCOUNT} WHERE operator = {OWNER}");
+        Ok(self.connection.query_row(&sql, [], account).optional()?)
     }
 
-    /// Takes an account back for its owner: enables it and ends every way in to it that exists
-    /// now, so whoever holds a lost device is out. Open invites go too, since any operator's
-    /// device could have made one.
-    pub fn recover_account(&mut self, id: &str) -> Result<()> {
+    /// Makes an account with its first device, using up the live one-time code `code`, or without a
+    /// code. A setup code makes the server's owner: whoever owned it before stays as a member
+    /// without devices, and open invites end, since a lost device could have made them. `None` when
+    /// the code is not valid.
+    pub fn create_account(
+        &mut self, id: &str, keys: &Keys, code: Option<&str>, device: Option<(&NewDevice, &str)>,
+    ) -> Result<Option<Account>> {
         let at = now();
         let transaction = self.connection.transaction()?;
-        transaction.execute("UPDATE accounts SET disabled_at = NULL WHERE id = ?1", [id])?;
-        transaction.execute("UPDATE devices SET revoked_at = ?2 WHERE account = ?1 AND revoked_at IS NULL", params![id, at])?;
-        transaction.execute("DELETE FROM codes WHERE used_at IS NULL AND (account = ?1 OR kind = 'invite')", [id])?;
-        transaction.execute("DELETE FROM sign_ins WHERE account = ?1", [id])?;
+        let mut rank = 0;
+        if let Some(code) = code {
+            let Some(grant) = code_grant(&transaction, code, at)? else { return Ok(None) };
+            transaction.execute("UPDATE codes SET used_at = ?2 WHERE hash = ?1", params![code, at])?;
+            if grant.kind == CodeKind::Setup {
+                transaction.execute(
+                    "UPDATE devices SET revoked_at = ?1 WHERE revoked_at IS NULL AND account IN (SELECT id FROM accounts WHERE operator = ?2)",
+                    params![at, OWNER],
+                )?;
+                transaction.execute("UPDATE accounts SET operator = 0 WHERE operator = ?1", [OWNER])?;
+                transaction.execute("DELETE FROM codes WHERE kind = 'invite' AND used_at IS NULL", [])?;
+                rank = OWNER;
+            } else if grant.operator {
+                rank = OPERATOR;
+            }
+        }
+        insert_account(&transaction, id, "person", rank, keys, at)?;
+        if let Some((device, token)) = device {
+            insert_device(&transaction, id, device, token, at)?;
+        }
         transaction.commit()?;
-        Ok(())
+        self.account(id)
     }
 
-    pub fn create_account(&mut self, id: &str, name: &str, email: &str, operator: bool) -> Result<Account> {
-        let created_at = now();
-        self.connection.execute(
-            "INSERT INTO accounts (id, name, email, operator, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, name, email, operator, created_at],
-        )?;
-        Ok(Account {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            email: email.to_owned(),
-            operator,
-            created_at,
-            disabled: false,
-        })
+    /// Makes the operator account `id` of the person whose device runs this server, or updates its
+    /// keys: the app that runs the server is the only one that sets them.
+    pub fn set_own_account(&mut self, id: &str, keys: &Keys) -> Result<Account> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        let known =
+            transaction.execute("UPDATE accounts SET keys = ?2, profile = ?3 WHERE id = ?1", params![id, keys.account, keys.profile])?;
+        if known == 0 {
+            insert_account(&transaction, id, "person", OWNER, keys, at)?;
+        }
+        transaction.commit()?;
+        self.account(id)?.ok_or_else(|| rusqlite::Error::QueryReturnedNoRows.into())
     }
 
     pub fn account(&self, id: &str) -> Result<Option<Account>> {
-        Ok(self
-            .connection
-            .query_row("SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts WHERE id = ?1", [id], account)
-            .optional()?
-            .map(|account| self.with_rights(account)))
+        let found = self.connection.query_row(&format!("{ACCOUNT} WHERE id = ?1"), [id], account).optional()?;
+        Ok(found.map(|account| self.with_rights(account)))
     }
 
-    /// Every account, by name.
+    /// Every account, oldest first.
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, name, email, operator, created_at, disabled_at IS NOT NULL FROM accounts ORDER BY name, id")?;
+        let mut statement = self.connection.prepare(&format!("{ACCOUNT} ORDER BY created_at, id"))?;
         let rows = statement.query_map([], account)?;
         Ok(rows.map(|row| row.map(|account| self.with_rights(account))).collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether any account operates the server, which ends the setup code's use.
-    pub fn has_operator(&self) -> Result<bool> {
-        Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE operator = 1)", [], |row| row.get(0))?)
+    /// Whether the server has an owner, so its setup code is no longer needed.
+    pub fn has_owner(&self) -> Result<bool> {
+        Ok(self.owner()?.is_some())
     }
 
     /// Disables an account, or enables it again, and signs out every device of a disabled one.
@@ -546,84 +591,204 @@ impl Control {
         Ok(changed > 0)
     }
 
-    // --- Codes ---
-
-    /// Stores a one-time code by its hash.
-    pub fn add_code(
-        &mut self, hash: &str, kind: CodeKind, account: Option<&str>, name: &str, operator: bool, expires_at: i64,
-    ) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO codes (hash, kind, account, name, operator, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![hash, kind.as_str(), account, name, operator, now(), expires_at],
-        )?;
+    pub fn set_profile(&mut self, account: &str, profile: &[u8]) -> Result<()> {
+        self.connection.execute("UPDATE accounts SET profile = ?2 WHERE id = ?1", params![account, profile])?;
         Ok(())
     }
 
-    /// Makes `hash` the only live setup code, replacing any earlier unused one.
-    pub fn replace_setup_code(&mut self, hash: &str, expires_at: i64) -> Result<()> {
+    /// Marks an account to be deleted at `at`, or keeps it when `None`.
+    pub fn set_delete_at(&mut self, account: &str, at: Option<i64>) -> Result<()> {
+        self.connection.execute("UPDATE accounts SET delete_at = ?2 WHERE id = ?1", params![account, at])?;
+        Ok(())
+    }
+
+    /// The accounts whose time to be deleted has come.
+    pub fn accounts_to_delete(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare("SELECT id FROM accounts WHERE delete_at <= ?1")?;
+        let rows = statement.query_map([now()], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes an account with everything the server keeps for it. Its graphs have to be deleted
+    /// first, so their folders are not forgotten.
+    pub fn delete_account(&mut self, account: &str) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        transaction.execute("DELETE FROM codes WHERE kind = 'setup' AND used_at IS NULL", [])?;
-        transaction.execute(
-            "INSERT INTO codes (hash, kind, account, name, operator, created_at, expires_at) VALUES (?1, 'setup', NULL, '', 1, ?2, ?3)
-             ON CONFLICT (hash) DO UPDATE SET used_at = NULL, expires_at = excluded.expires_at",
-            params![hash, now(), expires_at],
-        )?;
+        transaction.execute("DELETE FROM graph_keys WHERE holder = ?1", [account])?;
+        transaction.execute("DELETE FROM accounts WHERE id = ?1", [account])?;
         transaction.commit()?;
         Ok(())
     }
 
-    /// Makes `hash` the one code that signs back in to the existing account `account`, until
-    /// `expires_at`, and returns whether it works. A hash seen before stays as it was, so a code
-    /// left in the settings neither works twice nor gains time at a restart. `None` withdraws the
-    /// code offered earlier.
-    pub fn offer_recovery(&mut self, hash: Option<&str>, account: &str, expires_at: i64) -> Result<bool> {
+    // --- Account Keys ---
+
+    /// The account whose Recovery Phrase has the fingerprint `print`, with the keys that phrase
+    /// goes with: the ones in use, or ones that were replaced without it and can be brought back.
+    pub fn account_by_phrase(&self, print: &[u8]) -> Result<Option<(Account, Keys, i64)>> {
+        let current = self.connection.query_row(&format!("{ACCOUNT} WHERE phrase_print = ?1"), [print], account).optional()?;
+        if let Some(account) = current {
+            let (keys, number) = (account.keys.clone(), account.number);
+            return Ok(Some((self.with_rights(account), keys, number)));
+        }
+        let replaced = self
+            .connection
+            .query_row(
+                "SELECT account, keys, phrase, phrase_print, locked, profile, number FROM replaced WHERE phrase_print = ?1 AND until > ?2",
+                params![print, now()],
+                replaced,
+            )
+            .optional()?;
+        let Some((id, keys, number)) = replaced else { return Ok(None) };
+        Ok(self.account(&id)?.map(|account| (account, keys, number)))
+    }
+
+    /// The fingerprints of the Recovery Phrases that may change the account's keys. The first one
+    /// proves the owner: one that was replaced without its own word, while it can take that back,
+    /// or else the one in use.
+    pub fn phrases(&self, account: &str) -> Result<Vec<Vec<u8>>> {
+        let mut statement = self.connection.prepare(
+            "SELECT phrase_print FROM (
+                 SELECT phrase_print, 0 AS rank FROM replaced WHERE account = ?1 AND until > ?2
+                 UNION ALL SELECT phrase_print, 1 FROM accounts WHERE id = ?1 AND phrase_print IS NOT NULL
+             ) ORDER BY rank",
+        )?;
+        let rows = statement.query_map(params![account, now()], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether the account key was replaced without the Recovery Phrase and can still be brought
+    /// back, so whoever replaced it may not be the owner.
+    pub fn is_contested(&self, account: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM replaced r JOIN accounts a ON a.id = r.account
+                            WHERE r.account = ?1 AND r.until > ?2 AND r.keys <> a.keys)",
+            params![account, now()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The signed changes of an account's keys, oldest first.
+    pub fn key_changes(&self, account: &str) -> Result<Vec<Vec<u8>>> {
+        let mut statement = self.connection.prepare("SELECT signed FROM key_changes WHERE account = ?1 ORDER BY number")?;
+        let rows = statement.query_map([account], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replaces an account's keys, and signs `device` in when the caller had no token. Returns
+    /// false, with nothing changed, when another change came first. The open links of its graphs end
+    /// with the account key they name.
+    pub fn change_keys(&mut self, account: &str, change: &KeyChange, device: Option<(&NewDevice, &str)>) -> Result<bool> {
         let at = now();
         let transaction = self.connection.transaction()?;
-        transaction
-            .execute("DELETE FROM codes WHERE kind = 'setup' AND used_at IS NULL AND (account IS NULL OR hash IS NOT ?1)", params![hash])?;
+        let next = "UPDATE accounts SET number = ?2 WHERE id = ?1 AND number = ?2 - 1";
+        if change.by_phrase {
+            transaction.execute("DELETE FROM replaced WHERE account = ?1", [account])?;
+        } else {
+            // A Second Unproven Change Leaves the Keys From Before the First to Bring Back.
+            transaction.execute(
+                "INSERT INTO replaced (account, keys, phrase, phrase_print, locked, profile, number, until)
+                 SELECT id, keys, phrase, phrase_print, locked, profile, number, ?2 FROM accounts WHERE id = ?1 AND phrase IS NOT NULL
+                 ON CONFLICT (account) DO NOTHING",
+                params![account, at + UNDO_LIFE],
+            )?;
+        }
+        if transaction.execute(next, params![account, change.number])? == 0 {
+            return Ok(false);
+        }
+        let Keys { account: keys, phrase, profile } = &change.keys;
+        transaction.execute(
+            "UPDATE accounts SET keys = ?2, phrase = ?3, phrase_print = ?4, locked = ?5, profile = ?6, delete_at = NULL WHERE id = ?1",
+            params![
+                account,
+                keys,
+                phrase.as_ref().map(|phrase| &phrase.public),
+                phrase.as_ref().map(|phrase| &phrase.print),
+                phrase.as_ref().map(|phrase| &phrase.locked),
+                profile
+            ],
+        )?;
+        transaction.execute(
+            "INSERT INTO key_changes (account, number, signed, at) VALUES (?1, ?2, ?3, ?4)",
+            params![account, change.number, change.signed, at],
+        )?;
+        match &change.reseal {
+            Some(reseal) => {
+                for copy in &reseal.devices {
+                    transaction.execute(
+                        "UPDATE devices SET name = ?3, sealed_key = ?4, enrollment = ?5 WHERE id = ?1 AND account = ?2 AND revoked_at IS NULL",
+                        params![copy.id, account, copy.name, copy.sealed_key, copy.enrollment],
+                    )?;
+                }
+                let kept: HashSet<&str> = reseal.devices.iter().map(|copy| copy.id.as_str()).collect();
+                for id in live_devices(&transaction, account)? {
+                    if !kept.contains(id.as_str()) {
+                        transaction.execute("UPDATE devices SET revoked_at = ?2 WHERE id = ?1", params![id, at])?;
+                    }
+                }
+                for key in &reseal.graph_keys {
+                    sharing::insert_own_key(&transaction, key, change.number)?;
+                }
+                for (graph, sealed) in &reseal.pins {
+                    sharing::insert_pin(&transaction, graph, account, change.number, sealed)?;
+                }
+                transaction.execute("DELETE FROM links WHERE graph IN (SELECT id FROM graphs WHERE owner = ?1)", [account])?;
+            }
+            // The Same Account Key: Its Copies Count for the New Number Too.
+            None => {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO graph_keys (graph, holder, number, epoch, sealed)
+                     SELECT graph, holder, ?2, epoch, sealed FROM graph_keys WHERE holder = ?1 AND number = ?2 - 1",
+                    params![account, change.number],
+                )?;
+                transaction.execute(
+                    "INSERT OR IGNORE INTO pins (graph, account, number, sealed)
+                     SELECT graph, account, ?2, sealed FROM pins WHERE account = ?1 AND number = ?2 - 1",
+                    params![account, change.number],
+                )?;
+            }
+        }
+        if let Some((device, token)) = device {
+            insert_device(&transaction, account, device, token, at)?;
+        }
+        transaction.commit()?;
+        self.drop_expired()?;
+        Ok(true)
+    }
+
+    // --- Codes ---
+
+    /// Stores a one-time code by its hash.
+    pub fn add_code(&mut self, hash: &str, kind: CodeKind, operator: bool, expires_at: i64) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO codes (hash, kind, operator, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![hash, kind.as_str(), operator, now(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Makes `hash` the only live setup code until `expires_at`, and returns whether it works. A
+    /// hash seen before stays as it was when `once` is set, so a code left in the settings neither
+    /// works twice nor gains time at a restart. `None` withdraws the code offered earlier.
+    pub fn offer_setup_code(&mut self, hash: Option<&str>, expires_at: i64, once: bool) -> Result<bool> {
+        let at = now();
+        let transaction = self.connection.transaction()?;
+        transaction.execute("DELETE FROM codes WHERE kind = 'setup' AND used_at IS NULL AND hash IS NOT ?1", params![hash])?;
         let Some(hash) = hash else {
             transaction.commit()?;
             return Ok(false);
         };
         transaction.execute(
-            "INSERT INTO codes (hash, kind, account, name, operator, created_at, expires_at) VALUES (?1, 'setup', ?2, '', 1, ?3, ?4)
-             ON CONFLICT (hash) DO NOTHING",
-            params![hash, account, at, expires_at],
+            "INSERT INTO codes (hash, kind, operator, created_at, expires_at) VALUES (?1, 'setup', 1, ?2, ?3)
+             ON CONFLICT (hash) DO UPDATE SET used_at = NULL, expires_at = excluded.expires_at WHERE ?4 = 0",
+            params![hash, at, expires_at, once],
         )?;
-        let live = transaction.query_row(
-            "SELECT EXISTS (SELECT 1 FROM codes WHERE hash = ?1 AND kind = 'setup' AND used_at IS NULL AND expires_at > ?2)",
-            params![hash, at],
-            |row| row.get(0),
-        )?;
+        let live = code_grant(&transaction, hash, at)?.is_some();
         transaction.commit()?;
         Ok(live)
     }
 
-    /// Uses up the live code with `hash` and returns what it grants; `None` when there is no
-    /// unused, unexpired code with that hash. A setup code that would make the first operator is
-    /// spent once any exists; one that names an account recovers it.
-    pub fn take_code(&mut self, hash: &str) -> Result<Option<Grant>> {
-        let at = now();
-        let transaction = self.connection.transaction()?;
-        let found = transaction
-            .query_row(
-                "SELECT kind, account, name, operator FROM codes WHERE hash = ?1 AND used_at IS NULL AND expires_at > ?2",
-                params![hash, at],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)),
-            )
-            .optional()?;
-        let Some((kind, account, name, operator)) = found else { return Ok(None) };
-        let Some(kind) = CodeKind::parse(&kind) else { return Ok(None) };
-        if kind == CodeKind::Setup && account.is_none() {
-            let operator_exists: bool =
-                transaction.query_row("SELECT EXISTS (SELECT 1 FROM accounts WHERE operator = 1)", [], |row| row.get(0))?;
-            if operator_exists {
-                return Ok(None);
-            }
-        }
-        transaction.execute("UPDATE codes SET used_at = ?2 WHERE hash = ?1", params![hash, at])?;
-        transaction.commit()?;
-        Ok(Some(Grant { kind, account, name, operator }))
+    /// What the live code with `hash` grants, without using it.
+    pub fn code(&self, hash: &str) -> Result<Option<Grant>> {
+        code_grant(&self.connection, hash, now())
     }
 
     // --- Agents ---
@@ -647,17 +812,7 @@ impl Control {
 
     /// Every paired agent, by principal.
     pub fn agent_tokens(&self) -> Result<Vec<AgentToken>> {
-        let mut statement =
-            self.connection.prepare("SELECT principal, token_hash, read_only, created_at FROM agent_tokens ORDER BY principal")?;
-        let rows = statement.query_map([], |row| {
-            Ok(AgentToken {
-                principal: row.get(0)?,
-                token_hash: row.get(1)?,
-                read_only: row.get(2)?,
-                created_at: row.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        agents(&self.connection)
     }
 
     /// Forgets the agent `principal`'s token; false when it had none.
@@ -667,54 +822,20 @@ impl Control {
 
     // --- Devices ---
 
-    /// Signs a device in to `account` with the token whose hash is `token_hash`.
-    pub fn add_device(&mut self, id: &str, account: &str, name: &str, token_hash: &str) -> Result<Device> {
-        let at = now();
-        self.connection.execute(
-            "INSERT INTO devices (id, account, name, token_hash, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![id, account, name, token_hash, at],
-        )?;
-        Ok(Device {
-            id: id.to_owned(),
-            account: account.to_owned(),
-            name: name.to_owned(),
-            created_at: at,
-            last_used_at: at,
-        })
-    }
-
     /// The live device whose token hashes to `token_hash`, with its enabled account. Devices
     /// unused for longer than `idle_ms` no longer count.
     pub fn device_by_token(&self, token_hash: &str, idle_ms: i64) -> Result<Option<(Device, Account)>> {
-        Ok(self
+        let found = self
             .connection
             .query_row(
-                "SELECT d.id, d.account, d.name, d.created_at, d.last_used_at,
-                        a.id, a.name, a.email, a.operator, a.created_at, a.disabled_at IS NOT NULL
-                 FROM devices d JOIN accounts a ON a.id = d.account
-                 WHERE d.token_hash = ?1 AND d.revoked_at IS NULL AND a.disabled_at IS NULL AND d.last_used_at > ?2",
+                &format!("{DEVICE} WHERE token_hash = ?1 AND revoked_at IS NULL AND last_used_at > ?2"),
                 params![token_hash, now().saturating_sub(idle_ms)],
-                |row| {
-                    let device = Device {
-                        id: row.get(0)?,
-                        account: row.get(1)?,
-                        name: row.get(2)?,
-                        created_at: row.get(3)?,
-                        last_used_at: row.get(4)?,
-                    };
-                    let account = Account {
-                        id: row.get(5)?,
-                        name: row.get(6)?,
-                        email: row.get(7)?,
-                        operator: row.get(8)?,
-                        created_at: row.get(9)?,
-                        disabled: row.get(10)?,
-                    };
-                    Ok((device, account))
-                },
+                device,
             )
-            .optional()?
-            .map(|(device, account)| (device, self.with_rights(account))))
+            .optional()?;
+        let Some(device) = found else { return Ok(None) };
+        let account = self.account(&device.account)?.filter(|account| !account.disabled);
+        Ok(account.map(|account| (device, account)))
     }
 
     /// Records that a device called the server now.
@@ -723,24 +844,11 @@ impl Control {
         Ok(())
     }
 
-    /// Up to `limit` of the account's signed-in devices, newest first, after the device `after`
-    /// names by its creation time and id.
-    pub fn devices(&self, account: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<Device>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, account, name, created_at, last_used_at FROM devices WHERE account = ?1 AND revoked_at IS NULL
-               AND (?2 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id > ?3))
-             ORDER BY created_at DESC, id LIMIT ?4",
-        )?;
-        let (created_at, id) = after.unzip();
-        let rows = statement.query_map(params![account, created_at, id, limit_of(limit)], |row| {
-            Ok(Device {
-                id: row.get(0)?,
-                account: row.get(1)?,
-                name: row.get(2)?,
-                created_at: row.get(3)?,
-                last_used_at: row.get(4)?,
-            })
-        })?;
+    /// The account's signed-in devices, newest first.
+    pub fn devices(&self, account: &str) -> Result<Vec<Device>> {
+        let mut statement =
+            self.connection.prepare(&format!("{DEVICE} WHERE account = ?1 AND revoked_at IS NULL ORDER BY created_at DESC, id"))?;
+        let rows = statement.query_map([account], device)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -752,363 +860,126 @@ impl Control {
         )? > 0)
     }
 
-    // --- Sign-ins Approved Elsewhere ---
-
-    /// Starts a sign-in that a signed-in device approves. `request_key` is the waiting device's
-    /// one-time public key, which the approving device seals the account key to.
-    pub fn begin_sign_in(
-        &mut self, request_hash: &str, user_code: &str, device_name: &str, request_key: Option<&[u8]>, expires_at: i64,
-    ) -> Result<()> {
-        let at = now();
-        self.connection.execute("DELETE FROM sign_ins WHERE expires_at <= ?1", [at])?;
-        self.connection.execute(
-            "INSERT INTO sign_ins (request_hash, user_code, device_name, request_key, created_at, expires_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![request_hash, user_code, device_name, request_key, at, expires_at],
-        )?;
-        Ok(())
+    /// Whether the device `id` is signed in.
+    pub fn is_signed_in(&self, id: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND revoked_at IS NULL)";
+        Ok(self.connection.query_row(sql, [id], |row| row.get(0))?)
     }
 
-    /// The name and request key of the live, waiting sign-in showing `user_code`.
-    pub fn waiting_sign_in(&self, user_code: &str) -> Result<Option<(String, Option<Vec<u8>>)>> {
+    /// The account and revocation state of the device that enrolled `signing`.
+    pub fn device_for_signer(&self, signing: &[u8]) -> Result<Option<(String, String, bool)>> {
+        Ok(self
+            .connection
+            .query_row("SELECT id, account, revoked_at IS NOT NULL FROM devices WHERE signing = ?1", [signing], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?)
+    }
+
+    // --- Sign-ins ---
+
+    /// Starts a sign-in under the hash of its secret and the letters that find it; false when a
+    /// live one has those letters already.
+    pub fn begin_sign_in(&mut self, request: &str, locator: &str, expires_at: i64) -> Result<bool> {
+        self.connection.execute("DELETE FROM sign_ins WHERE expires_at <= ?1", [now()])?;
+        Ok(self.connection.execute(
+            "INSERT INTO sign_ins (request, locator, expires_at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+            params![request, locator, expires_at],
+        )? > 0)
+    }
+
+    /// Where the sign-in with this request hash stands.
+    pub fn sign_in(&self, request: &str) -> Result<SignIn> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT state, account, share, sealed_grant, number FROM sign_ins WHERE request = ?1 AND expires_at > ?2",
+                params![request, now()],
+                |row| {
+                    let state: String = row.get(0)?;
+                    let account: Option<String> = row.get(1)?;
+                    Ok(match (state.as_str(), account) {
+                        ("waiting" | "answered", _) => SignIn::Waiting,
+                        ("asked", _) => SignIn::Asked { share: row.get(2)? },
+                        ("granted", Some(account)) => SignIn::Granted { account, grant: row.get(3)? },
+                        ("proven", Some(account)) => SignIn::Proven { account, number: row.get(4)? },
+                        _ => SignIn::Denied,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(found.unwrap_or(SignIn::Expired))
+    }
+
+    /// Passes on the share of the device `approver` to the device waiting under `locator`. Each
+    /// code is asked once, so nobody can guess at it twice.
+    pub fn ask_sign_in(&mut self, locator: &str, account: &str, approver: &str, share: &[u8]) -> Result<bool> {
+        self.step(
+            "UPDATE sign_ins SET state = 'asked', account = ?3, approver = ?4, share = ?5
+             WHERE locator = ?1 AND state = 'waiting' AND expires_at > ?2",
+            params![locator, now(), account, approver, share],
+        )
+    }
+
+    /// Keeps the waiting device's one answer.
+    pub fn answer_sign_in(&mut self, request: &str, answer: &[u8]) -> Result<bool> {
+        self.step(
+            "UPDATE sign_ins SET state = 'answered', answer = ?3 WHERE request = ?1 AND state = 'asked' AND expires_at > ?2",
+            params![request, now(), answer],
+        )
+    }
+
+    /// The answer the device `approver` waits for: `None` when it asked no live sign-in, and empty
+    /// while there is no answer.
+    pub fn sign_in_answer(&self, locator: &str, approver: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .connection
             .query_row(
-                "SELECT device_name, request_key FROM sign_ins WHERE user_code = ?1 AND state = 'pending' AND expires_at > ?2",
-                params![user_code, now()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT COALESCE(answer, x'') FROM sign_ins
+                 WHERE locator = ?1 AND approver = ?2 AND state IN ('asked', 'answered') AND expires_at > ?3",
+                params![locator, approver, now()],
+                |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// Approves or denies the waiting sign-in showing `user_code` for `account`; returns the
-    /// device's name, or `None` when no live sign-in shows that code.
-    /// `sealed_key` is the account key sealed to the waiting device, handed to it once.
-    pub fn decide_sign_in(&mut self, user_code: &str, account: &str, approve: bool, sealed_key: Option<&[u8]>) -> Result<Option<String>> {
-        let state = if approve { "approved" } else { "denied" };
+    /// Hands the waiting device the sealed account key, or turns it away when `None`.
+    pub fn decide_sign_in(&mut self, locator: &str, approver: &str, grant: Option<&[u8]>) -> Result<bool> {
+        let state = if grant.is_some() { "granted" } else { "denied" };
+        self.step(
+            "UPDATE sign_ins SET state = ?4, sealed_grant = ?5, answer = NULL, share = NULL
+             WHERE locator = ?1 AND approver = ?2 AND state IN ('asked', 'answered') AND expires_at > ?3",
+            params![locator, approver, now(), state, grant],
+        )
+    }
+
+    /// Records that the waiting device proved the Recovery Phrase of `account`, for the keys it had
+    /// after `number` changes.
+    pub fn prove_sign_in(&mut self, request: &str, account: &str, number: i64) -> Result<bool> {
+        self.step(
+            "UPDATE sign_ins SET state = 'proven', account = ?3, number = ?4
+             WHERE request = ?1 AND state IN ('waiting', 'proven') AND expires_at > ?2",
+            params![request, now(), account, number],
+        )
+    }
+
+    /// Signs `device` in to `account` and ends the sign-in it waited with.
+    pub fn finish_sign_in(&mut self, request: &str, account: &str, device: &NewDevice, token: &str) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        let name: Option<String> = transaction
-            .query_row(
-                "SELECT device_name FROM sign_ins WHERE user_code = ?1 AND state = 'pending' AND expires_at > ?2",
-                params![user_code, now()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if name.is_some() {
-            let sealed_key = sealed_key.filter(|_| approve);
-            transaction.execute(
-                "UPDATE sign_ins SET state = ?2, account = ?3, sealed_key = ?4 WHERE user_code = ?1",
-                params![user_code, state, account, sealed_key],
-            )?;
-        }
+        transaction.execute("DELETE FROM sign_ins WHERE request = ?1", [request])?;
+        insert_device(&transaction, account, device, token, now())?;
         transaction.commit()?;
-        Ok(name)
-    }
-
-    /// Where the sign-in with `request_hash` stands. An approved sign-in is reported once, and is
-    /// done after that.
-    pub fn complete_sign_in(&mut self, request_hash: &str) -> Result<SignIn> {
-        let transaction = self.connection.transaction()?;
-        let found = transaction
-            .query_row(
-                "SELECT state, account, device_name, sealed_key FROM sign_ins WHERE request_hash = ?1 AND expires_at > ?2",
-                params![request_hash, now()],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<Vec<u8>>>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let outcome = match found {
-            Some((state, ..)) if state == "pending" => SignIn::Pending,
-            Some((state, ..)) if state == "denied" => SignIn::Denied,
-            Some((state, Some(account), device_name, sealed_key)) if state == "approved" => {
-                // The Sealed Key Is Handed Out Once, Like the Approval.
-                transaction.execute("UPDATE sign_ins SET state = 'done', sealed_key = NULL WHERE request_hash = ?1", [request_hash])?;
-                SignIn::Approved { account, device_name, sealed_key }
-            }
-            _ => SignIn::Expired,
-        };
-        transaction.commit()?;
-        Ok(outcome)
-    }
-
-    // --- Graphs ---
-
-    pub fn add_graph(&mut self, id: &str, owner: &str, name: &str, folder: &str) -> Result<GraphRecord> {
-        let created_at = now();
-        self.connection.execute(
-            "INSERT INTO graphs (id, owner, name, created_at, folder) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, owner, name, created_at, folder],
-        )?;
-        Ok(GraphRecord {
-            id: id.to_owned(),
-            owner: owner.to_owned(),
-            name: name.to_owned(),
-            created_at,
-            folder: folder.to_owned(),
-        })
-    }
-
-    /// The live graph `id`, whoever owns it.
-    pub fn graph(&self, id: &str) -> Result<Option<GraphRecord>> {
-        Ok(self.connection.query_row(&format!("{GRAPH} WHERE id = ?1 AND deleted_at IS NULL"), [id], graph).optional()?)
-    }
-
-    /// Whether a graph with `id` ever existed, deleted ones included, so an id is never reused.
-    pub fn graph_id_taken(&self, id: &str) -> Result<bool> {
-        Ok(self.connection.query_row("SELECT EXISTS (SELECT 1 FROM graphs WHERE id = ?1)", [id], |row| row.get(0))?)
-    }
-
-    /// Up to `limit` of the live graphs `account` can open, with its role on each, or of every live
-    /// graph as its owner when `account` is `None`, by name, after the graph `after` names by its
-    /// name and id.
-    pub fn graphs(&self, account: Option<&str>, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<(GraphRecord, Role)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id, owner, name, created_at, folder, role FROM (
-                 SELECT g.*, 'owner' AS role FROM graphs g WHERE ?1 IS NULL OR g.owner = ?1
-                 UNION ALL
-                 SELECT g.*, m.role FROM graphs g JOIN members m ON m.graph = g.id WHERE m.account = ?1
-             )
-             WHERE deleted_at IS NULL AND (?2 IS NULL OR (name, id) > (?2, ?3))
-             ORDER BY name, id LIMIT ?4",
-        )?;
-        let (name, id) = after.unzip();
-        let rows = statement.query_map(params![account, name, id, limit_of(limit)], |row| Ok((graph(row)?, role(row, 5)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The deleted graphs, whose folders may still wait to be moved aside.
-    pub fn deleted_graphs(&self) -> Result<Vec<GraphRecord>> {
-        let mut statement = self.connection.prepare(&format!("{GRAPH} WHERE deleted_at IS NOT NULL"))?;
-        let rows = statement.query_map([], graph)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Marks `owner`'s graph `id` deleted; returns whether it was live. Its members and share codes
-    /// go with it.
-    pub fn delete_graph(&mut self, owner: &str, id: &str) -> Result<bool> {
-        let transaction = self.connection.transaction()?;
-        let deleted = transaction
-            .execute("UPDATE graphs SET deleted_at = ?3 WHERE id = ?1 AND owner = ?2 AND deleted_at IS NULL", params![id, owner, now()])?
-            > 0;
-        if deleted {
-            transaction.execute("DELETE FROM members WHERE graph = ?1", [id])?;
-            transaction.execute("DELETE FROM shares WHERE graph = ?1", [id])?;
-        }
-        transaction.commit()?;
-        Ok(deleted)
-    }
-
-    // --- Sharing ---
-
-    /// `account`'s role on the live graph `graph`: owner, member, or none.
-    pub fn role(&self, graph: &str, account: &str) -> Result<Option<Role>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT CASE WHEN g.owner = ?2 THEN 'owner' ELSE m.role END FROM graphs g
-                 LEFT JOIN members m ON m.graph = g.id AND m.account = ?2
-                 WHERE g.id = ?1 AND g.deleted_at IS NULL",
-                params![graph, account],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten()
-            .and_then(|role| Role::parse(&role)))
-    }
-
-    /// Stores a code that shares `graph` with `role`, usable `uses` times (any number when `None`)
-    /// until `expires_at`, with the graph keys its link carries, sealed. Sharing never hands out
-    /// ownership.
-    #[expect(clippy::too_many_arguments, reason = "one column each")]
-    pub fn add_share(
-        &mut self, hash: &str, graph: &str, role: Role, created_by: &str, expires_at: i64, uses: Option<i64>, sealed_keys: Option<&[u8]>,
-    ) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO shares (hash, graph, role, created_by, created_at, expires_at, uses_left, sealed_keys)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![hash, graph, role.as_str(), created_by, now(), expires_at, uses, sealed_keys],
-        )?;
         Ok(())
     }
 
-    /// Deletes the share codes that ran out of time, with the graph keys they carried, and returns
-    /// how many there were.
-    pub fn drop_expired(&mut self) -> Result<usize> {
-        Ok(self.connection.execute("DELETE FROM shares WHERE expires_at <= ?1", [now()])?)
-    }
-
-    /// Spends one use of a live share code and returns what it grants. The last use deletes the
-    /// code, with the graph keys it carried.
-    pub fn take_share(&mut self, hash: &str) -> Result<Option<ShareGrant>> {
-        let transaction = self.connection.transaction()?;
-        let found: Option<(String, String, Option<Vec<u8>>)> = transaction
-            .query_row(
-                "SELECT s.graph, s.role, s.sealed_keys FROM shares s JOIN graphs g ON g.id = s.graph
-                 WHERE s.hash = ?1 AND s.expires_at > ?2 AND (s.uses_left IS NULL OR s.uses_left > 0) AND g.deleted_at IS NULL",
-                params![hash, now()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        if found.is_some() {
-            transaction.execute("UPDATE shares SET uses_left = uses_left - 1 WHERE hash = ?1 AND uses_left IS NOT NULL", [hash])?;
-            transaction.execute("DELETE FROM shares WHERE hash = ?1 AND uses_left <= 0", [hash])?;
-        }
-        transaction.commit()?;
-        Ok(found.and_then(|(graph, role, sealed_keys)| {
-            Some(ShareGrant {
-                graph,
-                role: Role::parse(&role)?,
-                sealed_keys,
-            })
-        }))
-    }
-
-    /// Remembers that `account` redeemed the share code with `hash`, while the code still works for
-    /// others, so [`Control::remove`] can end it.
-    pub fn record_share_use(&mut self, hash: &str, account: &str) -> Result<()> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO share_uses (share, account) SELECT hash, ?2 FROM shares WHERE hash = ?1",
-            params![hash, account],
-        )?;
+    /// Ends a sign-in, so its request works no more.
+    pub fn end_sign_in(&mut self, request: &str) -> Result<()> {
+        self.connection.execute("DELETE FROM sign_ins WHERE request = ?1", [request])?;
         Ok(())
     }
 
-    /// Gives `account` `role` on `graph`, keeping the better role when it has one already. The
-    /// owner stays the owner.
-    pub fn add_member(&mut self, graph: &str, account: &str, role: Role) -> Result<Role> {
-        if let Some(had) = self.role(graph, account)?
-            && had >= role
-        {
-            return Ok(had);
-        }
-        self.connection.execute(
-            "INSERT INTO members (graph, account, role, added_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (graph, account) DO UPDATE SET role = excluded.role",
-            params![graph, account, role.as_str(), now()],
-        )?;
-        Ok(role)
-    }
-
-    /// Everyone `graph` is shared with, by name.
-    pub fn members(&self, graph: &str) -> Result<Vec<Member>> {
-        let mut statement = self.connection.prepare(
-            "SELECT m.account, a.name, m.role, m.added_at FROM members m JOIN accounts a ON a.id = m.account
-             WHERE m.graph = ?1 ORDER BY a.name, m.account",
-        )?;
-        let rows = statement.query_map([graph], |row| {
-            Ok(Member {
-                account: row.get(0)?,
-                name: row.get(1)?,
-                role: role(row, 2)?,
-                added_at: row.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Stops sharing `owner`'s live graph `graph`, or every one when `None`, with `account`, all in
-    /// one step: they lose their role and their copies of the graph keys, the share codes they
-    /// redeemed end, and each graph in `rekeys` moves to its new key. Either all of it happens or
-    /// none does, so nobody who left stays able to read under the newest key. A graph without a
-    /// rekey keeps its key, for a device that cannot open it.
-    pub fn remove(&mut self, owner: &str, account: &str, graph: Option<&str>, rekeys: &[Rekey]) -> Result<Removal> {
-        let transaction = self.connection.transaction()?;
-        let graphs: Vec<String> = transaction
-            .prepare(
-                "SELECT m.graph FROM members m JOIN graphs g ON g.id = m.graph
-                 WHERE m.account = ?1 AND g.owner = ?2 AND g.deleted_at IS NULL AND (?3 IS NULL OR g.id = ?3) ORDER BY m.graph",
-            )?
-            .query_map(params![account, owner, graph], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if graphs.is_empty() {
-            return Ok(Removal::NotMember);
-        }
-        let mut links = 0;
-        for graph in &graphs {
-            transaction.execute("DELETE FROM members WHERE graph = ?1 AND account = ?2", params![graph, account])?;
-            transaction.execute("DELETE FROM graph_keys WHERE graph = ?1 AND account = ?2", params![graph, account])?;
-            links += transaction.execute(
-                "DELETE FROM shares WHERE graph = ?1 AND hash IN (SELECT share FROM share_uses WHERE account = ?2)",
-                params![graph, account],
-            )?;
-        }
-        let mut moved = HashSet::new();
-        for Rekey { graph, keys } in rekeys {
-            if !graphs.contains(graph) || !moved.insert(graph) || !fits(&transaction, graph, keys)? {
-                return Ok(Removal::Stale);
-            }
-            insert_graph_keys(&transaction, graph, keys)?;
-        }
-        transaction.commit()?;
-        Ok(Removal::Removed { graphs, links })
-    }
-
-    /// Everyone `owner` shares a live graph with, by name, after the person `after` names by name
-    /// and account id. `query` keeps only names or emails that contain it, case ignored.
-    pub fn people(&self, owner: &str, query: &str, after: Option<(&str, &str)>, limit: usize) -> Result<Vec<Person>> {
-        let mut statement = self.connection.prepare(
-            "SELECT m.account, a.name, a.email, COUNT(*), MAX(CASE m.role WHEN 'editor' THEN 1 ELSE 0 END), MIN(m.added_at), a.operator
-             FROM members m JOIN graphs g ON g.id = m.graph JOIN accounts a ON a.id = m.account
-             WHERE g.owner = ?1 AND g.deleted_at IS NULL
-               AND (?2 = '' OR a.name LIKE ?2 ESCAPE '\\' OR a.email LIKE ?2 ESCAPE '\\')
-               AND (?3 IS NULL OR (a.name, m.account) > (?3, ?4))
-             GROUP BY m.account, a.name, a.email, a.operator ORDER BY a.name, m.account LIMIT ?5",
-        )?;
-        let (name, account) = after.unzip();
-        let rows = statement.query_map(params![owner, like(query), name, account, limit_of(limit)], |row| {
-            let account: String = row.get(0)?;
-            Ok(Person {
-                operator: row.get::<_, bool>(6)? || self.admins.contains(&account),
-                account,
-                name: row.get(1)?,
-                email: row.get(2)?,
-                graphs: row.get(3)?,
-                role: if row.get::<_, i64>(4)? == 1 { Role::Editor } else { Role::Viewer },
-                since: row.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The share codes for `owner`'s live graphs that can still be redeemed, newest first, after the
-    /// code `after` names by creation time and hash. `query` keeps only codes whose graph name
-    /// contains it, case ignored.
-    pub fn shares(&self, owner: &str, query: &str, after: Option<(i64, &str)>, limit: usize) -> Result<Vec<Share>> {
-        let mut statement = self.connection.prepare(
-            "SELECT s.hash, s.graph, g.name, s.role, s.created_at, s.expires_at, s.uses_left
-             FROM shares s JOIN graphs g ON g.id = s.graph
-             WHERE g.owner = ?1 AND g.deleted_at IS NULL AND s.expires_at > ?2 AND (s.uses_left IS NULL OR s.uses_left > 0)
-               AND (?3 = '' OR g.name LIKE ?3 ESCAPE '\\')
-               AND (?4 IS NULL OR s.created_at < ?4 OR (s.created_at = ?4 AND s.hash > ?5))
-             ORDER BY s.created_at DESC, s.hash LIMIT ?6",
-        )?;
-        let (created_at, hash) = after.unzip();
-        let rows = statement.query_map(params![owner, now(), like(query), created_at, hash, limit_of(limit)], |row| {
-            Ok(Share {
-                hash: row.get(0)?,
-                graph: row.get(1)?,
-                graph_name: row.get(2)?,
-                role: role(row, 3)?,
-                created_at: row.get(4)?,
-                expires_at: row.get(5)?,
-                uses_left: row.get(6)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Withdraws a share code of one of `owner`'s graphs, by its hash; returns whether it existed.
-    pub fn remove_share(&mut self, owner: &str, hash: &str) -> Result<bool> {
-        Ok(self
-            .connection
-            .execute("DELETE FROM shares WHERE hash = ?2 AND graph IN (SELECT id FROM graphs WHERE owner = ?1)", params![owner, hash])?
-            > 0)
+    fn step(&mut self, sql: &str, values: &[&dyn rusqlite::ToSql]) -> Result<bool> {
+        Ok(self.connection.execute(sql, values)? > 0)
     }
 
     // --- Audit ---
@@ -1138,642 +1009,372 @@ impl Control {
 
 /* === Private Functions === */
 
+/// The columns [`account`] reads, in its order.
+const ACCOUNT: &str = "SELECT id, kind = 'machine', operator, keys, phrase, phrase_print, locked, profile, number, created_at,
+    disabled_at IS NOT NULL, delete_at FROM accounts";
+
 fn account(row: &Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {
         id: row.get(0)?,
-        name: row.get(1)?,
-        email: row.get(2)?,
-        operator: row.get(3)?,
-        created_at: row.get(4)?,
-        disabled: row.get(5)?,
+        machine: row.get(1)?,
+        operator: row.get(2)?,
+        keys: Keys {
+            account: row.get(3)?,
+            phrase: phrase(row, 4)?,
+            profile: row.get(7)?,
+        },
+        number: row.get(8)?,
+        created_at: row.get(9)?,
+        disabled: row.get(10)?,
+        delete_at: row.get(11)?,
     })
 }
 
-/// The columns [`graph`] reads, in its order.
-const GRAPH: &str = "SELECT id, owner, name, created_at, folder FROM graphs";
+/// The phrase in the three columns from `at`, when the account has one.
+fn phrase(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<Phrase>> {
+    let Some(public) = row.get(at)? else { return Ok(None) };
+    Ok(Some(Phrase {
+        public,
+        print: row.get(at + 1)?,
+        locked: row.get(at + 2)?,
+    }))
+}
 
-fn graph(row: &Row<'_>) -> rusqlite::Result<GraphRecord> {
-    Ok(GraphRecord {
+fn replaced(row: &Row<'_>) -> rusqlite::Result<(String, Keys, i64)> {
+    let keys = Keys {
+        account: row.get(1)?,
+        phrase: phrase(row, 2)?,
+        profile: row.get(5)?,
+    };
+    Ok((row.get(0)?, keys, row.get(6)?))
+}
+
+/// The columns [`device`] reads, in its order.
+const DEVICE: &str = "SELECT id, account, name, signing, exchange, enrollment, sealed_key, created_at, last_used_at FROM devices";
+
+fn device(row: &Row<'_>) -> rusqlite::Result<Device> {
+    Ok(Device {
         id: row.get(0)?,
-        owner: row.get(1)?,
+        account: row.get(1)?,
         name: row.get(2)?,
-        created_at: row.get(3)?,
-        folder: row.get(4)?,
+        signing: row.get(3)?,
+        exchange: row.get(4)?,
+        enrollment: row.get(5)?,
+        sealed_key: row.get(6)?,
+        created_at: row.get(7)?,
+        last_used_at: row.get(8)?,
     })
 }
 
-fn insert_graph_keys(transaction: &Transaction<'_>, graph: &str, keys: &[WrappedGraphKey]) -> Result<()> {
-    for key in keys {
-        transaction.execute(
-            "INSERT INTO graph_keys (graph, account, epoch, wrapped, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (graph, account, epoch) DO NOTHING",
-            params![graph, key.account, key.epoch, key.wrapped, now()],
-        )?;
-    }
+fn live_devices(connection: &Connection, account: &str) -> Result<Vec<String>> {
+    let mut statement = connection.prepare("SELECT id FROM devices WHERE account = ?1 AND revoked_at IS NULL")?;
+    let rows = statement.query_map([account], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn insert_account(transaction: &Transaction<'_>, id: &str, kind: &str, operator: i64, keys: &Keys, at: i64) -> Result<()> {
+    transaction.execute(
+        "INSERT INTO accounts (id, kind, operator, keys, phrase, phrase_print, locked, profile, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            kind,
+            operator,
+            keys.account,
+            keys.phrase.as_ref().map(|phrase| &phrase.public),
+            keys.phrase.as_ref().map(|phrase| &phrase.print),
+            keys.phrase.as_ref().map(|phrase| &phrase.locked),
+            keys.profile,
+            at
+        ],
+    )?;
     Ok(())
 }
 
-/// Whether `keys` is one new key for `graph`, above every epoch it has, with a copy for exactly
-/// the owner and members who have public keys.
-fn fits(transaction: &Transaction<'_>, graph: &str, keys: &[WrappedGraphKey]) -> Result<bool> {
-    let newest: Option<u32> = transaction.query_row("SELECT MAX(epoch) FROM graph_keys WHERE graph = ?1", [graph], |row| row.get(0))?;
-    let Some(epoch) = keys.first().map(|key| key.epoch).filter(|epoch| newest.is_none_or(|newest| *epoch > newest)) else {
-        return Ok(false);
-    };
-    let remain: HashSet<String> = transaction
-        .prepare(
-            "SELECT k.account FROM account_public_keys k
-             WHERE k.account IN (SELECT owner FROM graphs WHERE id = ?1 UNION SELECT account FROM members WHERE graph = ?1)",
-        )?
-        .query_map([graph], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let sealed: HashSet<String> = keys.iter().map(|key| key.account.clone()).collect();
-    Ok(keys.iter().all(|key| key.epoch == epoch) && sealed.len() == keys.len() && sealed == remain)
+fn insert_device(transaction: &Transaction<'_>, account: &str, device: &NewDevice, token_hash: &str, at: i64) -> Result<()> {
+    transaction.execute(
+        "INSERT INTO devices (id, account, name, token_hash, signing, exchange, enrollment, created_at, last_used_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![device.id, account, device.name, token_hash, device.signing, device.exchange, device.enrollment, at],
+    )?;
+    Ok(())
 }
 
-fn role(row: &Row<'_>, index: usize) -> rusqlite::Result<Role> {
-    let text: String = row.get(index)?;
-    Role::parse(&text).ok_or_else(|| rusqlite::Error::InvalidColumnType(index, text, rusqlite::types::Type::Text))
+fn code_grant(connection: &Connection, hash: &str, at: i64) -> Result<Option<Grant>> {
+    let found: Option<(String, bool)> = connection
+        .query_row("SELECT kind, operator FROM codes WHERE hash = ?1 AND used_at IS NULL AND expires_at > ?2", params![hash, at], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    Ok(found.and_then(|(kind, operator)| Some(Grant { kind: CodeKind::parse(&kind)?, operator })))
 }
 
-/// End-to-end encryption keys. Nothing here opens a graph: the server stores what devices sealed.
-impl Control {
-    /// Sets an account's public keys once. Changing them would let the server swap in a key it
-    /// controls, so a second, different set is refused.
-    pub fn set_account_public_keys(&mut self, account: &str, keys: &AccountPublicKeys) -> Result<bool> {
-        let existing = self.account_public_keys(account)?;
-        match existing {
-            Some(existing) => Ok(existing == *keys),
-            None => {
-                self.connection.execute(
-                    "INSERT INTO account_public_keys (account, exchange, signing) VALUES (?1, ?2, ?3)",
-                    params![account, keys.exchange, keys.signing],
-                )?;
-                Ok(true)
-            }
-        }
-    }
-
-    pub fn account_public_keys(&self, account: &str) -> Result<Option<AccountPublicKeys>> {
-        Ok(self
-            .connection
-            .query_row("SELECT exchange, signing FROM account_public_keys WHERE account = ?1", [account], |row| {
-                Ok(AccountPublicKeys {
-                    exchange: row.get(0)?,
-                    signing: row.get(1)?,
-                })
-            })
-            .optional()?)
-    }
-
-    /// Stores the account key wrapped for one recovery method, replacing that method's earlier copy.
-    pub fn put_account_key(&mut self, account: &str, method: &str, wrapped: &[u8]) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO account_keys (account, method, wrapped, created_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (account, method) DO UPDATE SET wrapped = excluded.wrapped, created_at = excluded.created_at",
-            params![account, method, wrapped, now()],
-        )?;
-        Ok(())
-    }
-
-    /// The account key's wrapped copies by method.
-    pub fn account_keys(&self, account: &str) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut statement = self.connection.prepare("SELECT method, wrapped FROM account_keys WHERE account = ?1 ORDER BY method")?;
-        let rows = statement.query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn delete_account_key(&mut self, account: &str, method: &str) -> Result<bool> {
-        Ok(self.connection.execute("DELETE FROM account_keys WHERE account = ?1 AND method = ?2", params![account, method])? > 0)
-    }
-
-    /// Stores graph keys wrapped to member accounts. An existing (graph, account, epoch) keeps
-    /// its first value, so a later upload cannot replace a key members already use.
-    pub fn put_graph_keys(&mut self, graph: &str, keys: &[WrappedGraphKey]) -> Result<()> {
-        let transaction = self.connection.transaction()?;
-        insert_graph_keys(&transaction, graph, keys)?;
-        transaction.commit()?;
-        Ok(())
-    }
-
-    /// The keys of `graph` wrapped to `account`, every epoch, oldest first.
-    pub fn graph_keys(&self, graph: &str, account: &str) -> Result<Vec<WrappedGraphKey>> {
-        let mut statement =
-            self.connection.prepare("SELECT account, epoch, wrapped FROM graph_keys WHERE graph = ?1 AND account = ?2 ORDER BY epoch")?;
-        let rows = statement.query_map(params![graph, account], |row| {
-            Ok(WrappedGraphKey {
-                account: row.get(0)?,
-                epoch: row.get(1)?,
-                wrapped: row.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The public keys of `graph`'s owner and members, by account; accounts without keys are left out.
-    pub fn member_keys(&self, graph: &str) -> Result<Vec<(String, AccountPublicKeys)>> {
-        let mut statement = self.connection.prepare(
-            "SELECT k.account, k.exchange, k.signing FROM account_public_keys k
-             WHERE k.account IN (SELECT owner FROM graphs WHERE id = ?1 UNION SELECT account FROM members WHERE graph = ?1)
-             ORDER BY k.account",
-        )?;
-        let rows = statement.query_map([graph], |row| {
-            Ok((
-                row.get(0)?,
-                AccountPublicKeys {
-                    exchange: row.get(1)?,
-                    signing: row.get(2)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// The newest epoch of `graph`, if it has keys.
-    pub fn graph_epoch(&self, graph: &str) -> Result<Option<u32>> {
-        Ok(self.connection.query_row("SELECT MAX(epoch) FROM graph_keys WHERE graph = ?1", [graph], |row| row.get(0))?)
-    }
-
-    /// Records a device's signing key with its account's signature over it.
-    pub fn enroll_device(&mut self, device: &str, signing: &[u8], enrollment: &[u8]) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO device_keys (device, signing, enrollment) VALUES (?1, ?2, ?3)
-             ON CONFLICT (device) DO UPDATE SET signing = excluded.signing, enrollment = excluded.enrollment",
-            params![device, signing, enrollment],
-        )?;
-        Ok(())
-    }
-
-    /// The account and revocation state of the device that enrolled `signing`.
-    pub fn device_for_signer(&self, signing: &[u8]) -> Result<Option<(String, String, bool)>> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT d.id, d.account, d.revoked_at IS NOT NULL FROM device_keys k JOIN devices d ON d.id = k.device WHERE k.signing = ?1",
-                [signing],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?)
-    }
+fn agents(connection: &Connection) -> Result<Vec<AgentToken>> {
+    let mut statement = connection.prepare("SELECT principal, token_hash, read_only, created_at FROM agent_tokens ORDER BY principal")?;
+    let rows = statement.query_map([], |row| {
+        Ok(AgentToken {
+            principal: row.get(0)?,
+            token_hash: row.get(1)?,
+            read_only: row.get(2)?,
+            created_at: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
-
-/* === Tests === */
 
 /// `limit` for SQL, where a negative limit means no limit.
 fn limit_of(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(-1)
 }
 
-/// A `LIKE` pattern that finds `query` anywhere, its wildcards taken literally; empty for an empty
-/// query, which keeps every row.
-fn like(query: &str) -> String {
-    let query = query.trim();
-    if query.is_empty() {
-        return String::new();
-    }
-    let mut pattern = String::from("%");
-    for character in query.chars() {
-        if matches!(character, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(character);
-    }
-    pattern.push('%');
-    pattern
-}
+/* === Tests === */
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const DAY: i64 = 86_400_000;
+    const LATER: i64 = i64::MAX / 2;
 
-    #[test]
-    fn a_setup_code_makes_the_first_operator_once() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.add_code("h1", CodeKind::Setup, None, "Operator", true, now() + DAY).unwrap();
-        let grant = control.take_code("h1").unwrap().unwrap();
-        assert_eq!((grant.kind, grant.operator), (CodeKind::Setup, true));
-        assert_eq!(control.take_code("h1").unwrap(), None, "a code is used once");
-        control.create_account("a1", "Dana", "", true).unwrap();
-        control.add_code("h2", CodeKind::Setup, None, "Operator", true, now() + DAY).unwrap();
-        assert_eq!(control.take_code("h2").unwrap(), None, "a setup code is spent once an operator exists");
+    fn bytes(text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+
+    /// The keys of `name`, whose Recovery Phrase is `phrase`.
+    fn keys(name: &str, phrase: &str) -> Keys {
+        Keys {
+            account: bytes(name),
+            phrase: Some(Phrase {
+                public: bytes(phrase),
+                print: bytes(&format!("print {phrase}")),
+                locked: bytes(&format!("{name} locked with {phrase}")),
+            }),
+            profile: bytes("profile"),
+        }
+    }
+
+    fn device(id: &str) -> NewDevice {
+        NewDevice {
+            id: id.into(),
+            name: bytes("sealed name"),
+            signing: bytes(&format!("signing {id}")),
+            exchange: bytes("exchange"),
+            enrollment: bytes("enrollment"),
+        }
+    }
+
+    /// The account `id` with one device of the same name, whose token hash is `token <id>`.
+    fn join(control: &mut Control, id: &str, code: Option<&str>) -> Option<Account> {
+        let token = format!("token {id}");
+        control.create_account(id, &keys(id, &format!("{id}'s words")), code, Some((&device(id), &token))).unwrap()
+    }
+
+    fn change(number: i64, keys: Keys, reseal: Option<Reseal>, by_phrase: bool) -> KeyChange {
+        KeyChange {
+            number,
+            signed: bytes(&format!("change {number}")),
+            keys,
+            reseal,
+            by_phrase,
+        }
+    }
+
+    fn token_of(control: &Control, token: &str) -> Option<String> {
+        control.device_by_token(token, DAY).unwrap().map(|(device, _)| device.account)
+    }
+
+    fn graph_key(graph: &str, holder: &str, epoch: u32) -> GraphKey {
+        GraphKey {
+            graph: graph.into(),
+            holder: holder.into(),
+            epoch,
+            sealed: bytes(&format!("{epoch} for {holder}")),
+        }
     }
 
     #[test]
-    fn a_recovery_code_works_once_however_often_it_is_offered() {
+    fn a_setup_code_makes_the_owner_once_and_a_later_one_a_new_owner() {
         let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a", "Dana", "", true).unwrap();
-        control.create_account("b", "Ana", "", true).unwrap();
-        assert_eq!(control.owner().unwrap().unwrap().id, "a", "the first operator owns the server");
-        let later = now() + 60_000;
-        assert!(control.offer_recovery(Some("one"), "a", later).unwrap());
-        assert!(control.offer_recovery(Some("one"), "a", later).unwrap(), "a restart keeps an unused code");
-        let grant = control.take_code("one").unwrap().unwrap();
-        assert_eq!((grant.kind, grant.account.as_deref()), (CodeKind::Setup, Some("a")));
-        assert!(!control.offer_recovery(Some("one"), "a", later).unwrap(), "a used code stays used");
-        assert_eq!(control.take_code("one").unwrap(), None);
+        assert!(control.offer_setup_code(Some("setup"), LATER, true).unwrap());
+        assert_eq!(control.code("setup").unwrap().map(|grant| grant.kind), Some(CodeKind::Setup));
+        let ana = join(&mut control, "ana", Some("setup")).unwrap();
+        assert!(ana.operator && control.has_owner().unwrap());
+        assert!(join(&mut control, "eve", Some("setup")).is_none(), "it works once");
+        assert!(!control.offer_setup_code(Some("setup"), LATER, true).unwrap(), "however often it is offered");
 
-        // An Expired Code Gains No Time, and Changing or Removing a Code Withdraws the Last One.
-        assert!(!control.offer_recovery(Some("late"), "a", now() - 1).unwrap());
-        assert!(!control.offer_recovery(Some("late"), "a", later).unwrap());
-        assert!(control.offer_recovery(Some("two"), "a", later).unwrap());
-        assert!(control.offer_recovery(Some("three"), "a", later).unwrap());
-        assert_eq!(control.take_code("two").unwrap(), None);
-        assert!(!control.offer_recovery(None, "a", later).unwrap());
-        assert_eq!(control.take_code("three").unwrap(), None);
+        // The New Owner Takes the Old One's Place; Their Devices and Invites End.
+        control.add_code("invite", CodeKind::Invite, false, LATER).unwrap();
+        assert!(control.offer_setup_code(Some("other"), LATER, true).unwrap());
+        assert_eq!(token_of(&control, "token ana").as_deref(), Some("ana"), "nothing changes until it is used");
+        join(&mut control, "kim", Some("other")).unwrap();
+        assert_eq!(control.owner().unwrap().unwrap().id, "kim");
+        assert!(!control.account("ana").unwrap().unwrap().operator);
+        assert_eq!(token_of(&control, "token ana"), None);
+        assert_eq!(control.code("invite").unwrap(), None);
     }
 
     #[test]
-    fn recovering_an_account_ends_every_other_way_in() {
+    fn a_code_that_ran_out_or_was_withdrawn_grants_nothing() {
         let mut control = Control::open_in_memory().unwrap();
-        let later = now() + 60_000;
-        control.create_account("a", "Dana", "", true).unwrap();
-        control.create_account("b", "Ana", "", false).unwrap();
-        control.add_device("lost", "a", "Lost", "lost-token").unwrap();
-        control.add_device("hers", "b", "Ana's PC", "her-token").unwrap();
-        control.add_code("pair", CodeKind::Pairing, Some("a"), "", false, later).unwrap();
-        control.add_code("her-pair", CodeKind::Pairing, Some("b"), "", false, later).unwrap();
-        control.add_code("invite", CodeKind::Invite, None, "Eve", true, later).unwrap();
-        control.set_disabled("a", true).unwrap();
-        control.recover_account("a").unwrap();
-        assert!(!control.account("a").unwrap().unwrap().disabled);
-        assert!(control.device_by_token("lost-token", 60_000).unwrap().is_none());
-        assert_eq!(control.take_code("pair").unwrap(), None);
-        assert_eq!(control.take_code("invite").unwrap(), None);
-        assert!(control.device_by_token("her-token", 60_000).unwrap().is_some(), "other people stay signed in");
-        assert!(control.take_code("her-pair").unwrap().is_some());
+        control.add_code("old", CodeKind::Invite, false, now() - 1).unwrap();
+        assert!(join(&mut control, "ana", Some("old")).is_none());
+        control.offer_setup_code(Some("setup"), LATER, true).unwrap();
+        control.offer_setup_code(None, LATER, true).unwrap();
+        assert!(join(&mut control, "ana", Some("setup")).is_none());
+        assert_eq!(control.accounts().unwrap(), []);
     }
 
     #[test]
     fn admins_are_operators_only_while_the_settings_name_them() {
         let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a", "Ana", "", false).unwrap();
-        control.add_device("d", "a", "PC", "token").unwrap();
-        assert_eq!(control.set_admins(&["a".into(), "nobody".into()]).unwrap(), ["nobody"]);
-        assert!(control.account("a").unwrap().unwrap().operator);
-        assert!(control.accounts().unwrap()[0].operator);
-        assert!(control.device_by_token("token", 60_000).unwrap().unwrap().1.operator);
-        assert!(!control.has_operator().unwrap(), "the settings make no owner");
+        join(&mut control, "ana", None).unwrap();
+        assert_eq!(control.set_admins(&["ana".into(), "nobody".into()]).unwrap(), ["nobody"]);
+        assert!(control.account("ana").unwrap().unwrap().operator && control.is_admin("ana"));
         control.set_admins(&[]).unwrap();
-        assert!(!control.account("a").unwrap().unwrap().operator);
-        assert!(control.set_operator("a", true).unwrap());
-        assert!(control.account("a").unwrap().unwrap().operator, "what the record says stays");
-        assert!(!control.set_operator("nobody", true).unwrap());
-        control.create_account("z", "Dana", "", true).unwrap();
-        assert_eq!(control.owner().unwrap().unwrap().id, "z", "an older account made an admin does not own the server");
+        assert!(!control.account("ana").unwrap().unwrap().operator);
+        control.set_operator("ana", true).unwrap();
+        assert!(control.account("ana").unwrap().unwrap().operator);
     }
 
     #[test]
-    fn expired_codes_grant_nothing() {
+    fn a_token_finds_its_device_until_it_is_revoked_idle_or_its_account_disabled() {
         let mut control = Control::open_in_memory().unwrap();
-        control.add_code("h", CodeKind::Invite, None, "Sam", false, now() - 1).unwrap();
-        assert_eq!(control.take_code("h").unwrap(), None);
-    }
-
-    #[test]
-    fn device_tokens_find_their_account_until_revoked_or_disabled() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", true).unwrap();
-        control.add_device("d1", "a1", "Laptop", "t1").unwrap();
-        control.add_device("d2", "a1", "Desktop", "t2").unwrap();
-        assert_eq!(control.device_by_token("t1", DAY).unwrap().unwrap().1.name, "Dana");
-        assert!(control.revoke_device("a1", "d1").unwrap());
-        assert!(control.device_by_token("t1", DAY).unwrap().is_none());
-        assert_eq!(control.devices("a1", None, usize::MAX).unwrap().len(), 1);
-        control.set_disabled("a1", true).unwrap();
-        assert!(control.device_by_token("t2", DAY).unwrap().is_none(), "disabling signs every device out");
-    }
-
-    #[test]
-    fn a_sign_in_is_approved_once() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", false).unwrap();
-        control.begin_sign_in("r1", "ABCD-EFGH", "Phone", Some(&[7; 32]), now() + DAY).unwrap();
-        assert_eq!(control.complete_sign_in("r1").unwrap(), SignIn::Pending);
-        assert_eq!(control.waiting_sign_in("ABCD-EFGH").unwrap(), Some(("Phone".into(), Some(vec![7; 32]))));
-        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true, Some(&[8; 48])).unwrap().as_deref(), Some("Phone"));
-        assert_eq!(control.waiting_sign_in("ABCD-EFGH").unwrap(), None, "no longer waiting");
-        assert_eq!(control.decide_sign_in("ABCD-EFGH", "a1", true, Some(&[8; 48])).unwrap(), None, "decided already");
-        assert_eq!(
-            control.complete_sign_in("r1").unwrap(),
-            SignIn::Approved {
-                account: "a1".into(),
-                device_name: "Phone".into(),
-                sealed_key: Some(vec![8; 48]),
-            }
-        );
-        assert_eq!(control.complete_sign_in("r1").unwrap(), SignIn::Expired, "an approval is handed out once");
-    }
-
-    #[test]
-    fn lists_page_by_their_order() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", false).unwrap();
-        for (id, name) in [("g1", "B"), ("g2", "A"), ("g3", "B"), ("g4", "C")] {
-            control.add_graph(id, "a1", name, "").unwrap();
+        for id in ["ana", "kim"] {
+            join(&mut control, id, None).unwrap();
         }
-        let first = control.graphs(Some("a1"), None, 2).unwrap();
-        assert_eq!(first.iter().map(|(graph, _)| graph.id.as_str()).collect::<Vec<_>>(), ["g2", "g1"]);
-        let last = first.last().unwrap();
-        let rest = control.graphs(Some("a1"), Some((&last.0.name, &last.0.id)), 10).unwrap();
-        assert_eq!(rest.iter().map(|(graph, _)| graph.id.as_str()).collect::<Vec<_>>(), ["g3", "g4"]);
-        for id in ["d1", "d2", "d3"] {
-            control.add_device(id, "a1", id, id).unwrap();
+        assert_eq!(token_of(&control, "token ana").as_deref(), Some("ana"));
+        assert!(control.device_by_token("token ana", -1).unwrap().is_none(), "idle for too long");
+        assert_eq!(control.device_for_signer(b"signing ana").unwrap(), Some(("ana".into(), "ana".into(), false)));
+        assert!(!control.revoke_device("kim", "ana").unwrap(), "only its own account signs it out");
+        assert!(control.revoke_device("ana", "ana").unwrap());
+        assert_eq!(token_of(&control, "token ana"), None);
+        assert_eq!(control.device_for_signer(b"signing ana").unwrap(), Some(("ana".into(), "ana".into(), true)));
+        control.set_disabled("kim", true).unwrap();
+        control.set_disabled("kim", false).unwrap();
+        assert_eq!(token_of(&control, "token kim"), None, "a disabled account's devices sign in again");
+    }
+
+    #[test]
+    fn a_code_shown_on_a_device_is_asked_and_answered_once() {
+        let mut control = Control::open_in_memory().unwrap();
+        for id in ["ana", "eve"] {
+            join(&mut control, id, None).unwrap();
         }
-        let all = control.devices("a1", None, usize::MAX).unwrap();
-        let first = control.devices("a1", None, 2).unwrap();
-        let next = first.last().map(|device| (device.created_at, device.id.as_str()));
-        let rest = control.devices("a1", next, 2).unwrap();
-        let paged: Vec<_> = first.iter().chain(&rest).map(|device| device.id.clone()).collect();
-        assert_eq!(paged, all.iter().map(|device| device.id.clone()).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn graphs_belong_to_their_owner() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", false).unwrap();
-        control.create_account("a2", "Sam", "", false).unwrap();
-        control.add_graph("g1", "a1", "Notes", "").unwrap();
-        control.add_graph("g2", "a2", "Recipes", "").unwrap();
-        assert_eq!(control.graphs(Some("a1"), None, usize::MAX).unwrap().len(), 1);
-        assert_eq!(control.graphs(None, None, usize::MAX).unwrap().len(), 2);
-        assert!(!control.delete_graph("a2", "g1").unwrap(), "only the owner deletes a graph");
-        assert!(control.delete_graph("a1", "g1").unwrap());
-        assert!(control.graph("g1").unwrap().is_none());
-        assert!(control.graph_id_taken("g1").unwrap());
-    }
-
-    #[test]
-    fn a_share_code_makes_a_member_who_sees_the_graph() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", false).unwrap();
-        control.create_account("a2", "Sam", "", false).unwrap();
-        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
-        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1), Some(b"sealed")).unwrap();
-        let grant = control.take_share("s1").unwrap().unwrap();
-        assert_eq!((grant.graph.as_str(), grant.role, grant.sealed_keys.as_deref()), ("g1", Role::Viewer, Some(&b"sealed"[..])));
-        assert_eq!(control.take_share("s1").unwrap(), None, "a single-use code is spent");
-        assert_eq!(control.add_member("g1", "a2", Role::Viewer).unwrap(), Role::Viewer);
-        assert_eq!(control.add_member("g1", "a2", Role::Editor).unwrap(), Role::Editor, "a better role replaces a worse one");
-        assert_eq!(control.add_member("g1", "a2", Role::Viewer).unwrap(), Role::Editor, "and is kept");
-        assert_eq!(control.add_member("g1", "a1", Role::Viewer).unwrap(), Role::Owner, "the owner stays the owner");
-        assert_eq!(control.role("g1", "a2").unwrap(), Some(Role::Editor));
-        let seen = control.graphs(Some("a2"), None, 10).unwrap();
-        assert_eq!(seen.iter().map(|(graph, role)| (graph.id.as_str(), *role)).collect::<Vec<_>>(), [("g1", Role::Editor)]);
-        assert_eq!(control.members("g1").unwrap().iter().map(|member| member.name.as_str()).collect::<Vec<_>>(), ["Sam"]);
-        let removed = Removal::Removed { graphs: vec!["g1".into()], links: 0 };
-        assert_eq!(control.remove("a1", "a2", Some("g1"), &[]).unwrap(), removed);
-        assert_eq!(control.remove("a1", "a2", Some("g1"), &[]).unwrap(), Removal::NotMember);
-        assert_eq!(control.role("g1", "a2").unwrap(), None);
-        control.add_share("s2", "g1", Role::Editor, "a1", now() + DAY, None, None).unwrap();
-        assert!(control.delete_graph("a1", "g1").unwrap());
-        assert_eq!(control.take_share("s2").unwrap(), None, "a deleted graph shares nothing");
-        assert_eq!(control.deleted_graphs().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn an_owner_sees_and_withdraws_their_people_and_share_codes() {
-        let mut control = Control::open_in_memory().unwrap();
-        for (id, name) in [("a1", "Dana"), ("a2", "Sam"), ("a3", "Kim")] {
-            control.create_account(id, name, "", false).unwrap();
-        }
-        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
-        control.add_graph("g2", "a1", "Work", "Work").unwrap();
-        control.add_graph("g3", "a3", "Kim's", "Kims").unwrap();
-        control.add_member("g1", "a2", Role::Viewer).unwrap();
-        control.add_member("g2", "a2", Role::Editor).unwrap();
-        control.add_member("g3", "a2", Role::Editor).unwrap();
-        let people = control.people("a1", "", None, usize::MAX).unwrap();
-        assert_eq!(people.len(), 1, "only people sharing the owner's graphs: {people:?}");
-        assert_eq!((people[0].name.as_str(), people[0].graphs, people[0].role), ("Sam", 2, Role::Editor));
-        let removed = Removal::Removed {
-            graphs: vec!["g1".into(), "g2".into()],
-            links: 0,
+        assert!(control.begin_sign_in("request", "WDJB", LATER).unwrap());
+        assert!(!control.begin_sign_in("another", "WDJB", LATER).unwrap(), "live letters find one device");
+        assert_eq!(control.sign_in("request").unwrap(), SignIn::Waiting);
+        assert!(control.ask_sign_in("WDJB", "ana", "ana", b"share").unwrap());
+        assert!(!control.ask_sign_in("WDJB", "eve", "eve", b"guess").unwrap());
+        assert_eq!(control.sign_in("request").unwrap(), SignIn::Asked { share: bytes("share") });
+        assert_eq!(control.sign_in_answer("WDJB", "ana").unwrap(), Some(vec![]));
+        assert!(control.answer_sign_in("request", b"answer").unwrap());
+        assert!(!control.answer_sign_in("request", b"again").unwrap());
+        assert_eq!(control.sign_in_answer("WDJB", "eve").unwrap(), None);
+        assert_eq!(control.sign_in_answer("WDJB", "ana").unwrap(), Some(bytes("answer")));
+        assert!(!control.decide_sign_in("WDJB", "eve", Some(b"hers")).unwrap());
+        assert!(control.decide_sign_in("WDJB", "ana", Some(b"grant")).unwrap());
+        let granted = SignIn::Granted {
+            account: "ana".into(),
+            grant: bytes("grant"),
         };
-        assert_eq!(control.remove("a1", "a2", None, &[]).unwrap(), removed);
-        assert!(control.people("a1", "", None, usize::MAX).unwrap().is_empty());
-        assert_eq!(control.role("g3", "a2").unwrap(), Some(Role::Editor), "another owner's sharing stays");
-
-        control.add_share("s1", "g1", Role::Viewer, "a1", now() + DAY, Some(1), None).unwrap();
-        control.add_share("s2", "g2", Role::Editor, "a1", now() - 1, None, None).unwrap();
-        control.add_share("s3", "g3", Role::Editor, "a3", now() + DAY, None, None).unwrap();
-        let shares = control.shares("a1", "", None, usize::MAX).unwrap();
-        assert_eq!(shares.iter().map(|share| (share.hash.as_str(), share.graph_name.as_str())).collect::<Vec<_>>(), [("s1", "Notes")]);
-        assert!(!control.remove_share("a1", "s3").unwrap(), "another owner's code is out of reach");
-        assert!(control.remove_share("a1", "s1").unwrap());
-        assert_eq!(control.take_share("s1").unwrap(), None, "a withdrawn code shares nothing");
-        assert!(control.shares("a1", "", None, usize::MAX).unwrap().is_empty());
+        assert_eq!(control.sign_in("request").unwrap(), granted);
+        control.finish_sign_in("request", "ana", &device("phone"), "token phone").unwrap();
+        assert_eq!(token_of(&control, "token phone").as_deref(), Some("ana"));
+        assert_eq!(control.sign_in("request").unwrap(), SignIn::Expired);
     }
 
     #[test]
-    fn removing_someone_ends_their_links_and_moves_the_graph_to_a_new_key_at_once() {
+    fn a_change_with_the_phrase_replaces_the_keys_for_good() {
         let mut control = Control::open_in_memory().unwrap();
-        for id in ["a1", "a2", "a3"] {
-            control.create_account(id, id, "", false).unwrap();
-            let keys = AccountPublicKeys {
-                exchange: vec![1; 32],
-                signing: vec![2; 32],
-            };
-            control.set_account_public_keys(id, &keys).unwrap();
-        }
-        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
-        let key = |account: &str, epoch: u32| WrappedGraphKey {
-            account: account.into(),
-            epoch,
-            wrapped: vec![7; 80],
+        join(&mut control, "ana", None).unwrap();
+        control.add_graph("g", "ana", "").unwrap();
+        control.put_graph_keys(0, &[graph_key("g", "ana", 5)]).unwrap();
+        assert!(!control.change_keys("ana", &change(2, keys("new", "new words"), None, true), None).unwrap(), "the first change is 1");
+        assert!(control.change_keys("ana", &change(1, keys("ana", "new words"), None, true), None).unwrap());
+        assert!(!control.is_contested("ana").unwrap());
+        assert!(control.account_by_phrase(b"print ana's words").unwrap().is_none());
+        assert_eq!(control.account_by_phrase(b"print new words").unwrap().unwrap().2, 1);
+        assert_eq!(control.key_changes("ana").unwrap(), [bytes("change 1")]);
+        assert_eq!(control.graph_keys("g", "ana", 1).unwrap(), [graph_key("g", "ana", 5)], "the same account key opens it");
+        assert_eq!(token_of(&control, "token ana").as_deref(), Some("ana"));
+    }
+
+    #[test]
+    fn a_new_account_key_without_the_phrase_can_be_taken_back() {
+        let mut control = Control::open_in_memory().unwrap();
+        join(&mut control, "ana", None).unwrap();
+        control.finish_sign_in("", "ana", &device("phone"), "token phone").unwrap();
+        control.add_graph("g", "ana", "").unwrap();
+        control.put_graph_keys(0, &[graph_key("g", "ana", 5)]).unwrap();
+
+        // Whoever Has the Phone Keeps Only It, First With New Words and Then With a New Key.
+        assert!(control.change_keys("ana", &change(1, keys("ana", "their words"), None, false), None).unwrap());
+        assert!(!control.is_contested("ana").unwrap(), "the account key is the same");
+        control.put_graph_keys(1, &[graph_key("g", "ana", 6)]).unwrap();
+        control.put_pin("g", "ana", 1, b"her pin").unwrap();
+        let kept = Reseal {
+            devices: vec![DeviceCopy {
+                id: "phone".into(),
+                name: bytes("Phone"),
+                sealed_key: bytes("their key"),
+                enrollment: bytes("theirs"),
+            }],
+            graph_keys: vec![graph_key("g", "ana", 6)],
+            pins: vec![("g".into(), bytes("their pin"))],
         };
-        control.add_share("theirs", "g1", Role::Editor, "a1", now() + DAY, None, Some(b"sealed")).unwrap();
-        control.add_share("other", "g1", Role::Editor, "a1", now() + DAY, None, Some(b"sealed")).unwrap();
-        for (account, share) in [("a2", "theirs"), ("a3", "other")] {
-            control.take_share(share).unwrap().unwrap();
-            control.record_share_use(share, account).unwrap();
-            control.add_member("g1", account, Role::Editor).unwrap();
-        }
-        control.put_graph_keys("g1", &[key("a1", 5), key("a2", 5), key("a3", 5)]).unwrap();
+        assert!(control.change_keys("ana", &change(2, keys("theirs", "their words"), Some(kept), false), None).unwrap());
+        assert!(control.is_contested("ana").unwrap());
+        assert_eq!((token_of(&control, "token ana"), token_of(&control, "token phone").as_deref()), (None, Some("ana")));
 
-        // A Key That Misses Someone, Still Reaches Them or Is Not New Changes Nothing.
-        let rekey = |keys: Vec<WrappedGraphKey>| [Rekey { graph: "g1".into(), keys }];
-        for keys in [
-            vec![key("a1", 6)],
-            vec![key("a1", 6), key("a2", 6), key("a3", 6)],
-            vec![key("a1", 5), key("a3", 5)],
-            vec![key("a1", 6), key("a3", 7)],
-            vec![],
-        ] {
-            assert_eq!(control.remove("a1", "a2", Some("g1"), &rekey(keys)).unwrap(), Removal::Stale);
-            assert_eq!(control.role("g1", "a2").unwrap(), Some(Role::Editor));
-            assert_eq!(control.graph_epoch("g1").unwrap(), Some(5));
-        }
-        assert_eq!(control.remove("a3", "a2", Some("g1"), &[]).unwrap(), Removal::NotMember, "only the owner removes");
-
-        let removed = control.remove("a1", "a2", Some("g1"), &rekey(vec![key("a1", 6), key("a3", 6)])).unwrap();
-        assert_eq!(removed, Removal::Removed { graphs: vec!["g1".into()], links: 1 });
-        assert_eq!(control.graph_epoch("g1").unwrap(), Some(6));
-        assert!(control.graph_keys("g1", "a2").unwrap().is_empty(), "their copies are gone");
-        assert_eq!(control.take_share("theirs").unwrap(), None, "the link they joined with no longer works");
-        assert!(control.take_share("other").unwrap().is_some(), "a link only others used still does");
+        // The First Words Still Find the Account, Prove Its Owner and Bring Every Graph Key.
+        let (account, old, number) = control.account_by_phrase(b"print ana's words").unwrap().unwrap();
+        assert_eq!((account.number, old.account, number), (2, bytes("ana"), 0));
+        assert_eq!(control.phrases("ana").unwrap(), [bytes("print ana's words"), bytes("print their words")]);
+        let epochs: HashSet<u32> = control.account_graph_keys("ana", number).unwrap().iter().map(|key| key.epoch).collect();
+        assert_eq!(epochs, HashSet::from([5, 6]));
+        assert_eq!(control.pin("g", "ana", 2).unwrap(), Some(bytes("their pin")));
+        assert!(control.account_pins("ana", number).unwrap().contains(&("g".into(), bytes("her pin"))));
+        let back = change(3, keys("back", "ana's words"), Some(Reseal::default()), true);
+        assert!(control.change_keys("ana", &back, Some((&device("laptop"), "token laptop"))).unwrap());
+        assert!(!control.is_contested("ana").unwrap());
+        assert_eq!((token_of(&control, "token phone"), token_of(&control, "token laptop").as_deref()), (None, Some("ana")));
+        assert!(control.account_by_phrase(b"print their words").unwrap().is_none());
     }
 
     #[test]
-    fn members_from_before_version_6_lose_the_links_that_could_have_been_theirs() {
-        let connection = Connection::open_in_memory().unwrap();
-        for step in [V1, V2, V3, V4, V5] {
-            connection.execute_batch(step).unwrap();
-        }
-        connection.pragma_update(None, "user_version", 5).unwrap();
-        let later = now() + DAY;
-        connection
-            .execute_batch(&format!(
-                "INSERT INTO accounts (id, name, created_at) VALUES ('a1', 'Dana', 1), ('a2', 'Sam', 1);
-                 INSERT INTO graphs (id, owner, name, created_at) VALUES ('g1', 'a1', 'Notes', 1);
-                 INSERT INTO members (graph, account, role, added_at) VALUES ('g1', 'a2', 'editor', 10);
-                 INSERT INTO shares (hash, graph, role, created_by, created_at, expires_at, uses_left, sealed_keys) VALUES
-                    ('spent', 'g1', 'editor', 'a1', 5, {later}, 0, x'01'),
-                    ('open', 'g1', 'editor', 'a1', 5, {later}, NULL, x'01'),
-                    ('newer', 'g1', 'editor', 'a1', 20, {later}, 1, x'01');"
-            ))
-            .unwrap();
-        let mut control = Control::migrate(connection).unwrap();
-        assert_eq!(control.take_share("spent").unwrap(), None);
-        let removed = Removal::Removed { graphs: vec!["g1".into()], links: 1 };
-        assert_eq!(control.remove("a1", "a2", Some("g1"), &[]).unwrap(), removed);
-        assert_eq!(control.take_share("open").unwrap(), None, "the link they may have joined with is gone");
-        assert!(control.take_share("newer").unwrap().is_some(), "one made for someone else after they joined stays");
-    }
-
-    #[test]
-    fn a_spent_or_expired_share_code_leaves_no_keys_behind() {
+    fn deleting_an_account_leaves_nothing_of_it() {
         let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", false).unwrap();
-        control.add_graph("g1", "a1", "Notes", "Notes").unwrap();
-        control.add_share("once", "g1", Role::Viewer, "a1", now() + DAY, Some(1), Some(b"sealed")).unwrap();
-        control.add_share("late", "g1", Role::Viewer, "a1", now() - 1, None, Some(b"sealed")).unwrap();
-        control.add_share("open", "g1", Role::Viewer, "a1", now() + DAY, Some(2), Some(b"sealed")).unwrap();
-        for hash in ["once", "open"] {
-            assert_eq!(control.take_share(hash).unwrap().unwrap().sealed_keys.as_deref(), Some(&b"sealed"[..]));
+        for id in ["ana", "kim"] {
+            join(&mut control, id, None).unwrap();
         }
-        assert_eq!(control.drop_expired().unwrap(), 1);
-        let left: Vec<String> = control
-            .connection
-            .prepare("SELECT hash FROM shares")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(left, ["open"]);
+        control.set_delete_at("ana", Some(now() - 1)).unwrap();
+        assert_eq!(control.accounts_to_delete().unwrap(), ["ana"]);
+        control.set_delete_at("kim", Some(LATER)).unwrap();
+        control.add_graph("g", "kim", "").unwrap();
+        control.put_graph_keys(0, &[graph_key("g", "ana", 1)]).unwrap();
+        control.delete_account("ana").unwrap();
+        assert!(control.account("ana").unwrap().is_none() && control.account_graph_keys("ana", 0).unwrap().is_empty());
+        assert_eq!(control.account_by_phrase(b"print ana's words").unwrap(), None);
+        assert_eq!(control.accounts_to_delete().unwrap(), [""; 0]);
     }
 
     #[test]
-    fn people_and_share_codes_come_in_searchable_pages() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("o", "Owner", "", false).unwrap();
-        control.add_graph("g1", "o", "Notes", "Notes").unwrap();
-        control.add_graph("g2", "o", "100% Work", "Work").unwrap();
-        for (id, name, email) in [("a1", "Dana", "dana@example.org"), ("a2", "Sam", ""), ("a3", "Ana", ""), ("a4", "Dan_", "")] {
-            control.create_account(id, name, email, false).unwrap();
-            control.add_member("g1", id, Role::Viewer).unwrap();
-        }
-        let names = |people: Vec<Person>| people.into_iter().map(|person| person.name).collect::<Vec<_>>();
-        let first = control.people("o", "", None, 2).unwrap();
-        assert_eq!(names(first.clone()), ["Ana", "Dan_"]);
-        let last = first.last().map(|person| (person.name.as_str(), person.account.as_str()));
-        assert_eq!(names(control.people("o", "", last, 2).unwrap()), ["Dana", "Sam"]);
-        assert_eq!(names(control.people("o", "DAN", None, 10).unwrap()), ["Dan_", "Dana"], "case is ignored");
-        assert_eq!(names(control.people("o", "dan_", None, 10).unwrap()), ["Dan_"], "an underscore is literal");
-        assert_eq!(names(control.people("o", "example.org", None, 10).unwrap()), ["Dana"], "emails match too");
-
-        for (hash, graph) in [("s1", "g1"), ("s2", "g2"), ("s3", "g1")] {
-            control.add_share(hash, graph, Role::Viewer, "o", now() + DAY, None, None).unwrap();
-        }
-        let hashes = |shares: Vec<Share>| shares.into_iter().map(|share| share.hash).collect::<Vec<_>>();
-        let first = control.shares("o", "", None, 2).unwrap();
-        assert_eq!(first.len(), 2);
-        let last = first.last().map(|share| (share.created_at, share.hash.as_str()));
-        let rest = control.shares("o", "", last, 2).unwrap();
-        let mut all = hashes(first);
-        all.extend(hashes(rest));
-        all.sort();
-        assert_eq!(all, ["s1", "s2", "s3"], "the pages cover every code once");
-        assert_eq!(hashes(control.shares("o", "100%", None, 10).unwrap()), ["s2"], "a percent sign is literal");
-    }
-
-    #[test]
-    fn a_version_1_database_gains_folders_and_members() {
+    fn an_older_database_is_refused_and_its_agents_can_be_taken_over() {
         let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("control.db");
-        {
-            let connection = Connection::open(&path).unwrap();
-            connection.execute_batch(V1).unwrap();
-            connection.pragma_update(None, "user_version", 1).unwrap();
-            connection.execute("INSERT INTO accounts (id, name, created_at) VALUES ('a1', 'Dana', 1)", []).unwrap();
-            connection.execute("INSERT INTO graphs (id, owner, name, created_at) VALUES ('g1', 'a1', 'Notes', 1)", []).unwrap();
-        }
-        let control = Control::open(&path).unwrap();
-        let record = control.graph("g1").unwrap().unwrap();
-        assert_eq!(record.folder, "", "an older graph keeps the folder named by its id");
-        assert_eq!(control.role("g1", "a1").unwrap(), Some(Role::Owner));
-    }
-
-    #[test]
-    fn an_agent_has_one_token_until_it_is_unpaired() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.set_agent_token("agent:claude-code", "h1", false).unwrap();
-        control.set_agent_token("agent:claude-code", "h2", true).unwrap();
-        let tokens = control.agent_tokens().unwrap();
-        assert_eq!(tokens.len(), 1, "pairing again replaces the token");
-        assert_eq!((tokens[0].token_hash.as_str(), tokens[0].read_only), ("h2", true));
-        assert!(control.remove_agent_token("agent:claude-code").unwrap());
-        assert!(!control.remove_agent_token("agent:claude-code").unwrap());
+        let (old, new) = (folder.path().join("old.db"), folder.path().join("control.db"));
+        assert_eq!(Control::version_at(&old).unwrap(), None);
+        let mut control = Control::open(&old).unwrap();
+        let agent = control.set_agent_token("agent:Claude", "hash", true).unwrap();
+        control.connection.pragma_update(None, "user_version", VERSION - 1).unwrap();
+        drop(control);
+        assert!(matches!(Control::open(&old), Err(crate::Error::NeedsMigration { .. })));
+        assert_eq!(Control::version_at(&old).unwrap(), Some(VERSION - 1));
+        let mut control = Control::open(&new).unwrap();
+        control.adopt_agents(&old).unwrap();
+        assert_eq!(control.agent_tokens().unwrap(), [agent]);
+        assert!(control.remove_agent_token("agent:Claude").unwrap());
         assert!(control.agent_tokens().unwrap().is_empty());
-    }
-
-    #[test]
-    fn encryption_keys_are_stored_but_never_replaced_silently() {
-        let mut control = Control::open_in_memory().unwrap();
-        control.create_account("a1", "Dana", "", false).unwrap();
-        control.add_device("d1", "a1", "Laptop", "t1").unwrap();
-        control.add_graph("g1", "a1", "Notes", "").unwrap();
-        let keys = AccountPublicKeys {
-            exchange: vec![1; 32],
-            signing: vec![2; 32],
-        };
-        assert!(control.set_account_public_keys("a1", &keys).unwrap());
-        assert!(control.set_account_public_keys("a1", &keys).unwrap(), "the same keys again are fine");
-        assert!(
-            !control
-                .set_account_public_keys(
-                    "a1",
-                    &AccountPublicKeys {
-                        exchange: vec![9; 32],
-                        signing: vec![2; 32]
-                    }
-                )
-                .unwrap()
-        );
-        assert_eq!(control.account_public_keys("a1").unwrap(), Some(keys));
-
-        control.put_account_key("a1", "password", b"first").unwrap();
-        control.put_account_key("a1", "password", b"second").unwrap();
-        control.put_account_key("a1", "kit", b"kit").unwrap();
-        assert_eq!(control.account_keys("a1").unwrap(), [("kit".to_owned(), b"kit".to_vec()), ("password".to_owned(), b"second".to_vec())]);
-        assert!(control.delete_account_key("a1", "kit").unwrap());
-
-        let wrapped = |epoch, bytes: &[u8]| WrappedGraphKey {
-            account: "a1".into(),
-            epoch,
-            wrapped: bytes.to_vec(),
-        };
-        control.put_graph_keys("g1", &[wrapped(0, b"k0")]).unwrap();
-        control.put_graph_keys("g1", &[wrapped(0, b"evil"), wrapped(1, b"k1")]).unwrap();
-        assert_eq!(control.graph_keys("g1", "a1").unwrap(), [wrapped(0, b"k0"), wrapped(1, b"k1")]);
-        assert_eq!(control.graph_epoch("g1").unwrap(), Some(1));
-        assert_eq!(control.graph_epoch("g2").unwrap(), None);
-
-        control.enroll_device("d1", &[3; 32], &[4; 64]).unwrap();
-        assert_eq!(control.device_for_signer(&[3; 32]).unwrap(), Some(("d1".into(), "a1".into(), false)));
-        control.revoke_device("a1", "d1").unwrap();
-        assert!(control.device_for_signer(&[3; 32]).unwrap().unwrap().2);
+        let id = control.server_id().unwrap();
+        drop(control);
+        assert_eq!(Control::open(&new).unwrap().server_id().unwrap(), id, "it stays the same");
     }
 }

@@ -22,7 +22,7 @@
 // Standard Library Imports
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // Third Party Imports
@@ -36,8 +36,9 @@ use crate::app::Outliner;
 use crate::components::{h_stack, v_stack};
 use crate::theme::{serif_family, ui};
 use kastalia_engine::export::Exporter;
+use kastalia_engine::sync::Identity as Account;
 use kastalia_engine::{Access, DEFAULT_PRINCIPAL, Graph, Host, Job};
-use kastalia_server::{Attached, Config, Server};
+use kastalia_server::{Attached, Config, Keys, LOCAL_OWNER, OWN_DEVICE, Server};
 
 /* === Constants === */
 
@@ -50,6 +51,10 @@ const PREFERRED_PORT: u16 = 47_630;
 
 /// How long a device signed in to this device's server may go unused before its token stops working.
 const DEVICE_IDLE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+
+/// The keys that sign who may open the graphs shared from this device, in the data folder beside the
+/// tunnel's key, so people keep trusting them after a restart.
+const OWNER_KEY: &str = "owner.key";
 
 /// The app's one server, started on first use and kept for the life of the process.
 static EMBEDDED: OnceLock<Result<Embedded, String>> = OnceLock::new();
@@ -73,9 +78,31 @@ pub(crate) struct Embedded {
 
     /// What the app's own calls to the server carry, as a device token does on any other server.
     pub(crate) token: String,
+
+    /// The keys of the person whose device this is, and what the server has them called.
+    pub(crate) owner: Arc<Account>,
+    called: Mutex<Option<String>>,
 }
 
 /* === Implementations === */
+
+impl Embedded {
+    /// Makes the person whose device this is, called `name`, the owner of what the app shares.
+    pub(crate) fn sign_in_owner(&self, name: &str) -> Result<(), String> {
+        let mut called = self.called.lock().map_err(|_| "the app's server stopped")?;
+        if called.as_deref() == Some(name) {
+            return Ok(());
+        }
+        let keys = Keys {
+            account: self.owner.account.public().to_bytes(),
+            phrase: None,
+            profile: self.owner.sealed_profile(name).map_err(|error| error.to_string())?,
+        };
+        self.server.set_owner_keys(&keys).map_err(|error| error.to_string())?;
+        *called = Some(name.to_owned());
+        Ok(())
+    }
+}
 
 impl Drop for Hosted {
     fn drop(&mut self) {
@@ -399,6 +426,9 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         library: library.to_owned(),
         address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         name: crate::product!().to_owned(),
+        identifier: String::new(),
+        description: String::new(),
+        url: None,
         owner_code: None,
         admins: Vec::new(),
         device_idle: DEVICE_IDLE,
@@ -417,11 +447,36 @@ fn start_embedded(data_dir: &Path, library: &Path) -> Result<Embedded, String> {
         .map_err(|error| error.to_string())?;
     let url = format!("http://{}", listener.local_addr().map_err(|error| error.to_string())?);
     let token = server.sign_in_app();
+    let owner = owner_keys(&data_dir.join(OWNER_KEY), &server.id().map_err(|error| error.to_string())?)?;
     let serving = server.clone();
     runtime.spawn(async move {
         if let Err(error) = serving.serve_on(listener, std::future::pending()).await {
             tracing::error!(%error, "the app's server stopped");
         }
     });
-    Ok(Embedded { server, url, token })
+    Ok(Embedded {
+        server,
+        url,
+        token,
+        owner: Arc::new(owner),
+        called: Mutex::new(None),
+    })
+}
+
+/// Reads the owner's keys on the server `server` from `path`, making them, readable only by this
+/// user, when there are none.
+fn owner_keys(path: &Path, server: &str) -> Result<Account, String> {
+    let kept = std::fs::read_to_string(path).ok().and_then(|text| Account::from_text(text.trim()).ok());
+    if let Some(kept) = kept.filter(|kept| kept.server == server) {
+        return Ok(kept);
+    }
+    let made = Account::of_this_device(server, LOCAL_OWNER, OWN_DEVICE).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    std::io::Write::write_all(&mut file, made.to_text().as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(made)
 }

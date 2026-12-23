@@ -67,7 +67,6 @@ pub struct Caller {
     /// Tells this caller's presence apart from others', such as a device id.
     pub id: String,
     pub account: String,
-    pub name: String,
     pub role: Role,
 }
 
@@ -87,18 +86,29 @@ pub struct Hosted {
 }
 
 /// Where one participant is in a hosted graph.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Presence {
     pub device: String,
+
+    /// What to call them; empty on an end-to-end encrypted graph, whose member list has the name of
+    /// their `account`.
     pub name: String,
+    pub account: String,
     pub page: String,
     pub block: String,
+
+    /// The page and block, sealed, on an end-to-end encrypted graph.
+    pub sealed: Vec<u8>,
     pub online: bool,
 }
 
 struct Shared {
     gate: Box<dyn Gate>,
     host_name: RwLock<String>,
+
+    /// What to call the accounts that open the hosted graphs. The names are sealed on the way here,
+    /// so the app that owns the graphs says them.
+    names: RwLock<HashMap<String, String>>,
     graphs: RwLock<HashMap<String, Arc<Graph>>>,
 }
 
@@ -128,6 +138,7 @@ impl HostService {
             shared: Arc::new(Shared {
                 gate: Box::new(gate),
                 host_name: RwLock::new(host_name.to_owned()),
+                names: RwLock::default(),
                 graphs: RwLock::new(HashMap::new()),
             }),
         }
@@ -140,6 +151,15 @@ impl HostService {
 
     pub fn set_host_name(&self, name: &str) {
         name.clone_into(&mut self.shared.host_name.write().expect("host name lock"));
+    }
+
+    /// Sets what to call the accounts that open the hosted graphs, by account id.
+    pub fn set_names(&self, names: HashMap<String, String>) {
+        *self.shared.names.write().expect("names lock") = names;
+    }
+
+    fn name_of(&self, account: &str) -> String {
+        self.shared.names.read().expect("names lock").get(account).cloned().unwrap_or_else(|| "Someone".to_owned())
     }
 
     /// Starts serving `hosted` to the devices on its access list. The graph must already sequence
@@ -167,9 +187,9 @@ impl HostService {
         }
     }
 
-    /// Ends the live streams of whoever may no longer open `graph`.
-    pub fn access_changed(&self, graph: &str) {
-        if let Some(graph) = self.graph(graph) {
+    /// Ends the live streams of whoever may no longer open what they follow.
+    pub fn access_changed(&self) {
+        for graph in self.shared.graphs.read().expect("graphs lock").values() {
             graph.access.send_modify(|version| *version += 1);
         }
     }
@@ -187,6 +207,7 @@ impl HostService {
                 page: page.map(|page| page.to_string()).unwrap_or_default(),
                 block: block.map(|block| block.to_string()).unwrap_or_default(),
                 online: true,
+                ..Presence::default()
             });
         }
     }
@@ -202,7 +223,6 @@ impl HostService {
         self.shared.graphs.read().expect("graphs lock").get(id).cloned()
     }
 
-    /// The graph a request names and the caller's role on it; refuses a caller with none.
     /// The graph a request names and its caller; refuses a caller without the role `needs`. A graph
     /// the caller may open but its host does not serve right now is unavailable, so replicas wait
     /// for it rather than give up.
@@ -302,7 +322,8 @@ impl SyncService for HostService {
 
     async fn push(&self, request: Request<pb::PushRequest>) -> Result<Response<pb::PushResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, Caller { name, .. }) = self.admit(&request, &graph, Role::Editor)?;
+        let (found, caller) = self.admit(&request, &graph, Role::Editor)?;
+        let name = self.name_of(&caller.account);
         let mut envelopes: Vec<Envelope> = Vec::new();
         for envelope in request.into_inner().ops {
             let mut envelope = envelope_from_pb(envelope).ok_or_else(|| Status::invalid_argument("malformed operation"))?;
@@ -359,7 +380,7 @@ impl SyncService for HostService {
 
     async fn subscribe(&self, request: Request<pb::SubscribeRequest>) -> Result<Response<Self::SubscribeStream>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, Caller { id: me, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, Caller { id: me, account, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let (service, extensions) = (self.clone(), request.extensions().clone());
         let mut access = found.access.subscribe();
         // Someone Removed Between the Check Above and Here Is Caught by a First Check in the Stream.
@@ -429,10 +450,9 @@ impl SyncService for HostService {
             }
             found.announce(Presence {
                 device: me,
-                name,
-                page: String::new(),
-                block: String::new(),
-                online: false,
+                name: service.name_of(&account),
+                account,
+                ..Presence::default()
             });
         });
         Ok(Response::new(Box::pin(tokio_stream::wrappers::ReceiverStream::new(receiver))))
@@ -440,13 +460,15 @@ impl SyncService for HostService {
 
     async fn present(&self, request: Request<pb::PresentRequest>) -> Result<Response<pb::PresentResponse>, Status> {
         let graph = request.get_ref().graph.clone();
-        let (found, Caller { id: device, name, .. }) = self.admit(&request, &graph, Role::Viewer)?;
+        let (found, Caller { id: device, account, .. }) = self.admit(&request, &graph, Role::Viewer)?;
         let present = request.into_inner();
         found.announce(Presence {
             device,
-            name,
+            name: self.name_of(&account),
+            account,
             page: present.page,
             block: present.block,
+            sealed: Vec::new(),
             online: true,
         });
         Ok(Response::new(pb::PresentResponse {}))
@@ -496,6 +518,8 @@ pub(crate) fn presence_from_pb(presence: pb::Presence) -> Presence {
         page: presence.page,
         block: presence.block,
         online: presence.online,
+        account: presence.account,
+        sealed: presence.sealed,
     }
 }
 
@@ -509,6 +533,8 @@ fn presence_event(presence: Presence) -> pb::SubscribeResponse {
             page: presence.page,
             block: presence.block,
             online: presence.online,
+            account: presence.account,
+            sealed: presence.sealed,
         })),
     }
 }

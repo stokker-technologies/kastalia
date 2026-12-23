@@ -25,6 +25,7 @@ pub(crate) use product;
 
 /* === Modules === */
 
+mod account;
 mod add_graph;
 mod agents;
 mod annotate;
@@ -76,6 +77,7 @@ mod palette;
 mod panels;
 mod pdf_view;
 mod peers;
+mod phrase;
 mod plugins;
 mod policy;
 mod preview;
@@ -96,6 +98,7 @@ mod settings_dialog;
 mod share;
 mod shortcuts;
 mod sidebar;
+mod sign_in;
 mod slash;
 mod snippet;
 mod sources;

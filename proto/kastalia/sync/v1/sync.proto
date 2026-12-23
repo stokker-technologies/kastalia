@@ -159,6 +159,8 @@ message PresentRequest {
   string page = 2;
   // The block the caller is editing, empty when none.
   string block = 3;
+  // Both, sealed under the graph's key, in an end-to-end encrypted graph.
+  bytes sealed = 4;
 }
 
 // Presence was shared.
@@ -260,6 +262,10 @@ message Presence {
   string block = 4;
   // False when it left.
   bool online = 5;
+  // Its account's id. In an end-to-end encrypted graph the member list has its name.
+  string account = 6;
+  // The page and block, sealed under the graph's key, in an end-to-end encrypted graph.
+  bytes sealed = 7;
 }
 
 // === Enums === //

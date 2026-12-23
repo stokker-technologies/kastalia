@@ -87,6 +87,11 @@ pub enum Error {
     #[error("sign in again")]
     SignIn,
 
+    /// Someone's keys were replaced without their Recovery Phrase, so a person has to compare the new
+    /// ones with them first.
+    #[error("the keys of {0} changed without their Recovery Phrase; compare the new number with them in Share first")]
+    Unconfirmed(String),
+
     /// The host of a shared graph refused this device.
     #[error("the host refused: {0}")]
     Denied(String),

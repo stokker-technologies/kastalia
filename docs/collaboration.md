@@ -201,21 +201,9 @@ Links follow the permission model of
 
 ### Encrypted Graphs
 
-The server cannot hand out a key it does not have, so an encrypted graph's link carries the key
-material in the URL fragment, which browsers and the app never send to the server:
-
-1. Creating the link generates a random 256-bit secret. The creator's client derives a wrapping
-   key from it (HKDF), wraps the graph key with it, and uploads only the wrapped key, stored with
-   the link.
-2. Opening the link sends the link id to the server, which returns the wrapped key once the role,
-   sign-in and expiry checks pass. The client unwraps it with the secret from the fragment.
-3. The new device then registers its own X25519 key and gets the graph key wrapped for it, like
-   any device, so it no longer depends on the link.
-
-Anyone holding the full URL can read the graph while the link is live, so the sharing dialog says
-so. Revoking the link deletes the wrapped key and rotates the graph key (sync.md, "End-to-End
-Encryption"), so a saved copy of the URL stops working for anything written afterwards. Content
-the holder already downloaded cannot be taken back, as with any sharing.
+Built, and described in [Synchronization](sync.md#end-to-end-encryption): the link carries a secret in
+the URL fragment, and the graph's keys are sealed to it. Anyone with the link can read the graph while
+it is live, so the Share dialog says so.
 
 ## The Dokime Sync Engine
 

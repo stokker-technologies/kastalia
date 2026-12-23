@@ -24,9 +24,9 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
 use axum::serve::ListenerExt as _;
-use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
 use kastalia_mcp::AgentRoutes;
-use kastalia_protocol::server::v1::account_service_server::AccountServiceServer;
+use kastalia_protocol::server::v2::account_service_server::AccountServiceServer;
 use tokio::net::TcpListener;
 use tonic_web::GrpcWebLayer;
 
@@ -38,8 +38,17 @@ use crate::server::{Result, Server};
 
 /* === Constants === */
 
-/// How often a running server deletes the share codes that ran out of time.
+/// The version of the account and sync services this server speaks.
+pub(crate) const PROTOCOL: u32 = 2;
+
+/// How often a running server deletes what ran out of time.
 const DROP_EXPIRED_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/* === Structs === */
+
+/// The host a request was sent to, such as `notes.example.com:8443`.
+#[derive(Clone, Debug)]
+pub(crate) struct Host(pub String);
 
 /* === Implementations === */
 
@@ -47,9 +56,11 @@ impl Server {
     /// Every route the server answers.
     pub fn router(&self) -> Router {
         let info = serde_json::json!({
-            "name": self.config().name,
+            "identifier": self.config().identifier,
+            "label": self.config().name,
+            "description": self.config().description,
             "version": env!("CARGO_PKG_VERSION"),
-            "protocol": 1,
+            "protocol": PROTOCOL,
         });
         // gRPC-Web Wraps Only the Services: It Refuses Every Other HTTP/1 Request.
         let services = self
@@ -112,6 +123,10 @@ impl Server {
 /// Puts the session on a request with a live bearer token. Calls without
 /// one go through unchanged, so the services refuse what needs a session.
 async fn authenticate(State(server): State<Server>, mut request: Request, next: Next) -> Response {
+    let named = request.headers().get(HOST).and_then(|host| host.to_str().ok()).map(str::to_owned);
+    if let Some(host) = request.uri().authority().map(ToString::to_string).or(named) {
+        request.extensions_mut().insert(Host(host));
+    }
     let token = request
         .headers()
         .get(AUTHORIZATION)

@@ -82,7 +82,7 @@ def main() -> int:
         if info.get("name") != "Smoke Test":
             print(f"unexpected server info {info}", file=sys.stderr)
             return 1
-        invite = docker(*server, "invite", "--name", "Ana").stdout.strip()
+        invite = docker(*server, "invite").stdout.strip()
         if not re.fullmatch(r"[A-Z0-9]{5}-[A-Z0-9]{5}", invite):
             print(f"unexpected invite {invite!r}", file=sys.stderr)
             return 1

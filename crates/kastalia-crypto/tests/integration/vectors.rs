@@ -14,8 +14,9 @@
 
 // Third Party Imports
 use kastalia_crypto::blob::{self, BlobKey};
+use kastalia_crypto::phrase::RecoveryPhrase;
 use kastalia_crypto::unlock::{self, Params};
-use kastalia_crypto::{AccountKey, DeviceKey, GraphKey, Key, fingerprint};
+use kastalia_crypto::{AccountKey, DeviceKey, GraphKey, Key};
 use sha2::{Digest, Sha256};
 
 /* === Functions === */
@@ -32,19 +33,31 @@ fn graph() -> GraphKey {
 
 #[test]
 fn account_keys_from_a_seed() {
-    let account = AccountKey::from_seed(Key::from_bytes([1; 32]));
-    let public = account.public();
-    assert_eq!(hex(&public.exchange), "60171509db12797d9ddc6eec04e955893892377871dc4813b60ec1f2aad2da64");
-    assert_eq!(hex(&public.signing), "9e66941dc630cb61b77a69ebaed651561d5435ddce6401c3be62e6c0a1f6e868");
-    assert_eq!(fingerprint(&[&public.signing]), "43748 99371 53791 53352 41962 99224");
+    let public = AccountKey::from_seed(Key::from_bytes([1; 32])).public();
+    assert_eq!(public.to_bytes().len(), 3200);
+    assert_eq!(public.fingerprint().to_string(), "21088 66461 17752 97949 94578 10908");
 }
 
 #[test]
 fn device_key_from_a_seed() {
+    let device = DeviceKey::from_seed(Key::from_bytes([2; 32]));
+    assert_eq!(hex(&device.public().0), "55ca87002c94fef5b84f47ee1d82c0e8b1a13eef2812f428a994815bdc08ce3d");
     assert_eq!(
-        hex(&DeviceKey::from_seed(Key::from_bytes([2; 32])).public().0),
-        "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+        hex(&Sha256::digest(device.exchange().public().as_bytes())),
+        "2126d22407fe7310ae38962498dc3b39b0cec818935a464646b7b204849d18a2"
     );
+}
+
+#[test]
+fn phrase_keys_from_words() {
+    let phrase =
+        RecoveryPhrase::parse("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+    assert_eq!(phrase.on("server").signing().public().fingerprint().to_string(), "24730 78996 67396 86121 88864 63070");
+}
+
+#[test]
+fn graph_key_fingerprint() {
+    assert_eq!(graph().fingerprint().to_string(), "16499 64049 68080 94701 78986 70729");
 }
 
 #[test]

@@ -29,7 +29,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::setting::{SelectIndex, SettingGroup, SettingItem, SettingPage, SettingSection, Settings};
+use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage, SettingSection, Settings};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -55,9 +55,6 @@ const MARGIN: f32 = 48.;
 
 /// The width of the page list.
 const SIDEBAR_WIDTH: f32 = 200.;
-
-/// Where Security comes among the pages [`open`] lists.
-const SECURITY_PAGE: usize = 8;
 
 /* === Macros === */
 
@@ -234,17 +231,6 @@ impl Row {
 
 /* === Public Functions === */
 
-/// Opens the Settings dialog on its Security page.
-pub(crate) fn open_security(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
-    let Some(entity) = outliner.upgrade() else { return };
-    let state = entity.read(cx).settings_state.clone();
-    state.update(cx, |state, cx| {
-        state.set_query("", window, cx);
-        state.set_selected_index(SelectIndex { page_ix: SECURITY_PAGE, group_ix: None }, cx);
-    });
-    open(window, cx, outliner);
-}
-
 /// Opens the Settings dialog on the page it was last left on.
 pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
     #[cfg(any(feature = "whisper", feature = "translate-local"))]
@@ -254,10 +240,6 @@ pub fn open(window: &mut Window, cx: &mut App, outliner: WeakEntity<Outliner>) {
             owner.update(cx, |this, cx| this.refresh_models(cx)).ok();
         });
     }
-    let owner = outliner.clone();
-    cx.defer(move |cx| {
-        owner.update(cx, |this, cx| this.reload_security(cx)).ok();
-    });
     window.open_dialog(cx, move |dialog, window, cx| {
         let (viewport, rem) = (window.viewport_size(), window.rem_size());
         let width = ui(WIDTH).to_pixels(rem).min(viewport.width - px(MARGIN));
@@ -313,7 +295,7 @@ fn pages(entity: &Entity<Outliner>, window: &mut Window, cx: &mut App) -> [Setti
         crate::voice::settings_page(entity, cx),
         graphs(entity),
         crate::server_settings::settings_page(entity, cx),
-        crate::security::settings_page(entity, window, cx),
+        crate::security::settings_page(entity, cx),
         crate::plugins::settings_page(entity, window, cx),
         crate::updates::settings_page(entity, cx),
     ]

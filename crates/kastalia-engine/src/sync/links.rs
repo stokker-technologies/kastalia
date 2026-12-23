@@ -18,20 +18,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 // Third Party Imports
-use kastalia_protocol::server::v1::{self as server_pb, account_service_client::AccountServiceClient};
-use kastalia_transport::web::{ServerAddress, Transport};
+use kastalia_transport::web::ServerAddress;
 
 // Local Imports
 use super::PRINCIPAL;
+use super::account::Identity;
 use super::replica::{Replica, ReplicaOptions, Status};
-use super::sealed::{self, Identity};
+use super::sharing::Pin;
 use crate::error::{Error, Result};
 use crate::host::{Access, Host, Outcome};
-
-/* === Type Aliases === */
-
-/// A graph as a server lists it.
-pub type ServerGraph = server_pb::Graph;
 
 /* === Structs === */
 
@@ -93,6 +88,17 @@ impl Replica {
 
 /* === Public Functions === */
 
+/// What the graph at `database` remembers about its owner and members for the account `account` on
+/// `server`; `None` when it never synced there.
+pub fn pin_at(database: &Path, server: &str, account: &str) -> Result<Option<Pin>> {
+    Ok(kastalia_storage::Log::open(database)?.pin_for(server, account)?.and_then(|pin| Pin::from_bytes(&pin)))
+}
+
+/// How many changes of the graph at `database` the account `account` on `server` does not have yet.
+pub fn unsent(database: &Path, server: &str, account: &str) -> Result<i64> {
+    Ok(kastalia_storage::Log::open(database)?.pending_for(server, account)?)
+}
+
 /// Follows every one of `destinations` for the graph `host` owns, whose database is `database`. The
 /// answer has one entry per destination, `None` where this device is signed out. A graph this device
 /// hosts follows nobody, so its answer is empty.
@@ -130,23 +136,4 @@ pub async fn follow_all(host: &Host, database: &Path, destinations: &[Destinatio
         Some(Replica::start(host.clone(), options, &to.name))
     };
     Ok(destinations.iter().zip(links).zip(&addresses).map(follow).collect())
-}
-
-/// Every graph the signed-in account is on, following the server's pages.
-pub async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> std::result::Result<Vec<ServerGraph>, tonic::Status> {
-    let (mut graphs, mut page_token) = (Vec::new(), String::new());
-    loop {
-        let request = server_pb::ListGraphsRequest { page_size: 0, page_token };
-        let page = client.list_graphs(request).await?.into_inner();
-        graphs.extend(page.graphs);
-        if page.next_page_token.is_empty() {
-            return Ok(graphs);
-        }
-        page_token = page.next_page_token;
-    }
-}
-
-/// The graphs the account signed in at `server` is on.
-pub async fn graphs_on(server: &ServerAddress) -> Result<Vec<ServerGraph>> {
-    all_graphs(&mut sealed::account_client(server)?).await.map_err(sealed::status)
 }

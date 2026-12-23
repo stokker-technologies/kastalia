@@ -96,7 +96,7 @@ fn help_and_version_print_and_open_nothing() {
     let config = tempfile::tempdir().unwrap();
     let help = run(config.path(), &["--help"]);
     assert!(help.status.success());
-    for name in ["serve", "mcp", "export", "import", "graphs"] {
+    for name in ["serve", "mcp", "export", "auth", "import", "graphs"] {
         assert!(text(&help.stdout).contains(name), "{}", text(&help.stdout));
     }
     let version = run(config.path(), &["--version"]);
