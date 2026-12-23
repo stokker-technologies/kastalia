@@ -126,6 +126,30 @@ impl Theme {
             slots: slots.into_iter().map(|(slot, color)| (slot.into(), color.into())).collect(),
         }
     }
+
+    /// The colours for paper: the app's light theme on white in place of its tinted background.
+    pub fn print() -> Self {
+        Self::new([
+            ("N1", "#161616"),
+            ("N2", "#5B5A56"),
+            ("N3", "#94928B"),
+            ("N4", "#B9B8B3"),
+            ("N5", "#D4D3D0"),
+            ("N6", "#D9D4BE"),
+            ("N7", "#FFFFFF"),
+            ("B1", "#8F4128"),
+            ("B2", "#A56753"),
+            ("B3", "#C19789"),
+            ("B4", "#DDC6BF"),
+            ("B5", "#EBDDD8"),
+            ("B6", "#F4ECEA"),
+            ("AA2", "#8C6F3F"),
+            ("AA4", "#DDD4C5"),
+            ("AA5", "#EEE9E2"),
+            ("AB4", "#CECECC"),
+            ("AB5", "#E6E6E6"),
+        ])
+    }
 }
 
 impl Diagrams {

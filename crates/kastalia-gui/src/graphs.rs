@@ -539,7 +539,7 @@ fn describe_remote(remote: &Remote) -> String {
         Auth::Token if !remote.account.is_empty() => format!("Syncs with {} as {}", remote.host(), remote.who()),
         Auth::Invite if !remote.name.is_empty() => format!("Joined from {}", remote.name),
         Auth::Invite => "Joined from another PC".to_owned(),
-        _ => format!("Not signed in to {}. Sign in again with File > Add Server….", remote.host()),
+        _ => format!("Not signed in to {}. Sign in again with File > Add Server…", remote.host()),
     }
 }
 

@@ -56,6 +56,7 @@ trash = { workspace = true }
 # Async
 
 # Networking
+http = { workspace = true }
 
 # Storage
 keyring = { workspace = true }
@@ -101,6 +102,9 @@ tempfile = { workspace = true, default-features = true }
 # Testing
 
 # === Target Dependencies === #
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 # === Test Targets === #
 

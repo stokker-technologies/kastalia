@@ -49,7 +49,7 @@ kastalia-crypto = { workspace = true }
 kastalia-bibliography = { workspace = true }
 kastalia-domain = { workspace = true }
 kastalia-protocol = { workspace = true }
-kastalia-engine = { workspace = true }
+kastalia-engine = { workspace = true, features = ["export"] }
 kastalia-export = { workspace = true }
 kastalia-import = { workspace = true }
 kastalia-media = { workspace = true, optional = true }

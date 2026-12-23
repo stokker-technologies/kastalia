@@ -32,7 +32,7 @@ use crate::views::{
     parse_instant,
 };
 use kastalia::proto;
-use kastalia::{Client, Date, TaskStatus};
+use kastalia::{Client, Date, ExportFormat, ExportPagesRequest, TaskStatus};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -164,6 +164,19 @@ pub struct TagsArgs {
 pub struct PageArgs {
     /// The page's title, id or identifier.
     pub page: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExportArgs {
+    /// The pages' titles, ids or identifiers; every page, journals included, when left out.
+    #[serde(default)]
+    pub pages: Vec<String>,
+    /// Leave out the pages filed under them.
+    #[serde(default)]
+    pub without_child_pages: bool,
+    /// `pdf`, `pdf-a` or `markdown`; `pdf` when left out.
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -372,6 +385,16 @@ pub struct Appended {
 pub struct Changed {
     /// The node that changed.
     pub id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Exported {
+    /// The document, or the folder of Markdown files, on the computer this server runs on.
+    pub path: String,
+    /// The exported page's title, or how many pages there are.
+    pub title: String,
+    /// What did not print as it shows in the app.
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -633,6 +656,42 @@ impl GraphTools {
         let now = now_ms();
         Ok(Json(Tasks {
             tasks: blocks.into_iter().filter_map(|block| TaskView::of(block, now)).collect(),
+        }))
+    }
+
+    /// Exports pages as one PDF or PDF/A, or as Markdown, into a new temporary folder on the
+    /// computer this server runs on, and returns its path. Copy the result to where it should stay.
+    #[tool(annotations(read_only_hint = false, destructive_hint = false))]
+    async fn export_pages(&self, Parameters(args): Parameters<ExportArgs>) -> Answer<Exported> {
+        let (format, name) = match args.format.as_deref().unwrap_or("pdf") {
+            "pdf" => (ExportFormat::Pdf, "export.pdf"),
+            "pdf-a" => (ExportFormat::PdfA, "export.pdf"),
+            "markdown" => (ExportFormat::Markdown, "export"),
+            other => return Err(format!("no export format is named {other:?}; use pdf, pdf-a or markdown")),
+        };
+        let mut pages = Vec::with_capacity(args.pages.len());
+        for page in &args.pages {
+            pages.push(self.resolve(page).await?);
+        }
+        // Agents Never Name a Path: Through the App, That Would Let Them Overwrite the Person's Files.
+        let folder = tempfile::Builder::new().prefix("kastalia-export-").tempdir().map_err(|error| error.to_string())?;
+        let mut path = folder.path().join(name);
+        let request = ExportPagesRequest {
+            pages,
+            child_pages: !args.without_child_pages,
+            format: format.into(),
+        };
+        let summary = self.client()?.export(request, &path).await.map_err(fail)?;
+        if format == ExportFormat::Markdown && !summary.folder {
+            let document = path.with_extension("md");
+            std::fs::rename(&path, &document).map_err(|error| error.to_string())?;
+            path = document;
+        }
+        let _ = folder.keep();
+        Ok(Json(Exported {
+            path: path.display().to_string(),
+            title: summary.title,
+            problems: summary.problems,
         }))
     }
 }

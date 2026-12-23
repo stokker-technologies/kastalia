@@ -12,12 +12,13 @@
 /* === Modules === */
 
 pub mod error;
+pub mod policy;
 pub mod secrets;
 
 /* === Re-Exports === */
 
 pub use error::{Error, Result};
-pub use secrets::{Keychain, Saved, Secrets, Session};
+pub use secrets::{Keychain, Saved, Secrets, Session, identity_key};
 
 /* === Imports === */
 
@@ -50,6 +51,11 @@ pub struct Registry {
     #[serde(skip)]
     created: std::collections::BTreeSet<PathBuf>,
 
+    /// The databases the file listed when this program last read or wrote it, which tells a graph
+    /// another program added from one removed here.
+    #[serde(skip)]
+    listed: Listed,
+
     /// The graph a command uses when none is named, and the app opens when the last one is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
@@ -62,6 +68,10 @@ pub struct Registry {
     #[serde(default, rename = "server", skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<Server>,
 }
+
+/// Bookkeeping, so two lists with the same graphs are equal whenever they were read.
+#[derive(Clone, Debug, Default)]
+struct Listed(std::collections::BTreeSet<PathBuf>);
 
 /// A server account this device is signed in to. Its token lives in the keychain, never here.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -143,6 +153,14 @@ pub enum Auth {
 
 /* === Implementations === */
 
+impl PartialEq for Listed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Listed {}
+
 impl Registry {
     /// Reads the registry at `path`. A missing file is an empty registry; an unreadable one is moved
     /// aside, never overwritten, and the registry starts empty.
@@ -157,8 +175,11 @@ impl Registry {
             }
             Err(error) => return Err(error.into()),
         };
-        match toml::from_str(&text) {
-            Ok(registry) => Ok(Loaded { registry, set_aside: None }),
+        match toml::from_str::<Self>(&text) {
+            Ok(mut registry) => {
+                registry.listed = Listed(registry.graphs.iter().map(|graph| graph.path.clone()).collect());
+                Ok(Loaded { registry, set_aside: None })
+            }
             Err(error) => {
                 let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
                 let aside = path.with_extension(format!("unreadable-{stamp}.toml"));
@@ -181,6 +202,27 @@ impl Registry {
         std::fs::write(&temporary, toml::to_string_pretty(self)?)?;
         std::fs::rename(&temporary, path)?;
         Ok(())
+    }
+
+    /// Takes in the graphs another program added to the list at `path` since this one read it, such
+    /// as `kastalia export` while the app runs, so saving keeps them. Returns whether there were any.
+    pub fn adopt(&mut self, path: &Path) -> Result<bool> {
+        let file = match std::fs::read_to_string(path) {
+            // An Unreadable List Is Replaced by the Save That Follows, as Before.
+            Ok(text) => toml::from_str::<Self>(&text).unwrap_or_default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => return Err(error.into()),
+        };
+        let mut adopted = false;
+        for mut graph in file.graphs {
+            if !self.listed.0.contains(&graph.path) && self.find_path(&graph.path).is_none() {
+                graph.name = self.free_name(&graph.name);
+                self.graphs.push(graph);
+                adopted = true;
+            }
+        }
+        self.listed = Listed(self.graphs.iter().map(|graph| graph.path.clone()).collect());
+        Ok(adopted)
     }
 
     pub fn get(&self, name: &str) -> Option<&Graph> {
@@ -626,6 +668,61 @@ pub fn data_dir() -> PathBuf {
         .join("kastalia")
 }
 
+/// The Graph Library, where new graphs go: the folder the organization or the person chose, or
+/// `graphs` in the data folder.
+pub fn library_dir() -> PathBuf {
+    #[derive(Default, Deserialize)]
+    struct Settings {
+        library: Option<PathBuf>,
+    }
+    let chosen = policy::library().or_else(|| {
+        let text = std::fs::read_to_string(config_dir().join("settings.toml")).ok()?;
+        toml::from_str::<Settings>(&text).ok()?.library
+    });
+    chosen.unwrap_or_else(|| data_dir().join("graphs"))
+}
+
+/// Resolve a Windows shell folder independently of the caller's environment.
+#[cfg(windows)]
+pub fn known_folder(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: The Folder Id Is a Static GUID and `raw` Receives a Shell-Allocated, NUL-Terminated
+    // String, Read Up to Its NUL and Then Freed With CoTaskMemFree, as the Function Documents.
+    #[allow(unsafe_code)]
+    unsafe {
+        let result = SHGetKnownFolderPath(folder, 0, std::ptr::null_mut(), &mut raw);
+        let path = (result >= 0 && !raw.is_null()).then(|| {
+            let length = (0..).take_while(|index| *raw.add(*index) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, length)))
+        });
+        CoTaskMemFree(raw.cast());
+        path
+    }
+}
+
+/// Where drawn diagrams and other rebuildable files go: `KASTALIA_CACHE`, a `cache` folder in the
+/// data folder when `KASTALIA_DATA` or `KASTALIA_CONFIG` moved it, `%LOCALAPPDATA%\Kastalia\Cache`,
+/// or `$XDG_CACHE_HOME/kastalia`. Deleting it loses nothing.
+pub fn cache_dir() -> PathBuf {
+    if let Some(base) = std::env::var_os("KASTALIA_CACHE") {
+        return PathBuf::from(base);
+    }
+    if std::env::var_os("KASTALIA_DATA").is_some() || std::env::var_os("KASTALIA_CONFIG").is_some() {
+        return data_dir().join("cache");
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(base).join("Kastalia").join("Cache");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("kastalia")
+}
+
 /// A graph's name for a database opened by path: its folder's name for a `graph.db`, which lives in
 /// a folder of its own, or else the file's stem.
 pub fn name_for(path: &Path) -> String {
@@ -706,6 +803,30 @@ fn folder_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_keeps_graphs_another_program_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(FILE);
+        let mut app = Registry::default();
+        app.create_in("Notes", tmp.path()).unwrap();
+        app.create_in("Old", tmp.path()).unwrap();
+        assert!(!app.adopt(&path).unwrap(), "no list yet");
+        app.save(&path).unwrap();
+
+        // A Command Adds One While the App Has Its Own List in Memory.
+        let mut command = Registry::load(&path).unwrap().registry;
+        command.create_in("Team", tmp.path()).unwrap();
+        command.save(&path).unwrap();
+        app.remove("Old").unwrap();
+        assert!(app.adopt(&path).unwrap());
+        app.save(&path).unwrap();
+        let names = |registry: &Registry| registry.graphs.iter().map(|graph| graph.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&Registry::load(&path).unwrap().registry), ["Notes", "Team"], "the removed graph stays removed");
+        app.remove("Team").unwrap();
+        assert!(!app.adopt(&path).unwrap(), "a graph adopted once can be removed");
+        assert_eq!(names(&app), ["Notes"]);
+    }
 
     #[test]
     fn server_names_only_allocate_fresh_children() {

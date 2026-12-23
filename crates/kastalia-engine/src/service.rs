@@ -42,6 +42,10 @@ pub const PRINCIPAL_HEADER: &str = "x-kastalia-principal";
 /// The most changes one watch message carries.
 const WATCH_PAGE: usize = 1_000;
 
+/// The most of an exported file one message carries.
+#[cfg(feature = "export")]
+const EXPORT_CHUNK: usize = 256 * 1024;
+
 /// The longest principal a caller may name.
 const PRINCIPAL_LIMIT: usize = 128;
 
@@ -53,6 +57,7 @@ pub const MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
 /* === Type Aliases === */
 
 type CallResult<T> = Result<Response<T>, Status>;
+type Exported = Pin<Box<dyn Stream<Item = Result<pb::ExportPagesResponse, Status>> + Send>>;
 type Changes = Pin<Box<dyn Stream<Item = Result<pb::WatchChangesResponse, Status>> + Send>>;
 
 /* === Structs === */
@@ -112,6 +117,7 @@ impl GraphServer {
 #[tonic::async_trait]
 impl GraphService for GraphServer {
     type WatchChangesStream = Changes;
+    type ExportPagesStream = Exported;
 
     async fn get_graph(&self, request: Request<pb::GetGraphRequest>) -> CallResult<pb::GetGraphResponse> {
         self.call(&request, |graph| {
@@ -298,6 +304,34 @@ impl GraphService for GraphServer {
             Ok(pb::ReadFileResponse { data: graph.read_file(&file)? })
         })
         .await
+    }
+
+    #[cfg(feature = "export")]
+    async fn export_pages(&self, request: Request<pb::ExportPagesRequest>) -> CallResult<Self::ExportPagesStream> {
+        let principal = principal(&request)?;
+        if self.host.is_full() {
+            return Err(busy());
+        }
+        let request = export_request(request.get_ref()).map_err(status)?;
+        let host = self.host.clone();
+        let (sender, receiver) = tokio::sync::mpsc::channel(4);
+        let runtime = tokio::runtime::Handle::current();
+        // Drawing and Typesetting Block, So They Never Run on the Threads That Answer Other Calls.
+        tokio::task::spawn_blocking(move || {
+            let sent = match runtime.block_on(host.export(&principal, request)) {
+                Ok(export) => send_export(export, &sender),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = sent {
+                let _ = sender.blocking_send(Err(status(error)));
+            }
+        });
+        Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
+    }
+
+    #[cfg(not(feature = "export"))]
+    async fn export_pages(&self, _: Request<pb::ExportPagesRequest>) -> CallResult<Self::ExportPagesStream> {
+        Err(Status::unimplemented("this server cannot export pages"))
     }
 
     async fn list_changes(&self, request: Request<pb::ListChangesRequest>) -> CallResult<pb::ListChangesResponse> {
@@ -634,7 +668,7 @@ pub fn status(error: Error) -> Status {
     match error {
         Error::Missing { .. } | Error::NotFound { .. } => Status::not_found(message),
         Error::ReadOnly => Status::permission_denied(message),
-        Error::Refused(_) => Status::failed_precondition(message),
+        Error::Refused(_) | Error::Export(_) => Status::failed_precondition(message),
         Error::Invalid(_) => Status::invalid_argument(message),
         Error::Locked { .. } => Status::unavailable(message),
         Error::Blob(kastalia_blobs::Error::Missing(_)) => Status::not_found(message),
@@ -643,6 +677,45 @@ pub fn status(error: Error) -> Status {
 }
 
 /* === Private Functions === */
+
+#[cfg(feature = "export")]
+fn export_request(request: &pb::ExportPagesRequest) -> crate::Result<crate::export::Request> {
+    use crate::export::Format;
+    Ok(crate::export::Request {
+        pages: request.pages.iter().map(|page| convert::id(page)).collect::<crate::Result<_>>()?,
+        child_pages: request.child_pages,
+        format: match request.format() {
+            pb::ExportFormat::Unspecified | pb::ExportFormat::Pdf => Format::Pdf,
+            pb::ExportFormat::PdfA => Format::PdfA,
+            pb::ExportFormat::Markdown => Format::Markdown,
+        },
+    })
+}
+
+/// Sends an export's summary and files, stopping when the caller has gone.
+#[cfg(feature = "export")]
+fn send_export(
+    export: crate::export::Export, sender: &tokio::sync::mpsc::Sender<Result<pb::ExportPagesResponse, Status>>,
+) -> crate::Result<()> {
+    use pb::export_pages_response::Part;
+    let send = |part| sender.blocking_send(Ok(pb::ExportPagesResponse { part: Some(part) })).is_ok();
+    let summary = pb::ExportSummary {
+        folder: export.folder,
+        title: export.title.clone(),
+        pages: u32::try_from(export.pages).unwrap_or(u32::MAX),
+        problems: export.problems.clone(),
+    };
+    if !send(Part::Summary(summary)) {
+        return Ok(());
+    }
+    for file in export.into_files() {
+        let (path, bytes) = file?;
+        if !send(Part::File(path)) || !bytes.chunks(EXPORT_CHUNK).all(|chunk| send(Part::Data(chunk.to_vec()))) {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
 
 fn busy() -> Status {
     Status::resource_exhausted("the graph is busy; try again shortly")

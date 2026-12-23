@@ -126,6 +126,7 @@ scope is per graph by construction. On the app's endpoint the scope belongs to t
 | `get_tagged` | read | Pages and blocks carrying a tag |
 | `list_tasks` | read | Tasks with status, priority, dates and logged time; open ones unless statuses are given |
 | `query` | read | Pages and blocks a query in Kastalia's query language selects (the one query blocks hold, see [queries](queries.md)), with a table's column values |
+| `export_pages` | read | Pages as a PDF, PDF/A or Markdown in a new temporary folder on the server's computer, and its path. Agents never name a path themselves, so one paired with the app cannot overwrite the person's files |
 | `create_page` | write | A page with a nested outline, as one undoable edit |
 | `append_blocks` | write | A nested outline at the end of a page, or of today's journal |
 | `insert_block` | write | One block under a parent at a position |

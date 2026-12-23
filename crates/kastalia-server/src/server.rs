@@ -295,6 +295,11 @@ impl Server {
         token
     }
 
+    /// Whether an app runs this server for its own device, rather than it standing on its own.
+    pub(crate) fn is_in_an_app(&self) -> bool {
+        self.shared.own_token.read().expect("own token lock").is_some()
+    }
+
     /// The app's own session, when `hash` is of the token [`Server::sign_in_app`] gave it.
     fn app_session(&self, hash: &str) -> Result<Option<Session>> {
         if self.shared.own_token.read().expect("own token lock").as_deref() != Some(hash) {

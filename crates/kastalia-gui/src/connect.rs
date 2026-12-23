@@ -30,7 +30,7 @@ use gpui_kit::*;
 use kastalia_engine::sync::sealed::{open_sign_in, seal_for_sign_in, sign_in_request};
 use kastalia_engine::sync::{Identity, ServerAddress, join_server_with_keys};
 use kastalia_protocol::server::v1::{self as pb, account_service_client::AccountServiceClient};
-use kastalia_registry::{Auth, Remote, Saved, Server};
+use kastalia_registry::{Auth, Remote, Saved, Server, identity_key};
 use kastalia_server::LibraryGraph;
 use kastalia_transport::web::{TUNNEL, Transport, server_transport};
 use std::sync::Arc;
@@ -291,13 +291,13 @@ impl Outliner {
     /// This device's keys for `account` on `url`, when it has made them.
     pub(crate) fn stored_identity(&self, url: &str, account: &str) -> Option<Arc<Identity>> {
         let stored = self.secrets.get(&identity_key(url, account))?;
-        Identity::from_bytes(&unhex(&stored)?).ok().map(Arc::new)
+        Identity::from_text(&stored).ok().map(Arc::new)
     }
 
     /// Keeps `identity` as this device's keys for `account` on `url`.
     pub(crate) fn store_identity(&self, url: &str, account: &str, identity: &Identity) -> Result<(), String> {
         self.secrets
-            .set(&identity_key(url, account), &hex(&identity.to_bytes()))
+            .set(&identity_key(url, account), &identity.to_text())
             .map(drop)
             .map_err(|error| format!("Cannot keep the encryption key: {error}"))
     }
@@ -780,6 +780,7 @@ impl Outliner {
     /// here if it had been stopped.
     fn server_open_graph(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.server.session.clone() else { return };
+        self.adopt_graphs();
         if let Some(local) = self.registry.synced(&session.url, &session.account, &id, &name).map(|graph| graph.name.clone()) {
             window.close_dialog(cx);
             return self.switch_graph(&local, window, cx);
@@ -1166,11 +1167,6 @@ pub(crate) fn accounts(url: &str, token: &str) -> Result<AccountServiceClient<Tr
     Ok(AccountServiceClient::with_origin(transport, origin))
 }
 
-/// The keychain entry that holds this device's account and device keys for an account.
-fn identity_key(url: &str, account: &str) -> String {
-    format!("identity|{url}|{account}")
-}
-
 fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<ServerSession, String> {
     let account = signed_in.account.ok_or("The server named no account.")?;
     Ok(ServerSession {
@@ -1182,20 +1178,11 @@ fn session(url: String, server: String, signed_in: pb::SignedIn) -> Result<Serve
     })
 }
 
-/// Every graph of the signed-in account, following the server's pages.
+/// Every graph of the signed-in account.
 pub(crate) async fn all_graphs(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Graph>, String> {
-    let (mut graphs, mut page_token) = (Vec::new(), String::new());
-    loop {
-        let page = client.list_graphs(pb::ListGraphsRequest { page_size: 0, page_token }).await.map_err(status)?.into_inner();
-        graphs.extend(page.graphs);
-        if page.next_page_token.is_empty() {
-            return Ok(graphs);
-        }
-        page_token = page.next_page_token;
-    }
+    kastalia_engine::sync::all_graphs(client).await.map_err(status)
 }
 
-/// Every signed-in device of the account, following the server's pages.
 /// The graphs on the server, among those this account is on, that `account` holds keys for.
 pub(crate) async fn graphs_with(client: &mut AccountServiceClient<Transport>, account: &str) -> Result<Vec<String>, String> {
     let mut with = Vec::new();
@@ -1232,6 +1219,7 @@ pub(crate) async fn rotate_keys(url: &str, token: &str, identity: &Identity, gra
     }
 }
 
+/// Every signed-in device of the account, following the server's pages.
 pub(crate) async fn all_devices(client: &mut AccountServiceClient<Transport>) -> Result<Vec<pb::Device>, String> {
     let (mut devices, mut page_token) = (Vec::new(), String::new());
     loop {

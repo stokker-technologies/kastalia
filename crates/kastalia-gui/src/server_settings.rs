@@ -137,8 +137,6 @@ enum Listing {
     Failed(String),
 }
 
-/* === Traits === */
-
 /* === Implementations === */
 
 impl Kind {
@@ -385,9 +383,15 @@ impl Outliner {
         cx.notify();
     }
 
-    /// Forgets the shown list, so the page loads it again.
-    fn reload_server_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Forgets the loaded list, so the page loads it when it is next shown, such as after a share link
+    /// was made.
+    pub(crate) fn forget_server_list(&mut self) {
         self.server_settings.loaded = None;
+    }
+
+    /// Loads the shown list again.
+    fn reload_server_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_server_list();
         self.load_server_list(window, cx);
     }
 
@@ -670,7 +674,7 @@ fn directory(entity: &Entity<Outliner>) -> SettingItem {
                     outliner
                         .update(cx, |this, cx| {
                             this.server_settings.kind = Kind::ALL[(*index).min(Kind::ALL.len() - 1)];
-                            this.load_server_list(window, cx);
+                            this.reload_server_list(window, cx);
                         })
                         .ok();
                 })
@@ -827,13 +831,13 @@ fn plural(count: u64, unit: &str) -> String {
     format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
-/// How long after `now` the moment `then` comes, both in seconds since the Unix epoch.
+/// How long after `now` the moment `then` comes, to the nearest unit, both in seconds since the Unix epoch.
 fn until(now: u64, then: u64) -> String {
     match then.saturating_sub(now) {
         0 => "now".to_owned(),
         seconds if seconds < 60 * 60 => format!("in {}", plural(seconds.div_ceil(60), "minute")),
-        seconds if seconds < 24 * 60 * 60 => format!("in {}", plural(seconds / (60 * 60), "hour")),
-        seconds => format!("in {}", plural(seconds / (24 * 60 * 60), "day")),
+        seconds if seconds < 24 * 60 * 60 => format!("in {}", plural((seconds + 30 * 60) / (60 * 60), "hour")),
+        seconds => format!("in {}", plural((seconds + 12 * 60 * 60) / (24 * 60 * 60), "day")),
     }
 }
 
@@ -879,5 +883,6 @@ mod tests {
         assert_eq!(until(0, 30), "in 1 minute");
         assert_eq!(until(0, 3 * 3_600), "in 3 hours");
         assert_eq!(until(0, 7 * 86_400), "in 7 days");
+        assert_eq!(until(60, 7 * 86_400), "in 7 days", "a link made a minute ago still has a week");
     }
 }

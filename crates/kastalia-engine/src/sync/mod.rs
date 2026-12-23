@@ -19,6 +19,7 @@
 /* === Modules === */
 
 pub mod convert;
+pub mod links;
 pub mod replica;
 pub mod sealed;
 pub mod service;
@@ -27,6 +28,7 @@ pub mod service;
 
 pub use kastalia_storage::Role;
 pub use kastalia_transport::web::ServerAddress;
+pub use links::{Destination, ServerGraph, all_graphs, follow_all, graphs_on};
 pub use replica::{
     FollowState, Joined, Replica, ReplicaOptions, Stats, Status, follow_state, join_server, join_server_with_keys, publishable,
     publishable_at, set_follow_state,

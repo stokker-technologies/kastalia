@@ -7,15 +7,11 @@
  * ***
  */
 
-// Exporting pages to PDF, PDF/A-2b or Markdown through `kastalia-export`. Markdown writes one
-// page as a file, or several as a folder Logseq and Obsidian open (see `kastalia_export::markdown`). A graph has no single document
-// to print, so File > Export > Page as PDF… and the page menu's Export as PDF… open the Export PDF
-// dialog. It lists the pages as their tree, then the journals, with the open page and the pages
-// filed under it ticked; ticking a page ticks its branch. The ticked pages export as one PDF in
-// tree order, each page's children after it. The dialog also picks the format, then asks where
-// to save; the template is the Typst folder's `template.typ` (see `typst_folder`). D2 diagrams are drawn by the diagram workers first, in the light theme with their labels
-// outlined, because D2 must never run in the app's process. The PDF is
-// compiled in a worker too.
+// The Export dialog. A graph has no single document to print, so File > Export > Page as PDF… and the
+// page menu's Export as PDF… open it on the pages as their tree, then the journals, with the open page
+// and the pages filed under it ticked; ticking a page ticks its branch. It also picks the format, then
+// asks where to save. The export itself is `kastalia_engine::export`, the same call the command line,
+// the SDKs and agents make; the PDF's template is the Typst folder's `template.typ`.
 
 /* === Modules === */
 
@@ -25,7 +21,7 @@
 
 // Standard Library Imports
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 // Third Party Imports
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -39,10 +35,12 @@ use crate::app::{Outliner, Route};
 use crate::components::{h_stack, icon, label, page_name, v_stack};
 use crate::derived::PageRow;
 use crate::system;
-use crate::theme::{Palette, ui};
+use crate::theme::ui;
 use kastalia_domain::NodeId;
 use kastalia_domain::namespace::Hierarchy;
-use kastalia_export::{Diagram, Diagrams, Exporter, Prepared, Standard};
+pub use kastalia_engine::export::Format;
+use kastalia_engine::export::{Request, branch};
+use kastalia_runtime::LOCAL;
 
 /* === Constants === */
 
@@ -77,14 +75,6 @@ pub struct ExportForm {
 }
 
 /* === Enums === */
-
-/// What the Export dialog writes: a PDF, a PDF/A-2b or Markdown files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Pdf,
-    PdfA,
-    Markdown,
-}
 
 /* === Traits === */
 
@@ -307,161 +297,57 @@ impl Outliner {
             .into_any_element()
     }
 
-    /// The ticked pages in tree order, then the ticked journals, each with its depth below the
-    /// other ticked pages.
-    fn exported_pages(&self) -> Vec<(NodeId, usize)> {
-        let hierarchy = self.derived.hierarchy(&self.workspace);
-        let journals: Vec<NodeId> = self.derived.pages(&self.workspace).iter().filter(|row| row.journal).map(|row| row.id).collect();
-        ordered(&hierarchy, &journals, &self.export.pages)
-    }
-
     /// Asks where to save the ticked pages, then exports them there. The file is named after the
     /// page the dialog opened on when it is ticked, otherwise after the first page.
     fn choose_export_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pages = self.exported_pages();
-        let Some(&(first, _)) = pages.first() else { return };
-        let named = self.export.focus.filter(|focus| self.export.pages.contains(focus)).unwrap_or(first);
+        let hierarchy = self.derived.hierarchy(&self.workspace);
+        let rows = self.derived.pages(&self.workspace);
+        let tree = hierarchy.rows(|_| true).into_iter().map(|(page, _)| page);
+        let journals = rows.iter().filter(|row| row.journal).map(|row| row.id);
+        let pages: Vec<NodeId> = tree.chain(journals).filter(|page| self.export.pages.contains(page)).collect();
+        let Some(&first) = pages.first() else { return };
+        let named = self.export.focus.filter(|focus| pages.contains(focus)).unwrap_or(first);
         let format = self.export.format;
         let title = self.workspace.read(|graph| graph.short_title(named));
         let name = match (format, pages.len()) {
-            (Format::Markdown, 1) => file_name(&title, format),
-            (Format::Markdown, _) => format!("{} (Markdown)", file_stem(&self.graph_name)),
+            (Format::Markdown, 2..) => format!("{} (Markdown)", file_stem(&self.graph_name)),
             _ => file_name(&title, format),
         };
+        let request = Request { pages, child_pages: false, format };
         // A Driven App Has No One to Answer the Save Dialog, So `KASTALIA_DRIVER_SAVE` Names the File.
         #[cfg(feature = "driver")]
         if let Some(path) = std::env::var_os("KASTALIA_DRIVER_SAVE").map(PathBuf::from) {
-            match format {
-                Format::Pdf => self.export_to(pages, Standard::Pdf, path, window, cx),
-                Format::PdfA => self.export_to(pages, Standard::PdfA, path, window, cx),
-                Format::Markdown => self.export_markdown(pages, path, window, cx),
-            }
-            return;
+            return self.export_to(request, path, window, cx);
         }
         let chosen = cx.prompt_for_new_path(&system::downloads(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = chosen.await else { return };
-            this.update_in(cx, |this, window, cx| match format {
-                Format::Pdf => this.export_to(pages, Standard::Pdf, path, window, cx),
-                Format::PdfA => this.export_to(pages, Standard::PdfA, path, window, cx),
-                Format::Markdown => this.export_markdown(pages, path, window, cx),
-            })
-            .ok();
+            this.update_in(cx, |this, window, cx| this.export_to(request, path, window, cx)).ok();
         })
         .detach();
     }
 
-    /// Writes `pages` as Markdown to `path`: one page as that file with an `assets` folder beside it,
-    /// several as a folder at `path` holding `pages`, `journals` and `assets`. Reading the graph runs
-    /// here, writing the files in the background.
-    fn export_markdown(&mut self, pages: Vec<(NodeId, usize)>, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
-        let (bundle, root) = match ids.as_slice() {
-            [page] => {
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Page.md".to_owned());
-                let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                (self.workspace.read(|graph| kastalia_export::markdown::page(graph, *page, &name)), root)
-            }
-            _ => (self.workspace.read(|graph| kastalia_export::markdown::folder(graph, &ids)), path.clone()),
-        };
-        let blobs = self.workspace.blob_store();
+    /// Exports to `path` in the background and closes the dialog, or says in it what went wrong.
+    fn export_to(&mut self, request: Request, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.service.as_ref().map(|service| service.host.clone()) else { return };
         self.export.busy = true;
         self.export.error = None;
         cx.notify();
-        let written = cx.background_spawn(async move { bundle.and_then(|bundle| bundle.write(&root, blobs.as_ref())) });
-        cx.spawn_in(window, async move |this, cx| {
-            let written = written.await;
-            this.update_in(cx, |this, window, cx| {
-                this.export.busy = false;
-                match written {
-                    Ok(count) => {
-                        window.close_dialog(cx);
-                        let what = if count == 1 { "1 page".to_owned() } else { format!("{count} pages") };
-                        this.inform(format!("Exported {what} as Markdown to {}.", path.display()));
-                    }
-                    Err(error) => this.export.error = Some(format!("Export failed: {error}")),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Draws the diagrams of `pages` in the workers, then typesets the PDF in the background,
-    /// writes it to `path` and closes the dialog. Only reading the graph and its files runs here.
-    fn export_to(&mut self, pages: Vec<(NodeId, usize)>, standard: Standard, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // The Files as They Are Now, So Snippets Are Checked With What the PDF Is Set With.
-        let project = match self.typst_project() {
-            Ok(project) => project,
-            Err(reason) => {
-                self.export.error = Some(format!("Export failed: {reason}"));
-                return cx.notify();
-            }
-        };
-        let ids: Vec<NodeId> = pages.iter().map(|(page, _)| *page).collect();
-        let (sources, snippet_sources) = self.workspace.read(|graph| {
-            (kastalia_export::document::diagram_sources_of(graph, &ids), kastalia_export::document::snippet_sources_of(graph, &ids))
+        let target = path.clone();
+        let exported = cx.background_spawn(async move {
+            let export = host.export(LOCAL, request).await?;
+            let said = (export.title.clone(), export.problems.join(" "));
+            export.write(&target)?;
+            Ok::<_, kastalia_engine::Error>(said)
         });
-        let service = self.diagrams.service();
-        let typst = self.snippets.service();
-        let theme = crate::diagram::theme(&paper());
-        self.export.busy = true;
-        self.export.error = None;
-        cx.notify();
-        // The First Page's Own Choice Sets the Whole Document.
-        let template = ids.first().and_then(|page| self.page_export_template(*page));
-        let checked = project.clone();
-        let exported = self.workspace.path().map(Path::to_path_buf);
-        let drawing =
-            cx.background_spawn(
-                async move { (draw_diagrams(&service, &sources, &theme), check_snippets(&typst, &checked, snippet_sources)) },
-            );
         cx.spawn_in(window, async move |this, cx| {
-            let ((diagrams, undrawn), snippets) = drawing.await;
-            let Ok(Some((prepared, title))) = this.update(cx, |this, cx| {
-                // Another Graph Opened Meanwhile Has Other Pages, or a Copy's Pages Under the Same Ids.
-                if this.workspace.path() != exported.as_deref() {
-                    this.export.busy = false;
-                    this.export.error = Some("Export stopped because another graph was opened.".into());
-                    cx.notify();
-                    return None;
-                }
-                let title = match pages.as_slice() {
-                    [(page, _)] => this.workspace.read(|graph| graph.display_title(*page)),
-                    pages => format!("{} pages", pages.len()),
-                };
-                // Only the Document Is Written Here; Its Images Are Read in the Background.
-                let prepared = this.workspace.read(|graph| Prepared::without_images(graph, &pages, &diagrams, &snippets));
-                Some((prepared.map(|prepared| (prepared, this.workspace.blob_store())), title))
-            }) else {
-                return;
-            };
-            let target = path.clone();
-            let written: Result<Vec<String>, String> = cx
-                .background_spawn(async move {
-                    let (prepared, blobs) = prepared.map_err(|error| error.to_string())?;
-                    let prepared = prepared.read_images(blobs.as_ref());
-                    let pdf = Exporter::new().export_project_with_report(&prepared, &project, template.as_deref(), standard);
-                    let pdf = pdf.map_err(|error| error.to_string())?;
-                    std::fs::write(&target, &pdf.bytes).map_err(|error| error.to_string())?;
-                    Ok(pdf.problems)
-                })
-                .await;
+            let exported = exported.await;
             this.update_in(cx, |this, window, cx| {
                 this.export.busy = false;
-                match written {
-                    Ok(problems) => {
+                match exported {
+                    Ok((title, problems)) => {
                         window.close_dialog(cx);
-                        let mut note = match undrawn {
-                            0 => String::new(),
-                            1 => " One diagram could not be drawn and is printed as its source.".to_owned(),
-                            count => format!(" {count} diagrams could not be drawn and are printed as their source."),
-                        };
-                        if !problems.is_empty() {
-                            note.push_str(&format!(" {}", problems.join(" ")));
-                        }
-                        this.inform(format!("Exported {title} to {}.{note}", path.display()));
+                        this.inform(format!("Exported {title} to {}. {problems}", path.display()).trim_end().to_owned());
                     }
                     Err(error) => this.export.error = Some(format!("Export failed: {error}")),
                 }
@@ -494,15 +380,6 @@ impl Outliner {
 
 /* === Private Functions === */
 
-/// The light palette on white paper: diagrams print in the light theme's colours, with a white
-/// background in place of the app's tinted one.
-fn paper() -> Palette {
-    Palette {
-        ground: hsla(0., 0., 1., 1.),
-        ..Palette::light()
-    }
-}
-
 /// The dialog's page list. Without a query: the named pages as their tree, every branch open, then
 /// the journals. With one: every page whose full title holds it, ignoring case, flat.
 fn listed<'a>(pages: &'a [PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<Listed<'a>> {
@@ -524,20 +401,6 @@ fn listed<'a>(pages: &'a [PageRow], hierarchy: &Hierarchy, query: &str) -> Vec<L
     tree.chain(journals).collect()
 }
 
-/// `page` and every page filed under it, `page` first.
-fn branch(hierarchy: &Hierarchy, page: NodeId) -> Vec<NodeId> {
-    let mut out = Vec::new();
-    let mut stack = vec![page];
-    while let Some(next) = stack.pop() {
-        if out.contains(&next) {
-            continue;
-        }
-        out.push(next);
-        stack.extend(hierarchy.children_of(next).iter().rev());
-    }
-    out
-}
-
 /// Ticks `page` and its branch, or unticks them when `page` is ticked.
 fn toggle(pages: &mut HashSet<NodeId>, hierarchy: &Hierarchy, page: NodeId) {
     let ticked = pages.contains(&page);
@@ -550,86 +413,8 @@ fn toggle(pages: &mut HashSet<NodeId>, hierarchy: &Hierarchy, page: NodeId) {
     }
 }
 
-/// The ticked pages in tree order, then the ticked `journals`, each with the number of ticked
-/// pages above it in the tree: 0 for a page whose parent is not exported.
-fn ordered(hierarchy: &Hierarchy, journals: &[NodeId], ticked: &HashSet<NodeId>) -> Vec<(NodeId, usize)> {
-    let mut out = Vec::new();
-    // Each Entry Carries How Many Ticked Pages Sit Above It.
-    let mut stack: Vec<(NodeId, usize)> = hierarchy.roots.iter().rev().map(|root| (*root, 0)).collect();
-    let mut seen = HashSet::new();
-    while let Some((page, above)) = stack.pop() {
-        if !seen.insert(page) {
-            continue;
-        }
-        let chosen = ticked.contains(&page);
-        if chosen {
-            out.push((page, above));
-        }
-        let below = above + usize::from(chosen);
-        stack.extend(hierarchy.children_of(page).iter().rev().map(|child| (*child, below)));
-    }
-    out.extend(journals.iter().filter(|journal| ticked.contains(journal)).map(|journal| (*journal, 0)));
-    out
-}
-
 fn blocks(count: usize) -> String {
     if count == 1 { "1 block".to_owned() } else { format!("{count} blocks") }
-}
-
-/// Draws each D2 source through the workers for print, with labels outlined, one worker per core;
-/// a source that does not draw is left out, to be printed as code, and counted.
-/// The Typst snippets among `sources` that typeset in the sandbox within its limits, so the export
-/// may run them; the rest print as their source.
-fn check_snippets(
-    service: &kastalia_math::snippet::Snippets, project: &kastalia_typst::Project, sources: Vec<String>,
-) -> kastalia_export::Snippets {
-    sources
-        .into_iter()
-        .filter(|source| {
-            let request = kastalia_math::snippet::Request {
-                source: source.clone(),
-                size: crate::theme::TEXT_SIZE,
-                scale: 1.,
-                ink: [0, 0, 0, 255],
-            };
-            let typeset = service.get(crate::snippet::job(&request, project)).is_ok();
-            if !typeset {
-                tracing::warn!(%source, "a Typst snippet does not typeset, so the export prints its source");
-            }
-            typeset
-        })
-        .collect()
-}
-
-fn draw_diagrams(service: &kastalia_diagram::Diagrams, sources: &[String], theme: &kastalia_diagram::Theme) -> (Diagrams, usize) {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let drawn: Vec<_> = std::thread::scope(|scope| {
-        let lanes: Vec<_> = (0..cores.min(sources.len()))
-            .map(|lane| {
-                scope.spawn(move || {
-                    sources
-                        .iter()
-                        .skip(lane)
-                        .step_by(cores)
-                        .map(|source| (source, service.svg(source, theme).and_then(|svg| kastalia_diagram::outlined(&svg))))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        lanes.into_iter().flat_map(|lane| lane.join().unwrap_or_default()).collect()
-    });
-    let mut diagrams = Diagrams::new();
-    for (source, result) in drawn {
-        match result {
-            Ok((svg, width)) => {
-                diagrams.insert(source.clone(), Diagram { svg, width });
-            }
-            Err(error) => tracing::warn!(%error, "cannot draw a diagram for export"),
-        }
-    }
-    // The Sources Are Distinct, So Any Not Drawn Failed, Including Those of a Lane That Panicked.
-    let undrawn = sources.len() - diagrams.len();
-    (diagrams, undrawn)
 }
 
 /// A file name for `title`: its characters that file systems refuse replaced, then the format's
@@ -710,19 +495,15 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn ticking_a_page_ticks_its_branch_and_exports_follow_the_tree() {
-        let (graph, rows, [projects, acme, q1, beta, rust]) = tree();
+    fn ticking_a_page_ticks_its_branch() {
+        let (graph, _, [projects, acme, q1, beta, _]) = tree();
         let hierarchy = graph.hierarchy();
-        let journal = rows.last().unwrap().id;
         let mut ticked: HashSet<NodeId> = branch(&hierarchy, acme).into_iter().collect();
         assert_eq!(ticked, HashSet::from([acme, q1]));
-        assert_eq!(ordered(&hierarchy, &[journal], &ticked), [(acme, 0), (q1, 1)]);
         toggle(&mut ticked, &hierarchy, projects);
-        ticked.insert(rust);
-        ticked.insert(journal);
-        assert_eq!(ordered(&hierarchy, &[journal], &ticked), [(projects, 0), (acme, 1), (q1, 2), (beta, 1), (rust, 0), (journal, 0)]);
+        assert_eq!(ticked, HashSet::from([projects, acme, q1, beta]));
         toggle(&mut ticked, &hierarchy, acme);
-        assert_eq!(ordered(&hierarchy, &[journal], &ticked), [(projects, 0), (beta, 1), (rust, 0), (journal, 0)]);
+        assert_eq!(ticked, HashSet::from([projects, beta]));
     }
 
     #[::core::prelude::v1::test]

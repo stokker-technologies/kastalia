@@ -272,7 +272,12 @@ fn page_text(graph: &Graph, page: NodeId, up: &str, referenced: &Referenced, ass
         }
         out.push_str("---\n\n");
     }
-    let blocks: Vec<TextBlock> = node.children.iter().filter_map(|child| block(graph, *child, up, referenced, assets)).collect();
+    let mut blocks: Vec<TextBlock> = node.children.iter().filter_map(|child| block(graph, *child, up, referenced, assets)).collect();
+    // Files Attached to the Page Itself, as Scripts May Do, Follow Its Blocks.
+    blocks.extend(file_block::loose(node).iter().map(|file| TextBlock {
+        content: file_link(file, up, assets),
+        ..TextBlock::default()
+    }));
     match kastalia_domain::layout::is_document(node) {
         true => paragraphs(&blocks, &mut out),
         false => out.push_str(&outline::write(&blocks)),
@@ -720,6 +725,23 @@ mod tests {
              \x20 - child\n"
         );
         assert_eq!(bundle.assets, vec![(PathBuf::from("assets/My Shot.png"), "ab".repeat(32))]);
+    }
+
+    #[test]
+    fn a_file_attached_to_the_page_follows_its_blocks() {
+        let mut graph = Graph::default();
+        let mut maps = Node::page("Maps", None);
+        maps.files.push(File {
+            hash: "ab".repeat(32),
+            name: "map.txt".into(),
+            mime: "text/plain".into(),
+            ..File::default()
+        });
+        let page = add(&mut graph, maps);
+        add(&mut graph, Node::block(page, "Sail home"));
+        let bundle = super::page(&graph, page, "Maps.md").unwrap();
+        assert_eq!(bundle.files[0].1, "---\ntitle: Maps\n---\n\n- Sail home\n- [map.txt](assets/map.txt)\n");
+        assert_eq!(bundle.assets, vec![(PathBuf::from("assets/map.txt"), "ab".repeat(32))]);
     }
 
     #[test]

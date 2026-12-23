@@ -68,7 +68,7 @@ tonic = { workspace = true, features = ["channel", "codegen"] }
 
 [dev-dependencies]
 # Local
-kastalia-engine = { workspace = true }
+kastalia-engine = { workspace = true, features = ["export"] }
 kastalia-server = { workspace = true }
 
 # Git

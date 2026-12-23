@@ -21,6 +21,7 @@
 
 // Standard Library Imports
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 // Third Party Imports
 
@@ -89,7 +90,7 @@ struct Moment {
 struct Reader {
     store: Store,
     index: Index,
-    blobs: Box<dyn BlobStore>,
+    blobs: Arc<dyn BlobStore>,
     version: i64,
     path: PathBuf,
 }
@@ -161,7 +162,7 @@ impl OpenOptions {
                 let store = Store::open_read_only(&database)?;
                 let index = Index::build(store.graph());
                 let version = store.data_version()?;
-                let blobs: Box<dyn BlobStore> = Box::new(Folder::open_read_only(files_folder(&database))?);
+                let blobs: Arc<dyn BlobStore> = Arc::new(Folder::open_read_only(files_folder(&database))?);
                 Inner::Reader(Reader {
                     store,
                     index,
@@ -927,6 +928,22 @@ impl<'w> Graph<'w> {
                 let (index, store) = (workspace.index(), workspace.store());
                 workspace.read(|graph| read(&View { graph, store, index }))
             }
+            (_, None) => unreachable!("only a reader has no workspace"),
+        }
+    }
+
+    /// Reads the whole graph, for an export.
+    #[cfg(feature = "export")]
+    pub(crate) fn model<R>(&self, read: impl FnOnce(&Model) -> R) -> R {
+        self.view(|view| read(view.graph))
+    }
+
+    /// The attached files' store, to read from off the graph's thread.
+    #[cfg(feature = "export")]
+    pub(crate) fn blob_store(&self) -> Arc<dyn BlobStore> {
+        match (&self.inner, self.workspace()) {
+            (Inner::Reader(reader), _) => Arc::clone(&reader.blobs),
+            (_, Some(workspace)) => workspace.blob_store(),
             (_, None) => unreachable!("only a reader has no workspace"),
         }
     }

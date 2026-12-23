@@ -22,7 +22,8 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 // Local Imports
-use kastalia::{Client, Error, Outline, Position, Value, properties, proto};
+use kastalia::{Client, Error, ExportFormat, ExportPagesRequest, Outline, Position, Value, properties, proto};
+use kastalia_engine::export::Exporter;
 use kastalia_engine::{Access, Graph, Host};
 use kastalia_server::{GraphOptions, Serving, serve_graph};
 
@@ -49,6 +50,8 @@ impl Served {
         let graph = Graph::options().read_only(read_only).open(folder.path()).unwrap();
         let database = graph.path().unwrap().to_owned();
         let (host, _thread) = Host::spawn(graph).unwrap();
+        // No Test Here Typesets, So the Program Named for the Workers Never Starts.
+        let host = host.exporting(Exporter::new(Path::new("unused"), None, None));
         let server = serve_graph(host, Some(&database), GraphOptions::default()).unwrap();
         Self { folder, server: Some(server) }
     }
@@ -237,6 +240,36 @@ async fn attachments_round_trip() {
     assert!(tree.blocks.iter().all(|block| block.files.is_empty()));
     graph.detach(&page, &file.id).await.unwrap();
     assert!(graph.undo().await.unwrap(), "the detach is undone");
+}
+
+#[tokio::test]
+async fn pages_export_to_files() {
+    let served = Served::start(false);
+    let mut graph = served.client("agent:test").await;
+    let plans = graph.create_page("Plans", &["Sail home".into()]).await.unwrap();
+    graph.create_page("Plans/Crew", &["Eurylochus".into()]).await.unwrap();
+    graph.attach(&plans, "map.txt", vec![7; 600_000]).await.unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let request = |pages: &[&String], child_pages| ExportPagesRequest {
+        pages: pages.iter().map(|page| page.to_string()).collect(),
+        child_pages,
+        format: ExportFormat::Markdown.into(),
+    };
+
+    let alone = graph.export(request(&[&plans], false), out.path().join("Plans.md")).await.unwrap();
+    assert_eq!((alone.folder, alone.title.as_str(), alone.pages), (false, "Plans", 1));
+    assert!(std::fs::read_to_string(out.path().join("Plans.md")).unwrap().contains("Sail home"));
+    assert_eq!(std::fs::read(out.path().join("assets/map.txt")).unwrap(), vec![7; 600_000], "a file longer than one message arrives whole");
+
+    let all = graph.export(request(&[], false), out.path().join("all")).await.unwrap();
+    let branch = graph.export(request(&[&plans], true), out.path().join("branch")).await.unwrap();
+    assert!(all.folder && all.pages == 2 && branch.pages == 2);
+    assert!(out.path().join("branch/pages/Plans/Crew.md").is_file());
+
+    let missing = "01890a5d-ac96-774b-bcce-b302099a8057".to_owned();
+    let error = graph.export(request(&[&missing], false), out.path().join("missing.md")).await.unwrap_err();
+    assert_eq!(error.code(), Some(kastalia::Code::NotFound));
+    assert!(!out.path().join("missing.md").exists());
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ uv add "kastalia @ git+https://github.com/stokker-technologies/kastalia@dev#subd
 
 ## Quick Start
 
-Open your graph in the app, then run:
+With the app installed, run:
 
 ```python
 import kastalia
@@ -29,10 +29,15 @@ with kastalia.connect() as graph:
 
 | | |
 | --- | --- |
-| `kastalia.connect()` | The graph open in the app |
-| `kastalia.connect("Research")` | A graph by its name in the app |
-| `kastalia.connect("path/to/graph")` | A graph by its folder, open in the app or served by `kastalia serve` |
+| `kastalia.connect()` | The graph open in the app, or else the default graph |
+| `kastalia.connect("Research")` | A graph by its name, in the app or on a server this device is signed in to |
+| `kastalia.connect("path/to/graph")` | A graph by its folder |
 | `kastalia.connect(url=..., token=...)` | A server directly |
+
+A graph the app has open is reached through the app. For any other, `connect` starts `kastalia serve`
+and stops it when you close the graph or the script ends; the app cannot open that graph meanwhile.
+`start=False` never starts one. The `kastalia` command is the one on your `PATH` or the installed app's;
+`KASTALIA_PROGRAM` names another.
 
 `principal="agent:notes"` names your script in the graph's history. Each principal has its own undo:
 `graph.undo()` never takes back what you or another script did.
@@ -49,6 +54,14 @@ with kastalia.connect() as graph:
 | `graph.search("odyssey")` | Pages and blocks by text |
 | `graph.query("table title, rating from #book sort rating desc")` | Rows from the app's [query language](https://github.com/stokker-technologies/kastalia/blob/dev/docs/queries.md), read as `row["title"]` |
 | `graph.get(hit)` | The page or block that an id, search hit, query row or change is about |
+
+## Export
+
+| | |
+| --- | --- |
+| `graph.export("Plans.pdf", "Plans")` | A page and the pages filed under it, as one PDF |
+| `graph.export("notes")` | The whole graph as a folder of Markdown files |
+| `graph.export("notes.pdf", format="pdf-a")` | The whole graph as PDF/A, for archiving |
 
 ## Read and Edit
 

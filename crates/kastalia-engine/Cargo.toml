@@ -22,22 +22,33 @@ publish.workspace = true
 
 # === Features === #
 
+[features]
+# Exporting pages, which brings in Typst and D2. Off where no graph is readable, such as the sync server's image.
+export = ["dep:kastalia-diagram", "dep:kastalia-export", "dep:kastalia-math", "dep:kastalia-typst", "dep:tracing"]
+
 # === Dependencies === #
 
 [dependencies]
 # Local
 kastalia-blobs = { workspace = true }
 kastalia-crypto = { workspace = true }
+kastalia-diagram = { workspace = true, optional = true }
 kastalia-domain = { workspace = true }
+kastalia-export = { workspace = true, optional = true }
+kastalia-math = { workspace = true, optional = true }
 kastalia-protocol = { workspace = true }
 kastalia-runtime = { workspace = true }
 kastalia-storage = { workspace = true }
 kastalia-transport = { workspace = true }
+kastalia-typst = { workspace = true, optional = true }
 
 # Git
 
 # Error Handling
 thiserror = { workspace = true, default-features = true }
+
+# Logging
+tracing = { workspace = true, optional = true }
 
 # Utilities
 time = { workspace = true }

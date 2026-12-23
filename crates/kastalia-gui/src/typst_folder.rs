@@ -238,8 +238,7 @@ impl Outliner {
         cx.notify();
     }
 
-    /// The files to typeset a PDF with, or why they are not known: a PDF must not quietly lose its
-    /// template because the folder is still being read or cannot be.
+    /// The files as they are now, or why they are not known: the folder may still be read, or cannot be.
     pub(crate) fn typst_project(&self) -> Result<Arc<Project>, String> {
         let followed = self.graph_typst_folder().is_some() && self.user_typst_folder().is_some();
         match (&self.typst.problem, self.typst.loaded || !followed) {

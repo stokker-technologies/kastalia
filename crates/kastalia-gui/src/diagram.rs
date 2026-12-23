@@ -305,6 +305,11 @@ mod tests {
         assert_eq!(light.slots["B1"], hex(Palette::light().link));
         assert_eq!(light.slots.len(), 18);
         assert!(light.slots.values().all(|color| color.len() == 7 && color.starts_with('#')));
+        let paper = Palette {
+            ground: hsla(0., 0., 1., 1.),
+            ..Palette::light()
+        };
+        assert_eq!(theme(&paper), Theme::print(), "exports print in the light theme's colours on white");
         assert_eq!(hex(mix(hsla(0., 0., 0., 1.), hsla(0., 0., 1., 1.), 0.5)), "#808080");
     }
 }

@@ -45,12 +45,25 @@ use kastalia_engine::service::{GraphServer, MESSAGE_LIMIT};
 /// The path every graph service call starts with.
 pub(crate) const PREFIX: &str = "/kastalia.graph.v1.GraphService/";
 
+/// What a call without a graph's token gets.
+const NO_TOKEN: &str = "a valid bearer token is required";
+
+/// What a device signed in to this server gets when it asks to read or export a graph here.
+const SEALED: &str = "this server keeps graphs encrypted and has no key to read them; do this on one of your devices, where \
+                      `kastalia export` fetches the graph and exports it";
+
 /* === Structs === */
 
 /// The attached graphs' services, by the hash of their token.
 #[derive(Clone, Default)]
 pub(crate) struct GraphRoutes {
     graphs: Arc<RwLock<HashMap<String, GraphServiceServer<GraphServer>>>>,
+}
+
+/// The graph service on the server's listener: each call goes to the graph its token names.
+#[derive(Clone)]
+pub(crate) struct GraphCalls {
+    server: Server,
 }
 
 /// A graph attached to the server's graph service; dropping it detaches the graph and removes its
@@ -98,12 +111,17 @@ impl GraphRoutes {
     }
 
     fn find(&self, request: &http::Request<Body>) -> Option<GraphServiceServer<GraphServer>> {
-        let token = request.headers().get(AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?.trim();
-        self.graphs.read().expect("graph routes lock").get(&secret::hash(token)).cloned()
+        self.graphs.read().expect("graph routes lock").get(&secret::hash(bearer(request)?)).cloned()
     }
 }
 
-impl tower::Service<http::Request<Body>> for GraphRoutes {
+impl GraphCalls {
+    pub(crate) fn new(server: Server) -> Self {
+        Self { server }
+    }
+}
+
+impl tower::Service<http::Request<Body>> for GraphCalls {
     type Response = http::Response<tonic::body::Body>;
     type Error = Infallible;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
@@ -113,10 +131,22 @@ impl tower::Service<http::Request<Body>> for GraphRoutes {
     }
 
     fn call(&mut self, request: http::Request<Body>) -> Self::Future {
-        match self.find(&request) {
-            Some(mut service) => Box::pin(async move { tower::Service::call(&mut service, request).await }),
-            None => Box::pin(async { Ok(tonic::Status::unauthenticated("a valid bearer token is required").into_http()) }),
+        if let Some(mut service) = self.server.graph_routes().find(&request) {
+            return Box::pin(async move { tower::Service::call(&mut service, request).await });
         }
+        let server = self.server.clone();
+        let token = bearer(&request).map(str::to_owned);
+        Box::pin(async move {
+            // Someone Signed In Here Is Told Why Their Graph Cannot Be Read, Not to Sign In Again.
+            let known = match token.filter(|_| !server.is_in_an_app()) {
+                Some(token) => {
+                    tokio::task::spawn_blocking(move || matches!(server.authenticate(&token), Ok(Some(_)))).await.unwrap_or(false)
+                }
+                None => false,
+            };
+            let refusal = if known { tonic::Status::failed_precondition(SEALED) } else { tonic::Status::unauthenticated(NO_TOKEN) };
+            Ok(refusal.into_http())
+        })
     }
 }
 
@@ -265,4 +295,10 @@ pub fn serve_graph(host: Host, database: Option<&Path>, options: GraphOptions) -
         shutdown: Some(shutdown),
         thread: Some(thread),
     })
+}
+
+/* === Private Functions === */
+
+fn bearer(request: &http::Request<Body>) -> Option<&str> {
+    Some(request.headers().get(AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?.trim())
 }

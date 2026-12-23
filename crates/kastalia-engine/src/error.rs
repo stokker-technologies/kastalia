@@ -76,6 +76,10 @@ pub enum Error {
     #[error(transparent)]
     Runtime(kastalia_runtime::Error),
 
+    /// Pages could not be exported, such as when the export template does not compile.
+    #[error("{0}")]
+    Export(String),
+
     /// Syncing with a shared graph's host failed, such as when it cannot be reached.
     #[error("sync: {0}")]
     Sync(String),

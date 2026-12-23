@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import os
 import tomllib
+import weakref
 from pathlib import Path
 
 from kastalia._errors import AuthenticationError, Error, NotServedError, UnavailableError
 from kastalia._graph import Graph
+from kastalia._serve import Server
 
 # === Public Exports === #
 
@@ -32,20 +34,29 @@ def connect(
     principal: str = "agent:sdk",
     url: str | None = None,
     token: str | None = None,
+    start: bool = True,
 ) -> Graph:
-    """Connect to a graph that the app has open, or that ``kastalia serve`` serves.
+    """Connect to a graph, through the app when it has the graph open.
 
     ``graph`` is the graph's name in the app or the path of its folder; without it, the graph open in
-    the app. Edits are made as ``principal``, such as ``agent:notes``, which has its own name in the
-    graph's history and its own undo. Give ``url`` and ``token`` instead to reach a server directly.
+    the app, or else the default graph. A graph that is only on a server this device is signed in to is
+    named the same way, and downloaded first. Edits are made as ``principal``, such as ``agent:notes``,
+    which has its own name in the graph's history and its own undo. Give ``url`` and ``token`` instead to
+    reach a server directly.
+
+    When neither the app nor ``kastalia serve`` serves the graph, this starts ``kastalia serve`` until the
+    graph is closed or the script ends. With ``start=False`` that is a :class:`NotServedError` instead.
     """
     if url is not None:
         if graph is not None:
             raise TypeError("give a graph or a url, not both")
         return Graph(url, token, principal)
-    if graph is None:
-        return _open_graph(principal)
-    return _connect_to(_locate(graph), principal)
+    try:
+        return _open_graph(principal) if graph is None else _connect_to(_locate(graph), principal)
+    except NotServedError:
+        if not start:
+            raise
+    return _serve(graph, principal)
 
 
 # === Private Functions === #
@@ -53,10 +64,9 @@ def connect(
 
 def _connect_to(path: Path, principal: str) -> Graph:
     """Connect through the endpoint file the server of the graph at ``path`` keeps beside it."""
-    database = path / "graph.db" if path.is_dir() else path
     missing = f"nothing serves the graph at {path}; open it in the app or run `kastalia serve` on it"
     try:
-        endpoint = tomllib.loads(database.with_name(database.name + ".endpoint").read_text(encoding="utf-8"))
+        endpoint = tomllib.loads(_endpoint(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         raise NotServedError(missing) from None
     try:
@@ -64,6 +74,41 @@ def _connect_to(path: Path, principal: str) -> Graph:
     except (UnavailableError, AuthenticationError):
         # A Server That Crashed Leaves Its File Behind, and Another May Have Taken Its Port.
         raise NotServedError(missing) from None
+
+
+def _serve(graph: str | os.PathLike[str] | None, principal: str) -> Graph:
+    """Start a server for the graph and connect to it."""
+    if graph is not None:
+        path = _locate(graph)
+        graph = path if path.exists() else graph
+    server = Server(None if graph is None else os.fspath(graph))
+    try:
+        # A Downloaded Graph Is in the App's List Only Now, so the Server's Address Says Which One It Is.
+        paths = [*_registered().values(), *([] if graph is None else [Path(graph)])]
+        served = next((path for path in paths if _address(path) == server.url), None)
+        if served is None:
+            raise NotServedError("kastalia serve started, but wrote no endpoint file beside the graph")
+        connected = _connect_to(served, principal)
+    except BaseException:
+        server.stop()
+        raise
+    # Also Stops It When the Graph Is Never Closed.
+    connected._closing = weakref.finalize(connected, server.stop)
+    return connected
+
+
+def _address(path: Path) -> str | None:
+    """The address in the endpoint file beside the graph at ``path``."""
+    try:
+        return tomllib.loads(_endpoint(path).read_text(encoding="utf-8")).get("url")
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+def _endpoint(path: Path) -> Path:
+    """Where the server of the graph at ``path`` writes how to reach it."""
+    database = path / "graph.db" if path.is_dir() else path
+    return database.with_name(database.name + ".endpoint")
 
 
 def _open_graph(principal: str) -> Graph:

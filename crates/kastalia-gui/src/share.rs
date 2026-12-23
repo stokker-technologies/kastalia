@@ -279,6 +279,7 @@ impl Outliner {
     }
 
     fn share_link_ready(&mut self, link: String, cx: &mut Context<Self>) {
+        self.forget_server_list();
         crate::clipboard::copy(crate::clipboard::Copy::Text(link.clone()), cx).ok();
         let keyed = link.contains('#');
         self.share.last_link = Some(link);
@@ -332,7 +333,7 @@ impl Outliner {
             return div()
                 .text_size(ui(14.))
                 .child(format!(
-                    "This graph was joined from someone's PC with an older version of {}. Ask them for a share link, then open it with File > Add Server….",
+                    "This graph was joined from someone's PC with an older version of {}. Ask them for a share link, then open it with File > Add Server…",
                     crate::pack::label()
                 ))
                 .into_any_element();
@@ -443,7 +444,7 @@ impl Outliner {
                             .on_click(cx.listener(|this, _, _, cx| this.create_share_link(cx))),
                     ),
             )
-            .child(div().text_size(ui(13.)).text_color(palette.muted).child("People open the link with File > Add Server…."))
+            .child(div().text_size(ui(13.)).text_color(palette.muted).child("People open the link with File > Add Server…"))
             .when_some(share.last_link.clone(), |stack, link| {
                 stack.child(
                     h_stack()

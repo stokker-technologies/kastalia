@@ -381,6 +381,63 @@ pub struct ReadFileResponse {
     #[prost(bytes = "vec", tag = "1")]
     pub data: ::prost::alloc::vec::Vec<u8>,
 }
+/// Asks for pages as files.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExportPagesRequest {
+    /// The pages' ids; none exports every page, journals included.
+    #[prost(string, repeated, tag = "1")]
+    pub pages: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Also export the pages filed under each of them.
+    #[prost(bool, tag = "2")]
+    pub child_pages: bool,
+    /// The kind of files to write; PDF when unspecified.
+    #[prost(enumeration = "ExportFormat", tag = "3")]
+    pub format: i32,
+}
+/// One part of an export.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExportPagesResponse {
+    /// What this part is.
+    #[prost(oneof = "export_pages_response::Part", tags = "1, 2, 3")]
+    pub part: ::core::option::Option<export_pages_response::Part>,
+}
+/// Nested message and enum types in `ExportPagesResponse`.
+pub mod export_pages_response {
+    /// What this part is.
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Part {
+        /// What was exported; always the first part.
+        #[prost(message, tag = "1")]
+        Summary(super::ExportSummary),
+        /// The path of the next file, with `/` between folders; its bytes follow.
+        #[prost(string, tag = "2")]
+        File(::prost::alloc::string::String),
+        /// The next bytes of the latest file.
+        #[prost(bytes, tag = "3")]
+        Data(::prost::alloc::vec::Vec<u8>),
+    }
+}
+/// What an export holds.
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExportSummary {
+    /// Whether the files make up a folder. Otherwise the first file is the document asked for, and
+    /// the others are attached files it links to, which go beside it.
+    #[prost(bool, tag = "1")]
+    pub folder: bool,
+    /// The exported page's title, or how many pages there are.
+    #[prost(string, tag = "2")]
+    pub title: ::prost::alloc::string::String,
+    /// How many pages were exported.
+    #[prost(uint32, tag = "3")]
+    pub pages: u32,
+    /// What did not print as it shows in the app, as sentences.
+    #[prost(string, repeated, tag = "4")]
+    pub problems: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
 /// Asks for changes after a sequence number.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1261,6 +1318,45 @@ impl ChangeCause {
         }
     }
 }
+/// A kind of exported files.
+#[allow(clippy::all)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ExportFormat {
+    /// PDF.
+    Unspecified = 0,
+    /// PDF, for reading and printing: one document.
+    Pdf = 1,
+    /// PDF/A-2b, for archiving: one document.
+    PdfA = 2,
+    /// Markdown for Logseq, Obsidian and other apps, with attached files: one page as a document,
+    /// several as a folder.
+    Markdown = 3,
+}
+impl ExportFormat {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "EXPORT_FORMAT_UNSPECIFIED",
+            Self::Pdf => "EXPORT_FORMAT_PDF",
+            Self::PdfA => "EXPORT_FORMAT_PDF_A",
+            Self::Markdown => "EXPORT_FORMAT_MARKDOWN",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "EXPORT_FORMAT_UNSPECIFIED" => Some(Self::Unspecified),
+            "EXPORT_FORMAT_PDF" => Some(Self::Pdf),
+            "EXPORT_FORMAT_PDF_A" => Some(Self::PdfA),
+            "EXPORT_FORMAT_MARKDOWN" => Some(Self::Markdown),
+            _ => None,
+        }
+    }
+}
 /// What a change did.
 #[allow(clippy::all)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -1923,6 +2019,35 @@ pub mod graph_service_client {
             req.extensions_mut()
                 .insert(GrpcMethod::new("kastalia.graph.v1.GraphService", "ReadFile"));
             self.inner.unary(req, path, codec).await
+        }
+        /// Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
+        /// is the summary; then each file follows as its name and its bytes, in order. A server that keeps
+        /// the graph encrypted cannot read it and refuses.
+        pub async fn export_pages(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ExportPagesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<tonic::codec::Streaming<super::ExportPagesResponse>>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/kastalia.graph.v1.GraphService/ExportPages",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("kastalia.graph.v1.GraphService", "ExportPages"),
+                );
+            self.inner.server_streaming(req, path, codec).await
         }
         /// Lists change-log entries after a sequence number.
         pub async fn list_changes(
@@ -2682,6 +2807,22 @@ pub mod graph_service_server {
             request: tonic::Request<super::ReadFileRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ReadFileResponse>,
+            tonic::Status,
+        >;
+        /// Server streaming response type for the ExportPages method.
+        type ExportPagesStream: tonic::codegen::tokio_stream::Stream<
+                Item = std::result::Result<super::ExportPagesResponse, tonic::Status>,
+            >
+            + std::marker::Send
+            + 'static;
+        /// Exports pages to PDF, PDF/A-2b or Markdown, as the app's Export dialog does. The first response
+        /// is the summary; then each file follows as its name and its bytes, in order. A server that keeps
+        /// the graph encrypted cannot read it and refuses.
+        async fn export_pages(
+            &self,
+            request: tonic::Request<super::ExportPagesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<Self::ExportPagesStream>,
             tonic::Status,
         >;
         /// Lists change-log entries after a sequence number.
@@ -3844,6 +3985,52 @@ pub mod graph_service_server {
                                 max_encoding_message_size,
                             );
                         let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/kastalia.graph.v1.GraphService/ExportPages" => {
+                    #[allow(non_camel_case_types)]
+                    struct ExportPagesSvc<T: GraphService>(pub Arc<T>);
+                    impl<
+                        T: GraphService,
+                    > tonic::server::ServerStreamingService<super::ExportPagesRequest>
+                    for ExportPagesSvc<T> {
+                        type Response = super::ExportPagesResponse;
+                        type ResponseStream = T::ExportPagesStream;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::ResponseStream>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ExportPagesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as GraphService>::export_pages(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ExportPagesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.server_streaming(method, req).await;
                         Ok(res)
                     };
                     Box::pin(fut)

@@ -20,6 +20,8 @@
 
 pub mod convert;
 pub mod error;
+#[cfg(feature = "export")]
+pub mod export;
 pub mod graph;
 pub mod host;
 pub mod model;

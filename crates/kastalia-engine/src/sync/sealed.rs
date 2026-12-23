@@ -94,6 +94,19 @@ impl Identity {
         })
     }
 
+    /// The identity as text, for a keychain.
+    pub fn to_text(&self) -> String {
+        self.to_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The identity [`Self::to_text`] wrote.
+    pub fn from_text(text: &str) -> Result<Self> {
+        let malformed = || Error::Invalid("not an identity".into());
+        let digits = text.as_bytes().chunks(2).map(|pair| std::str::from_utf8(pair).ok().filter(|pair| pair.len() == 2));
+        let bytes: Option<Vec<u8>> = digits.map(|pair| u8::from_str_radix(pair?, 16).ok()).collect();
+        Self::from_bytes(&bytes.ok_or_else(malformed)?)
+    }
+
     /// The same account with a new device key, for a device that received the account key.
     pub fn with_new_device(account: AccountKey) -> Result<Self> {
         Ok(Self {
@@ -526,7 +539,7 @@ pub fn keys_to_store(keys: &[GraphKey]) -> Vec<(u32, Vec<u8>)> {
 
 /* === Private Functions === */
 
-fn account_client(server: &ServerAddress) -> Result<AccountServiceClient<kastalia_transport::web::Transport>> {
+pub(super) fn account_client(server: &ServerAddress) -> Result<AccountServiceClient<kastalia_transport::web::Transport>> {
     let (transport, origin) = server_transport(server).map_err(|error| Error::Invalid(error.to_string()))?;
     Ok(AccountServiceClient::with_origin(transport, origin).max_decoding_message_size(MAX_MESSAGE).max_encoding_message_size(MAX_MESSAGE))
 }
@@ -549,7 +562,7 @@ fn crypto(error: kastalia_crypto::Error) -> Error {
     Error::Sync(format!("encryption: {error}"))
 }
 
-fn status(status: tonic::Status) -> Error {
+pub(super) fn status(status: tonic::Status) -> Error {
     match status.code() {
         tonic::Code::Unauthenticated => Error::SignIn,
         tonic::Code::PermissionDenied | tonic::Code::NotFound => Error::Denied(status.message().to_owned()),

@@ -68,6 +68,7 @@ person did. Harmos keeps per-principal history; see [architecture](architecture.
 | Search and links | `Search` (pages first, then blocks), `ListTags`, `ListTagged`, `ListBacklinks`, `ListUnlinkedReferences`, `ListReferences` |
 | Tasks | `ListTasks` (optionally by status), `SetTaskStatus` (starts or stops the caller's time log entry; see [tasks](tasks.md)) |
 | Files | `ReadFile` (bytes by hash) |
+| Export | `ExportPages` (server stream of a summary, then each file's path and bytes; see [export](architecture.md#export)) |
 | Changes | `ListChanges(after)`, `WatchChanges(after)` (server stream of change batches) |
 | Edits | `CreatePage` (with a nested outline, one edit), `EnsurePage`, `RenamePage` (rewrites references), `DeletePage`, `EnsureJournal`, `AppendOutline`, `InsertOutline` (a nested outline under a page or block, at a position), `InsertBlock`, `SetContent`, `MoveBlock`, `DeleteBlock`, `SetCollapsed`, `SetProperty` (unset value removes), `SetFavorite`, `SetDescription`, `SetTags`, `AttachFile`, `DetachFile` |
 | History | `Undo`, `Redo` |
@@ -93,7 +94,8 @@ problem's line and column. The Rust SDK's `Client::query(text)` and the Python S
 Positions are `first`, `last`, an index, or `before`/`after` a sibling. Property values reuse the
 storage format's `kastalia.model.v1.PropertyValue` (text, number, checkbox, date, node, clock). Errors map
 to gRPC codes: `NOT_FOUND` for missing graphs, pages, blocks or files; `FAILED_PRECONDITION` for
-edits the graph refuses (a cycle, a deleted parent); `PERMISSION_DENIED` for writes to a read-only
+edits the graph refuses (a cycle, a deleted parent), pages that do not export and a server that keeps
+graphs encrypted; `PERMISSION_DENIED` for writes to a read-only
 graph and the `local` principal; `INVALID_ARGUMENT`; `UNAVAILABLE` when the graph is locked;
 `UNAUTHENTICATED` without the token.
 
@@ -125,11 +127,15 @@ with kastalia.connect(principal="agent:notes") as graph:
 ```
 
 `connect` takes a graph's name in the app (read from `graphs.toml`), its folder, or nothing for the
-one graph the app has open, and calls `GetGraph` so a missing server fails there. The API is
+one graph the app has open, and calls `GetGraph` so a missing server fails there. When nothing serves
+the graph it runs `kastalia serve` with `KASTALIA_SERVE_STDIN` set, so the server ends with the script
+however the script ends, and `Graph.close` ends it sooner. That also reaches graphs that are only on a
+[server](cli.md#graphs-on-a-server). The server belongs to the script that started it: a second script
+may use it, and loses it when the first one ends. The API is
 objects rather than the service's messages, which stay internal:
 
 - `Graph` finds and creates: `page`, `journal`, `get`, `pages`, `blocks`, `tasks`, `search`, `query`,
-  `create_page`, `changes`, `watch`, `undo`.
+  `export`, `create_page`, `changes`, `watch`, `undo`.
 - `Page` and `Block` read as attributes and edit by assignment and methods, one call and one undo
   step each: `block.status = "doing"`, `page.properties["due"] = date`, `page.append(...)`,
   `block.move(...)`. `properties` is a mutable mapping of Python values.
