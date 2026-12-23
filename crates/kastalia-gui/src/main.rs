@@ -361,13 +361,12 @@ fn database(target: Option<kastalia_cli::Target>) -> (PathBuf, String, Option<Ve
     }
 }
 
-/// The registered graph to open on start: `last`, the one last opened, unless its database is gone,
-/// else the default graph, else the first.
+/// The registered graph to open on start: `last`, the one last opened, else the default graph, else the
+/// first. One whose database is gone gives way to one that is there, rather than opening empty.
 fn reopened<'a>(registry: &'a kastalia_registry::Registry, last: Option<&str>) -> Option<&'a kastalia_registry::Graph> {
-    last.and_then(|name| registry.get(name))
-        .filter(|graph| graph.path.is_file())
-        .or_else(|| registry.default.as_deref().and_then(|name| registry.get(name)))
-        .or_else(|| registry.graphs.first())
+    let named = [last, registry.default.as_deref()].into_iter().flatten().filter_map(|name| registry.get(name));
+    let mut choices = named.chain(&registry.graphs);
+    choices.clone().find(|graph| graph.path.is_file()).or_else(|| choices.next())
 }
 
 /* === Tests === */
@@ -394,6 +393,11 @@ mod start_tests {
         assert_eq!(name(&registry, Some("Removed")), "Home");
         std::fs::remove_file(&registry.get("Work").unwrap().path).unwrap();
         assert_eq!(name(&registry, Some("Work")), "Home", "a graph whose database is gone is not opened empty");
+        std::fs::remove_file(&registry.get("Showcase").unwrap().path).unwrap();
+        registry.default = None;
+        assert_eq!(name(&registry, Some("Work")), "Home", "nor is the first one listed");
+        std::fs::remove_file(&registry.get("Home").unwrap().path).unwrap();
+        assert_eq!(name(&registry, Some("Work")), "Work", "with every database gone, the last one is still chosen");
     }
 }
 
