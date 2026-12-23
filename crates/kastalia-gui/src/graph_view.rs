@@ -131,6 +131,7 @@ pub(crate) struct GraphBoard {
 
 /// What circles and labels cover of the canvas, sorted into squares, so that a label's place is
 /// checked against its surroundings alone.
+#[derive(Clone)]
 struct Covered {
     size: (f32, f32),
     columns: usize,
@@ -210,8 +211,8 @@ impl Covered {
     /// How much is in the way of a label at `area`, the canvas's edge included.
     fn crowding(&self, area: Area) -> usize {
         let outside = area.0 < 0. || area.1 < 0. || area.2 > self.size.0 || area.3 > self.size.1;
-        let covers = |other: &&Area| area.0 < other.2 && area.2 > other.0 && area.1 < other.3 && area.3 > other.1;
-        usize::from(outside) + self.around(area).map(|cell| self.cells[cell].iter().filter(covers).count()).sum::<usize>()
+        usize::from(outside)
+            + self.around(area).map(|cell| self.cells[cell].iter().filter(|other| overlap(area, **other)).count()).sum::<usize>()
     }
 }
 
@@ -668,71 +669,108 @@ fn paint(
             circles.push((circle(r + GRAB), node.page));
             covered.add((x - r, y - r, x + r, y + r));
         }
-        // The Hovered Circle's Label Goes First, Then the Nearest Ones, Then Those With Most Lines. All
-        // Find Their Places Before the Light Arrives, So None Moves as It Passes.
-        let mut order = layout.order.clone();
-        if let Some(light) = light {
-            order.sort_by_key(|&node| light.away[node].unwrap_or(usize::MAX));
-        }
-        let scale = zoom(cx);
-        let (text, line) = (LABEL_SIZE * scale, LABEL_LINE * scale);
-        let mut labels = 0;
-        for index in order {
-            if labels >= MOST_LABELS {
-                break;
-            }
-            let (x, y, r) = places[index];
-            if !inside((x, y, r)) {
-                continue;
-            }
-            let node = &layout.nodes[index];
-            let whole = hovered == Some(index);
-            let label = if whole { node.title.clone() } else { cut(&node.label) };
-            // Below Its Circle, Else Above, Right or Left of It; Below and Above Stay Inside Sideways.
-            let spots_for = |wide: f32| {
-                let left = (x - wide / 2.).min(width - wide - 4.).max(4.) - 3.;
-                let (below, above, beside) = (y + r + LABEL_GAP, y - r - LABEL_GAP - line, y - line / 2.);
-                [(left, below), (left, above), (x + r + LABEL_GAP, beside), (x - r - LABEL_GAP - wide - 6., beside)]
-                    .map(|(left, top)| (left, top, left + wide + 6., top + line))
-            };
-            // A Guess at the Width Rules Out Most Labels of a Crowded Graph Before Any Is Shaped.
-            let guess = label.chars().count() as f32 * text * 0.4;
-            if !whole && !spots_for(guess).into_iter().any(|spot| covered.is_free(spot)) {
-                continue;
-            }
-            // The Hovered Page and Its Neighbours Read in Ink, Pages Further Away Fainter.
-            let bright = glow(index);
-            let ink = if light.is_some() && bright >= GLOW[1] { palette.ink } else { palette.muted };
-            let run = TextRun {
-                len: label.len(),
-                font: Font {
-                    weight: if whole { FontWeight::MEDIUM } else { FontWeight::NORMAL },
-                    ..font(sans_family())
-                },
-                color: ink.opacity(0.4 + 0.6 * (bright * 1.6).min(1.)),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let shaped = window.text_system().shape_line(label, px(text), &[run], None);
-            let spots_shaped = spots_for(shaped.width.as_f32());
-            // The Hovered Page's Whole Title Always Shows, Where It Covers Least.
-            let found = match whole {
-                true => spots_shaped.into_iter().min_by_key(|spot| covered.crowding(*spot)),
-                false => spots_shaped.into_iter().find(|spot| covered.is_free(*spot)),
-            };
-            let Some(spot) = found else { continue };
+        let line = LABEL_LINE * zoom(cx);
+        for (index, spot, label) in place_labels(layout, &places, light, covered, palette, window, cx) {
             // A Label Sits on the Page Colour, So No Line Crosses Its Text; Lit Lines Shine Through a Little.
-            let plate = Bounds::new(to_window(spot.0, spot.1), size(px(spot.2 - spot.0), px(line)));
+            let plate = Bounds::new(to_window(spot.0, spot.1), size(px(spot.2 - spot.0), px(spot.3 - spot.1)));
             window.paint_quad(fill(plate, palette.ground.opacity(if light.is_some() { 0.7 } else { 0.85 })).corner_radii(px(4.)));
-            shaped.paint(to_window(spot.0 + 3., spot.1), px(line), TextAlign::Left, None, window, cx).ok();
-            covered.add(spot);
-            labels += 1;
-            spots.push((plate, node.page));
+            label.paint(to_window(spot.0 + 3., spot.1), px(line), TextAlign::Left, None, window, cx).ok();
+            spots.push((plate, layout.nodes[index].page));
         }
         spots.append(&mut circles);
     });
     spots
+}
+
+/// The labels to draw, in painting order: whose each is, where it goes and its text, for nodes at
+/// `places` whose circles `covered` holds. Every label takes the place it has with nothing hovered, so
+/// none moves as the pointer goes from page to page; the hovered page's whole title then goes where
+/// it hides least, over the labels it must hide, and its neighbours without a label get one where
+/// there is room.
+fn place_labels(
+    layout: &GraphLayout, places: &[(f32, f32, f32)], light: Option<&Light>, mut covered: Covered, palette: Palette, window: &Window,
+    cx: &App,
+) -> Vec<(usize, Area, ShapedLine)> {
+    let (width, height) = covered.size;
+    let scale = zoom(cx);
+    let (text, line) = (LABEL_SIZE * scale, LABEL_LINE * scale);
+    // Below Its Circle, Else Above, Right or Left of It; Below and Above Stay Inside Sideways.
+    let spots_for = |index: usize, wide: f32| {
+        let (x, y, r) = places[index];
+        let left = (x - wide / 2.).min(width - wide - 4.).max(4.) - 3.;
+        let (below, above, beside) = (y + r + LABEL_GAP, y - r - LABEL_GAP - line, y - line / 2.);
+        [(left, below), (left, above), (x + r + LABEL_GAP, beside), (x - r - LABEL_GAP - wide - 6., beside)]
+            .map(|(left, top)| (left, top, left + wide + 6., top + line))
+    };
+    let shape = |index: usize, label: SharedString, weight: FontWeight, window: &Window| {
+        // The Hovered Page and Its Neighbours Read in Ink, Pages Further Away Fainter.
+        let bright = light.map_or(1., |light| light.glow(index));
+        let ink = if light.is_some() && bright >= GLOW[1] { palette.ink } else { palette.muted };
+        let run = TextRun {
+            len: label.len(),
+            font: Font { weight, ..font(sans_family()) },
+            color: ink.opacity(0.4 + 0.6 * (bright * 1.6).min(1.)),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().shape_line(label, px(text), &[run], None)
+    };
+    let fit = |index: usize, covered: &Covered, window: &Window| {
+        let (x, y, r) = places[index];
+        if x + r < 0. || y + r < 0. || x - r > width || y - r > height {
+            return None;
+        }
+        let label = cut(&layout.nodes[index].label);
+        // A Guess at the Width Rules Out Most Labels of a Crowded Graph Before Any Is Shaped.
+        let guess = label.chars().count() as f32 * text * 0.4;
+        if !spots_for(index, guess).into_iter().any(|spot| covered.is_free(spot)) {
+            return None;
+        }
+        let shaped = shape(index, label, FontWeight::NORMAL, window);
+        let spot = spots_for(index, shaped.width.as_f32()).into_iter().find(|spot| covered.is_free(*spot))?;
+        Some((index, spot, shaped))
+    };
+    let circles = light.map(|_| covered.clone());
+    let mut placed: Vec<(usize, Area, ShapedLine)> = Vec::new();
+    for &index in &layout.order {
+        if placed.len() >= MOST_LABELS {
+            break;
+        }
+        if let Some(label) = fit(index, &covered, window) {
+            covered.add(label.1);
+            placed.push(label);
+        }
+    }
+    let (Some(light), Some(circles)) = (light, circles) else { return placed };
+    placed.retain(|(index, ..)| *index != light.from);
+    let title = shape(light.from, layout.nodes[light.from].title.clone(), FontWeight::MEDIUM, window);
+    let hides = |spot: Area| (circles.crowding(spot), placed.iter().filter(|(_, other, _)| overlap(spot, *other)).count());
+    let Some(spot) = spots_for(light.from, title.width.as_f32()).into_iter().min_by_key(|spot| hides(*spot)) else { return placed };
+    placed.retain(|(_, other, _)| !overlap(spot, *other));
+    covered.add(spot);
+    let mut labelled = vec![false; layout.nodes.len()];
+    for (index, ..) in &placed {
+        labelled[*index] = true;
+    }
+    for &index in &layout.order {
+        if placed.len() >= MOST_LABELS {
+            break;
+        }
+        if light.away[index] == Some(1)
+            && !labelled[index]
+            && let Some(label) = fit(index, &covered, window)
+        {
+            covered.add(label.1);
+            placed.push(label);
+        }
+    }
+    placed.push((light.from, spot, title));
+    placed
+}
+
+fn overlap(a: Area, b: Area) -> bool {
+    a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
 }
 
 /// Paints the light along `lit` lines: a thin core each, and the pieces of the sheath around it,
@@ -793,10 +831,14 @@ fn stroke(window: &mut Window, lines: &[Line], width: f32, line_cap: LineCap, ti
 #[cfg(test)]
 mod tests {
     // Named One by One: a Glob Would Bring In `gpui_kit::test` in Place of the Standard `#[test]`.
-    use super::{Covered, Field, Filter, GLOW, GraphFilter, LABEL_CHARS, Light, Route, cut, sheath};
+    use super::{
+        Covered, Field, Filter, GLOW, GraphFilter, GraphLayout, Kind, LABEL_CHARS, Light, Route, STEPS, cut, overlap, place_labels, sheath,
+    };
     use crate::app::tests::{act, open};
+    use crate::graph_layout::Node;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{Hsla, Modifiers, Point, TestAppContext, VisualTestContext, px};
+    use kastalia_domain::NodeId;
 
     #[::core::prelude::v1::test]
     fn long_labels_keep_the_end_of_a_namespaced_title() {
@@ -889,6 +931,53 @@ mod tests {
         let half: Vec<_> = sheath(220., (1., 0.5), 0.5).collect();
         assert!(half.len() == 4 && half[3].1 <= 110., "{half:?}");
         assert_eq!(sheath(4., (1., 0.5), 1.).count(), 0, "a line shorter than a gap has none");
+    }
+
+    #[gpui_kit::test]
+    fn labels_stay_put_as_the_pointer_moves(cx: &mut TestAppContext) {
+        let (window, outliner) = open(cx);
+        let palette = outliner.read_with(cx, |this, _| this.palette);
+        // Forty Pages in a Chain, Set So Close That Labels Must Give Way.
+        let node = |index: usize| Node {
+            page: NodeId::generate(),
+            kind: Kind::Page,
+            label: format!("Station {index}").into(),
+            title: format!("Projects / Parnassus / Station {index}").into(),
+            at: (0., 0.),
+            degree: 2,
+        };
+        let layout = GraphLayout {
+            nodes: (0..40).map(node).collect(),
+            edges: (1..40).map(|index| (index - 1, index)).collect(),
+            order: (0..40).collect(),
+            total: 40,
+        };
+        let places: Vec<(f32, f32, f32)> =
+            (0..40).map(|index| (60. + (index % 8) as f32 * 55., 40. + (index / 8) as f32 * 38., 6.)).collect();
+        let mut circles = Covered::new((520., 260.));
+        for (x, y, r) in &places {
+            circles.add((x - r, y - r, x + r, y + r));
+        }
+        act(window, cx, |window, cx| {
+            let rest = place_labels(&layout, &places, None, circles.clone(), palette, window, cx);
+            assert!(rest.len() > 5 && rest.len() < 40, "some labels give way: {}", rest.len());
+            for from in 0..layout.nodes.len() {
+                let light = Light {
+                    from,
+                    away: layout.distances(from, STEPS),
+                    front: f32::MAX,
+                    tone: Hsla::default(),
+                };
+                let lit = place_labels(&layout, &places, Some(&light), circles.clone(), palette, window, cx);
+                let title = lit.last().unwrap();
+                assert_eq!(title.0, from, "the hovered title is drawn over the rest");
+                for (index, spot, _) in &rest {
+                    let now = lit.iter().find(|label| label.0 == *index).map(|label| label.1);
+                    let hidden = overlap(*spot, title.1);
+                    assert!(*index == from || hidden || now == Some(*spot), "label {index} moved while {from} was hovered");
+                }
+            }
+        });
     }
 
     #[gpui_kit::test]
