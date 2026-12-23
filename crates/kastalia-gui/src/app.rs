@@ -1025,6 +1025,16 @@ impl Outliner {
         }
     }
 
+    /// Takes the focus from a field before a menu opens. The menu bar sends its command to what had the
+    /// focus, and a block's field is gone by then, since losing the focus ends the edit, so the command
+    /// would reach nothing. A reader stays open and keeps the focus, as Find is its own there.
+    fn leave_field_for_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reading = self.pdf.view.as_ref().is_some_and(|view| view.read(cx).focus_handle().contains_focused(window, cx));
+        if !reading && !self.reading_epub(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /* --- Events --- */
 
     fn on_editor(&mut self, _: &Entity<TextareaState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2365,13 +2375,17 @@ impl Render for Outliner {
             )
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| this.open_updates(window, cx)))
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
+                // A Closing Menu Gives the Focus Back First, So the Dialog Keeps It and Escape Closes It.
                 let outliner = cx.entity().downgrade();
-                crate::settings_dialog::open(window, cx, outliner);
+                window.defer(cx, move |window, cx| crate::settings_dialog::open(window, cx, outliner));
             }))
             .bg(palette.ground)
             .text_color(palette.ink)
             .font_family(theme::sans_family())
-            .when_some(self.menu_bar.clone(), |root, bar| root.child(div().flex_none().border_b_1().border_color(palette.rule).child(bar)))
+            .when_some(self.menu_bar.clone(), |root, bar| {
+                let bar = div().flex_none().border_b_1().border_color(palette.rule).child(bar);
+                root.child(bar.capture_any_mouse_down(cx.listener(|this, _, window, cx| this.leave_field_for_menu(window, cx))))
+            })
             .child(
                 div()
                     .flex()
@@ -3018,6 +3032,35 @@ pub(crate) mod tests {
             assert_eq!(this.settings_state.read(cx).selected_index().page_ix, 4, "searching for template shows Typst");
         });
         act(window, cx, |window, cx| state.update(cx, |state, cx| state.set_query("", window, cx)));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui_kit::test]
+    fn settings_opens_from_the_file_menu_while_a_block_is_edited(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestEventExt as _;
+        let (window, outliner) = open(cx);
+        let first = outliner.update(cx, |this, _| {
+            let today = this.workspace.today().unwrap();
+            this.workspace.read(|graph| graph.node(today).unwrap().children[0])
+        });
+        act(window, cx, |window, cx| window.click(("block", key(first)), cx));
+        act(window, cx, |window, cx| window.input("kept", cx));
+        // The File Menu Opens at the Window's Top Left Corner, on the Press.
+        let file = gpui_kit::point(px(16.), px(12.));
+        act(window, cx, |window, cx| window.pointer_down(file, gpui_kit::MouseButton::Left, cx));
+        act(window, cx, |window, cx| window.pointer_up(file, gpui_kit::MouseButton::Left, cx));
+        outliner.read_with(cx, |this, _| {
+            assert_eq!(this.editing, None, "opening a menu ends the edit");
+            assert_eq!(this.workspace.read(|graph| graph.node(first).unwrap().content.clone()), "kept");
+        });
+        // Settings… Is the Ninth Item, Separators Counted.
+        act(window, cx, |window, cx| window.within("popup-menu").click(8usize, cx));
+        act(window, cx, |window, cx| {
+            assert!(window.has_active_dialog(cx), "File > Settings… opens Settings");
+            window.press("escape", cx);
+        });
+        act(window, cx, |window, cx| assert!(!window.has_active_dialog(cx), "Escape closes it"));
     }
 
     #[gpui_kit::test]
